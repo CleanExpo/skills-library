@@ -1137,12 +1137,13 @@ def _expand(token: str, bases: list[Path] | None = None) -> list[Path]:
 # "...", backslash escapes, comments, ${NAME}, and the one heredoc form that carries a
 # commit message, "$(cat <<'WORD' ... WORD )". At anything else it stops. It returns two
 # lists of pieces, and _readings judges both, so either one can refuse:
-#   every  one piece per command it followed. After it stops, EVERY remaining line on its
-#          own, quoted or not: as typed, with continuation lines joined, and again with
-#          quotes and backslashes removed and brackets set apart, so no quote pairing
-#          can hide a command.
-#   sure   the same followed commands. After it stops, all the rest in ONE piece, which
-#          is how the gate always read it, so a cut bash might not make lifts nothing.
+#   every  one piece per command it followed, with continued lines joined as bash joins
+#          them. After it stops, EVERY remaining line on its own, quoted or not: as typed,
+#          joined, and again with quotes and backslashes removed and brackets set apart,
+#          so no quote pairing can hide a command.
+#   sure   the text AS TYPED, cut only after a command it followed. After it stops, all
+#          the rest in one piece. So this is the one-piece reading the gate always made,
+#          with certain line breaks added: nothing else about it changes.
 _PLAIN_EXPANSION = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
 _MESSAGE_HEREDOC = re.compile(r'"\$\(cat <<\'([A-Za-z_]+)\'\n')
 _MESSAGE_END = re.compile(r'[ \t\n]*\)"')
@@ -1171,6 +1172,7 @@ class _LineReader:
         self.notes: list[str] = []   # comment-only lines not yet judged
         self.last = ""               # the command above them
         self.start = 0               # where the current command began
+        self.noted: int | None = None   # where in buf the current command's comment is
 
     def read(self) -> tuple[list[str], list[str]]:
         i: int | None = 0
@@ -1181,7 +1183,8 @@ class _LineReader:
         else:
             self.cut()
             self.end_notes()
-        return [p for p in self.every if p.strip()], [p for p in self.sure if p.strip()]
+        every = [_JOINED.sub(r"\1", p) for p in self.every]
+        return [p for p in every if p.strip()], [p for p in self.sure if p.strip()]
 
     def give_up(self) -> None:
         self.end_notes()
@@ -1221,7 +1224,7 @@ class _LineReader:
             return self.take(i, i + 2)
         if i and self.text[i - 1] not in " \t":
             return None   # joined to a word, it can form `case`, `<<` or `$(`
-        return i + 2
+        return self.take(i, i + 2)
 
     def dollar(self, i: int) -> int | None:
         plain = _PLAIN_EXPANSION.match(self.text, i)
@@ -1251,10 +1254,11 @@ class _LineReader:
         return self.take(i, i + 1)
 
     def starts_word(self) -> bool:
-        before = self.buf[-1] if self.buf else ""
-        if before.startswith("\\"):
-            return False   # an escaped character is part of a word
-        return not before or before[-1] in _WORD_BREAK
+        for before in reversed(self.buf):
+            if before != "\\\n":   # a continued line follows on from the text before it
+                # an escaped character is part of a word
+                return not before.startswith("\\") and before[-1] in _WORD_BREAK
+        return True
 
     def message(self, i: int, opened: re.Match[str]) -> int | None:
         """A commit message passed as a heredoc is text, up to its own closing bracket."""
@@ -1278,13 +1282,17 @@ class _LineReader:
         code = "".join(self.buf)
         if code.strip():
             self.every.append(code)   # bash runs the line without it, so judge that too
+            self.noted = len(self.buf)
             self.buf.append(note)
         else:
             self.notes.append(note)
         return end
 
     def line_break(self, i: int) -> int | None:
-        if "".join(self.buf).rstrip().endswith(("<", ">")):
+        # A line whose code ends in `<` or `>` is not followed: its file may be on the next
+        # line, and in zsh `<->#x` is one word, not a redirect and then a comment.
+        code = _JOINED.sub(r"\1", "".join(self.buf[:self.noted]))
+        if code.rstrip().endswith(("<", ">")):
             return None
         self.cut()
         self.start = i + 1
@@ -1292,7 +1300,7 @@ class _LineReader:
 
     def cut(self) -> None:
         piece = "".join(self.buf)
-        self.buf = []
+        self.buf, self.noted = [], None
         if piece.strip():
             self.end_notes()
             self.every.append(piece)
@@ -1313,9 +1321,10 @@ def _command_lines(command: str) -> tuple[list[str], list[str]]:
     return _LineReader(command).read()
 
 
-def _readings(command: str) -> tuple[list[list[list[str]]], list[list[str]]]:
+def _readings(command: str, cuts: tuple[list[str], list[str]] | None = None
+              ) -> tuple[list[list[list[str]]], list[list[str]]]:
     """The segment lists to judge, and every word list folder discovery may use."""
-    every, sure = _command_lines(command)
+    every, sure = cuts or _command_lines(command)
     readings: list[list[list[str]]] = []
     whole = _segments(command)
     # The one-piece words stay in discovery, so it never finds fewer folders than before.
@@ -1997,8 +2006,12 @@ def bash_reason(command: str) -> str | None:
             # shlex treats `\` as an escape, so `C:\tools\aws.exe` reached _canon as
             # `C:toolsaws.exe` (review of e95d8d4). Judge the command a second time with
             # backslashes read as Windows path separators; this can only add refusals.
-            # A backslash that ends a line stays: it joins the lines (UNI-3649).
-            reason = _bash_reason(re.sub(r"\\(?!\n)", "/", command))
+            # Line by line, a backslash that ends a line stays, since it joins the lines.
+            # In one piece every backslash is read so, as before, with the cuts the
+            # ORIGINAL text is certain of, so that reading is not lost (UNI-3649).
+            sure = [p.replace("\\", "/") for p in _command_lines(command)[1]]
+            every = _command_lines(re.sub(r"\\(?!\n)", "/", command))[0]
+            reason = _bash_reason(command.replace("\\", "/"), (every, sure))
     except TooManyToCheck as exc:
         return str(exc)
     return reason
@@ -2009,7 +2022,8 @@ def bash_reason(command: str) -> str | None:
 # the gate, and every redirect form after the delimiter had to be chased. Known,
 # deliberate over-block: prose that begins a heredoc line with a vendor name ("Docker on
 # the Mini") is refused. Write prose with the Write tool instead.
-def _bash_reason(command: str) -> str | None:
+def _bash_reason(command: str,
+                 cuts: tuple[list[str], list[str]] | None = None) -> str | None:
     if not command.strip():
         return None
     # Where shlex cannot read a piece, that is a statement about QUOTING, not about
@@ -2019,7 +2033,7 @@ def _bash_reason(command: str) -> str | None:
     # refusing all of them makes the terminal unusable, so _readings falls back to a
     # whitespace split and the same rules apply to it. A naive split still finds
     # `cat /path/.env` and `railway variables`.
-    readings, found = _readings(command)
+    readings, found = _readings(command, cuts)
     bases = cd_targets(found)
     for segments in readings:
         for tokens in segments:

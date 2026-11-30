@@ -18,6 +18,8 @@ os.makedirs(HOMEDIR)
 STORE = os.path.join(TMP, "notes.txt")
 with open(STORE, "w") as fh:  # made at run time, never printed
     fh.write("API_" + "TOKEN=" + secrets.token_urlsafe(24) + "\n")
+with open(os.path.join(TMP, "app.env"), "w") as fh:  # named bare: the gate runs in TMP
+    fh.write("API_" + "TOKEN=" + secrets.token_urlsafe(24) + "\n")
 
 BLOCK, PERMIT = 2, 0
 TOKEN_CMD = "gh " + "auth " + "token"
@@ -136,6 +138,26 @@ CASES = [
      "node --env-file x.env app.js; cat " + STORE),
     (BLOCK, "--env-file with nothing after it", "cat " + STORE + " --env-file"),
     (BLOCK, "a quoted --env-file word", "cat \"--env-file\" " + STORE),
+    # -- whatever the one-piece reading made of a continued line, it still reads --
+    # shlex splits at a continuation followed by a blank; these were refused that way
+    (BLOCK, "a negated command on a continued line", "true; ! " + BS + "\n  env"),
+    (BLOCK, "eval on a continued line", "eval " + BS + "\n  env"),
+    (BLOCK, "an if condition on a continued line", "if " + BS + "\n  env; then :; fi"),
+    (BLOCK, "an empty argument on a continued line",
+     "env " + BS + "\n  ${unset_name}"),
+    # a backslash read as a path separator, as a Windows path, still names the file
+    (BLOCK, "a file name before a final continuation", "cat app.env" + BS + "\n"),
+    (BLOCK, "a file name before a continuation", "cat app.env" + BS + "\n -n"),
+    (BLOCK, "a file name before a continuation, on line 2", "true\ncat app.env" + BS + "\n"),
+    # a continuation holds no command: it changes nothing about what follows it
+    (BLOCK, "a redirect still waiting after a continuation",
+     "cat < " + BS + "\n\n" + STORE),
+    (BLOCK, "after a comment on a continued line",
+     "ls " + BS + "\n# it's\nenv\n# it's"),
+    # zsh reads <-> as a number pattern, so a hash after it is part of the word
+    (BLOCK, "after a hash that follows a number pattern", "x=<->#'\n'\nenv\n#'"),
+    (PERMIT, "a comment ending in an angle bracket",
+     "ls # see <dir>\necho 'steps:\nset\ndone'"),
     # -- ordinary multi-line work is permitted ----------------------------------
     (PERMIT, "--env-file hands the store to a program",
      "node --env-file=" + STORE + " app.js"),
@@ -166,7 +188,7 @@ def run(command: str) -> int:
     payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
     env = dict(os.environ, HOME=HOMEDIR, USERPROFILE=HOMEDIR)
     return subprocess.run([sys.executable, GATE], input=payload, text=True,
-                          capture_output=True, env=env, timeout=60).returncode
+                          capture_output=True, env=env, cwd=TMP, timeout=60).returncode
 
 
 fails = 0

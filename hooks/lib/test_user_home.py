@@ -24,7 +24,7 @@ import user_home  # noqa: E402
 
 # Installers that do not call user_home() yet, and why. Only ever shrinks.
 NOT_YET = {
-    # UNI-3639 has merged. UNI-3659 moves these three to user_home().
+    # UNI-3639 has merged. UNI-3647 moves these three to user_home().
     "skills/forge/install/install-evidence-gate.py",
     "hooks/unite-loop-breaker/install/install-unite-loop-breaker.py",
     "skills/orchestrator/install/install_orchestrator.py",

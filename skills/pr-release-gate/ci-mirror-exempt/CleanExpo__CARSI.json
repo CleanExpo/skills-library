@@ -1,5 +1,5 @@
 {
-  "_comment": "Steps GitHub runs on CARSI PRs that cannot be reproduced on a laptop. Every entry is an exact workflow/job/step with a reason. Scan for Secrets is NOT listed: that step greps first-party sources, and the mirror excludes installed dependency trees (node_modules) so it matches GitHub's post-checkout workspace. GitHub still runs every one of these on the PR.",
+  "_comment": "Steps GitHub runs on CARSI PRs that cannot be reproduced on a laptop. Every entry is an exact workflow/job/step with a reason; the one whole-job entry is nexus-release-receipt.yml receipt.Scan for Secrets is NOT listed: that step greps first-party sources, and the mirror excludes installed dependency trees (node_modules) so it matches GitHub's post-checkout workspace. GitHub still runs every one of these on the PR.",
   "exempt": [
     {
       "workflow": "agent-pr-checks.yml",
@@ -34,6 +34,13 @@
       "job": "trivy-scan",
       "step": "Run Trivy vulnerability scanner",
       "reason": "Third-party aquasecurity/trivy-action cannot run locally. KNOWN GAP: only GitHub runs the fs scan. The following 'Test Trivy severity gate' node --test step still runs against the repo's policy tests.",
+      "test_gap": true
+    },
+    {
+      "workflow": "nexus-release-receipt.yml",
+      "job": "receipt",
+      "step": "*",
+      "reason": "GitHub-only job (CARSI #1386): pull_request_target, the nexus-release-receipt environment secret, and steps that post the nexus/release-receipt commit status and a PR comment. Those must never run on a developer machine, and there is no PR before push. Whole job because its job-level github.server_url cannot resolve before any step. The verdict-tests job is not exempt and still runs here. KNOWN GAP: only GitHub runs the receipt job, including any step added to it later.",
       "test_gap": true
     }
   ]

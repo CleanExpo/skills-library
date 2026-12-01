@@ -29,7 +29,6 @@ say `UNPROVEN: preflight` and stay read-only. `BLOCKED: fable` → ask the three
 `GATED`/`UNPROVEN` never block: founder batch, carry on. `board` line = Skills Library Board, references/board.md.
 
 ## 0. Size it first (always)
-
 If this task belongs to a goal in goal-loop's references/goals/, run /goal-loop [goal] first. Skip this when goal-loop chose this item in this session.
 
 | Request | Lane | Output |

@@ -15,6 +15,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -132,31 +133,54 @@ class LookupFailureRefuses(Fixture):
 
 
 class LookupReadsGitsOwnConfig(Fixture):
-    """The alias must be read where git will read it, not in the hook's directory."""
+    """The alias must be read where git will read it, not in the hook's directory.
+
+    Paths are quoted: a runner's temp folder can hold spaces (/Volumes/Mini Mini 2T Storage).
+    """
+
+    def setUp(self):
+        super().setUp()
+        q = shlex.quote
+        self.r, self.oh, self.fb = q(self.repo), q(self.other_home), q(self.fakebin)
+        self.rgit = q(self.repo + "/.git")
 
     def test_alias_in_another_repository_is_found(self):
-        for command in (f"git -C {self.repo} local", f"git --git-dir={self.repo}/.git local",
-                        f"git -C {self.repo} deploy"):  # deploy -> local -> push
+        for command in (f"git -C {self.r} local", f"git --git-dir={self.rgit} local",
+                        f"git -C {self.r} deploy"):  # deploy -> local -> push
             with self.subTest(command=command):
                 self.refused(command)
 
     def test_assignment_that_moves_home_is_followed(self):
-        self.refused(f"HOME={self.other_home} git sneak")
-        self.refused(f"env HOME={self.other_home} git sneak")
+        self.refused(f"HOME={self.oh} git sneak")
+        self.refused(f"env HOME={self.oh} git sneak")
 
     def test_unknown_context_refuses_non_builtin_subcommands(self):
-        for command in (f"cd {self.repo} && git local", f"cd {self.repo}; git tidy",
-                        f"HOME={self.other_home}; git sneak", f"sudo -u nobody git sneak",
-                        f"env -C {self.repo} git local", "GIT_DIR=$X git local"):
+        for command in (f"cd {self.r} && git local", f"cd {self.r}; git tidy",
+                        f"HOME={self.oh}; git sneak", "sudo -u nobody git sneak",
+                        f"env -C {self.r} git local", "GIT_DIR=$X git local",
+                        # the shell expands ~, so the hook cannot read HOME=~/x as written
+                        "HOME=~/elsewhere git sneak", "git -C ~/elsewhere local",
+                        # a typed PATH or path can run a different git than the one asked:
+                        # `nosuch` has no alias in any config the hook can read, so only the
+                        # executable rule can refuse it
+                        f"PATH={self.fb}:/usr/bin:/bin git nosuch",
+                        f"{q_join(self.fakebin, 'git')} nosuch",
+                        "LD_PRELOAD=/x.so git nosuch", "FOO=1 git lg"):
             with self.subTest(command=command):
                 self.refused(command)
 
     def test_harmless_lookalikes_stay_allowed(self):
-        for command in ("git lg", f"git -C {self.repo} tidy", f"git -C {self.repo} status",
-                        f"cd {self.repo} && git status", f"HOME={self.other_home} git status",
-                        "git status && git lg", "ls && git lg"):
+        for command in ("git lg", f"git -C {self.r} tidy", f"git -C {self.r} status",
+                        f"cd {self.r} && git status", f"HOME={self.oh} git status",
+                        "git status && git lg", "ls && git lg",
+                        f"PATH={self.fb}:/usr/bin:/bin git status", "FOO=1 git status",
+                        f"{shlex.quote(REAL_GIT)} lg"):
             with self.subTest(command=command):
                 self.allowed(command)
+
+
+def q_join(*parts: str) -> str:
+    return shlex.quote(os.path.join(*parts))
 
 
 if __name__ == "__main__":

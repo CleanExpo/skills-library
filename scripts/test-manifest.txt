@@ -25,6 +25,7 @@
 # ---- run ----------------------------------------------------------------------
 run  skills/done-harness/scripts/test_donectl_runtime.py
 run  tests/test_swarm_review.py
+run  tests/test_nexus_activity.py
 run  fence/test_surrogate_crash.py
 run  hooks/parse-guard/test_parse_guard.py
 run  hooks/unite-loop-breaker/test_ledger_owner.py
@@ -36,6 +37,9 @@ run  hooks/unite-loop-breaker/test_binding_blockers.py
 run  hooks/Stop/test_05_worktree_scan.py
 run  hooks/Stop/test_05_remote_sha.py
 run  hooks/Stop/test_05_remote_path.py
+run  hooks/Stop/test_05_wsl_and_hashes.py
+run  hooks/SessionStart/test_20_context_handoff_resume.py
+run  hooks/test_context_read_guard.py
 run  hooks/Stop/test_05_remote_resolution.py
 run  hooks/phone/test_backend_allowlist.py
 run  hooks/phone/test_gate_exit_code_class.py

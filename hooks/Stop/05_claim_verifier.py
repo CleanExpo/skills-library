@@ -29,7 +29,7 @@ Exit contract matches its siblings: JSON {"decision":"block","reason":...} to bl
 empty output to allow. Fails OPEN on its own errors, but never SILENTLY — a check
 that could not run must never look like a check that passed.
 """
-import json, os, re, subprocess, sys
+import json, os, re, subprocess, sys, time
 
 try:
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -591,6 +591,79 @@ def remote_sha_resolves(sha, cmds):
     return False
 
 
+# Grill 17 Q4 (Phill, 07/11/2026): four false alarms in one day were real commits and files
+# inside WSL (Linux on a Windows PC). Windows git cannot see the WSL disk, so WSL is asked, by
+# the rule this hook already uses for this disk: a commit counts when a repository on it holds
+# the commit. Git's answer, now, is the only evidence. Every ~/ or /home/ path this turn wrote
+# or read is only a place to look, because one PC's WSL had 317 object stores and asking all of
+# them took 20 seconds. So a wrong path costs a look and can never make a false commit pass;
+# what a command meant by a path, or whether it ran, is not worked out and does not matter.
+WSL_PLACE = re.compile(r"(?:~|/home)/[A-Za-z0-9_./+@-]+")
+WSL_PLACES = 40
+# One line: a line break in an argument does not survive wsl.exe or Git for Windows' bash.exe.
+_WSL_SHA = ('export GIT_NO_LAZY_FETCH=1; s="$1"; shift; for d; do '
+            'case "$d" in "~/"*) d="$HOME/${d#\\~/}";; esac; [ -d "$d" ] || d="${d%/*}"; '
+            'git -C "$d" cat-file -e "$s^{commit}" 2>/dev/null && exit 0; done; exit 1')
+_WSL_EXISTS = 'p="$1"; case "$p" in "~/"*) p="$HOME/${p#\\~/}";; esac; test -e "$p"'
+WSL_SECONDS = 20.0             # for the whole run, however many commits and paths are asked
+_wsl_left = WSL_SECONDS
+
+
+def _wsl_ok(script, *args):
+    """The one place WSL is started. True only when the script exits 0 there.
+
+    A WSL that is absent, slow or hung is "not found", so the claim still fails closed. All the
+    questions of one run share WSL_SECONDS, so a reply with many of them cannot hold the Stop
+    hook for minutes.
+    """
+    global _wsl_left
+    if _wsl_left <= 0:
+        return False
+    started = time.monotonic()
+    try:
+        r = subprocess.run(["wsl.exe", "-e", "bash", "-c", script, "_", *args],
+                           capture_output=True, timeout=_wsl_left)
+    except (OSError, subprocess.TimeoutExpired):
+        _wsl_left = 0
+        return False
+    _wsl_left -= time.monotonic() - started
+    return r.returncode == 0
+
+
+def wsl_places(*texts):
+    """The ~/ and /home/ paths in these texts, the last named first."""
+    found = [m.rstrip("/.") for text in texts for m in WSL_PLACE.findall(text)]
+    return list(dict.fromkeys(reversed(found)))[:WSL_PLACES]
+
+
+def wsl_sha_resolves(sha, places):
+    """True only when git in a WSL repository at one of these places has this commit."""
+    return bool(places and re.fullmatch(r"[0-9a-f]{7,40}", sha)) and _wsl_ok(_WSL_SHA, sha, *places)
+
+
+def wsl_path_exists(p):
+    """True only when WSL's `test -e` exits 0 for a ~/ or /home/ path."""
+    if not re.match(r"^(~/|/home/)", p) or "'" in p or '"' in p:
+        return False
+    return _wsl_ok(_WSL_EXISTS, p)
+
+
+# Grill 17 Q4: `242c452440a36ca7` was the sha256 of a file, read as a commit because the
+# sentence said "hash". A hex token whose clause labels it a file digest is not a commit
+# claim. Any other commit word in the clause (commit, sha, HEAD, pushed, ...) keeps the
+# check: "HEAD `<sha>` pushed, sha256 verified" is still a claim about a commit.
+FILE_HASH = re.compile(r"\b(sha-?256|sha-?512|sha-?1sum|sha256sum|shasum|checksum|md5|file hash)\b",
+                       re.I)
+
+
+def is_file_hash_clause(clause):
+    rest, labels = FILE_HASH.subn(" ", clause)
+    if not labels:
+        return False
+    rest = re.sub(r"\bhash\b", " ", rest, flags=re.I)
+    return not (COMMIT_CUE.search(rest) or re.search(r"\bcommit", rest, re.I))
+
+
 def read_turn(path):
     """Entries after the last real user message. Mirrors 04's parser deliberately."""
     turn = []
@@ -644,12 +717,14 @@ def main():
     try:
         turn = read_turn(tpath)
         tool_results, tool_uses = [], 0
+        turn_text = []
         remote_cmds = []
         for e in turn:
             if e.get("type") == "assistant":
                 for c in e.get("message", {}).get("content", []) or []:
                     if isinstance(c, dict) and c.get("type") == "tool_use":
                         tool_uses += 1
+                        turn_text.append(json.dumps(c.get("input") or {})[:20000])
                         cmd = str((c.get("input") or {}).get("command", ""))
                         if re.search(r"\bgh\b|\bssh\b", cmd):
                             remote_cmds.append(cmd)
@@ -663,14 +738,19 @@ def main():
         failures = []
 
         named_repos = repos_named_in(final_text)
+        places = wsl_places(*tool_results, *turn_text, final_text)
         for sha in set(SHA.findall(final_text)):
             clause = clause_around(final_text, sha)
             if not COMMIT_CUE.search(clause):
                 continue          # class 6 - hex token with nothing calling it a commit
             if NEGATED.search(clause):
                 continue          # class 7 - the reply already says it does not exist
+            if is_file_hash_clause(clause):
+                continue          # grill 17 Q4 - a labelled file digest, not a commit
             if sha_resolves(sha, named_repos):
                 continue
+            if wsl_sha_resolves(sha, places):
+                continue          # grill 17 Q4 - git inside WSL answered for it
             if not remote_sha_resolves(sha, remote_cmds) and not fleet_sha_resolves(sha):
                 failures.append(
                     f"commit `{sha}` does not resolve in any repo on this machine or the Mini "
@@ -698,6 +778,8 @@ def main():
             # node directly; only a zero exit from `test -e` there counts as evidence.
             if remote_path_exists(p) or fleet_rel_path_exists(p):
                 continue
+            if wsl_path_exists(p):
+                continue          # grill 17 Q4 - the file is on this PC's WSL disk
             # An absolute path in the tool output ending with the cited relative path
             # is the same file. Confirm on disk; never trust the transcript alone.
             seen = False

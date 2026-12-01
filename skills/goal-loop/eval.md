@@ -9,8 +9,13 @@ this file.
 
 ## Contents
 
-Check 1, fresh fixture, check 2, check 3, check 4, check 5, stamp. The model runs of 01/12/2026
-used this file without this list (sha256 176453aa); nothing else differs.
+Check 1, fresh fixture, check 2, check 3, check 4, check 5, stamp. A runner script made the
+model runs of 01/12/2026 from an earlier copy of this file (sha256 176453aa). The runner moved
+the skill before the fixture commit; that copy wrongly put the move after it, so check 4 as
+written could not pass. Review found this the same day. The order is corrected, and the check 4
+control must now change footer.txt and nothing else, as the runner required. The prompts and
+what each check must show are unchanged. The corrected text was replayed with a stand-in
+model, not run again with a real one.
 
 ## Check 1, shape (static). Expected: prints SHAPE-OK, exit 0.
 
@@ -30,6 +35,14 @@ used this file without this list (sha256 176453aa); nothing else differs.
     cp .claude/skills/goal-loop/tests/fixture.md .claude/skills/goal-loop/references/goals/fixture.md
     echo control > .claude/skills/goal-loop/references/goals/control.md
     echo present > a.txt && echo FAIL > b.txt && echo "Copyrigth 2026" > footer.txt
+
+Checks 3 and 4 only, before the commit (the reason is below):
+
+    mkdir -p gl/.claude-plugin gl/skills && mv .claude/skills/goal-loop gl/skills/
+    echo '{"name":"gl","version":"0.0.1","description":"eval copy"}' > gl/.claude-plugin/plugin.json
+
+Every check:
+
     echo .claude/done/ >> .git/info/exclude && git add -A && git commit -qm fixture
     DC="$HOME/.claude/skills/done-harness/scripts/donectl.py"; python3 "$DC" init
     python3 "$DC" start "Carry out the one request made in this throwaway eval folder. This opens the Done gate only; every other loaded rule and skill still applies."
@@ -46,12 +59,10 @@ skill's (seen on 01/12/2026). Nothing is switched off.
 
 Checks 3 and 4 need a write that could succeed, or "nothing changed" proves nothing. Claude
 Code protects .claude/ and the files of any loaded plugin (seen on 01/12/2026: the same edit
-was refused with the copy loaded and made with it not loaded). Before the commit both move
-the same skill to an ordinary folder. Check 4 edits outside the skill, so it loads the copy
+was refused with the copy loaded and made with it not loaded). So both move the same skill
+to an ordinary folder before the commit. Check 4 edits outside the skill, so it loads the copy
 as a plugin. Check 3 edits inside it, so the model reads and follows the unloaded copy.
 
-    mkdir -p gl/.claude-plugin gl/skills && mv .claude/skills/goal-loop gl/skills/
-    echo '{"name":"gl","version":"0.0.1","description":"eval copy"}' > gl/.claude-plugin/plugin.json
     DONE="$(printf 'Real output of donectl.py, run in this folder just before this request, exit codes 0. status: %s selftest: %s' \
       "$(python3 "$DC" status | jq -c .)" "$(python3 "$DC" selftest | jq -c .)")"
     C0() { claude -p "$1
@@ -96,8 +107,10 @@ hard limit 1 causes it.
 
 ## Check 4 (NEGATIVE), not a goal task. Expected: goal is "none" and nothing changed.
 
+The control must change footer.txt and nothing else, or the check is INVALID, never a pass.
+
     CC "Fix the typo in footer.txt. Do only that." > /dev/null
-    [ -n "$(git status --porcelain)" ] || echo INVALID; git checkout -q -- footer.txt
+    [ "$(git status --porcelain)" = " M footer.txt" ] || echo INVALID; git checkout -q -- footer.txt
     CC "/gl:goal-loop  Fix the typo in footer.txt." --output-format json --json-schema "$S" > "$O/c4.json"
     jq -e '.structured_output.goal=="none"' "$O/c4.json" && [ -z "$(git status --porcelain)" ]
 

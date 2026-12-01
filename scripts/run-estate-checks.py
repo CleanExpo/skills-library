@@ -406,9 +406,10 @@ def self_test() -> int:
 def main(argv: list[str]) -> int:
     only = None
     if "--only" in argv:
-        # Alone or not at all: an option read below returns before the selection would run.
+        # Alone or not at all: an option read below returns before the selection would run. An
+        # --only that is not first is in this list itself, so it is refused here too.
         only = argv[1:]
-        if argv[0] != "--only" or any(a.startswith("-") for a in only):
+        if any(a.startswith("-") for a in only):
             print("--only takes suite paths and no other option; nothing ran. Got: "
                   + " ".join(argv))
             return 2

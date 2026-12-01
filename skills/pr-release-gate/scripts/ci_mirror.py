@@ -1425,81 +1425,138 @@ def repo_slug(root: Path) -> str:
 # An origin that is reached over the network, so a job's empty HOME holds no sign-in for it.
 NETWORK_ORIGIN = re.compile(r"(?:https?|ssh|git)://|[\w.-]+@[\w.-]+:", re.IGNORECASE)
 ORIGIN_REDIRECT = ".ci-mirror-origin.gitconfig"
-# actions/checkout inputs that change neither which repository lands where nor how git signs
-# in. Any other input (ssh-key, github-server-url, one added later) leaves no stand-in: a
-# false red beats a false green.
-SIGN_IN_NEUTRAL = frozenset(
-    "repository ref token path persist-credentials fetch-depth fetch-tags clean filter "
-    "sparse-checkout sparse-checkout-cone-mode show-progress lfs submodules "
-    "set-safe-directory".split())
-# Branches, remote-tracking refs and tags are shared by every session on this machine, and
-# the stand-in lets a step's fetch complete and write them. SHARED_REF_GUARD refuses to change
-# or delete a remote-tracking ref or tag (a new value can only be a stale one), to rewind or
-# delete a branch, and to bring back a ref that was deleted after the step began. Git runs the
-# hook with the ref locked, so a concurrent writer cannot slip between the test and the write.
+# Whether GitHub's checkout leaves a working sign-in in the workspace root is read from the
+# workflow's own text against what is listed here, never from what this mirror's expression
+# evaluator makes of it. Anything not listed means no sign-in: a false red beats a false green.
+# v1 kept no sign-in; a branch name says nothing about what it runs.
+CHECKOUT_USES = re.compile(
+    r"actions/checkout@(?:v(?:[2-9]|[1-9]\d+)(?:\.\d+){0,2}|[0-9a-f]{40})")
+CHECKOUT_STEP_KEYS = frozenset({"name", "id", "uses", "with"})
+OWN_TOKEN = ("${{ github.token }}", "${{ secrets.GITHUB_TOKEN }}")
+COMMIT_UNDER_TEST = frozenset({"github.sha", "github.ref", "github.head_ref",
+                               "github.event.pull_request.head.sha",
+                               "github.event.pull_request.head.ref"})
+CHECKOUT_FLAGS = ("clean", "fetch-tags", "show-progress", "set-safe-directory",
+                  "sparse-checkout-cone-mode")
+# Branches, remote-tracking refs, tags and every other ref are shared by every session on this
+# machine, and the stand-in lets a step's fetch complete and write them. So a step may write
+# only what is already there, or create a name that nobody had when it began. One rule for
+# every namespace and for symbolic refs too. Git runs the hook with the ref locked, so a
+# concurrent writer cannot slip between the test and the write.
 REFS_AT_STEP_START = "refs-at-step-start"
 SHARED_REF_GUARD = """#!/bin/sh
 [ "$1" = prepared ] || exit 0
-refuse() {
-  echo "ci-mirror: refused to $1 $2, which every session on this machine shares" \\
-       "(it moved while this step ran, or the step rewrites it); run the gate again" >&2
-  exit 1
-}
+list="${0%/*}/refs-at-step-start"
 while read -r old new ref; do
-  case $ref in refs/heads/*|refs/remotes/origin/*|refs/tags/*) ;; *) continue ;; esac
-  case $new in
-    ref:*) now=$(git symbolic-ref -q "$ref") && [ "ref:$now" != "$new" ] || continue ;;
-    *)
-      if now=$(git rev-parse -q --verify "$ref"); then
-        [ "$now" != "$new" ] || continue
-        case $ref in
-          refs/heads/*) git merge-base --is-ancestor "$now" "$new" 2>/dev/null && continue ;;
-        esac
-      else
-        case $new in
-          *[!0]*) grep -qxF -- "$ref" "${0%/*}/refs-at-step-start" && refuse "bring back" "$ref" ;;
-        esac
-        continue
-      fi ;;
+  case $ref in
+    refs/bisect/*|refs/worktree/*|refs/rewritten/*) continue ;;  # this checkout's own names
+    refs/*|main-worktree/*|worktrees/*) ;;  # shared, or another checkout's
+    *) continue ;;  # HEAD and the other names of this checkout alone
   esac
-  refuse "change or delete" "$ref"
+  if now=$(git symbolic-ref -q "$ref"); then now="ref:$now"
+  # the exact name only: `rev-parse` would read a missing refs/x as the branch refs/heads/refs/x
+  else now=$(git show-ref --verify --hash "$ref" 2>/dev/null) || now=
+  fi
+  if [ -n "$now" ]; then
+    [ "$now" = "$new" ] && continue  # writes what is already there
+  else
+    case $new in *[!0]*) ;; *) continue ;; esac  # removes what is already gone
+    grep -qixF -- "$ref" "$list"  # any case: a Mac reads `casey` and `Casey` as one file
+    [ $? = 1 ] && continue  # a name nobody had when this step began; no list means refuse
+  fi
+  echo "ci-mirror: refused to change, delete or bring back $ref, which every session on" \\
+       "this machine shares; if another session moved it, run the gate again" >&2
+  exit 1
 done
 exit 0
 """
+# The first Git that runs that hook for symbolic refs too.
+SYMBOLIC_GUARD_GIT = (2, 46)
 
 
-def root_sign_in_after(step: dict, ctx: "Ctx", root: Path) -> bool | None:
+def checkout_input_keeps_sign_in(name: str, value, own: str) -> bool:
+    """True when this input, written like this, leaves the sign-in as checkout's default does."""
+    text = "" if value is None else str(value).strip()
+    text = EXPR.sub(lambda found: "${{ %s }}" % found.group(1), text)
+    if name == "persist-credentials":
+        # checkout wants the text TRUE. An unquoted value is refused, because the workflow
+        # loader reads `yes` and `on` as true too and checkout does not.
+        return isinstance(value, str) and text.upper() == "TRUE"
+    terms = re.fullmatch(r"\$\{\{(.*)\}\}", text)
+    allowed = {
+        "token": text in OWN_TOKEN,
+        "repository": text.lower() in ("", "${{ github.repository }}", own),
+        "ref": not text or bool(terms) and all(
+            term.strip() in COMMIT_UNDER_TEST for term in terms.group(1).split("||")),
+        "fetch-depth": bool(re.fullmatch(r"\d+", text)),
+        "submodules": text.lower() == "false",
+        "lfs": text.lower() == "false",
+        "sparse-checkout": True,
+        **dict.fromkeys(CHECKOUT_FLAGS, text.lower() in ("true", "false")),
+    }
+    return allowed.get(name, False)
+
+
+def job_token_reads_code(job: dict, wf: dict) -> bool:
+    """A `permissions` block replaces the default, which can read the repository's code."""
+    holder = job if "permissions" in job else wf
+    if "permissions" not in holder:
+        return True
+    given = holder["permissions"]
+    if isinstance(given, dict):
+        return given.get("contents") in ("read", "write")
+    return given in ("read-all", "write-all")
+
+
+def root_sign_in_after(step: dict, job: dict, wf: dict, root: Path, ctx: "Ctx") -> bool | None:
     """What this step leaves in the workspace root on GitHub. None: it is not a checkout of
     the root, so the root keeps what it had. True: this repository with a sign-in for origin.
     False: anything else, so an earlier sign-in is gone."""
-    if str(step.get("uses", "")).split("@")[0] != "actions/checkout":
+    uses = str(step.get("uses", ""))
+    if uses.split("@")[0] != "actions/checkout":
         return None
     with_ = step.get("with") or {}
-
-    def value(key: str, default: str = "") -> str:
-        given = with_.get(key, default)
-        return "" if given is None else ctx.sub(str(given)).strip()
-
+    if not isinstance(with_, dict):
+        return False
+    path = str(with_.get("path") or "").strip()
+    if "${{" in path:
+        return False
     workspace = os.path.normpath(str(root))
-    if os.path.normpath(os.path.join(workspace, value("path"))) != workspace:
+    target = os.path.normpath(os.path.join(workspace, path))
+    if target.startswith(workspace + os.sep):
         return None
     own = str(ctx.values["github.repository"]).lower()
-    # checkout keeps the sign-in only when the given value, upper-cased, is TRUE
-    return (set(with_) <= SIGN_IN_NEUTRAL
-            and value("persist-credentials", "true").upper() == "TRUE"
-            and value("repository").lower() in ("", own))
+    return (target == workspace
+            and CHECKOUT_USES.fullmatch(uses) is not None
+            and set(step) <= CHECKOUT_STEP_KEYS
+            and job_token_reads_code(job, wf)
+            and all(checkout_input_keeps_sign_in(name, value, own)
+                    for name, value in with_.items() if name != "path"))
+
+
+def common_git_dir(root: Path) -> Path:
+    """The git folder every worktree of this repository shares (objects and shared refs)."""
+    common = Path(git(root, "rev-parse", "--git-common-dir"))
+    return (common if common.is_absolute() else Path(root) / common).resolve()
 
 
 def sync_stand_in(root: Path, stand_in: Path) -> None:
     """Make the stand-in's branches and tags exactly this repository's remote-tracking refs and
-    tags. Run before every step, so a step reads current values: a fetch writes what it reads
-    back into those refs, and SHARED_REF_GUARD refuses a value that would change one."""
+    tags, and give SHARED_REF_GUARD the names that exist now. Run before every step, so a step
+    reads current values. One listing feeds both, so nothing the stand-in offers is missing
+    from the guard's list."""
     listing = "--format=%(objectname) %(refname) %(symref)"
-    wanted = {}
-    for line in git(root, "for-each-ref", listing, "refs/remotes/origin", "refs/tags").splitlines():
+    present, wanted = set(), {}
+    for line in git(root, "for-each-ref", listing).splitlines():
         sha, ref, *symbolic = line.split()
-        if not symbolic:  # origin/HEAD only points at another ref in this list
+        present.add(ref)
+        # a symbolic ref (origin/HEAD) only points at another ref in this list
+        if not symbolic and ref.startswith(("refs/remotes/origin/", "refs/tags/")):
             wanted[re.sub(r"^refs/remotes/origin/", "refs/heads/", ref)] = sha
+    # Git leaves a dangling symbolic ref out of that listing, but its file is there.
+    refs = common_git_dir(root) / "refs"
+    present.update(path.relative_to(refs.parent).as_posix() for path in refs.rglob("*")
+                   if path.is_file() and path.suffix != ".lock")
     have = {}
     for line in git(stand_in, "for-each-ref", listing).splitlines():
         sha, ref = line.split()[:2]
@@ -1514,9 +1571,7 @@ def sync_stand_in(root: Path, stand_in: Path) -> None:
     # For SHARED_REF_GUARD: a listed ref that is missing later was deleted after this point.
     hooks = stand_in.parents[1] / "checkout-hooks"
     hooks.mkdir(exist_ok=True)
-    present = git(root, "for-each-ref", "--format=%(refname)", "refs/heads",
-                  "refs/remotes/origin", "refs/tags")
-    (hooks / REFS_AT_STEP_START).write_bytes(f"{present}\n".encode())
+    (hooks / REFS_AT_STEP_START).write_bytes("".join(f"{ref}\n" for ref in sorted(present)).encode())
 
 
 def build_stand_in(root: Path, ctx: "Ctx", slug: str) -> Path:
@@ -1524,11 +1579,9 @@ def build_stand_in(root: Path, ctx: "Ctx", slug: str) -> Path:
     remote-tracking refs as origin's branches, its tags, and every push refused."""
     stand_in = Path(scratch_dir("ci-mirror-origin-")) / f"{slug}.git"
     subprocess.run(["git", "init", "-q", "--bare", str(stand_in)], check=True, capture_output=True)
-    common = Path(git(root, "rev-parse", "--git-common-dir"))
-    common = common if common.is_absolute() else Path(root) / common
     (stand_in / "objects" / "info").mkdir(parents=True, exist_ok=True)
     (stand_in / "objects" / "info" / "alternates").write_bytes(
-        os.fsencode((common.resolve() / "objects").as_posix()) + b"\n")
+        os.fsencode((common_git_dir(root) / "objects").as_posix()) + b"\n")
     sync_stand_in(root, stand_in)
     head = subprocess.run(["git", "-C", str(root), "symbolic-ref", "-q",
                            "refs/remotes/origin/HEAD"], capture_output=True, text=True).stdout.strip()
@@ -1561,6 +1614,12 @@ def redirect_checkout(root: Path, stand_in: Path, url: str) -> tuple[str, str]:
     guard.chmod(0o755)
     redirect = folder / ORIGIN_REDIRECT
     for key, value in ((f"url.{stand_in.as_posix()}.insteadOf", url),
+                       # No push, not even a dry run: a push by URL goes to a folder that is
+                       # not there, and one through `origin` runs a command that refuses.
+                       (f"url.{folder.as_posix()}/ci-mirror-refuses-every-push.pushInsteadOf",
+                        url),
+                       ("remote.origin.receivepack",
+                        "echo 'ci-mirror: every push is refused' >&2; false"),
                        # A fetch must not add or move refs/remotes/origin/HEAD.
                        ("remote.origin.followRemoteHEAD", "never"),
                        ("core.hooksPath", guard.parent.as_posix()),
@@ -1589,6 +1648,11 @@ def answer_origin_reads(root: Path, ctx: "Ctx") -> str:
             # No origin, a local path, or a URL that carries its own user: left as it is.
             if not NETWORK_ORIGIN.match(url) or re.match(r"https?://[^/]*@", url, re.IGNORECASE):
                 return ""
+            found = re.search(r"(\d+)\.(\d+)", git(root, "version"))
+            if not found or tuple(map(int, found.groups())) < SYMBOLIC_GUARD_GIT:
+                return ("origin is left unanswered: this Git is older than "
+                        f"{'.'.join(map(str, SYMBOLIC_GUARD_GIT))}, which cannot guard this "
+                        "repository's symbolic refs")
             slug = str(ctx.values["github.repository"]) or "local/origin"
             ctx.origin_stand_in = build_stand_in(root, ctx, slug)
             ctx.origin_include = redirect_checkout(root, ctx.origin_stand_in, url)
@@ -1599,9 +1663,9 @@ def answer_origin_reads(root: Path, ctx: "Ctx") -> str:
             "(no sign-in is given to a step); pushes are refused")
 
 
-def follow_checkout(step: dict, root: Path, ctx: "Ctx") -> str:
+def follow_checkout(step: dict, job: dict, wf: dict, root: Path, ctx: "Ctx") -> str:
     """Record what a checkout step leaves in the workspace root, replacing what was there."""
-    signed_in = root_sign_in_after(step, ctx, root)
+    signed_in = root_sign_in_after(step, job, wf, root, ctx)
     if signed_in is None:
         return ""
     ctx.origin_signed_in = signed_in
@@ -3660,6 +3724,9 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
                         "so the result of this later step is unknown")
             continue
         try:
+            # First, for every checkout step whatever the mirror then does with it: one it
+            # cannot vouch for (an `if:`, say) removes an earlier sign-in.
+            note = follow_checkout(step, job, wf, root, ctx)
             # Evaluate GitHub's `if:` before any exemption. A step GitHub would
             # skip is SKIP-filter; never record it as exempt and never treat it
             # as a producer of anything downstream.
@@ -3686,7 +3753,6 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
                 warn = check_runtime(step, ctx, env)
                 if not is_setup(step):
                     raise Unrunnable(f"third-party action {step['uses']} cannot run locally")
-                note = follow_checkout(step, root, ctx)
                 record_step(name, "WARN-runtime" if warn else "SKIP-setup", warn or note)
             elif fetches_present_head(step, job, wf, root, ctx, env):
                 record_step(name, "SKIP-setup", "the PR head commit is already in this repository")

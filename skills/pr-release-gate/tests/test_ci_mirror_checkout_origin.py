@@ -32,6 +32,7 @@ CHECKOUT = {"uses": "actions/checkout@v4", "with": {"fetch-depth": 0}}
 COMPARE = {"name": "Compare with the base",
            "run": 'git fetch origin "${{ github.base_ref }}" --depth=1\n'
                   'git diff --stat "origin/${{ github.base_ref }}" HEAD'}
+READ = {"name": "Read origin", "run": "git ls-remote --exit-code origin refs/heads/main"}
 
 
 def _git(d, *args):
@@ -84,11 +85,11 @@ class CheckoutOriginTests(unittest.TestCase):
         _git(self.repo, "add", name)
         _git(self.repo, "commit", "-qm", name)
 
-    def _job(self, *steps):
+    def _job(self, *steps, wf=None, job=None):
         self.ctx = mirror.Ctx(self.checkout, self.base_sha, self.head, "feature", "main")
         rows = []
-        job = {"env": dict(NO_SSH), "steps": list(steps)}
-        mirror._run_job_body("wf", {}, "job", job, self.checkout, self.ctx, [], rows,
+        job = {"env": dict(NO_SSH), "steps": list(steps), **(job or {})}
+        mirror._run_job_body("wf", wf or {}, "job", job, self.checkout, self.ctx, [], rows,
                              lambda name, status, detail="", secs=0.0:
                              rows.append({"step": name, "status": status, "detail": detail}))
         return rows
@@ -160,7 +161,7 @@ class CheckoutOriginTests(unittest.TestCase):
 
     def test_naming_this_repository_or_an_ssh_origin_is_answered_too(self):
         named = {"uses": "actions/checkout@v4",
-                 "with": {"repository": "${{ github.repository }}", "persist-credentials": True}}
+                 "with": {"repository": "${{ github.repository }}", "persist-credentials": "true"}}
         with self.subTest("repository names this one"):
             self.assertEqual(self._statuses(self._job(named, COMPARE)), ["SKIP-setup", "PASS"])
         with self.subTest("ssh origin"):
@@ -185,15 +186,18 @@ class CheckoutOriginTests(unittest.TestCase):
         self.assertEqual(self._statuses(self._job(step, COMPARE)), ["SKIP-setup", "FAIL"])
 
     def test_a_push_is_refused_and_the_real_origin_is_unchanged(self):
+        # A dry run too: on GitHub a read-only job token is refused before any dry run.
         before = self._origin_refs()
         for pushurl in (None, URL):
-            with self.subTest(pushurl=pushurl):
-                if pushurl:
-                    _git(self.repo, "config", "remote.origin.pushurl", pushurl)
-                rows = self._job(CHECKOUT, {"name": "push", "run":
-                                            "git push origin HEAD:refs/heads/pushed"})
-                self.assertEqual(self._statuses(rows), ["SKIP-setup", "FAIL"], rows)
-                self.assertEqual(self._origin_refs(), before)
+            if pushurl:
+                _git(self.repo, "config", "remote.origin.pushurl", pushurl)
+            for command in ("git push origin", "git push --dry-run origin", f"git push {URL}",
+                            f"git push --dry-run {URL}"):
+                with self.subTest(command, pushurl=pushurl):
+                    rows = self._job(CHECKOUT, {"name": "push", "run":
+                                                f"{command} HEAD:refs/heads/pushed"})
+                    self.assertEqual(self._statuses(rows), ["SKIP-setup", "FAIL"], rows)
+                    self.assertEqual(self._origin_refs(), before)
 
     def test_only_this_checkout_is_redirected(self):
         step = {"name": "other", "run":
@@ -278,8 +282,11 @@ class CheckoutOriginTests(unittest.TestCase):
     # What checkout leaves in the workspace root, input by input (review of b54fcb78).
     def test_only_a_true_persist_credentials_leaves_a_sign_in(self):
         # checkout reads the input as: the given value, upper-cased, equals TRUE
+        # An unquoted true is refused too: the workflow loader also reads `yes` and `on` as
+        # that value, and checkout reads those as text, which keeps no sign-in.
         for value, last in ((0, "FAIL"), ("0", "FAIL"), ("no", "FAIL"), ("", "FAIL"),
-                            (None, "FAIL"), ("TRUE", "PASS"), (" true ", "PASS")):
+                            (None, "FAIL"), (True, "FAIL"), ("yes", "FAIL"), ("TRUE", "PASS"),
+                            (" true ", "PASS")):
             with self.subTest(value=value):
                 rows = self._job(self._checkout_with(persist_credentials=value), COMPARE)
                 self.assertEqual(self._statuses(rows), ["SKIP-setup", last], rows)
@@ -311,15 +318,85 @@ class CheckoutOriginTests(unittest.TestCase):
                 self.assertEqual(self._statuses(rows),
                                  ["SKIP-setup", "SKIP-setup", "SKIP-setup", "PASS"], rows)
 
-    def test_an_input_that_could_change_the_sign_in_gets_none(self):
-        for name in ("ssh-key", "github-server-url", "an-input-added-later"):
-            with self.subTest(name):
-                step = {"uses": "actions/checkout@v4", "with": {name: "x"}}
-                rows = self._job(step, COMPARE)
-                self.assertEqual(self._statuses(rows), ["SKIP-setup", "FAIL"], rows)
-        ordinary = self._checkout_with(fetch_depth=0, ref="${{ github.sha }}", clean=False,
-                                       token="x", fetch_tags=True, submodules=False)
-        self.assertEqual(self._statuses(self._job(ordinary, COMPARE)), ["SKIP-setup", "PASS"])
+    # A sign-in only when the workflow's own text proves it (review of dbf38f06).
+    def _reads(self, checkout, **job):
+        return self._statuses(self._job(checkout, READ, **job))[-1]
+
+    def test_an_input_not_proven_to_leave_a_sign_in_gets_none(self):
+        refused = (("ssh-key", "x"), ("github-server-url", "x"), ("an-input-added-later", "x"),
+                   ("Token", "${{ github.token }}"), ("token", ""), ("token", None),
+                   ("token", "x"), ("token", "${{ secrets.OTHER }}"),
+                   ("token", "${{ github.token }}x"), ("repository", "${{ inputs.repo }}"),
+                   ("repository", "${{ vars.REPO }}"), ("ref", "main"),
+                   ("ref", "${{ github.event.pull_request.base.sha }}"),
+                   ("ref", "${{ github.sha || 'main' }}"), ("filter", "blob:none"),
+                   ("submodules", True), ("lfs", True), ("fetch-depth", "all"),
+                   ("clean", "maybe"), ("path", "${{ matrix.folder }}"), ("path", "../out"))
+        for name, value in refused:
+            with self.subTest(name, value=value):
+                step = {"uses": "actions/checkout@v4", "with": {name: value}}
+                self.assertEqual(self._reads(step), "FAIL")
+
+    def test_the_ordinary_checkout_inputs_keep_the_sign_in(self):
+        accepted = ({"token": "${{ github.token }}"}, {"token": "${{secrets.GITHUB_TOKEN}}"},
+                    {"ref": "${{ github.event.pull_request.head.sha || github.sha }}"},
+                    {"ref": "${{ github.head_ref }}", "repository": ""},
+                    {"fetch-depth": 0, "fetch-tags": True, "clean": False, "lfs": False,
+                     "submodules": "false", "sparse-checkout": "a\nb", "show-progress": "false",
+                     "set-safe-directory": True, "sparse-checkout-cone-mode": False})
+        for inputs in accepted:
+            with self.subTest(inputs=inputs):
+                self.assertEqual(self._reads({"uses": "actions/checkout@v4", "with": inputs}),
+                                 "PASS")
+
+    def test_only_a_checkout_version_that_keeps_a_sign_in_counts(self):
+        for ref, last in (("v2", "PASS"), ("v7.0.1", "PASS"), ("v12", "PASS"),
+                          ("3d3c42e5aac5ba805825da76410c181273ba90b1", "PASS"),
+                          ("v1", "FAIL"), ("main", "FAIL"), ("releases/v1", "FAIL")):
+            with self.subTest(ref):
+                self.assertEqual(self._reads({"uses": f"actions/checkout@{ref}"}), last)
+
+    def test_a_checkout_step_with_any_other_setting_gets_no_sign_in(self):
+        plain = {"name": "get the code", "id": "code", **CHECKOUT}
+        self.assertEqual(self._reads(plain), "PASS")
+        for key, value in (("if", "true"), ("env", {"A": "b"}), ("continue-on-error", True),
+                           ("timeout-minutes", 5)):
+            with self.subTest(key):
+                self.assertEqual(self._reads({**CHECKOUT, key: value}), "FAIL")
+
+    def test_a_job_token_that_cannot_read_the_code_gets_no_sign_in(self):
+        none, other = {"permissions": {}}, {"permissions": {"issues": "write"}}
+        read = {"permissions": {"contents": "read"}}
+        for label, wf, job, last in (
+                ("workflow gives nothing", none, {}, "FAIL"),
+                ("job gives nothing", read, none, "FAIL"),
+                ("job lists other scopes", {}, other, "FAIL"),
+                ("empty value", {"permissions": None}, {}, "FAIL"),
+                ("contents none", {}, {"permissions": {"contents": "none"}}, "FAIL"),
+                ("workflow reads", read, {}, "PASS"),
+                ("job overrides", none, {"permissions": {"contents": "write"}}, "PASS"),
+                ("read-all", {"permissions": "read-all"}, {}, "PASS"),
+                ("write-all", {}, {"permissions": "write-all"}, "PASS")):
+            with self.subTest(label):
+                self.assertEqual(self._reads(CHECKOUT, wf=wf, job=job), last)
+
+    def test_a_root_checkout_the_mirror_does_not_run_still_replaces_the_sign_in(self):
+        later = {"uses": "actions/checkout@v4", "if": "false",
+                 "with": {"repository": "acme/other"}}
+        rows = self._job(CHECKOUT, later, COMPARE)
+        self.assertEqual(self._statuses(rows), ["SKIP-setup", "SKIP-filter", "FAIL"], rows)
+
+    def test_a_git_too_old_to_guard_symbolic_refs_gets_no_stand_in(self):
+        real = mirror.git
+
+        def older(root, *args):
+            return "git version 2.45.2" if args == ("version",) else real(root, *args)
+
+        with mock.patch.object(mirror, "git", older):
+            rows = self._job(CHECKOUT, COMPARE)
+        self.assertEqual(self._statuses(rows), ["SKIP-setup", "FAIL"], rows)
+        self.assertIn("2.46", rows[0]["detail"])
+        self.assertIsNone(self.ctx.origin_stand_in)
 
     # GitHub keeps the sign-in in the checkout, whatever a later step does to its HOME.
     def test_a_step_that_moves_home_or_global_config_keeps_the_sign_in(self):
@@ -380,32 +457,137 @@ class CheckoutOriginTests(unittest.TestCase):
         self.assertEqual(self._statuses(rows), ["SKIP-setup", "FAIL"], rows)
         self.assertIn(ref, rows[1]["detail"])
 
-    def test_a_local_branch_is_never_rewound_or_deleted(self):
+    def test_a_local_branch_is_never_moved_or_deleted(self):
         ahead = self._newer_commit()  # a commit origin does not have
+        behind = _git(self.repo, "rev-parse", f"{self.base_sha}~1")
         _git(self.repo, "branch", "work", ahead)
-        for command in ("git fetch origin +main:work",
-                        "git fetch --prune origin '+refs/heads/wo*:refs/heads/wo*'",
-                        "git branch -D work"):
+        _git(self.repo, "branch", "behind", behind)
+        for branch, at, command in (
+                ("work", ahead, "git fetch origin +main:work"),
+                ("work", ahead, "git fetch --prune origin '+refs/heads/wo*:refs/heads/wo*'"),
+                ("work", ahead, "git branch -D work"),
+                ("behind", behind, "git fetch origin main:behind")):  # a fast-forward
             with self.subTest(command):
                 rows = self._job(CHECKOUT, {"name": "branch", "run": command})
                 self.assertEqual(_git(self.repo, "for-each-ref", "--format=%(objectname)",
-                                      "refs/heads/work"), ahead, rows)
+                                      f"refs/heads/{branch}"), at, rows)
                 self.assertEqual(self._statuses(rows), ["SKIP-setup", "FAIL"], rows)
 
     def test_ordinary_ref_work_in_a_step_is_not_refused(self):
-        _git(self.repo, "branch", "behind", f"{self.base_sha}~1")
         step = {"name": "ordinary", "run":
                 # automatic housekeeping would prune loose refs, which the guard refuses
                 'test "$(git config maintenance.auto)" = false\n'
                 'test "$(git config gc.auto)" = 0\n'
                 "git remote set-head origin main\n"
                 "git fetch origin main:refs/remotes/origin/copy\n"
-                "git fetch origin main:behind\n"
                 "git branch step-made\n"
+                "git update-ref refs/worktree/scratch HEAD\n"  # this checkout's own name
+                "git update-ref refs/worktree/scratch HEAD~1\n"
+                "git update-ref -d refs/worktree/scratch\n"
                 "git fetch --prune --tags origin main"}
         rows = self._job(CHECKOUT, step)
         self.assertEqual(self._statuses(rows), ["SKIP-setup", "PASS"], rows)
-        self.assertEqual(_git(self.repo, "rev-parse", "behind"), self.base_sha)
+
+    # The finding on dbf38f06: another writer deletes a symbolic ref, a step writes it again.
+    def test_a_symbolic_ref_deleted_during_a_step_is_not_brought_back(self):
+        ref = "refs/remotes/origin/HEAD"
+        for label, target in (("resolving", "main"), ("dangling", "pruned-branch")):
+            with self.subTest(label):
+                _git(self.repo, "symbolic-ref", ref, f"refs/remotes/origin/{target}")
+                step = {"name": "race", "run":
+                        f"env -u GIT_CONFIG_COUNT git symbolic-ref -d {ref}\n"
+                        "git fetch origin\n"
+                        "git remote set-head origin main"}
+                rows = self._job(CHECKOUT, step)
+                left = subprocess.run(["git", "-C", str(self.repo), "symbolic-ref", "-q", ref],
+                                      capture_output=True, text=True).stdout
+                self.assertEqual(left, "", rows)
+                self.assertEqual(self._statuses(rows), ["SKIP-setup", "FAIL"], rows)
+                self.assertIn(ref, rows[1]["detail"])
+
+    def test_a_checkout_into_a_folder_named_by_an_expression_may_replace_the_root(self):
+        unknown = self._checkout_with(path="${{ matrix.where }}", persist_credentials="false")
+        rows = self._job(CHECKOUT, unknown, READ)
+        self.assertEqual(self._statuses(rows), ["SKIP-setup", "SKIP-setup", "FAIL"], rows)
+
+    def _refused(self, step):
+        rows = self._job(CHECKOUT, {"name": "refused", "run": step})
+        self.assertEqual(self._statuses(rows), ["SKIP-setup", "FAIL"], rows)
+        self.assertIn("ci-mirror: refused", rows[1]["detail"])
+
+    # A Mac's disk reads `casey` and `Casey` as one file, so the new name replaces the old.
+    def test_a_name_differing_only_in_case_is_not_created(self):
+        _git(self.repo, "branch", "Casey", self.base_sha)
+        _git(self.repo, "pack-refs", "--all")
+        self._refused(f"git update-ref refs/heads/casey {self._newer_commit()}")
+        self.assertEqual(_git(self.repo, "rev-parse", "refs/heads/Casey"), self.base_sha)
+
+    # Git reads a missing `refs/x` as the branch `refs/heads/refs/x` when one exists.
+    def test_a_branch_named_like_a_deleted_ref_does_not_let_it_back(self):
+        ref = "refs/remotes/origin/twin"
+        for name in (ref, f"refs/heads/{ref}"):
+            _git(self.repo, "update-ref", name, self.base_sha)
+        self._refused(f"env -u GIT_CONFIG_COUNT git update-ref -d {ref}\n"
+                      f"git update-ref {ref} {self.base_sha}")
+        self.assertEqual(_git(self.repo, "for-each-ref", ref), "")
+
+    def test_another_checkouts_head_is_not_moved(self):
+        newer = self._newer_commit()
+        self._refused(f"git update-ref --no-deref main-worktree/HEAD {newer}")
+        self.assertEqual(_git(self.repo, "symbolic-ref", "HEAD"), "refs/heads/main")
+
+    def test_without_its_list_the_guard_refuses_every_new_name(self):
+        step = {"name": "no list", "run":
+                'rm "$(git config core.hooksPath)/refs-at-step-start"\n'
+                "git branch step-made"}
+        rows = self._job(CHECKOUT, step)
+        self.assertEqual(self._statuses(rows), ["SKIP-setup", "FAIL"], rows)
+        self.assertEqual(_git(self.repo, "for-each-ref", "refs/heads/step-made"), "")
+
+    def test_the_guard_lets_a_step_write_only_a_name_nobody_had(self):
+        """The whole table: namespace x ref type x what another writer did x what the step
+        writes. After the step's write a ref is what it was just before it, unless it was
+        absent then and absent when the step began, in which case the write stands."""
+        newer = self._newer_commit()
+        shas = (self.base_sha, newer)
+        targets = ("refs/heads/main", "refs/heads/feature")
+        writes = [(f"update-ref --no-deref REF {sha}", sha) for sha in shas]
+        writes += [(f"symbolic-ref REF {to}", f"ref:{to}") for to in targets]
+        writes.append(("update-ref --no-deref -d REF", "absent"))
+        out = self.checkout.parent / "table.txt"
+        script = ["outside() { env -u GIT_CONFIG_COUNT git \"$@\"; }",
+                  'now() { local v; if v=$(outside symbolic-ref -q "$1"); then echo "ref:$v"; '
+                  'else outside rev-parse -q --verify "$1" || echo absent; fi; }']
+        cases = []
+        for space in ("heads", "remotes/origin", "remotes/upstream", "tags", "notes"):
+            for symbolic in (False, True):
+                first, second = ([f"symbolic-ref REF {to}" for to in targets] if symbolic else
+                                 [f"update-ref --no-deref REF {sha}" for sha in shas])
+                for existed, other in ((True, None), (True, second),
+                                       (True, "update-ref --no-deref -d REF"),
+                                       (False, None), (False, first)):
+                    for command, value in writes:
+                        number = len(cases)
+                        ref = f"refs/{space}/case-{number}"
+                        if existed:
+                            _git(self.repo, *first.replace("REF", ref).split())
+                        if other:
+                            script.append("outside " + other.replace("REF", ref))
+                        script += [f"before=$(now {ref})",
+                                   f"git {command.replace('REF', ref)} 2>/dev/null || true",
+                                   f'echo "{number} $before $(now {ref})" >> "{out.as_posix()}"']
+                        cases.append((ref, existed, other, value))
+        rows = self._job(CHECKOUT, {"name": "table", "run": "\n".join(script)})
+        self.assertEqual(self._statuses(rows), ["SKIP-setup", "PASS"], rows)
+        seen = [line.split() for line in out.read_text().splitlines()]
+        self.assertEqual(len(seen), len(cases))
+        wrong = []
+        for number, before, after in seen:
+            ref, existed, other, value = cases[int(number)]
+            expected = value if before == "absent" and not existed else before
+            if after != expected:
+                wrong.append((ref, existed, other, value, before, after))
+        self.assertEqual(wrong, [])
 
 
 if __name__ == "__main__":

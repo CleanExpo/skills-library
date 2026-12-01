@@ -251,5 +251,25 @@ class CheckoutOriginTests(unittest.TestCase):
         self.assertIn("refresh", rows[1]["detail"])
 
 
+    def test_a_branch_replaced_by_a_folder_of_branches_is_followed(self):
+        _git(self.repo, "update-ref", "refs/remotes/origin/topic", self.base_sha)
+        swap = {"name": "another session", "run":
+                "git update-ref -d refs/remotes/origin/topic\n"
+                f"git update-ref refs/remotes/origin/topic/two {self.base_sha}"}
+        read = {"name": "read", "run":
+                "git fetch origin\n"
+                "git ls-remote --exit-code origin refs/heads/topic/two"}
+        rows = self._job(CHECKOUT, swap, read)
+        self.assertEqual(self._statuses(rows), ["SKIP-setup", "PASS", "PASS"], rows)
+
+    def test_the_scratch_sweeper_knows_the_stand_in_folder(self):
+        self._job(CHECKOUT)
+        name = self.ctx.origin_stand_in.parents[1].name  # <scratch>/<owner>/<repo>.git
+        self.assertTrue(mirror.SCRATCH_NAME.fullmatch(name), name)
+
+    def test_without_a_job_home_nothing_is_set_up(self):
+        ctx = mirror.Ctx(self.checkout, self.base_sha, self.head, "feature", "main")
+        self.assertEqual(mirror.answer_origin_reads(self.checkout, ctx), "")
+
 if __name__ == "__main__":
     unittest.main()

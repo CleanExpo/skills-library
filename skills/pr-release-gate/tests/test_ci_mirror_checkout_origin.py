@@ -73,6 +73,8 @@ class CheckoutOriginTests(unittest.TestCase):
             f'[url "{self.origin.as_posix()}"]\n\tinsteadOf = {URL}\n', encoding="utf-8")
         _git(self.repo, "remote", "add", "origin", URL)
         _git(self.repo, "fetch", "-q", "origin")  # the host can; its refs are now current
+        # Older Git does not add origin/HEAD on a fetch; set it so every version starts alike.
+        _git(self.repo, "remote", "set-head", "origin", "main")
         # The release gate mirrors in a detached, linked checkout of the real repository.
         self.checkout = base / "mirror checkout"
         _git(self.repo, "worktree", "add", "-q", "--detach", str(self.checkout), self.head)

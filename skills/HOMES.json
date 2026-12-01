@@ -125,6 +125,7 @@
     "geo-optimization": "pi-dev-ops",
     "github-actions-quota-guard": "library",
     "goal-circuit-breaker": "library",
+    "goal-loop": "library",
     "graphify": "library",
     "greg-style-writer": "library",
     "grill-me": "pi-dev-ops",

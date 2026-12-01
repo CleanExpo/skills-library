@@ -374,6 +374,19 @@ def test_only_refuses_a_suite_the_manifest_does_not_run(tmp):
         assert "PASS" not in out and "suites passed" not in out, (args, out)
 
 
+def test_only_with_any_other_option_is_refused(tmp):
+    """An option that returns early (--list, --self-test, --check-limits) would pass with the
+    selection not run. Before or after --only, known or not, it is exit 2."""
+    for i, opt in enumerate(("--list", "--self-test", "--check-limits", "--nope", "stray")):
+        for j, args in enumerate(([opt, "--only", "test_fake.py"],
+                                  ["--only", "test_fake.py", opt])):
+            sub = os.path.join(tmp, "%d%d" % (i, j))
+            os.makedirs(sub)
+            code, out, _ = run_fake(sub, OK_SUITE, args=args)
+            assert code == 2, (args, code, out)
+            assert "nothing ran" in out and "PASS" not in out, (args, out)
+
+
 def test_only_still_fails_on_an_undeclared_suite(tmp):
     """The coverage check is not part of the selection: it fails as it does in CI."""
     os.makedirs(os.path.join(tmp, "repo"))
@@ -425,6 +438,7 @@ def test_without_only_the_exit_status_is_unchanged(tmp):
 TESTS = [
     test_only_runs_the_selected_suites_and_nothing_else,
     test_only_refuses_a_suite_the_manifest_does_not_run,
+    test_only_with_any_other_option_is_refused,
     test_only_still_fails_on_an_undeclared_suite,
     test_only_a_failing_suite_is_a_failure_even_beside_an_empty_one,
     test_only_a_suite_that_ran_no_test_has_its_own_exit_status,

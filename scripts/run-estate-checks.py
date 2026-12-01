@@ -404,12 +404,16 @@ def self_test() -> int:
 
 
 def main(argv: list[str]) -> int:
-    if "--self-test" in argv:
-        return self_test()
     only = None
     if "--only" in argv:
-        only = argv[argv.index("--only") + 1:]
-        argv = argv[:argv.index("--only")]
+        # Alone or not at all: an option read below returns before the selection would run.
+        only = argv[1:]
+        if argv[0] != "--only" or any(a.startswith("-") for a in only):
+            print("--only takes suite paths and no other option; nothing ran. Got: "
+                  + " ".join(argv))
+            return 2
+    if "--self-test" in argv:
+        return self_test()
 
     found = discover(ROOT)
     decisions, errors = parse_manifest(MANIFEST)

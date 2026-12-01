@@ -5,14 +5,18 @@ description: Use when changing, installing or debugging the fleet's session-star
 
 # Shared knowledge: session context and the lessons quarantine
 
-Every Claude, Codex and Cursor session on the PC, Mini and MacBook runs `sot_hook.py start` at SessionStart and `sot_hook.py end` at Stop. Installed copies live in `~/.local/bin`; this folder is the source.
+Every Claude, Codex and Cursor session on the PC, Mini and MacBook runs `sot_hook.py start` at SessionStart and `sot_hook.py end` at Stop. Installed copies live in `~/.local/bin`; this folder is the source. `bootstrap.sh` installs them on every machine with `install/install_shared_knowledge.py`, which copies `sot_board.py`, `sot_compact.py` and `sot_hook.py` only when their content differs, backs up the old copy beside it (`<name>.bak-shared-knowledge-<timestamp>`) and confirms each copy by sha256. Never hand-copy them: on 20/11/2026 a hand-placed MacBook copy was older than the source and had no `board` mode.
 
-Start injects only what every session needs (RA-8118, 28/10/2026: context is a budget): board counts and the ids claimed by this machine, the Grok notes pointer, and the founder-rule sections (headings naming HARD RULE or Phill) from the top 45 lines of `ops/SHARED-KNOWLEDGE.md`. Everything else is pulled when needed:
+Drift check (for system_state or estate checks): `python3 ~/.claude/skills/shared-knowledge/install/install_shared_knowledge.py --check` prints `DRIFT <file>: <why>` and exits 1 when any installed copy is missing or differs from the source, and exits 0 when all match. The installer copies scripts only; it does not register the hooks in settings.json.
+
+Start injects only what every session needs (RA-8118, 28/10/2026: context is a budget): board counts and the ids claimed by this machine, the Grok notes pointer, and every founder-rule section of `ops/SHARED-KNOWLEDGE.md` (a heading containing `HARD RULE` or naming `Phill`, up to the next heading of any level), wherever it sits in the file. Sections go newest first by the date in the heading (`2026-11-20`, `20/11/2026` or `Nov 20, 2026`; undated last) and are injected whole while they fit a 16,000-character budget (`SOT_FOUNDER_BUDGET`). On 20/11/2026 the founder sections totalled 13,838 characters across 21 sections, so all of them fit. Past the budget, start adds one line naming each rule left out (`N founder rules not injected ...: <headings>`), never a silent drop, and `sot_hook.py rules-check` prints `DRIFT:` and exits 1 (exit 0 when all fit, 2 with `UNAVAILABLE:` when the file cannot be read). The fix when it fires is to consolidate or retire old rules, not to raise the budget. Why: until 20/11/2026 only the top 45 lines were read, so five HARD RULE sections appended at the end, including the Supabase authority grant, never reached a session. Everything else is pulled when needed:
 
 - `sot_hook.py board`: one line per open or claimed job for this machine.
-- `sot_hook.py show <id>`: one full card. Off the Mini, run it as `ssh mini python3 ~/.local/bin/sot_hook.py show <id>`.
+- `sot_hook.py show <id>`: one full card.
 
-Work updates go back to the card, not into the transcript. A new rule that every session must see needs a `HARD RULE` or `Phill` heading in the top 45 lines, or start will not carry it.
+Both work on any machine. On the Mini they read `ops/jobs.json`; elsewhere (the Mini drive not mounted) they read it with `ssh mini cat` under a timeout. The reader and the "this machine" rule live in `scripts/sot_board.py`, shared with `system_state.py`: the MacBook matches `mac` or `macbook` in `assigned_to`, `owner` or `claimed_by` (never `Mac mini`), the Mini matches `mini`, the PC `pc`. A board that cannot be read prints `UNAVAILABLE: <reason>` and exits 2; it is never shown as an empty board (20/11/2026: off the Mini `board` printed nothing and exited 0). The start hook still fails open.
+
+Work updates go back to the card, not into the transcript. A new rule that every session must see needs a `HARD RULE` or `Phill` heading, dated, anywhere in the file; run `sot_hook.py rules-check` afterwards to confirm it fits the budget.
 
 ## What a lesson goes through
 
@@ -38,8 +42,8 @@ Approving one kind at a time replaces approving one lesson at a time. `ops/lesso
 
 ## Deploying a change
 
-Reader first, so a quarantined row is never read by an old compact: copy `sot_compact.py` on the Mini, then `sot_hook.py` on the Mini, then `sot_hook.py` on the PC and MacBook. Roll back in the reverse order, and move `ops/lessons-staging.jsonl` aside to `ops/.lessons-quarantine/` before rolling compact back. Snapshot both installed files and `ops/SHARED-KNOWLEDGE.md` first.
+Reader first, so a quarantined row is never read by an old compact: run `install_shared_knowledge.py` on the Mini first (it installs `sot_board.py`, then `sot_compact.py`, then `sot_hook.py`), then on the PC and MacBook. The previous copies are its `.bak-shared-knowledge-*` backups. Roll back in the reverse order, and move `ops/lessons-staging.jsonl` aside to `ops/.lessons-quarantine/` before rolling compact back. Snapshot both installed files and `ops/SHARED-KNOWLEDGE.md` first.
 
 ## Tests
 
-`python3 skills/shared-knowledge/tests/test_sot.py` (any python3; set `SOT_OPS`, `SOT_STATE`, `SOT_DEBUG_DIR` to isolate). Never run an older copy of these scripts in a test: before 26/10/2026 they had the live ops path written into them.
+`python3 skills/shared-knowledge/tests/test_sot.py` and `python3 skills/shared-knowledge/tests/test_install_shared_knowledge.py` (any python3; set `SOT_OPS`, `SOT_STATE`, `SOT_DEBUG_DIR` to isolate). Never run an older copy of these scripts in a test: before 26/10/2026 they had the live ops path written into them.

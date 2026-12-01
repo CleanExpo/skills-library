@@ -156,6 +156,15 @@ step python3 "$DEST/hooks/parse-guard/install/install-parse-guard.py"
 # gitignored, so the SessionStart registration must be installed here. Idempotent, backs up first.
 step python3 "$DEST/skills/system-state/install/install_system_state.py"
 
+# Shared-knowledge scripts in ~/.local/bin (20/11/2026): the SessionStart/Stop hooks and the Mini's
+# launchd job call ~/.local/bin/sot_hook.py and sot_compact.py. Those were hand-copied and drifted (the
+# MacBook copy had no `board` mode). Copies only on a content change, backs up, verifies by sha256.
+# Drift check for estate checks: install_shared_knowledge.py --check (exit 1 on drift).
+if [ -f "$DEST/skills/shared-knowledge/install/install_shared_knowledge.py" ]; then
+  python3 "$DEST/skills/shared-knowledge/install/install_shared_knowledge.py" || \
+    echo "note: shared-knowledge script install skipped (see message above)"
+fi
+
 # Remove autogit hooks (RA-7038 hazard). Installers here only ever ADD hooks, so the
 # Mac Mini kept autogit on three events long after the MacBook dropped it, and it
 # was autogit, not the mesh runner, that committed RA-7794 (RA-7802, 28/09/2026).

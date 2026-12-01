@@ -21,7 +21,6 @@ import json
 import os
 import re
 import socket
-import subprocess
 import sys
 import tempfile
 import time
@@ -29,13 +28,17 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+# The board reader and machine matcher are shared with sot_hook.py; one copy, in shared-knowledge.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "shared-knowledge" / "scripts"))
+import sot_board  # noqa: E402
+
 CHECKLIST = ("1) read SYSTEM_STATE.md (where we are, what's in flight, WIP limits), "
              "2) read the skills index/AGENTS.md, 3) read the lessons file, "
              "4) check the blocked queue, 5) then start the task.")
 CMD_TIMEOUT = 20.0
 PR_CAP = 25
 BLOCKER_SHOW = 10
-OPS_DEFAULT = "/Volumes/Mini Mini 2T Storage/ops"
+OPS_DEFAULT = sot_board.OPS_DEFAULT
 WORK_ROOT_DEFAULT = "/Volumes/MacBook SSD EXT/agent-work"
 SECRET = re.compile(
     r"(gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|sk-[A-Za-z0-9_-]{10,}"
@@ -43,18 +46,7 @@ SECRET = re.compile(
     r"|\b[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY|_KEY)[A-Z0-9_]*=\S+)")
 
 
-def _run(cmd: list[str], timeout: float) -> tuple[int, str, str]:
-    """(rc, stdout, stderr). rc -1 when the command could not start or timed out."""
-    try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=max(1.0, timeout),
-                           stdin=subprocess.DEVNULL)
-        return r.returncode, r.stdout, r.stderr
-    except subprocess.TimeoutExpired:
-        return -1, "", "timed out after %.0fs" % timeout
-    except OSError as e:
-        return -1, "", "could not run %s: %s" % (cmd[0], e.strerror or e)
-
-
+_run = sot_board.run
 RUN = _run  # tests replace this; every external command goes through it
 
 
@@ -71,8 +63,7 @@ def now_str() -> str:
     return datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
 
 
-class Unavailable(Exception):
-    pass
+Unavailable = sot_board.Unavailable
 
 
 def section(title: str, fn) -> tuple[str, str, list[str]]:
@@ -155,40 +146,12 @@ def read_merged(owner: str, hours: int = 48) -> list[str]:
                                          p.get("closedAt", "?")) for p in prs]
 
 
-def machine_pattern(machine: str):
-    m = machine.lower()
-    if "macbook" in m or m in ("mac",):
-        return re.compile(r"\bmac(book)?\b", re.I)
-    if "mini" in m:
-        return re.compile(r"\bmini\b", re.I)
-    if m == "pc":
-        return re.compile(r"\bpc\b", re.I)
-    return re.compile(re.escape(machine), re.I)
+machine_pattern = sot_board.machine_pattern
 
 
 def load_board(board_file: str | None, mini: str) -> tuple[dict, str]:
-    """(jobs.json, where it was read from). Local when the Mini volume is mounted, else ssh."""
-    if board_file:
-        path = Path(board_file)
-    else:
-        ops = os.environ.get("SOT_OPS", OPS_DEFAULT)
-        path = Path(ops) / "jobs.json"
-        mounted = not ops.startswith("/Volumes/") or os.path.ismount("/".join(ops.split("/")[:3]))
-        if not mounted:
-            rc, out, err = RUN(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", mini,
-                                "cat '%s'" % str(path).replace("'", "")], CMD_TIMEOUT)
-            if rc != 0:
-                raise Unavailable("ssh %s exit %s: %s" % (mini, rc, one_line(err)))
-            try:
-                return json.loads(out), "%s:%s" % (mini, path)
-            except ValueError:
-                raise Unavailable("board on %s is not valid JSON" % mini)
-    try:
-        return json.loads(path.read_text(encoding="utf-8")), str(path)
-    except FileNotFoundError:
-        raise Unavailable("%s not found" % path)
-    except ValueError:
-        raise Unavailable("%s is not valid JSON" % path)
+    """(jobs.json, where it was read from). The one board reader lives in sot_board.py."""
+    return sot_board.load_board(os.environ.get("SOT_OPS", OPS_DEFAULT), mini, CMD_TIMEOUT, RUN, board_file)
 
 
 def read_board(board_file: str | None, mini: str, machine: str, wip_limit: int) -> list[str]:
@@ -199,7 +162,7 @@ def read_board(board_file: str | None, mini: str, machine: str, wip_limit: int) 
     pat = machine_pattern(machine)
     count = lambda s: sum(1 for j in jobs if j.get("status") == s)
     mine = [j for j in jobs if j.get("status") == "doing"
-            and pat.search("%s %s" % (j.get("claimed_by") or "", j.get("assigned_to") or ""))]
+            and any(pat.search(str(j.get(f) or "")) for f in ("claimed_by", "assigned_to"))]
     over = len(mine) > wip_limit
     lines = ["Source: %s (board updated %s)" % (where, data.get("updated", "?")),
              "Whole board: %d doing, %d todo, %d blocked, %d review." % (

@@ -498,8 +498,11 @@ def test_start_and_board_give_up_on_a_hung_board(tmp):
     for mode in ("start", "ctx", "board"):
         r, took = _timed(tmp, mode)
         assert took < 10, (mode, took)
-        assert r.returncode == 0, (mode, r.returncode, r.stderr)   # session hooks fail open
         assert "Traceback" not in r.stderr, (mode, r.stderr)
+        if mode == "board":   # a pull, not a session hook: a board it could not read is never an empty board
+            assert r.returncode != 0 and r.stdout.startswith("UNAVAILABLE:"), (r.returncode, r.stdout)
+        else:
+            assert r.returncode == 0, (mode, r.returncode, r.stderr)   # session hooks fail open
 
 
 def test_ingest_reports_a_hung_staging_file(tmp):
@@ -607,6 +610,108 @@ def test_kind_decisions_refuse_without_a_terminal_or_for_an_unknown_kind(tmp):
     assert kind_tty(tmp, "reject-kind", "K02")[0] == 0
     st = {r["id"]: r["status"] for r in quarantine(tmp)}
     assert st["j" * 16] == "rejected" and "Proxy taken as proof" not in sk(tmp), st
+
+
+# ---- board read off the Mini (20/11/2026: the MacBook printed nothing and exited 0) ----------------------------
+BOARD_JOBS = [
+    {"id": "MB1", "title": "macbook job", "status": "doing", "claimed_by": "macbook-claude"},
+    {"id": "MB2", "title": "mac todo", "status": "todo", "assigned_to": "Mac"},
+    {"id": "MN1", "title": "mini job", "status": "doing", "claimed_by": "Mini", "assigned_to": "Mini"},
+    {"id": "MN2", "title": "mac mini job", "status": "doing", "claimed_by": "Mac mini"},
+    {"id": "PC1", "title": "pc job", "status": "todo", "assigned_to": "PC"},
+]
+
+
+def off_mini(tmp, ssh_body):
+    """No ops folder here, and an ssh stub that runs ssh_body (sh) and records its arguments."""
+    setup(tmp)
+    open(os.path.join(tmp, "bin", "ssh"), "w").write(
+        "#!/bin/sh\necho \"$@\" >> %s\n%s\n" % (shlex.quote(os.path.join(tmp, "ssh-args.txt")), ssh_body))
+    return env(tmp, SOT_OPS=os.path.join(tmp, "not-mounted", "ops"))
+
+
+def pull(e, *args):
+    return subprocess.run([sys.executable, HOOK, *args], capture_output=True, text=True, timeout=30, env=e)
+
+
+def test_board_off_the_mini_says_unavailable_when_ssh_fails(tmp):
+    e = off_mini(tmp, 'echo "ssh: connect to host mini port 22: Operation timed out" >&2\nexit 255')
+    for args in (("board", "--machine", "Phills-MacBook-Pro"), ("show", "MB1", "--machine", "Phills-MacBook-Pro")):
+        r = pull(e, *args)
+        assert r.returncode != 0, (args, r.returncode, r.stdout)
+        assert r.stdout.startswith("UNAVAILABLE:") and "Operation timed out" in r.stdout, (args, r.stdout)
+        assert "- none" not in r.stdout and "Traceback" not in r.stderr, (args, r.stdout, r.stderr)
+
+
+def test_board_off_the_mini_reads_over_ssh_and_filters_for_this_machine(tmp):
+    fixture = os.path.join(tmp, "remote-jobs.json")
+    json.dump({"jobs": BOARD_JOBS}, open(fixture, "w"))
+    e = off_mini(tmp, "cat %s" % shlex.quote(fixture))
+    r = pull(e, "board", "--machine", "Phills-MacBook-Pro")
+    assert r.returncode == 0, (r.returncode, r.stdout, r.stderr)
+    assert "[MB1]" in r.stdout and "[MB2]" in r.stdout, r.stdout
+    assert "[MN1]" not in r.stdout and "[MN2]" not in r.stdout and "[PC1]" not in r.stdout, r.stdout
+    assert "read from mini:" in r.stdout, r.stdout
+    assert "cat '" in open(os.path.join(tmp, "ssh-args.txt")).read()
+    r = pull(e, "board", "--machine", "Mini")
+    assert "[MN1]" in r.stdout and "[MB1]" not in r.stdout, r.stdout
+    r = pull(e, "show", "PC1", "--machine", "Phills-MacBook-Pro")
+    assert r.returncode == 0 and '"pc job"' in r.stdout, r.stdout
+
+
+def test_board_says_unavailable_when_the_shared_reader_is_not_installed(tmp):
+    e = env(tmp)
+    setup(tmp)
+    lone = os.path.join(tmp, "lone")
+    os.makedirs(lone)
+    shutil.copy(HOOK, lone)   # an install that copied sot_hook.py without sot_board.py
+    r = subprocess.run([sys.executable, os.path.join(lone, "sot_hook.py"), "board", "--machine", "Test"],
+                       capture_output=True, text=True, timeout=30, env=e)
+    assert r.returncode != 0 and "UNAVAILABLE:" in r.stdout and "sot_board" in r.stdout, r.stdout
+    r = subprocess.run([sys.executable, os.path.join(lone, "sot_hook.py"), "start", "--machine", "Test"],
+                       input="", capture_output=True, text=True, timeout=30, env=e)
+    assert r.returncode == 0 and "Traceback" not in r.stderr, r.stderr   # the session hook still fails open
+
+
+
+# ---- founder rules anywhere in the file (20/11/2026: rules appended past line 45 never reached a session) ------
+def filler(n):
+    return "".join("filler line %d\n" % i for i in range(n))
+
+
+def test_a_hard_rule_at_line_200_reaches_the_session(tmp):
+    sk = "## HARD RULE - Phill, 2026-10-01: top rule\nTop text.\n# Notes\n" + filler(196) + \
+         "## HARD RULE - Phill, 2026-11-20: a grant given once is given\nLATE-RULE-TEXT\n"
+    assert sk.splitlines().index("LATE-RULE-TEXT") >= 198
+    ctx = _start_ctx(tmp, sk, [])
+    assert "LATE-RULE-TEXT" in ctx and "Top text." in ctx, ctx
+    assert "filler line" not in ctx, ctx
+    assert ctx.index("LATE-RULE-TEXT") < ctx.index("Top text."), ctx   # newest first
+    assert "not injected" not in ctx, ctx
+
+
+def test_over_budget_names_the_rules_it_left_out_and_rules_check_is_red(tmp):
+    big = "x" * 400
+    sk = ("## HARD RULE - Phill, 2026-10-01: OLDEST-RULE\n%s\n# Notes\nn\n"
+          "## HARD RULE - Phill, 2026-11-19: MIDDLE-RULE\n%s\n"
+          "## HARD RULE - Phill, 2026-11-20: NEWEST-RULE\n%s\n" % (big, big, big))
+    ops = setup(tmp)
+    open(os.path.join(ops, "SHARED-KNOWLEDGE.md"), "w").write(sk)
+    out = hook(tmp, "start", "", SOT_FOUNDER_BUDGET="1000").stdout
+    ctx = json.loads(out)["hookSpecificOutput"]["additionalContext"]
+    assert "NEWEST-RULE" in ctx and "MIDDLE-RULE\n" in ctx, ctx
+    assert "1 founder rules not injected" in ctx and "OLDEST-RULE" in ctx.split("not injected", 1)[1], ctx
+    assert ctx.index("advisory data") < ctx.index("not injected"), ctx
+    r = hook(tmp, "rules-check", "", SOT_FOUNDER_BUDGET="1000")
+    assert r.returncode == 1 and r.stdout.startswith("DRIFT:") and "OLDEST-RULE" in r.stdout, r.stdout
+    r = hook(tmp, "rules-check", "")   # default budget: everything fits
+    assert r.returncode == 0 and r.stdout.startswith("OK:"), r.stdout
+
+
+def test_rules_check_says_unavailable_when_the_file_cannot_be_read(tmp):
+    e = off_mini(tmp, 'echo "ssh: Could not resolve hostname mini" >&2\nexit 255')
+    r = pull(e, "rules-check", "--machine", "Test")
+    assert r.returncode == 2 and r.stdout.startswith("UNAVAILABLE:"), (r.returncode, r.stdout)
 
 
 TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_")]

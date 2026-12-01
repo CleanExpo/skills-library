@@ -160,14 +160,13 @@ class InstallTests(InstallerCase):
         self.assertIn(".claude", err)
         self.assertEqual(self.snapshot(), before, "a refusal writes nothing")
 
-    def test_refuses_off_windows(self):
-        code, _, err = self.run_installer(platform="darwin")
-        # 3: declined on purpose. bootstrap.sh counts any other code as a failure (UNI-3639), and this
-        # refusal is the normal case on a Mac.
+    def test_refuses_a_platform_with_no_named_python(self):
+        before = self.snapshot()
+        code, _, err = self.run_installer(platform="linux")
+        # 3: declined on purpose. bootstrap.sh counts any other code as a failure (UNI-3639).
         self.assertEqual(code, 3)
-        self.assertIn("Windows-only", err)
-        self.assertEqual((self.market / "unite-loop-breaker" / "scripts" / "guard.py").read_text(encoding="utf-8"),
-                         "# old guard\n")
+        self.assertIn("Windows and macOS", err)
+        self.assertEqual(self.snapshot(), before, "a refusal writes nothing")
 
 
 def flat(text: str) -> str:

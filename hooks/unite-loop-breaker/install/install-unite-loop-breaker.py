@@ -35,21 +35,31 @@ WHAT IT DOES NOT DO. It never writes ~/.claude/plugins (the auto-mode classifier
 That protects the app's own files and does not protect the live guard. The files are replaced one
 at a time, so a hook that starts during a run can see some old and some new files.
 
-WINDOWS ONLY, a named limit: hooks.json names C:\\Program Files\\Python311\\python.exe. On
-any other platform it refuses (exit 3, declined on purpose, which bootstrap.sh does not count as
-a failure) rather than install hooks that cannot start.
+WINDOWS AND macOS (UNI-3702). The reviewed hooks.json names the Windows Python,
+C:\\Program Files\\Python311\\python.exe. On a Mac the same file is written with /usr/bin/python3
+in that place and nothing else changed (hooks_for), so there is one hooks file to review. That
+Python is first made to compile every script, and the run refuses when it cannot (start_problem):
+a hook that cannot start means no guard, and nothing would say so. A Mac without the unite-group
+marketplace declines (exit 3, which bootstrap.sh does not count as a failure), and so does any
+other platform, for which no Python is named.
+
+NOT YET CONFIRMED ON A MAC: that the app runs the marketplace folder, as reproduced on Windows,
+and not its cached copy. Treat --go-live as live at once, then confirm which copy runs.
 """
 from __future__ import annotations
 
-import filecmp
 import json
 import os
+import subprocess
 import sys
 import time
 
 SRC = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "plugin"))
 NAME = "unite-loop-breaker"
 MARKET = "unite-group"
+# The Python each platform's hooks start. The reviewed hooks.json names the Windows one.
+PYTHON = {"win32": r"C:\Program Files\Python311\python.exe", "darwin": "/usr/bin/python3"}
+COMPILE = "import sys\ncompile(open(sys.argv[1], 'rb').read(), sys.argv[1], 'exec')\n"
 
 
 def fail(msg: str) -> int:
@@ -111,9 +121,68 @@ def inside(parent: str, child: str) -> bool:
         return False
 
 
+def hooks_for(data: bytes, python: str) -> bytes:
+    """The reviewed hooks.json as written where hooks start `python`: only that path changes.
+    Raises ValueError when any hook would start something else."""
+    def command(path: str) -> bytes:
+        return ('"command": %s' % json.dumps(path)).encode("utf-8")
+
+    data = data.replace(command(PYTHON["win32"]), command(python))
+    try:
+        started = [hook.get("command") for groups in json.loads(data)["hooks"].values()
+                   for group in groups for hook in group["hooks"]]
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise ValueError("it is not a hooks file (%s)" % type(exc).__name__)
+    if not started or any(c != python for c in started):
+        raise ValueError("not every hook would start %s" % python)
+    return data
+
+
+def start_problem(python: str) -> str | None:
+    """Why `python` cannot start the plugin's scripts on this machine, or None when it can. It
+    compiles each one and runs none."""
+    scripts = os.path.join(SRC, "scripts")
+    for name in sorted(n for n in os.listdir(scripts) if n.endswith(".py")):
+        try:
+            run = subprocess.run([python, "-c", COMPILE, os.path.join(scripts, name)],
+                                 capture_output=True, text=True, errors="replace", timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return "%s cannot start %s (%s)" % (python, name, exc)
+        if run.returncode != 0:
+            last = (run.stderr.strip().splitlines() or ["no message"])[-1]
+            return "%s cannot start %s (exit %d: %s)" % (python, name, run.returncode, last)
+    return None
+
+
+def registered(known: str):
+    """The marketplace's entry in the app's list, or None when the list has none."""
+    with open(known, encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError("it is not a JSON object")
+    return data.get(MARKET)
+
+
+def contents(src: str, python: str) -> bytes:
+    """What the marketplace should hold for the checkout's file `src`."""
+    with open(src, "rb") as f:
+        data = f.read()
+    if os.path.relpath(src, SRC) == os.path.join("hooks", "hooks.json"):
+        return hooks_for(data, python)
+    return data
+
+
+def holds(path: str, data: bytes) -> bool:
+    if not os.path.isfile(path):
+        return False
+    with open(path, "rb") as f:
+        return f.read() == data
+
+
 def main(platform: str = sys.platform) -> int:
-    if platform != "win32":
-        fail("refused: hooks.json names a Windows Python path; this installer is Windows-only")
+    python = PYTHON.get(platform)
+    if python is None:
+        fail("refused: no Python is named for platform %r; this installer supports Windows and macOS" % platform)
         return 3
     args = sys.argv[1:]
     if args not in ([], ["--go-live"]):
@@ -121,17 +190,25 @@ def main(platform: str = sys.platform) -> int:
     go_live = bool(args)
     known = os.path.expanduser("~/.claude/plugins/known_marketplaces.json")
     try:
-        with open(known, encoding="utf-8") as f:
-            entry = json.load(f).get(MARKET) or {}
+        entry = registered(known)
     except (OSError, ValueError) as exc:
-        return fail("refused: cannot read %s (%s)" % (known, exc))
-    source = entry.get("source") or {}
+        if platform != "darwin" or not isinstance(exc, FileNotFoundError):
+            return fail("refused: cannot read %s (%s)" % (known, exc))
+        entry = None
+    if entry is None and platform == "darwin":  # bootstrap.sh runs this on every Mac
+        fail("declined: marketplace %r is not registered on this Mac; nothing to sync" % MARKET)
+        return 3
+    source = (entry or {}).get("source") or {}
     if source.get("source") != "directory" or not source.get("path"):
         return fail("refused: marketplace %r is not registered as a directory source; nothing to sync" % MARKET)
     market = source["path"]
     manifest = os.path.join(market, ".claude-plugin", "marketplace.json")
     if not os.path.isfile(manifest):
         return fail("refused: %s is missing, so %s is not a marketplace folder" % (manifest, market))
+    if platform == "darwin":
+        problem = start_problem(python)
+        if problem:
+            return fail("refused: %s; nothing was written" % problem)
 
     stamp = time.strftime("%Y%m%d-%H%M%S")
     dest_root = os.path.join(market, NAME)
@@ -155,12 +232,15 @@ def main(platform: str = sys.platform) -> int:
     # writes only what is in `ops`. Nothing else in this file writes.
     ops = []  # (kind, source path or bytes, target)
     for src, dest in plan:
-        if os.path.isfile(dest) and filecmp.cmp(src, dest, shallow=False):
+        try:
+            data = contents(src, python)
+        except ValueError as exc:
+            return fail("refused: %s: %s; nothing was written" % (src, exc))
+        if holds(dest, data):
             continue
         if os.path.lexists(dest):
             ops.append(("backup", dest, "%s.bak-%s" % (dest, stamp)))
-        with open(src, "rb") as f:
-            ops.append(("write", f.read(), dest))
+        ops.append(("write", data, dest))
     if entries[0].get("version") != version:
         entries[0]["version"] = version
         ops.append(("backup", manifest, "%s.bak-%s" % (manifest, stamp)))
@@ -172,7 +252,7 @@ def main(platform: str = sys.platform) -> int:
         if kind == "backup" and os.path.lexists(target):
             return fail("refused: backup %s already exists; nothing was written" % target)
     if not go_live:
-        return preview([target for kind, _, target in ops if kind == "write"], version, dest_root)
+        return preview([target for kind, _, target in ops if kind == "write"], version, dest_root, platform)
     done = []
     try:
         for kind, source, target in ops:
@@ -188,12 +268,22 @@ def main(platform: str = sys.platform) -> int:
 
     print("install-unite-loop-breaker: %d file(s) written, %d backed up, version %s, into %s"
           % (copied, backed_up, version, dest_root))
-    if copied:
+    if copied and platform != "darwin":
         print("If the plugin is enabled, these files are live now: the app runs them from that folder.")
         print("Sessions already open use the new scripts from their next hook; a changed hooks.json waits")
         print("for a new session.")
         print("To see which folder the app runs: claude plugin list (the \"Read from\" line)")
+    mac_note(platform)
     return 0
+
+
+def mac_note(platform: str) -> None:
+    """What is not known about a Mac, said wherever a run reports on the folder (UNI-3702)."""
+    if platform == "darwin":
+        print("NOT YET CONFIRMED ON A MAC: whether the app runs this folder or its cached copy. Treat a")
+        print("write here as live at once. If the app runs the cached copy, that one changes with:")
+        print("  claude plugin update %s@%s" % (NAME, MARKET))
+        print("and then a new session.")
 
 
 def print_undo(done: list) -> None:
@@ -210,16 +300,20 @@ def print_undo(done: list) -> None:
             print("  delete: %s" % target)
 
 
-def preview(writes: list, version: str, dest_root: str) -> int:
+def preview(writes: list, version: str, dest_root: str, platform: str) -> int:
     """Without --go-live: exit 0 when the marketplace already holds this version, 3 when it does not,
     so "nothing was installed" never reads as installed."""
     if not writes:
         print("install-unite-loop-breaker: %s is current (version %s)" % (dest_root, version))
+        mac_note(platform)
         return 0
     print("install-unite-loop-breaker: nothing written. %d file(s) would change, version %s:" % (len(writes), version))
     for target in writes:
         print("  %s" % target)
-    print("Writing them changes the live guard at once, in sessions already open too. A person decides when.")
+    if platform != "darwin":
+        print("Writing them changes the live guard at once, in sessions already open too.")
+    mac_note(platform)
+    print("A person decides when.")
     print("To do it, run this same command with --go-live at the end.")
     return 3
 

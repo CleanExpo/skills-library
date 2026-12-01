@@ -28,8 +28,11 @@ exactly once, or the control reports UNPROVEN (exit 2) instead of testing someth
   installer     source-type check, plugins-folder check, symlink check, the whole boundary check,
                 the boundary check not seeing backup paths, writing without --go-live, taking any
                 argument as --go-live, a preview that reads as installed, undo steps that leave out new
-                files, backups or a stopped run, and an operation that leaves a part file behind
-                -> test_install.py must fail
+                files, backups or a stopped run, and an operation that leaves a part file behind;
+                on a Mac, the Windows hooks file written as it is, no start check, a hook that may
+                start another Python, a Mac without the marketplace failing, a damaged list read as
+                none, and no word that which copy runs is unconfirmed
+                -> test_install.py or test_install_macos.py must fail
   dod_gate.py   the gate reading the whole payload again, a bare number or an issue reference as
                 an artifact, a plain commit refused -> test_dod_gate.py must fail
 
@@ -53,7 +56,7 @@ DOD = HERE / "plugin" / "scripts" / "dod_gate.py"
 INSTALLER = HERE / "install" / "install-unite-loop-breaker.py"
 SUITES = {  # subject -> (test files, variable the test files read to pick their subject)
     GUARD: ((HERE / "test_ledger_owner.py", HERE / "test_binding_blockers.py"), "UNITE_GUARD_PY"),
-    INSTALLER: ((HERE / "test_install.py",), "UNITE_INSTALLER_PY"),
+    INSTALLER: ((HERE / "test_install.py", HERE / "test_install_macos.py"), "UNITE_INSTALLER_PY"),
     DOD: ((HERE / "test_dod_gate.py",), "UNITE_DOD_PY"),
 }
 
@@ -144,6 +147,17 @@ MUTANTS = (  # (label, subject, anchor, replacement)
      "    finally:  # every way out of the loop, Ctrl-C included\n        print_undo(done)",
      "    except KeyboardInterrupt:\n        raise\n    else:\n        print_undo(done)"),
     ("installer: a part file stays", INSTALLER, "        os.unlink(new)\n        raise\n", "        raise\n"),
+    ("installer: a Mac gets the Windows hooks file", INSTALLER,
+     '    if os.path.relpath(src, SRC) == os.path.join("hooks", "hooks.json"):', "    if False:"),
+    ("installer: no start check", INSTALLER, "        problem = start_problem(python)\n", "        problem = None\n"),
+    ("installer: a hook may start another python", INSTALLER,
+     "    if not started or any(c != python for c in started):", "    if False:"),
+    ("installer: a Mac without the marketplace fails", INSTALLER,
+     '    if entry is None and platform == "darwin":', "    if False:"),
+    ("installer: a damaged list reads as none", INSTALLER,
+     '        if platform != "darwin" or not isinstance(exc, FileNotFoundError):', '        if platform != "darwin":'),
+    ("installer: a Mac is told nothing is unconfirmed", INSTALLER,
+     '    if platform == "darwin":\n        print("NOT YET', '    if False:\n        print("NOT YET'),
     ("dod_gate: reads the whole payload", DOD,
      "    text = task_text(data)", '    text = "\\n".join(flatten(data, []))[:20000]'),
     ("dod_gate: a bare number is a commit", DOD,

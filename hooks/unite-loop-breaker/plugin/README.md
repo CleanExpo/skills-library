@@ -39,12 +39,19 @@ No hypothesis, no attempt. One hypothesis, one attempt. That converts "try again
 
 ## Install
 
-Windows only: `hooks/hooks.json` names `C:\Program Files\Python311\python.exe`. From a checkout
-of skills-library:
+Windows and macOS. `hooks/hooks.json` names `C:\Program Files\Python311\python.exe`; on a Mac the
+installer writes the same file with `/usr/bin/python3` in that place and nothing else changed, after
+checking that Python can compile both scripts. From a checkout of skills-library:
 
 ```
 "C:\Program Files\Python311\python.exe" hooks/unite-loop-breaker/install/install-unite-loop-breaker.py
+python3 hooks/unite-loop-breaker/install/install-unite-loop-breaker.py
 ```
+
+The first line is Windows, the second a Mac. A Mac without the `unite-group` marketplace exits 3 and
+changes nothing. On a Mac it is not yet confirmed whether the app runs the marketplace folder or its
+cached copy under `~/.claude/plugins/cache`; the run says so, and
+`claude plugin update unite-loop-breaker@unite-group` brings the cached copy up to date.
 
 That writes nothing. It lists the files that would change in the local `unite-group` marketplace and
 exits 3, or exits 0 when they are current. To make the change, run the same command with `--go-live`.

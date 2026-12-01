@@ -857,12 +857,25 @@ NON_EMITTING = frozenset({
 # dump. `diff /dev/null <secret>` WOULD print it, so /dev/null is refused as a peer
 # below rather than trusted to the command name.
 
-# Flags that hand a file to a program without printing it. They excuse only the
-# segment that carries them...
+# Flags that hand a file to a program without printing it. They excuse only the file
+# that is the flag's own value, and only for a program that loads such a file...
 ENV_FILE_FLAG = re.compile(r"--env-file(?:=|\s)|--envfile(?:=|\s)|--dotenv(?:=|\s)")
 # ...unless the same segment supplies the programme inline. `node --env-file=<store>
 # -e 'console.log(process.env)'` loads every value and prints it (review of 1d17806).
 INLINE_CODE_FLAG = re.compile(r"\s(?:-e|-c|-p|-r|--eval|--print|--command)(?:=|\s|$)")
+ENV_FILE_WORD = re.compile(r"--(?:env-file|envfile|dotenv)(=.*)?", re.DOTALL)
+# Programs that LOAD an env file. Allow-list: `cat --env-file=x <store>` printed the
+# store because the flag excused every file beside it (UNI-3670).
+ENV_FILE_LOADERS = frozenset({
+    "node", "nodejs", "bun", "deno", "tsx", "ts-node", "nodemon", "vite", "next",
+    "npm", "pnpm", "yarn", "vitest", "jest", "playwright", "docker", "podman",
+    "nerdctl", "uv", "uvx", "uvicorn", "gunicorn", "celery", "flask", "pytest",
+    "wrangler", "supabase", "vercel", "railway", "netlify", "fly", "flyctl", "pm2", "act",
+    "just", "task", "make", "turbo", "nx", "go", "cargo", "dotnet", "ruby", "php", "op",
+    "dotenv", "dotenvx", "trigger", "trigger.dev", "bash", "sh", "zsh", "dash", "ksh",
+    "python", "python3",
+})
+SCRIPT_NAME = re.compile(r".+\.(?:py|sh|js|mjs|cjs|ts)|python\d+(?:\.\d+)?")
 
 # A credential store is small. Files above this are not scanned AND not cleared --
 # holds_live_credentials returns None for them, and the caller treats an
@@ -993,6 +1006,8 @@ QUOTED_PATH = re.compile(r"(['\"])((?:~|\.{0,2})/[^'\"\n]+)\1")
 # The first form required a character before the dot, so `open('.env')` -- the most
 # common credential filename there is -- never matched (review of 1d17806).
 QUOTED_BARE_NAME = re.compile(r"['\"]([A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)+)['\"]")
+# any quoted name with no folder, looked up in the working folder only (UNI-3670)
+QUOTED_WORD = re.compile(r"['\"]([^'\"\n/]{1,255})['\"]")
 
 
 MAX_BASES = 64        # folders a command arranges for itself (cd targets, directory args)
@@ -1595,20 +1610,92 @@ def _names_env_file(command: str) -> bool:
     return bool(ENV_FILE_FLAG.search(command))
 
 
+def _loads_env_files(segment_tokens: list[str]) -> bool:
+    """The command at the head of this segment loads an env file rather than showing it."""
+    words = _at_command(_without_redirects(segment_tokens))
+    heads = [_cmd_name(words), _word(words[0]) if words else ""]
+    return any(h in ENV_FILE_LOADERS or SCRIPT_NAME.fullmatch(h) for h in heads)
+
+
+def _env_file_values(segment_tokens: list[str]) -> set[int]:
+    """Positions of the words that are the value of an env-file flag."""
+    found: set[int] = set()
+    waiting = False
+    for i, tok in enumerate(segment_tokens):
+        if waiting:
+            found.add(i)
+            waiting = tok.strip() in {"", "/", "\\"}  # what a continued line leaves behind
+            continue
+        flag = ENV_FILE_WORD.fullmatch(tok)
+        if flag and flag.group(1) is not None:
+            found.add(i)
+        elif flag:
+            waiting = True
+    return found
+
+
+def _own_folder() -> str | None:
+    """Where this hook runs; None once that folder is deleted. It must not raise: an
+    error here ends the whole judgement, and the commands after it are never read."""
+    try:
+        return os.getcwd()
+    except OSError:
+        return None
+
+
+def _in_folder(token: str, folder: Path | None) -> list[Path]:
+    """Files of the working folder that a word names without any path (UNI-3670)."""
+    if folder is None:
+        return []
+    names = [token, token.lstrip("@<")]     # `cat -- -name` reads a file called `-name`
+    if "=" in token:
+        names.append(token.split("=", 1)[1].lstrip("@<"))
+    names += QUOTED_WORD.findall(token)
+    # a name with a path is already resolved by _expand
+    found = [folder / name for name in names if name and "/" not in name]
+    # `plain*` names the folder's files too. _expand globs where this hook runs, and skips a
+    # word that starts with a dash, so those two cases are globbed here. A quoted pattern
+    # inside a word is never expanded.
+    if "/" not in token and any(ch in token for ch in "*?[") and token[:1] != "." \
+            and (str(folder) != _own_folder() or token.startswith("-")):
+        try:
+            matches = _glob.glob(_glob.escape(str(folder)) + "/" + token)
+        except (re.error, ValueError, OSError):   # not a file pattern
+            matches = []
+        found += map(Path, _within(matches, MAX_CANDIDATES, "glob matches"))
+    out: list[Path] = []
+    for path in found:
+        if path not in out and _exists_as(path, "file"):
+            out.append(path)
+    return _within(out, MAX_CANDIDATES, "paths in one word")
+
+
+@functools.lru_cache(maxsize=None)
+def _file_verdict(path: Path) -> str | None:
+    """holds_live_credentials, read once per command: both readings name the same files,
+    and a hook that runs out of time refuses ordinary work. bash_reason clears it."""
+    return holds_live_credentials(path)
+
+
 def file_reason(segment_tokens: list[str], whole_command: str,
-                bases: list[Path] | None = None) -> str | None:
+                bases: list[Path] | None = None, folder: Path | None = None) -> str | None:
     """Block when a credential FILE would be emitted, whatever reads it."""
     name = _cmd_name(segment_tokens)
     segment = " " + " ".join(segment_tokens)
-    # The flag excuses only the command that carries it, never a neighbour (UNI-3649).
-    handed_over = (ENV_FILE_FLAG.search(segment) and _names_env_file(whole_command)
-                   and not INLINE_CODE_FLAG.search(segment))
-    for tok in segment_tokens[1:]:
-        for path in _expand(tok, bases):
-            why = holds_live_credentials(path)
+    # The flag excuses only its own value, in the command that carries it (UNI-3649, 3670).
+    handed_over: set[int] = set()
+    if ENV_FILE_FLAG.search(segment) and _names_env_file(whole_command) \
+            and not INLINE_CODE_FLAG.search(segment) and _loads_env_files(segment_tokens):
+        handed_over = _env_file_values(segment_tokens)
+    # A segment headed by a bracket, or holding no command, is not read for bare names:
+    # the second reading judges the command inside it, by that command's own name.
+    here = folder if name and not _PUNCTUATION.fullmatch(name) else None
+    for i, tok in enumerate(segment_tokens[1:], 1):
+        for path in _expand(tok, bases) + _in_folder(tok, here):
+            why = _file_verdict(path)
             if not why:
                 continue
-            if handed_over:
+            if i in handed_over:
                 continue  # handed to a program, not printed
             if name in NON_EMITTING:
                 if name in {"diff", "cmp"} and any(
@@ -1999,9 +2086,448 @@ def env_reason_for_command(command: str) -> str | None:
     return None
 
 
-def bash_reason(command: str) -> str | None:
+# WHAT HIDES A COMMAND FROM ITS FIRST WORD (UNI-3670). The rules above judge a segment by
+# the word it starts with. Bash lets other things stand there or around it: a keyword, a
+# redirect, an empty variable, a bracket, a `case` pattern, a substitution inside quotes,
+# or text that `eval` parses again. This second reading uncovers the command and judges it
+# with the SAME rules. It runs only on what the first reading permitted, so it can add a
+# refusal and can never remove one. It is not a bash parser: where it cannot follow a
+# text, it leaves that text to the first reading.
+_KEYWORDS = frozenset({"if", "then", "elif", "else", "fi", "while", "until", "do", "done",
+                       "!", "{", "}", "coproc", "time", "builtin"})
+_SUB = "$_sub"   # stands where a substitution stood: a word that may expand to nothing
+_EMPTY_WORD = re.compile(r"(?:\$(?:[A-Za-z_][A-Za-z0-9_]*|[0-9@*])|"
+                         r"\$\{(?:[A-Za-z_][A-Za-z0-9_]*(?:\[[^][{}]*\])?|[0-9@*]):?[-+]?\})+")
+_NAMED_STREAM = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}")   # `{fd}>file command`
+_PUNCTUATION = re.compile(r"[();<>|&]+")
+_PUNCTUATION_PIECE = re.compile(r"[()]|[^()]+")
+_SHELL_FED = re.compile(r"(?:^|[\s;&|(/])(?:bash|sh|zsh|dash|ksh)(?=[\s;&|<>)]|$)")
+_DELIMITER = re.compile(r"-?[ \t]*((?:'[^'\n]*'|\"[^\"\n]*\"|\\.|[^\s;&|<>()'\"\\])+)")
+# where bash reads `case` and `esac` as keywords, so a pattern's `)` closes nothing
+_BEFORE_KEYWORD = re.compile(r"(?:^|[;&|({\n]|\b(?:then|do|else))[ \t]*$")
+_ESAC = re.compile(r"esac(?![^\s;&|<>)`])")
+MAX_NESTING = 12
+_ANSI_C = re.compile(r"\\(?:([0-7]{1,3})|x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|"
+                     r"U([0-9a-fA-F]{1,8})|c(.)|(.))", re.DOTALL)
+_ANSI_C_LETTERS = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n",
+                   "r": "\r", "t": "\t", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"}
+
+
+def _ansi_c_character(found: re.Match) -> str:
+    octal, hexed, short, wide, control, letter = found.groups()
+    if letter is not None:
+        return _ANSI_C_LETTERS.get(letter, found.group())
+    if control is not None:
+        return chr(ord(control) & 0x1f)
+    code = int(octal, 8) if octal else int(hexed or short or wide, 16)
+    if code > 0x10FFFF or 0xD800 <= code <= 0xDFFF:     # no such character: left as typed
+        return found.group()
+    return chr(code)
+
+
+def _ansi_c(body: str) -> str:
+    """What bash makes of the inside of $'...'. A zero character ends it."""
+    return _ANSI_C.sub(_ansi_c_character, body).split("\0", 1)[0]
+
+
+class _Uncover:
+    """One pass over a text: what its substitutions run, and the text without them.
+
+    `outer` is the text with each substitution replaced by _SUB, each $'...' and $"..."
+    word written as bash reads it, comments dropped and heredoc bodies taken out. `inner`
+    holds the texts that run as commands: substitution
+    bodies and heredoc bodies fed to a shell. In `data` mode the text is a heredoc body:
+    quote marks are ordinary characters and only substitutions matter.
+    """
+
+    def __init__(self, text: str, data: bool = False):
+        self.text, self.data = text, data
+        self.inner: list[str] = []
+        self.outer: list[str] = []
+        self.kept = 0                    # text before here is already in `outer`
+        self.open: list[str] = []        # '"' "sub" "(" "((" or "case" still unclosed
+        self.start = 0                   # where the outermost open substitution began
+        self.sum = 0                     # where the last `$((` began
+        self.unended = False             # a heredoc never ended: the rest is its body
+        self.heredocs: list[tuple[str, bool, bool, bool]] = []
+
+    def read(self) -> tuple[str, list[str]]:
+        i = 0
+        while i < len(self.text):
+            i = self.step(i)
+        if "sub" in self.open:           # never closed: judge what follows it too
+            self.inner.append(self.text[self.start + 2:])
+        self.outer.append(self.text[self.kept:])
+        return "".join(self.outer), self.inner
+
+    def drop(self, start: int, end: int, instead: str = "") -> None:
+        if "sub" not in self.open:
+            self.outer.append(self.text[self.kept:start] + instead)
+            self.kept = end
+
+    def step(self, i: int) -> int:
+        ch = self.text[i]
+        if ch == "\\":
+            return i + 2
+        if self.text.startswith("$(", i):
+            return self.substitution(i)
+        if ch == "`":
+            return self.backtick(i)
+        if self.open[-1:] == ['"']:
+            if ch == '"':
+                self.open.pop()
+            return i + 1
+        if self.data and not self.open:
+            return i + 1
+        return self.in_code(i)
+
+    def substitution(self, i: int) -> int:
+        if self.text.startswith("$((", i):      # a sum; close() checks that it ends as one
+            self.sum = i
+            self.open.append("((")
+            return i + 3
+        if "sub" not in self.open:
+            self.start = i
+        self.open.append("sub")
+        return i + 2
+
+    def backtick(self, i: int) -> int:
+        end = i + 1
+        while end < len(self.text) and self.text[end] != "`":
+            end += 2 if self.text[end] == "\\" else 1
+        if end >= len(self.text):
+            return i + 1
+        if "sub" not in self.open:
+            self.inner.append(self.text[i + 1:end].replace("\\`", "`"))
+            self.drop(i, end + 1, _SUB)
+        return end + 1
+
+    def in_code(self, i: int) -> int:
+        ch = self.text[i]
+        if ch == "'":
+            return self.single_quoted(i)
+        if ch == "$":
+            return self.dollar(i)
+        if ch == '"':
+            self.open.append('"')
+        elif ch in "<>" and self.text.startswith("(", i + 1):
+            return self.substitution(i)
+        elif ch in "ce" and self.keyword(i):
+            return i + 4
+        elif ch == "(":
+            self.open.append("((" if self.text.startswith("((", i) else "(")
+            return i + (2 if self.open[-1] == "((" else 1)
+        elif ch == ")":
+            return self.close(i)
+        elif ch == "#" and (i == 0 or self.text[i - 1] in " \t\n;&|("):
+            end = self.text.find("\n", i)
+            end = len(self.text) if end < 0 else end
+            self.drop(i, end)
+            return end
+        elif self.text.startswith("<<<", i):
+            return i + 3
+        elif self.text.startswith("<<", i) and "((" not in self.open and not self.unended:
+            return self.opener(i)
+        elif ch == "\n" and self.heredocs:
+            return self.bodies(i)
+        return i + 1
+
+    def keyword(self, i: int) -> bool:
+        """Open or close a `case`, so its pattern brackets close no substitution."""
+        opens = _CASE.match(self.text, i)
+        if not opens and not (self.open[-1:] == ["case"] and _ESAC.match(self.text, i)):
+            return False
+        if not _BEFORE_KEYWORD.search(self.text[max(0, i - 40):i]):
+            return False
+        if opens:
+            self.open.append("case")
+        else:
+            self.open.pop()
+        return True
+
+    def single_quoted(self, i: int, escapes: bool = False) -> int:
+        end = i + 1
+        while end < len(self.text) and self.text[end] != "'":
+            end += 2 if escapes and self.text[end] == "\\" else 1
+        return end + 1 if end < len(self.text) else i + 1
+
+    def dollar(self, i: int) -> int:
+        """`$'...'` and `$"..."` become the word bash makes of them."""
+        if self.text.startswith("$$", i):       # the process number; what follows is plain
+            return i + 2
+        if self.text.startswith('$"', i):
+            self.drop(i, i + 1)
+            return i + 1
+        if not self.text.startswith("$'", i):
+            return i + 1
+        end = self.single_quoted(i + 1, escapes=True)
+        if end > i + 2:                         # the quote closes
+            self.drop(i, end, shlex.quote(_ansi_c(self.text[i + 2:end - 1])))
+        return end
+
+    def close(self, i: int) -> int:
+        if self.open[-1:] == ["(("]:
+            self.open.pop()
+            if self.text.startswith("))", i):
+                return i + 2
+            if self.sum:                     # bash reads `$((a); b)` as commands
+                self.inner.append(self.text[self.sum + 2:])
+                self.sum = 0
+            return i + 1
+        if self.open[-1:] == ["("]:
+            self.open.pop()
+        elif self.open[-1:] == ["sub"]:
+            self.open.pop()
+            if "sub" not in self.open:
+                self.inner.append(self.text[self.start + 2:i])
+                self.drop(self.start, i + 1, _SUB)
+        return i + 1
+
+    def opener(self, i: int) -> int:
+        found = _DELIMITER.match(self.text, i + 2)
+        if not found:
+            return i + 2
+        raw = found.group(1)
+        word = re.sub(r"[\\'\"]", "", raw)
+        near = max(0, i - 400)
+        line = self.text[max(near, self.text.rfind("\n", near, i) + 1):i]
+        self.heredocs.append((word, word != raw, self.text[i + 2] == "-",
+                              bool(_SHELL_FED.search(line))))
+        return found.end()
+
+    def bodies(self, newline: int) -> int:
+        at = newline + 1
+        for word, quoted, tabbed, shell_fed in self.heredocs:
+            end, after = self.body_end(at, word, tabbed)
+            if end is None:
+                self.unended = True      # never closed: leave it to be read as it stands
+                break
+            body = self.text[at:end]
+            if shell_fed:
+                self.inner.append(body)
+            elif not quoted:
+                self.inner.extend(_Uncover(body, data=True).read()[1])
+            self.drop(at, after)
+            at = after
+        self.heredocs = []
+        return at
+
+    def body_end(self, at: int, word: str, tabbed: bool) -> tuple[int | None, int]:
+        while at < len(self.text):
+            end = self.text.find("\n", at)
+            end = len(self.text) if end < 0 else end
+            line = self.text[at:end]
+            stripped = line.lstrip("\t") if tabbed else line
+            if stripped == word:
+                return at, min(end + 1, len(self.text))
+            if "sub" in self.open and stripped.startswith(word + ")"):
+                return at, at + len(line) - len(stripped) + len(word)
+            at = end + 1
+        return None, at
+
+
+class _Positions:
+    """The words of each command in one reading, from the command's own first word."""
+
+    def __init__(self):
+        self.cases = 0
+        self.pattern = False             # the next words are a `case` pattern
+
+    def commands(self, segments: list[list[str]]):
+        """Yield (the command's words, the files redirected into it, its here-strings)."""
+        for segment in segments:
+            part: list[str] = []
+            for tok in segment:
+                pieces = _PUNCTUATION_PIECE.findall(tok) \
+                    if _PUNCTUATION.fullmatch(tok) else [tok]
+                for piece in pieces:
+                    if _PUNCTUATION.fullmatch(piece) and not set(piece) & set("()<>"):
+                        yield from self.command(part)
+                        part = []
+                        self.pattern = self.pattern or (self.cases > 0 and ";" in piece
+                                                        and piece != ";")
+                    else:
+                        part.append(piece)
+            yield from self.command(part)
+
+    def command(self, part: list[str]):
+        fed = [tok for before, tok in zip(part, part[1:])
+               if before in {"<", "<>"} and tok != "("]
+        here = [tok for before, tok in zip(part, part[1:]) if before == "<<<"]
+        words = _at_command(_without_redirects(part))
+        if words[:1] == ["esac"]:
+            self.cases, self.pattern = max(self.cases - 1, 0), False
+            return
+        if words[:1] == ["case"]:
+            self.cases += 1
+            self.pattern = True
+        if self.pattern:
+            if ")" not in words:
+                return
+            self.pattern = False
+            words = _at_command(words[words.index(")") + 1:])
+        if words or fed:
+            yield words, fed, here
+
+
+def _at_command(words: list[str]) -> list[str]:
+    """`words` from the command itself: what bash allows in front of it is removed."""
+    i = 0
+    while i < len(words):
+        word = words[i]
+        if word == "function":
+            i += 2
+        elif words[i + 1:i + 3] == ["(", ")"]:
+            i += 3
+        elif word in _KEYWORDS or word in {"(", "((", ")", "()", "-p"} \
+                or _is_assignment(word) or _EMPTY_WORD.fullmatch(word) \
+                or _NAMED_STREAM.fullmatch(word):
+            i += 1
+        else:
+            break
+    end = len(words)
+    while end > i and words[end - 1] == ")":
+        end -= 1
+    return _without_empty_arguments(words[i:end])
+
+
+def _without_empty_arguments(words: list[str]) -> list[str]:
+    """`env $x` and `set $x` are `env` and `set` when the variable is empty."""
+    for k, word in enumerate(words):
+        if _word(word) in {"env", "set"}:
+            kept = words[:k + 1]
+            for before, tok in zip(words[k:], words[k + 1:]):
+                if not _EMPTY_WORD.fullmatch(tok) or before in _ENV_VALUE_FLAGS | {"-o", "+o"}:
+                    kept.append(tok)
+            return kept
+        if not (_word(word) in _WRAPPERS or word.startswith("-") or _is_assignment(word)):
+            break
+    return words
+
+
+def _env_split(words: list[str]) -> list[str]:
+    """`env -S 'text' more` runs what `text` splits into, followed by `more`."""
+    at = next((k for k, word in enumerate(words) if _word(word) == "env"), None)
+    # env must stand where a command stands: only launchers and their flags before it
+    if at is None or _strip_wrappers(words[:at] + ["_cmd"]) != ["_cmd"]:
+        return []
+    i = at + 1
+    while i < len(words):
+        word = words[i]
+        if _word(word) == "env" or _is_assignment(word) or word == "-":
+            i += 1
+        elif word == "--" or not word.startswith("-"):
+            break                                   # env's own options are over
+        else:
+            value, taken = _env_option(word)
+            if value is None:
+                i += taken
+                continue
+            rest = words[i + 1:]
+            if not value and rest:
+                value, rest = rest[0], rest[1:]
+            return [" ".join([value, *map(shlex.quote, rest)])]
+    return []
+
+
+def _env_option(word: str) -> tuple[str | None, int]:
+    """(the split-string value written in this env option, else None; words it takes up)."""
+    if word.startswith("--"):
+        name, equals, value = word.partition("=")
+        if len(name) > 2 and "--split-string".startswith(name):     # `--split` works too
+            return value, 1
+        return None, 2 if name in {"--unset", "--chdir", "--argv0"} and not equals else 1
+    for k, letter in enumerate(word[1:], 1):
+        if letter == "S":
+            return word[k + 1:], 1
+        if letter in "uCPaLU":          # the rest of the word, or the next one, is its value
+            return None, 2 if k == len(word) - 1 else 1
+    return None, 1
+
+
+def _shell_reads(args: list[str], here: list[str]) -> list[str]:
+    """What a shell reads as commands: its `-c` text, or a here-string on its input."""
+    runs = from_input = False
+    i = 0
+    while i < len(args):
+        word = args[i]
+        if word in {"-", "--"}:
+            i += 1
+            break
+        if len(word) < 2 or word[0] not in "-+":
+            break
+        if word.startswith("--"):
+            i += 2 if word in {"--rcfile", "--init-file", "--emulate"} else 1
+            continue
+        runs = runs or (word[0] == "-" and "c" in word)
+        from_input = from_input or (word[0] == "-" and "s" in word)
+        i += 1 + sum(letter in "oO" for letter in word[1:])     # each takes a name
+    if runs:
+        return args[i:i + 1]
+    return here if from_input or i >= len(args) else []         # else it runs a script
+
+
+def _parsed_again(words: list[str], here: list[str]) -> list[str]:
+    """Every text this command hands over to be read as commands again."""
+    real = _strip_wrappers(words)
+    head = _word(real[0]) if real else ""
+    args = real[1:]
+    texts = _env_split(words)
+    if head in {"eval", "trap"} and args[:1] == ["--"]:
+        args = args[1:]
+    if head == "eval":
+        texts.append(" ".join(args))
+    elif head == "trap" and len(args) > 1 and not args[0].startswith("-"):
+        texts.append(args[0])                   # the action; the rest name the signals
+    elif head in _SHELLS:
+        texts += _shell_reads(args, here)
+    # `eval "x=\$(env)"`: inside double quotes bash drops that backslash before the text
+    # is read again. The quoting is gone by now, so both spellings are judged.
+    return texts + [t.replace("\\$", "$").replace("\\`", "`") for t in texts]
+
+
+def _command_reason(words: list[str], fed: list[str], text: str, command: str,
+                    bases: list[Path], folder: Path | None) -> str | None:
+    """One uncovered command: its words, then the files redirected into it."""
+    reason = None
+    if words:
+        reason = (cli_reason(words) or env_dump_reason(words, text)
+                  or file_reason(words, command, bases, folder))
+    if not reason and fed:   # `$(<file)` and `done < file` read the file too
+        reason = file_reason([words[0] if words else "cat", *fed], command, bases, folder)
+    return reason
+
+
+def _uncovered_reason(text: str, command: str, bases: list[Path], folder: Path | None,
+                      depth: int = 0) -> str | None:
+    """The first reading's rules, applied to every command this text can be seen to run."""
+    if depth > MAX_NESTING:
+        raise TooManyToCheck(f"the command nests more than {MAX_NESTING} commands inside "
+                             "each other, more than this gate checks")
+    outer, inner = _Uncover(text).read()
+    outer = _JOINED.sub(r"\1", outer)   # continued lines as bash joins them; comments are out
+    for segments in _readings(outer)[0]:
+        for words, fed, here in _Positions().commands(segments):
+            reason = _command_reason(words, fed, outer, command, bases, folder)
+            if reason:
+                return reason + " (found behind or inside another word of the command)"
+            inner += _parsed_again(words, here)
+    for nested in dict.fromkeys(inner):
+        if nested != text:
+            reason = _uncovered_reason(nested, command, bases, folder, depth + 1)
+            if reason:
+                return reason
+    return None
+
+
+def bash_reason(command: str, cwd: str | None = None) -> str | None:
+    _file_verdict.cache_clear()
     try:
-        reason = _bash_reason(command)
+        folder: Path | None = Path(cwd or os.getcwd())
+    except OSError:
+        folder = None
+    try:
+        reason = _bash_reason(command, folder=folder)
         if reason is None and "\\" in command:
             # shlex treats `\` as an escape, so `C:\tools\aws.exe` reached _canon as
             # `C:toolsaws.exe` (review of e95d8d4). Judge the command a second time with
@@ -2011,7 +2537,10 @@ def bash_reason(command: str) -> str | None:
             # ORIGINAL text is certain of, so that reading is not lost (UNI-3649).
             sure = [p.replace("\\", "/") for p in _command_lines(command)[1]]
             every = _command_lines(re.sub(r"\\(?!\n)", "/", command))[0]
-            reason = _bash_reason(command.replace("\\", "/"), (every, sure))
+            reason = _bash_reason(command.replace("\\", "/"), (every, sure), folder)
+        if reason is None and command.strip():
+            bases = cd_targets(_readings(command)[1])
+            reason = _uncovered_reason(command, command, bases, folder)
     except TooManyToCheck as exc:
         return str(exc)
     return reason
@@ -2022,8 +2551,8 @@ def bash_reason(command: str) -> str | None:
 # the gate, and every redirect form after the delimiter had to be chased. Known,
 # deliberate over-block: prose that begins a heredoc line with a vendor name ("Docker on
 # the Mini") is refused. Write prose with the Write tool instead.
-def _bash_reason(command: str,
-                 cuts: tuple[list[str], list[str]] | None = None) -> str | None:
+def _bash_reason(command: str, cuts: tuple[list[str], list[str]] | None = None,
+                 folder: Path | None = None) -> str | None:
     if not command.strip():
         return None
     # Where shlex cannot read a piece, that is a statement about QUOTING, not about
@@ -2043,7 +2572,7 @@ def _bash_reason(command: str,
             reason = env_dump_reason(tokens, command)
             if reason:
                 return reason
-            reason = file_reason(tokens, command, bases)
+            reason = file_reason(tokens, command, bases, folder)
             if reason:
                 return reason
         reason = embedded_reason(command, segments)
@@ -2153,8 +2682,9 @@ def _decide() -> int:
 
     if tool == "Bash":
         command = str((payload.get("tool_input") or {}).get("command", ""))
+        cwd = payload.get("cwd")   # the folder the command will run in
         try:
-            reason = bash_reason(command)
+            reason = bash_reason(command, *([cwd] if isinstance(cwd, str) and cwd else []))
         except Exception as exc:  # noqa: BLE001
             # Deliberately NOT a blanket fail-closed. This branch sees every Bash
             # command, so a bug here that exits 2 blocks the terminal itself -- a

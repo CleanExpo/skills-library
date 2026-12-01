@@ -127,10 +127,12 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    ```
 
    `--affected-tests` adds one recorded command that runs only the tests this change can
-   affect, or the full suite under the heavy lock when that cannot be computed (root config,
-   deletion, no `.github/pr-release-gate-full-suite` declaration, zero tests found). The Node
-   check and the choice of a matching installed Node happen before any lock (UNI-3544).
-   `publish` then refuses until the declared full-suite check on the pushed head succeeded.
+   affect. What it cannot trace (root config, `.github/`, deletion, JSON or docs, zero tests
+   found) is left to the declared GitHub full-suite check when the repo declares one in
+   `.github/pr-release-gate-full-suite`, the same as on main (UNI-3681); otherwise the full
+   suite runs here under the heavy lock. The Node check and the choice of a matching installed
+   Node happen before any lock (UNI-3544). `publish` then refuses until the declared full-suite
+   check on the pushed head succeeded.
 
    `--primary-agent` is the agent releasing the change, and the report's `implementation_agent`
    must equal it — for a Dependabot or other bot-authored PR too, or `issue` refuses with

@@ -71,12 +71,22 @@ A repository with no declaration keeps the full suite on the Mac: `--affected-te
   `--changed` was not used: it re-reads git at run time and counts uncommitted edits.
 - **Python manifest repos** (skills-library): the touched suites the manifest runs, plus every
   manifest suite in the same `skills/<name>/` directory as a touched file.
-- **Full suite instead**, under the heavy lock: a root config file changed (package.json, a
-  lockfile, tsconfig, a vitest/vite/jest config, `.github/`, `.husky/`, pyproject, conftest,
-  the test manifest), a file was deleted or renamed, a changed file is outside the module graph
-  (JSON, SQL, docs), the repo has no runner the planner knows, no full-suite check is declared,
-  or the affected run found zero tests ("No test files found" exits 0 in Vitest; it is not a
-  pass).
+- **Paths no planner can trace:** a root config file (package.json, a lockfile, tsconfig, a
+  vitest/vite/jest config, `.github/`, `.husky/`, pyproject, conftest, the test manifest), a
+  deleted or renamed-away file, a file outside the module graph (JSON, SQL, docs) or outside any
+  `skills/<name>/` directory, a repo whose runner the planner does not know, or an affected run
+  that found zero tests ("No test files found" exits 0 in Vitest; it is not a pass).
+  - **GitHub proves the full suite** (the head declares its check and the `main` commit it
+    started from declares the same): those paths add no local run (UNI-3681). The traceable
+    files still run; the rest is left to the declared check, which `publish` requires to have
+    succeeded on the exact head. Nothing traceable at all is plan mode `github`: no test runs
+    on the Mac, and the CI mirror leaves the declared job to GitHub as for an affected plan.
+    Why: RA-8736, a two-file workflow change, ran the 21,690-test suite twice on the Mac
+    (1,059 s each, behind the shared heavy lock) before GitHub ran it a third time.
+  - **Otherwise** (no declaration, or a branch that adds or changes its own declaration): the
+    full suite runs here, under the heavy lock.
+  - Named limit: a branch that edits the workflow behind the declared check is proven only by
+    that workflow on GitHub and by the reviewer.
 
 ## The heavy lock (UNI-3541)
 
@@ -105,7 +115,7 @@ refuses in seconds; it never installs Node.
 - A job whose steps pass `--shard`, or whose matrix has a key naming a shard, is recorded as
   a counted `SKIP-test-gap` row marked `partial`: the mirror runs one matrix entry, which
   would be one shard.
-- With `--affected-tests` and an affected plan, the job named by the declaration, and the
+- With `--affected-tests` and an affected or `github` plan, the job named by the declaration, and the
   matrix jobs it needs, are recorded the same way, but only when every non-setup step in it
   runs tests. A declared job that also holds other guards (skills-library's `checks` runs a
   secret scan) is run whole, so no guard drops out of the local run.

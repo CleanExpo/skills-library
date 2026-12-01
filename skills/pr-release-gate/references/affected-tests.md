@@ -70,12 +70,16 @@ A repository with no declaration keeps the full suite on the Mac: `--affected-te
   test that imports a changed source file, from the exact `base..head` list the receipt binds.
   `--changed` was not used: it re-reads git at run time and counts uncommitted edits.
 - **Python manifest repos** (skills-library): the touched suites the manifest runs, plus every
-  manifest suite in the same `skills/<name>/` directory as a touched file.
+  manifest suite in the same `skills/<name>/` directory as a touched file. They run through the
+  runner CI uses, `scripts/run-estate-checks.py --only <suites>`, so a suite passes or fails here
+  the way it does on GitHub (UNI-3667; it was pytest before, which CI does not use).
 - **Paths no planner can trace:** a root config file (package.json, a lockfile, tsconfig, a
   vitest/vite/jest config, `.github/`, `.husky/`, pyproject, conftest, the test manifest), a
   deleted or renamed-away file, a file outside the module graph (JSON, SQL, docs) or outside any
-  `skills/<name>/` directory, a repo whose runner the planner does not know, or an affected run
-  that found zero tests ("No test files found" exits 0 in Vitest; it is not a pass).
+  `skills/<name>/` directory, a repo whose runner the planner does not know, a checkout whose
+  `run-estate-checks.py` has no `--only` (cut before UNI-3667), or an affected run that found zero
+  tests ("No test files found" exits 0 in Vitest; a Python suite that exits 0 having printed
+  nothing, or a count of zero tests, makes `--only` exit 5; neither is a pass).
   - **GitHub proves the full suite** (the head declares its check and the `main` commit it
     started from declares the same): those paths add no local run (UNI-3681). The traceable
     files still run; the rest is left to the declared check, which `publish` requires to have

@@ -1425,26 +1425,75 @@ def repo_slug(root: Path) -> str:
 # An origin that is reached over the network, so a job's empty HOME holds no sign-in for it.
 NETWORK_ORIGIN = re.compile(r"(?:https?|ssh|git)://|[\w.-]+@[\w.-]+:", re.IGNORECASE)
 ORIGIN_REDIRECT = ".ci-mirror-origin.gitconfig"
+# actions/checkout inputs that change neither which repository lands where nor how git signs
+# in. Any other input (ssh-key, github-server-url, one added later) leaves no stand-in: a
+# false red beats a false green.
+SIGN_IN_NEUTRAL = frozenset(
+    "repository ref token path persist-credentials fetch-depth fetch-tags clean filter "
+    "sparse-checkout sparse-checkout-cone-mode show-progress lfs submodules "
+    "set-safe-directory".split())
+# Branches, remote-tracking refs and tags are shared by every session on this machine, and
+# the stand-in lets a step's fetch complete and write them. SHARED_REF_GUARD refuses to change
+# or delete a remote-tracking ref or tag (a new value can only be a stale one), to rewind or
+# delete a branch, and to bring back a ref that was deleted after the step began. Git runs the
+# hook with the ref locked, so a concurrent writer cannot slip between the test and the write.
+REFS_AT_STEP_START = "refs-at-step-start"
+SHARED_REF_GUARD = """#!/bin/sh
+[ "$1" = prepared ] || exit 0
+refuse() {
+  echo "ci-mirror: refused to $1 $2, which every session on this machine shares" \\
+       "(it moved while this step ran, or the step rewrites it); run the gate again" >&2
+  exit 1
+}
+while read -r old new ref; do
+  case $ref in refs/heads/*|refs/remotes/origin/*|refs/tags/*) ;; *) continue ;; esac
+  case $new in
+    ref:*) now=$(git symbolic-ref -q "$ref") && [ "ref:$now" != "$new" ] || continue ;;
+    *)
+      if now=$(git rev-parse -q --verify "$ref"); then
+        [ "$now" != "$new" ] || continue
+        case $ref in
+          refs/heads/*) git merge-base --is-ancestor "$now" "$new" 2>/dev/null && continue ;;
+        esac
+      else
+        case $new in
+          *[!0]*) grep -qxF -- "$ref" "${0%/*}/refs-at-step-start" && refuse "bring back" "$ref" ;;
+        esac
+        continue
+      fi ;;
+  esac
+  refuse "change or delete" "$ref"
+done
+exit 0
+"""
 
 
-def checks_out_this_repo(step: dict, ctx: "Ctx") -> bool:
-    """True for an actions/checkout step that, on GitHub, leaves a sign-in for this
-    repository's origin in the checkout: its own repository, persist-credentials not false."""
+def root_sign_in_after(step: dict, ctx: "Ctx", root: Path) -> bool | None:
+    """What this step leaves in the workspace root on GitHub. None: it is not a checkout of
+    the root, so the root keeps what it had. True: this repository with a sign-in for origin.
+    False: anything else, so an earlier sign-in is gone."""
     if str(step.get("uses", "")).split("@")[0] != "actions/checkout":
-        return False
+        return None
     with_ = step.get("with") or {}
 
-    def value(key: str, default: str) -> str:
-        return ctx.sub(str(with_.get(key, default))).strip().lower()
+    def value(key: str, default: str = "") -> str:
+        given = with_.get(key, default)
+        return "" if given is None else ctx.sub(str(given)).strip()
 
+    workspace = os.path.normpath(str(root))
+    if os.path.normpath(os.path.join(workspace, value("path"))) != workspace:
+        return None
     own = str(ctx.values["github.repository"]).lower()
-    return value("persist-credentials", "true") != "false" and value("repository", own) in ("", own)
+    # checkout keeps the sign-in only when the given value, upper-cased, is TRUE
+    return (set(with_) <= SIGN_IN_NEUTRAL
+            and value("persist-credentials", "true").upper() == "TRUE"
+            and value("repository").lower() in ("", own))
 
 
 def sync_stand_in(root: Path, stand_in: Path) -> None:
     """Make the stand-in's branches and tags exactly this repository's remote-tracking refs and
-    tags. Run before every step: a fetch from the stand-in writes its values back into those
-    refs, so an old copy would rewind a ref another session had since moved."""
+    tags. Run before every step, so a step reads current values: a fetch writes what it reads
+    back into those refs, and SHARED_REF_GUARD refuses a value that would change one."""
     listing = "--format=%(objectname) %(refname) %(symref)"
     wanted = {}
     for line in git(root, "for-each-ref", listing, "refs/remotes/origin", "refs/tags").splitlines():
@@ -1462,6 +1511,12 @@ def sync_stand_in(root: Path, stand_in: Path) -> None:
         if commands:
             subprocess.run(["git", "-C", str(stand_in), "update-ref", "--stdin"],
                            input="".join(commands), check=True, capture_output=True, text=True)
+    # For SHARED_REF_GUARD: a listed ref that is missing later was deleted after this point.
+    hooks = stand_in.parents[1] / "checkout-hooks"
+    hooks.mkdir(exist_ok=True)
+    present = git(root, "for-each-ref", "--format=%(refname)", "refs/heads",
+                  "refs/remotes/origin", "refs/tags")
+    (hooks / REFS_AT_STEP_START).write_bytes(f"{present}\n".encode())
 
 
 def build_stand_in(root: Path, ctx: "Ctx", slug: str) -> Path:
@@ -1496,41 +1551,76 @@ def refresh_origin_stand_in(root: Path, ctx: "Ctx") -> None:
             raise Unrunnable(f"could not refresh the local stand-in for origin: {exc}") from exc
 
 
+def redirect_checkout(root: Path, stand_in: Path, url: str) -> tuple[str, str]:
+    """Write the settings that send this checkout's `url` to the stand-in and guard the shared
+    refs. Returns the one git setting that applies them to this git directory only."""
+    folder = stand_in.parents[1]  # the scratch folder the stand-in was built in
+    guard = folder / "checkout-hooks" / "reference-transaction"
+    guard.parent.mkdir(exist_ok=True)
+    guard.write_bytes(SHARED_REF_GUARD.encode())
+    guard.chmod(0o755)
+    redirect = folder / ORIGIN_REDIRECT
+    for key, value in ((f"url.{stand_in.as_posix()}.insteadOf", url),
+                       # A fetch must not add or move refs/remotes/origin/HEAD.
+                       ("remote.origin.followRemoteHEAD", "never"),
+                       ("core.hooksPath", guard.parent.as_posix()),
+                       # Housekeeping a fetch starts prunes loose refs, which the guard refuses.
+                       ("maintenance.auto", "false"), ("gc.auto", "0")):
+        git(root, "config", "--file", str(redirect), key, value)
+    git_dir = git(root, "rev-parse", "--absolute-git-dir")
+    pattern = re.sub(r"([\\*?\[])", r"\\\1", git_dir)  # a glob to git; match it literally
+    return f"includeIf.gitdir:{pattern}.path", redirect.as_posix()
+
+
 def answer_origin_reads(root: Path, ctx: "Ctx") -> str:
     """Do for this job what actions/checkout's persisted sign-in does on GitHub, without a
-    credential: reads of origin from this checkout are answered by origin_stand_in().
+    credential: reads of origin from this checkout are answered by build_stand_in().
 
     On a runner, checkout leaves a token in the checkout, so a later `git fetch origin` works.
     Here each job has an empty HOME, so against a private repository those steps failed with
     `could not read Username` (UNI-3697). The host's sign-in is never given to a step: steps
-    run the pull request's own code. The redirect lives in the job's scratch HOME and applies
-    to this checkout's git directory only. Returns the note for the checkout step's row."""
-    home = getattr(ctx, "job_home", None)
-    if not home:
-        return ""
-    redirect = Path(home) / ORIGIN_REDIRECT
-    try:
-        found = subprocess.run(["git", "-C", str(root), "config", "--get", "remote.origin.url"],
-                               capture_output=True, text=True)
-        url = found.stdout.strip()
-        # No origin, a local path, or a URL that carries its own user: left as it is.
-        if redirect.exists() or not NETWORK_ORIGIN.match(url) \
-                or re.match(r"https?://[^/]*@", url, re.IGNORECASE):
-            return ""
-        stand_in = build_stand_in(root, ctx, str(ctx.values["github.repository"]) or "local/origin")
-        git(root, "config", "--file", str(redirect), f"url.{stand_in.as_posix()}.insteadOf", url)
-        # A fetch must not add or move refs/remotes/origin/HEAD in the real repository.
-        git(root, "config", "--file", str(redirect), "remote.origin.followRemoteHEAD", "never")
-        git_dir = git(root, "rev-parse", "--absolute-git-dir")
-        pattern = re.sub(r"([\\*?\[])", r"\\\1", git_dir)  # a glob to git; match it literally
-        git(root, "config", "--file", str(Path(home) / ".gitconfig"), "--add",
-            f"includeIf.gitdir:{pattern}.path", redirect.as_posix())
-        ctx.origin_stand_in = stand_in
-    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
-        raise Unrunnable("could not set up the local stand-in for origin that replaces "
-                         f"checkout's sign-in: {exc}") from exc
+    run the pull request's own code. Returns the note for the checkout step's row."""
+    if not getattr(ctx, "origin_include", None):
+        try:
+            found = subprocess.run(
+                ["git", "-C", str(root), "config", "--get", "remote.origin.url"],
+                capture_output=True, text=True)
+            url = found.stdout.strip()
+            # No origin, a local path, or a URL that carries its own user: left as it is.
+            if not NETWORK_ORIGIN.match(url) or re.match(r"https?://[^/]*@", url, re.IGNORECASE):
+                return ""
+            slug = str(ctx.values["github.repository"]) or "local/origin"
+            ctx.origin_stand_in = build_stand_in(root, ctx, slug)
+            ctx.origin_include = redirect_checkout(root, ctx.origin_stand_in, url)
+        except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+            raise Unrunnable("could not set up the local stand-in for origin that replaces "
+                             f"checkout's sign-in: {exc}") from exc
     return ("origin reads in this job are answered from this repository's refs "
             "(no sign-in is given to a step); pushes are refused")
+
+
+def follow_checkout(step: dict, root: Path, ctx: "Ctx") -> str:
+    """Record what a checkout step leaves in the workspace root, replacing what was there."""
+    signed_in = root_sign_in_after(step, ctx, root)
+    if signed_in is None:
+        return ""
+    ctx.origin_signed_in = signed_in
+    return answer_origin_reads(root, ctx) if signed_in else ""
+
+
+def origin_redirect_env(ctx: "Ctx", env: dict) -> dict:
+    """The GIT_CONFIG_* variables that give a step the redirect. Variables, not the job
+    HOME's .gitconfig: GitHub keeps checkout's sign-in in the checkout itself, so a step that
+    moves HOME or GIT_CONFIG_GLOBAL still has it."""
+    include = getattr(ctx, "origin_include", None)
+    if not (include and getattr(ctx, "origin_signed_in", False)):
+        return {}
+    try:
+        count = int(env.get("GIT_CONFIG_COUNT") or 0)
+    except ValueError as exc:
+        raise Unrunnable(f"GIT_CONFIG_COUNT is not a number: {exc}") from exc
+    return {"GIT_CONFIG_COUNT": str(count + 1), f"GIT_CONFIG_KEY_{count}": include[0],
+            f"GIT_CONFIG_VALUE_{count}": include[1]}
 
 
 def repo_variables(root: Path) -> dict[str, str]:
@@ -2525,6 +2615,7 @@ def run_step(step: dict, job: dict, wf: dict, root: Path, ctx: Ctx, job_env: dic
              extra_env: dict | None = None) -> tuple[str, str]:
     step_env = {k: ctx.sub(v) for k, v in (step.get("env") or {}).items()}
     env = {**job_env, **(extra_env or {}), **step_env}
+    env.update(origin_redirect_env(ctx, env))
     wd = step.get("working-directory") or ((job.get("defaults") or {}).get("run") or {}).get(
         "working-directory") or ((wf.get("defaults") or {}).get("run") or {}).get("working-directory")
     cwd = root / ctx.sub(wd) if wd else root
@@ -3550,7 +3641,9 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
     (step_limit_s). A number is a fixed per-step limit chosen by the caller (tests)."""
     ctx.job_failed = False
     ctx.python_venv = None
-    ctx.origin_stand_in = None  # set by this job's checkout step (answer_origin_reads)
+    # set by this job's checkout steps (follow_checkout)
+    ctx.origin_stand_in = ctx.origin_include = None
+    ctx.origin_signed_in = False
     def record_step(name, status, detail="", secs=0.0):
         if status == "FAIL":
             ctx.job_failed = True
@@ -3593,7 +3686,7 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
                 warn = check_runtime(step, ctx, env)
                 if not is_setup(step):
                     raise Unrunnable(f"third-party action {step['uses']} cannot run locally")
-                note = answer_origin_reads(root, ctx) if checks_out_this_repo(step, ctx) else ""
+                note = follow_checkout(step, root, ctx)
                 record_step(name, "WARN-runtime" if warn else "SKIP-setup", warn or note)
             elif fetches_present_head(step, job, wf, root, ctx, env):
                 record_step(name, "SKIP-setup", "the PR head commit is already in this repository")

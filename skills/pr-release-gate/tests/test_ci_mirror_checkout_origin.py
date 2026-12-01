@@ -99,8 +99,13 @@ class CheckoutOriginTests(unittest.TestCase):
     def _origin_refs(self):
         return _git(self.origin, "for-each-ref")
 
-    def _redirect_file(self):
-        return Path(self.ctx.job_home) / ".ci-mirror-origin.gitconfig"
+    def _checkout_with(self, **inputs):
+        return {"uses": "actions/checkout@v4",
+                "with": {key.replace("_", "-"): value for key, value in inputs.items()}}
+
+    def _newer_commit(self):
+        return _git(self.repo, "commit-tree", f"{self.base_sha}^{{tree}}", "-p", self.base_sha,
+                    "-m", "newer")
 
     # The reported fault.
     def test_a_checkout_job_reads_its_origin_without_a_sign_in(self):
@@ -129,13 +134,14 @@ class CheckoutOriginTests(unittest.TestCase):
     def test_a_ref_moved_during_the_job_is_not_rewound(self):
         """Another session may fetch, add or prune while a job runs. A fetch from a stale
         stand-in would write the old values back into the shared repository's refs."""
-        newer = _git(self.repo, "commit-tree", f"{self.base_sha}^{{tree}}", "-p", self.base_sha,
-                     "-m", "newer")
+        newer = self._newer_commit()
         _git(self.repo, "update-ref", "refs/remotes/origin/gone", self.base_sha)
+        # `env -u` drops the job's Git variables: these commands stand for another session.
+        outside = "env -u GIT_CONFIG_COUNT git update-ref"
         elsewhere = {"name": "another session", "run":
-                     f"git update-ref refs/remotes/origin/main {newer}\n"
-                     f"git update-ref refs/remotes/origin/added {newer}\n"
-                     "git update-ref -d refs/remotes/origin/gone"}
+                     f"{outside} refs/remotes/origin/main {newer}\n"
+                     f"{outside} refs/remotes/origin/added {newer}\n"
+                     f"{outside} -d refs/remotes/origin/gone"}
         fetch = {"name": "fetch", "run": "git fetch origin"}
         rows = self._job(CHECKOUT, elsewhere, fetch)
         self.assertEqual(self._statuses(rows), ["SKIP-setup", "PASS", "PASS"], rows)
@@ -194,6 +200,7 @@ class CheckoutOriginTests(unittest.TestCase):
                 'git init -q "$RUNNER_TEMP/other"\n'
                 f'git -C "$RUNNER_TEMP/other" remote add origin {URL}\n'
                 f'test "$(git -C "$RUNNER_TEMP/other" ls-remote --get-url origin)" = {URL}\n'
+                'test -z "$(git -C "$RUNNER_TEMP/other" config core.hooksPath)"\n'
                 f'test "$(git ls-remote --get-url origin)" != {URL}'}
         rows = self._job(CHECKOUT, step)
         self.assertEqual(self._statuses(rows), ["SKIP-setup", "PASS"], rows)
@@ -203,13 +210,13 @@ class CheckoutOriginTests(unittest.TestCase):
         _git(self.repo, "remote", "set-url", "origin", url)
         rows = self._job(CHECKOUT, COMPARE)
         self.assertEqual(self._statuses(rows), ["SKIP-setup", "FAIL"], rows)
-        self.assertFalse(self._redirect_file().exists())
+        self.assertIsNone(self.ctx.origin_stand_in)
 
     def test_a_local_path_origin_is_left_alone(self):
         _git(self.repo, "remote", "set-url", "origin", str(self.origin))
         rows = self._job(CHECKOUT, COMPARE)
         self.assertEqual(self._statuses(rows), ["SKIP-setup", "PASS"], rows)
-        self.assertFalse(self._redirect_file().exists())
+        self.assertIsNone(self.ctx.origin_stand_in)
 
     def test_a_stand_in_that_cannot_be_built_fails_the_checkout_step(self):
         real = mirror.git
@@ -225,16 +232,16 @@ class CheckoutOriginTests(unittest.TestCase):
         self.assertIn("origin", rows[0]["detail"])
 
     def test_a_second_checkout_step_sets_the_redirect_up_once(self):
-        rows = self._job(CHECKOUT, CHECKOUT, COMPARE)
+        with mock.patch.object(mirror, "build_stand_in", wraps=mirror.build_stand_in) as built:
+            rows = self._job(CHECKOUT, CHECKOUT, COMPARE)
         self.assertEqual(self._statuses(rows), ["SKIP-setup", "SKIP-setup", "PASS"], rows)
-        config = (Path(self.ctx.job_home) / ".gitconfig").read_text()
-        self.assertEqual(config.count(self._redirect_file().name), 1, config)
+        self.assertEqual(built.call_count, 1)
 
     def test_a_repository_with_no_origin_is_left_alone(self):
         _git(self.repo, "remote", "remove", "origin")
         rows = self._job(CHECKOUT)
         self.assertEqual(self._statuses(rows), ["SKIP-setup"], rows)
-        self.assertFalse(self._redirect_file().exists())
+        self.assertIsNone(self.ctx.origin_stand_in)
 
     def test_a_stand_in_that_cannot_be_refreshed_fails_that_step(self):
         real, calls = mirror.sync_stand_in, []
@@ -254,8 +261,9 @@ class CheckoutOriginTests(unittest.TestCase):
     def test_a_branch_replaced_by_a_folder_of_branches_is_followed(self):
         _git(self.repo, "update-ref", "refs/remotes/origin/topic", self.base_sha)
         swap = {"name": "another session", "run":
-                "git update-ref -d refs/remotes/origin/topic\n"
-                f"git update-ref refs/remotes/origin/topic/two {self.base_sha}"}
+                "env -u GIT_CONFIG_COUNT git update-ref -d refs/remotes/origin/topic\n"
+                "env -u GIT_CONFIG_COUNT git update-ref refs/remotes/origin/topic/two "
+                f"{self.base_sha}"}
         read = {"name": "read", "run":
                 "git fetch origin\n"
                 "git ls-remote --exit-code origin refs/heads/topic/two"}
@@ -267,9 +275,138 @@ class CheckoutOriginTests(unittest.TestCase):
         name = self.ctx.origin_stand_in.parents[1].name  # <scratch>/<owner>/<repo>.git
         self.assertTrue(mirror.SCRATCH_NAME.fullmatch(name), name)
 
-    def test_without_a_job_home_nothing_is_set_up(self):
-        ctx = mirror.Ctx(self.checkout, self.base_sha, self.head, "feature", "main")
-        self.assertEqual(mirror.answer_origin_reads(self.checkout, ctx), "")
+    # What checkout leaves in the workspace root, input by input (review of b54fcb78).
+    def test_only_a_true_persist_credentials_leaves_a_sign_in(self):
+        # checkout reads the input as: the given value, upper-cased, equals TRUE
+        for value, last in ((0, "FAIL"), ("0", "FAIL"), ("no", "FAIL"), ("", "FAIL"),
+                            (None, "FAIL"), ("TRUE", "PASS"), (" true ", "PASS")):
+            with self.subTest(value=value):
+                rows = self._job(self._checkout_with(persist_credentials=value), COMPARE)
+                self.assertEqual(self._statuses(rows), ["SKIP-setup", last], rows)
+
+    def test_a_checkout_into_a_subfolder_gives_the_root_no_sign_in(self):
+        rows = self._job(self._checkout_with(path="sub"), COMPARE)
+        self.assertEqual(self._statuses(rows), ["SKIP-setup", "FAIL"], rows)
+
+    def test_a_path_that_names_the_workspace_root_is_the_root(self):
+        for path in (".", "./", "", "sub/..", str(self.checkout)):
+            with self.subTest(path=path):
+                rows = self._job(self._checkout_with(path=path), COMPARE)
+                self.assertEqual(self._statuses(rows), ["SKIP-setup", "PASS"], rows)
+
+    def test_a_subfolder_checkout_leaves_the_root_sign_in_alone(self):
+        other = self._checkout_with(repository="acme/other", path="other")
+        rows = self._job(CHECKOUT, other, COMPARE)
+        self.assertEqual(self._statuses(rows), ["SKIP-setup", "SKIP-setup", "PASS"], rows)
+
+    def test_a_later_checkout_of_the_root_replaces_what_it_holds(self):
+        for name, later in (
+                ("another repository", self._checkout_with(repository="acme/other")),
+                ("no sign-in kept", self._checkout_with(persist_credentials=False))):
+            with self.subTest(name):
+                rows = self._job(CHECKOUT, later, COMPARE)
+                self.assertEqual(self._statuses(rows),
+                                 ["SKIP-setup", "SKIP-setup", "FAIL"], rows)
+                rows = self._job(CHECKOUT, later, CHECKOUT, COMPARE)
+                self.assertEqual(self._statuses(rows),
+                                 ["SKIP-setup", "SKIP-setup", "SKIP-setup", "PASS"], rows)
+
+    def test_an_input_that_could_change_the_sign_in_gets_none(self):
+        for name in ("ssh-key", "github-server-url", "an-input-added-later"):
+            with self.subTest(name):
+                step = {"uses": "actions/checkout@v4", "with": {name: "x"}}
+                rows = self._job(step, COMPARE)
+                self.assertEqual(self._statuses(rows), ["SKIP-setup", "FAIL"], rows)
+        ordinary = self._checkout_with(fetch_depth=0, ref="${{ github.sha }}", clean=False,
+                                       token="x", fetch_tags=True, submodules=False)
+        self.assertEqual(self._statuses(self._job(ordinary, COMPARE)), ["SKIP-setup", "PASS"])
+
+    # GitHub keeps the sign-in in the checkout, whatever a later step does to its HOME.
+    def test_a_step_that_moves_home_or_global_config_keeps_the_sign_in(self):
+        script = (f'export HOME="$RUNNER_TEMP" GIT_CONFIG_GLOBAL={os.devnull}\n'
+                  + COMPARE["run"])
+        moved = (("HOME", {**COMPARE, "env": {"HOME": "${{ runner.temp }}"}}),
+                 ("global config", {**COMPARE, "env": {"GIT_CONFIG_GLOBAL": os.devnull}}),
+                 ("inside the script", {"name": "export", "run": script}))
+        for name, step in moved:
+            with self.subTest(name):
+                rows = self._job(CHECKOUT, step)
+                self.assertEqual(self._statuses(rows), ["SKIP-setup", "PASS"], rows)
+
+    def test_a_steps_own_git_variables_still_apply(self):
+        step = {"name": "own", "env": {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "probe.kept",
+                                       "GIT_CONFIG_VALUE_0": "yes"},
+                "run": 'test "$(git config probe.kept)" = yes\ngit fetch origin'}
+        rows = self._job(CHECKOUT, step)
+        self.assertEqual(self._statuses(rows), ["SKIP-setup", "PASS"], rows)
+
+    def test_a_git_variable_count_that_is_not_a_number_fails_that_step(self):
+        step = {"name": "bad", "env": {"GIT_CONFIG_COUNT": "two"}, "run": "true"}
+        rows = self._job(CHECKOUT, step)
+        self.assertEqual(self._statuses(rows), ["SKIP-setup", "FAIL"], rows)
+        self.assertIn("GIT_CONFIG_COUNT", rows[1]["detail"])
+
+    # Another session moves a shared ref while a step is running.
+    def test_a_ref_moved_during_one_step_is_not_rewound(self):
+        newer = self._newer_commit()
+        _git(self.repo, "push", "-q", str(self.origin), f"{newer}:refs/heads/holder")
+        for ref, fetch in (("refs/remotes/origin/main", "git fetch origin"),
+                           ("refs/remotes/origin/main", "git fetch origin main --depth=1"),
+                           ("refs/remotes/origin/added", "git fetch --prune origin"),
+                           ("refs/tags/v1", "git fetch --force --tags origin")):
+            with self.subTest(fetch):
+                before = _git(self.repo, "for-each-ref", "--format=%(objectname)", ref)
+                # The other session moved the ref because origin itself moved. The mirror's
+                # own unshallow repair reads the real origin, so that must agree.
+                there = ref.replace("refs/remotes/origin/", "refs/heads/")
+                _git(self.origin, "update-ref", there, newer)
+                step = {"name": "race", "run":
+                        f"env -u GIT_CONFIG_COUNT git update-ref {ref} {newer}\n{fetch}"}
+                rows = self._job(CHECKOUT, step)
+                self.assertEqual(_git(self.repo, "for-each-ref", "--format=%(objectname)", ref),
+                                 newer, rows)
+                self.assertEqual(self._statuses(rows), ["SKIP-setup", "FAIL"], rows)
+                self.assertIn(ref, rows[1]["detail"])
+                for repo, name in ((self.repo, ref), (self.origin, there)):
+                    _git(repo, "update-ref", *([name, before] if before else ["-d", name]))
+
+    def test_a_ref_deleted_during_a_step_is_not_brought_back(self):
+        ref = "refs/remotes/origin/pruned"
+        _git(self.repo, "update-ref", ref, self.base_sha)
+        step = {"name": "race", "run":
+                f"env -u GIT_CONFIG_COUNT git update-ref -d {ref}\ngit fetch origin"}
+        rows = self._job(CHECKOUT, step)
+        self.assertEqual(_git(self.repo, "for-each-ref", ref), "", rows)
+        self.assertEqual(self._statuses(rows), ["SKIP-setup", "FAIL"], rows)
+        self.assertIn(ref, rows[1]["detail"])
+
+    def test_a_local_branch_is_never_rewound_or_deleted(self):
+        ahead = self._newer_commit()  # a commit origin does not have
+        _git(self.repo, "branch", "work", ahead)
+        for command in ("git fetch origin +main:work",
+                        "git fetch --prune origin '+refs/heads/wo*:refs/heads/wo*'",
+                        "git branch -D work"):
+            with self.subTest(command):
+                rows = self._job(CHECKOUT, {"name": "branch", "run": command})
+                self.assertEqual(_git(self.repo, "for-each-ref", "--format=%(objectname)",
+                                      "refs/heads/work"), ahead, rows)
+                self.assertEqual(self._statuses(rows), ["SKIP-setup", "FAIL"], rows)
+
+    def test_ordinary_ref_work_in_a_step_is_not_refused(self):
+        _git(self.repo, "branch", "behind", f"{self.base_sha}~1")
+        step = {"name": "ordinary", "run":
+                # automatic housekeeping would prune loose refs, which the guard refuses
+                'test "$(git config maintenance.auto)" = false\n'
+                'test "$(git config gc.auto)" = 0\n'
+                "git remote set-head origin main\n"
+                "git fetch origin main:refs/remotes/origin/copy\n"
+                "git fetch origin main:behind\n"
+                "git branch step-made\n"
+                "git fetch --prune --tags origin main"}
+        rows = self._job(CHECKOUT, step)
+        self.assertEqual(self._statuses(rows), ["SKIP-setup", "PASS"], rows)
+        self.assertEqual(_git(self.repo, "rev-parse", "behind"), self.base_sha)
+
 
 if __name__ == "__main__":
     unittest.main()

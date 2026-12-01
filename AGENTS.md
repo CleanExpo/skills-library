@@ -103,6 +103,6 @@ Do not: start from an old checkout, an unpublished local dump, or remembered ins
 <!-- /SOP: seek-latest-before-task -->
 
 <!-- NEXUS-HOME-START -->
-## Global Home navigation
-When a task spans repositories, agents, models, machines or businesses, read `~/.claude/home/START.md` if this machine has it, then only the relevant linked document. Keep single-repo tasks lean. Existing project instructions, shared library skills and security/release gates still govern. Never duplicate secrets or assume cross-account access.
+## Portfolio Home Repo navigation
+For work across multiple repositories, accounts, agents or businesses, open `~/.claude/home/START.md` first, then its on-demand intelligence and repo maps. This checkout is the existing private Home Repo, not a new orchestrator. Repo-local instructions, source-of-truth checks, security and release gates continue to govern. Do not copy credentials, private sessions or whole skill libraries across accounts.
 <!-- NEXUS-HOME-END -->

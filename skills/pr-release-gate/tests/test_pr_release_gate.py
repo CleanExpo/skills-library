@@ -404,15 +404,16 @@ class InstallClaudeHookTests(unittest.TestCase):
 
     def test_an_unquoted_gate_entry_counts_as_installed(self):
         # an entry from before GATE was quoted gained a twin, and the gate ran twice per call
-        # (grill 18: the installer also adds the PowerShell matcher, so count Bash entries)
-        bash = lambda pre: [item for item in pre if item["matcher"] == "Bash"]  # noqa: E731
-        self.assertEqual(len(bash(self.pre_tool_use(f"/usr/bin/env python3 {self.installer.GATE} hook"))), 1)
-        self.assertEqual(len(bash(self.pre_tool_use(f"/usr/bin/env python3 {self.installer.GATE} verify"))), 2)
+        # (UNI-3634: it is moved to the one matcher, so it has no twin under the old one either)
+        for word, want in (("hook", [self.installer.MATCHER]),
+                           ("verify", ["Bash", self.installer.MATCHER])):
+            pre = self.pre_tool_use(f"/usr/bin/env python3 {self.installer.GATE} {word}")
+            self.assertEqual([item["matcher"] for item in pre], want, word)
 
     def test_a_gate_entry_under_another_matcher_does_not_count(self):
         # Cursor round 1 P1: the gate under "Read" stopped the Bash entry being added at all
         pre = self.pre_tool_use(f"/usr/bin/env python3 {self.installer.GATE} hook", matcher="Read")
-        self.assertEqual([item["matcher"] for item in pre], ["Read", "Bash", "PowerShell"])
+        self.assertEqual([item["matcher"] for item in pre], ["Read", self.installer.MATCHER])
 
     def test_non_ascii_settings_survive_the_rewrite(self):
         self.pre_tool_use("echo 'a — b'")
@@ -666,6 +667,22 @@ class ReceiptVerificationEnvTests(unittest.TestCase):
         self.assertNotIn("GIT_WORK_TREE", cleaned)
         self.assertEqual(cleaned.get("PATH"), polluted.get("PATH"),
                          "stripping went too far and removed the ambient PATH")
+
+    def test_git_config_env_is_stripped_from_receipt_tests(self):
+        # GIT_CONFIG_COUNT / KEY_n / VALUE_n inject config (e.g. url.*.insteadOf) into every
+        # git child, so a receipt test could pass or fail for reasons outside its fixture.
+        injected = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "url.x.insteadOf",
+                    "GIT_CONFIG_VALUE_0": "y", "GIT_CONFIG_PARAMETERS": "'a.b=c'"}
+        original = os.environ.copy()
+        os.environ.update(injected)
+        try:
+            cleaned = gate.clean_test_env()
+        finally:
+            os.environ.clear()
+            os.environ.update(original)
+        for name in injected:
+            # assertFalse, not assertNotIn: a failing assertNotIn prints the whole environment.
+            self.assertFalse(name in cleaned, name)
 
     def test_a_receipt_test_runs_without_an_inherited_git_dir(self):
         """End to end: the command a receipt re-runs must not see GIT_DIR.

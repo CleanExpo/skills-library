@@ -16,6 +16,11 @@ THE POLICY (spec rev 3, section 9):
      SKILL.md (FileNotFoundError) leaves a directory in the scan for the caller to pass over.
   d. checked + skipped + failed + ignored == total top-level entries, counted once.
   e. A run that checked nothing fails.
+  f. (28/11/2026, UNI-3609) A top-level entry that git ignores in this checkout, by the one rule
+     in scripts/repo_ignored.py, ships in no clone: it is skipped and named, before the link
+     policy, so a machine-local link or file cannot fail a check that every clone passes. This
+     was the third estate check to go red that way (a gitignored symlink skills/senior-harness).
+     Outside a git checkout nothing is ignored, so the self-tests' plain temp roots are unchanged.
 
 Stdlib only.
 """
@@ -23,7 +28,25 @@ from __future__ import annotations
 
 import os
 import stat
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from repo_ignored import ignored_under  # noqa: E402  (one rule for "git ignores it here")
+
+
+def ignored_top_entries(root: Path) -> frozenset[str]:
+    """Top-level names under `root` that git ignores as a whole: the entry itself (a link or a
+    file, `<root.name>/<name>`) or the skill's own SKILL.md (`<root.name>/<name>/SKILL.md`, a
+    third-party pack such as skills/arkcli-*). An ignored backup or cache INSIDE a tracked skill
+    does not make that skill ignored. One rule, shared by every check-skill-* script."""
+    out = set()
+    for line in ignored_under(root.parent, root.name):
+        parts = line.split("/")
+        if parts[0] == root.name and len(parts) >= 2 and parts[1] and (
+                len(parts) == 2 or (len(parts) == 3 and parts[2] == "SKILL.md")):
+            out.add(parts[1])
+    return frozenset(out)
 
 
 def declared_links(manifest: Path) -> set[str]:
@@ -71,12 +94,14 @@ class Scan:
 
 
 def scan_top(root: Path, declared: set[str], *, skip_names: frozenset[str] = frozenset(),
+             git_ignored: frozenset[str] | None = None,
              islink=os.path.islink, isdir=_is_dir, skillstat=os.stat) -> Scan:
     """List `root`'s top-level entries and sort each into checked, skipped, failed or ignored.
 
     `islink`, `isdir` and `skillstat` are injectable so a self-test can raise the Windows fault
     on any OS. `skip_names` excludes a REAL directory from content checks; it never excludes a
-    link, so the link policy is applied to every entry first.
+    link, so the link policy is applied to every entry first. `git_ignored` is the set of names
+    git ignores here (policy f); None asks scripts/repo_ignored.py, the one rule.
     """
     scan = Scan()
     try:
@@ -84,9 +109,14 @@ def scan_top(root: Path, declared: set[str], *, skip_names: frozenset[str] = fro
     except OSError as exc:
         scan.failed.append(f"UNREADABLE {root}: {exc}")
         return scan
+    if git_ignored is None:
+        git_ignored = ignored_top_entries(Path(root))
     for name in names:
         scan.total += 1
         path = Path(root) / name
+        if name in git_ignored:
+            scan.skipped.append(f"SKIPPED {name}: git ignores it in this checkout (ships in no clone)")
+            continue
         try:
             link = islink(path)
         except OSError as exc:
@@ -181,6 +211,18 @@ def self_test() -> int:
         expect("A2: undeclared link fails and is named",
                scan.summary() == "checked=1 skipped=0 failed=1" and "UNDECLARED-LINK aaa-link" in scan.failed[0]
                and scan.problems())
+
+    # Leg A3 (policy f): a link git ignores here is skipped and named, not an undeclared-link
+    # failure; the same link with nothing ignored still fails, so the skip is the ignore rule's.
+    with tempfile.TemporaryDirectory() as tmp:
+        root = mkroot(tmp, ["aaa-link", "zzz-clean"])
+        is_link = lambda p: Path(p).name == "aaa-link"
+        scan = scan_top(root, set(), git_ignored=frozenset({"aaa-link"}), islink=is_link)
+        expect("A3: a git-ignored link is skipped, named, exit-neutral",
+               scan.summary() == "checked=1 skipped=1 failed=0" and "git ignores" in scan.skipped[0]
+               and not scan.problems())
+        expect("A3: with nothing ignored the same link still fails",
+               scan_top(root, set(), git_ignored=frozenset(), islink=is_link).failed)
 
     # Leg B: a real path that cannot be read is a failure, never a skip.
     with tempfile.TemporaryDirectory() as tmp:

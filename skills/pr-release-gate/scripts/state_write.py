@@ -17,7 +17,16 @@ CLI:
   state_write.py append PATH TEXT    adds TEXT and a newline
   state_write.py remove PATH         unlink; a missing file is fine
   state_write.py probe DIR           mkdir -p DIR, write and remove a file in it
-Library: write_atomic(path, data, mode=0o600), append_atomic(path, data), remove(path), probe(dir).
+  state_write.py private PATH        new content from stdin; folder 0700, file 0600 whatever
+                                     the umask or the old file's mode; a symlink at PATH is
+                                     replaced by a regular file, its destination untouched
+Library: write_atomic(path, data, mode=0o600), write_private(path, data), append_atomic(path, data),
+remove(path), probe(dir).
+
+write_private is also the one owner of "a file private to this account" outside the shepherd
+(28/11/2026, repeated-finding rule: the lockout handoff hook and bin/heygen-key-setup each wrote
+such a file their own way and each was found 0644 in review). Callers: hooks/PostToolUseFailure/
+10_lockout_handoff.py, bin/heygen-key-setup. Do not copy the recipe; call it.
 """
 from __future__ import annotations
 
@@ -46,6 +55,7 @@ def write_atomic(path, data: bytes, mode: int = 0o600) -> None:
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
     try:
         try:
+            os.fchmod(fd, mode)  # O_CREAT's mode is masked by the umask; the file must end at `mode`
             _write_fd(fd, data)
             os.fsync(fd)
         finally:
@@ -57,6 +67,21 @@ def write_atomic(path, data: bytes, mode: int = 0o600) -> None:
         except OSError:
             pass
         raise
+
+
+def write_private(path, data: bytes) -> None:
+    """Write `data` to `path` so that only this account can read it, whatever the umask and
+    whatever mode an older copy had: the folder is created or forced to 0700, the bytes go to a
+    0600 temp file in that folder and are renamed over the target (os.replace swaps a symlink at
+    `path` for the regular file as its LAST step; the link's destination is never written, and
+    nothing at `path` is touched before the new bytes are safely on disk). On any OSError the
+    old file or link is exactly as it was (Codex review of ee4c64ba, 28/11/2026: an early
+    unlink of the link lost it when the write then failed)."""
+    path = os.fspath(path)
+    folder = os.path.dirname(path) or "."
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    os.chmod(folder, 0o700)  # makedirs' mode is umasked and applies only to folders it created
+    write_atomic(path, data, mode=0o600)
 
 
 def append_atomic(path, data: bytes) -> None:
@@ -86,13 +111,15 @@ def probe(folder) -> None:
 
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    if len(argv) < 2 or argv[0] not in ("replace", "append", "remove", "probe"):
-        print("usage: state_write.py replace|append|remove|probe PATH [TEXT]", file=sys.stderr)
+    if len(argv) < 2 or argv[0] not in ("replace", "append", "remove", "probe", "private"):
+        print("usage: state_write.py replace|append|remove|probe|private PATH [TEXT]", file=sys.stderr)
         return 2
     verb, path = argv[0], argv[1]
     try:
         if verb == "replace":
             write_atomic(path, sys.stdin.buffer.read())
+        elif verb == "private":
+            write_private(path, sys.stdin.buffer.read())
         elif verb == "append":
             append_atomic(path, (" ".join(argv[2:]) + "\n").encode())
         elif verb == "remove":

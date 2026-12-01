@@ -29,6 +29,7 @@ import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE = ROOT / "scripts" / "pr_release_gate.py"
@@ -69,6 +70,11 @@ RED = {"total_count": 1, "check_runs": [{
     "app": {"slug": "github-actions"}}]}
 
 
+def redirects_git(name: str) -> bool:
+    return (name.startswith("GIT_") and name not in ("GIT_EDITOR", "GIT_PAGER")) \
+        or name in ("GH_HOST", "GH_REPO")
+
+
 class Fixture:
     """A bare 'GitHub' repository, a working clone on a receipted feature branch, and a
     second clone standing in for GitHub's own update-branch merge.
@@ -81,6 +87,12 @@ class Fixture:
     URL = "https://github.com/example/widget.git"
 
     def __init__(self, test: unittest.TestCase):
+        # With GIT_DIR set, every git command here acts on the caller's repository. On 30/11/2026
+        # that rewrote a real clone's origin address and branches. A file that imports this
+        # fixture takes setUpModule and tearDownModule with it.
+        redirected = sorted(filter(redirects_git, os.environ))
+        if redirected:
+            raise RuntimeError("git is redirected by " + ", ".join(redirected))
         self.tmp = tempfile.TemporaryDirectory()
         test.addCleanup(self.tmp.cleanup)
         base = Path(self.tmp.name)
@@ -261,7 +273,7 @@ def setUpModule() -> None:
     # belong to the harness, and publication correctly refuses them, so clear them here as
     # test_publish.py and test_attest.py do. Restored after the module.
     for k in list(os.environ):
-        if (k.startswith("GIT_") and k not in ("GIT_EDITOR", "GIT_PAGER")) or k in ("GH_HOST", "GH_REPO"):
+        if redirects_git(k):
             _AMBIENT[k] = os.environ.pop(k)
     # Main's branch-reuse check (inside verify_receipt since 13/11/2026) asks GitHub whether a
     # closed or merged PR used this branch name. The fixture's remote is a local bare repository
@@ -277,6 +289,15 @@ def tearDownModule() -> None:
     os.environ.update(_AMBIENT)
     for name, value in _SAVED.items():
         setattr(gate, name, value)
+
+
+class FixtureIsolationTests(unittest.TestCase):
+    def test_it_refuses_to_start_while_git_is_redirected(self):
+        """Another file that imports Fixture without this file's setUpModule, under a git hook."""
+        for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_EXEC_PATH", "GH_REPO"):
+            with self.subTest(name), mock.patch.dict(os.environ, {name: "/nonexistent"}):
+                with self.assertRaisesRegex(RuntimeError, name):
+                    Fixture(self)
 
 
 class UpdateBranchHookTests(unittest.TestCase):

@@ -40,6 +40,7 @@ run  hooks/Stop/test_05_remote_path.py
 run  hooks/Stop/test_05_wsl_and_hashes.py
 run  hooks/SessionStart/test_20_context_handoff_resume.py
 run  hooks/test_context_read_guard.py
+run  hooks/Stop/test_05_remote_resolution.py
 run  hooks/phone/test_backend_allowlist.py
 run  hooks/phone/test_gate_exit_code_class.py
 run  hooks/phone/test_gate_status_paths.py
@@ -60,6 +61,9 @@ run  skills/engineering-requirements/harness/test_case_set.py
 run  skills/engineering-requirements/tests/test_calibration_window.py
 run  scripts/test_board_pr_check.py
 run  scripts/test_check_control_register.py
+run  scripts/test_repo_ignored.py
+run  scripts/test_check_skill_freshness.py
+run  scripts/test_check_enforcement_wiring.py
 run  scripts/test_control_block_report.py
 run  scripts/test_run_estate_checks.py
 run  scripts/test_preflight.py
@@ -108,11 +112,14 @@ run  skills/guardian/tests/test_jev_cap_watcher.py
 run  skills/guardian/tests/test_jobs_lock.py
 run  skills/guardian/tests/test_live_claude_drift.py
 run  skills/guardian/tests/test_review_supersede.py
+run  hooks/PostToolUseFailure/test_lockout_handoff.py
 run  skills/gs-freeze/bin/test_check_freeze.py
 run  skills/orchestrator/tests/test_install.py
 run  skills/orchestrator/tests/test_orchestrator.py
 run  skills/orchestrator/tests/test_run_mutants.py
 run  skills/forge/tests/test_scan.py
+run  tests/test_bootstrap.py
+run  skills/adopt-gstack/install/test_denied_codex_skills.py
 run  skills/nexus-scientific/library/pacsomatic/tests/test_run_pacsomatic.py
 run  skills/nexus-deep/tests/test_nexus_deep_cli.py
 run  skills/pr-release-gate/tests/test_accept_verdict.py
@@ -125,6 +132,7 @@ run  skills/pr-release-gate/tests/test_auto_merge.py
 run  skills/pr-release-gate/tests/test_agent_merge_refused.py
 run  skills/pr-release-gate/tests/test_update_branch.py
 run  skills/pr-release-gate/tests/test_bot_receipt.py
+run  skills/pr-release-gate/tests/test_board_outbox.py
 run  skills/pr-release-gate/tests/test_pr_shepherd.py
 run  skills/pr-release-gate/tests/test_state_write.py
 run  skills/pr-release-gate/tests/test_ci_mirror_command_files.py
@@ -132,6 +140,8 @@ run  skills/pr-release-gate/tests/test_ci_mirror_e2e_ports.py
 run  skills/pr-release-gate/tests/test_cursor_lane_model.py
 run  tests/test_cursor_lane_removed.py
 run  skills/pr-release-gate/tests/test_ci_mirror_exemptions.py
+run  skills/pr-release-gate/tests/test_ci_mirror_unshallow_error.py
+run  skills/pr-release-gate/tests/test_ci_mirror_carsi_receipt_job.py
 run  skills/pr-release-gate/tests/test_ci_mirror_expressions.py
 run  skills/pr-release-gate/tests/test_ci_mirror_fresh_job.py
 run  skills/pr-release-gate/tests/test_ci_mirror_gate_repairs.py
@@ -168,14 +178,17 @@ run  skills/pr-release-gate/tests/test_ollama_lane_removed.py
 run  skills/pr-release-gate/tests/test_pr_release_gate.py
 run  skills/pr-release-gate/tests/test_issue_preflight.py
 run  skills/pr-release-gate/tests/test_issue_merged_with_main.py
+run  skills/pr-release-gate/tests/test_issue_mirror_clean_worktree.py
 run  skills/pr-release-gate/tests/test_affected_tests.py
 run  skills/pr-release-gate/tests/test_pr_word_in_filename.py
 run  skills/pr-release-gate/tests/test_inert_text.py
 run  skills/pr-release-gate/tests/test_hook_matchers.py
+run  skills/pr-release-gate/tests/test_release_by_action.py
 run  skills/pr-release-gate/tests/test_wrapper_shapes.py
 run  skills/pr-release-gate/tests/test_publish.py
 run  skills/pr-release-gate/tests/test_receipt_base_binding.py
 run  skills/pr-release-gate/tests/test_push_binds_pushed_ref.py
+run  skills/pr-release-gate/tests/test_receipt_not_retested.py
 run  skills/pr-release-gate/tests/test_first_push_empty_private_remote.py
 run  skills/pr-release-gate/tests/test_push_refuses_merged_branch.py
 run  skills/pr-release-gate/tests/test_receipt_autopublish.py
@@ -194,19 +207,24 @@ run  skills/spm/scripts/test_preflight.py
 run  skills/spm/scripts/test_journal_event.py
 run  skills/spm/scripts/test_board.py
 run  skills/spm/scripts/test_design_gate.py
+run  skills/supabase-write-gate/tests/test_gate_by_action.py
 run  skills/supabase-write-gate/tests/test_write_gate_scope.py
 run  skills/waterline/tests/test_anchor.py
 run  skills/waterline/tests/test_scripts.py
 run  tests/test_cloud_secrets_gate.py
+run  tests/test_cloud_secrets_gate_newlines.py
 run  tests/test_cloud_secrets_gate_names.py
 run  tests/test_cloud_secrets_gate_quoted.py
 run  tests/test_cloud_secrets_gate_author.py
 run  tests/test_cloud_secrets_gate_shipped.py
+run  tests/test_cloud_secrets_gate_single_line.py
 run  tests/test_harness_skill_slots.py
 run  tests/test_py39_floor.py
 run  tests/test_gates_spaced_cd_paths.py
 run  tests/test_find_cred.py
 run  tests/test_context_entrypoint.py
+run  tests/test_bin_secret_free_argv.py
+run  tests/test_enable_artlist.py
 
 # ---- skipped, with the reason each was skipped ----------------------------------
 # Third-party runtime dependencies this repo does not vendor or install. Observed

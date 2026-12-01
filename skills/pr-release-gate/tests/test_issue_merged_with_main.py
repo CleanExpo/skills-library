@@ -231,10 +231,10 @@ class IssueMergedWithMainTests(unittest.TestCase):
         seen: list[Path] = []
 
         def crash_on_merge(root, head, *args, **kwargs):
-            if kwargs:
+            if "--pull-request-only" in kwargs.get("mirror_args", ()):
                 seen.append(Path(root))
                 raise RuntimeError("mirror died")
-            return real(root, head, *args)
+            return real(root, head, *args, **kwargs)
         gate.run_ci_mirror = crash_on_merge
         self.addCleanup(setattr, gate, "run_ci_mirror", real)
         with self.assertRaises(RuntimeError):

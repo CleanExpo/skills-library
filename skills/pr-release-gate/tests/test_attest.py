@@ -238,6 +238,18 @@ class AttestTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"GIT_CONFIG_COUNT": "0"}):
             gate.publication_environment()
 
+    def test_git_config_quotepath_is_allowed(self):
+        # core.quotePath only changes how paths print; it cannot move the publication target
+        with mock.patch.dict(os.environ, {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.quotePath",
+                                          "GIT_CONFIG_VALUE_0": "false"}):
+            gate.publication_environment()  # must not raise
+
+    def test_git_config_core_keys_that_run_or_redirect_stay_refused(self):
+        for key in ("core.hooksPath", "core.fsmonitor", "core.sshCommand", "core.pager"):
+            with self.subTest(key=key):
+                self.assert_config_env_refused({"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": key,
+                                                "GIT_CONFIG_VALUE_0": "SECRET-VALUE-MUST-NOT-LEAK"})
+
     def test_git_config_remote_url_key_is_refused(self):
         self.assert_config_env_refused({"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "remote.origin.url",
                                         "GIT_CONFIG_VALUE_0": "SECRET-VALUE-MUST-NOT-LEAK"})

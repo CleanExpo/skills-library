@@ -11,8 +11,9 @@ local step becomes type-check, lint, and only the tests this change can affect.
 
 THE ONE OWNER. `plan()` is the only place that decides affected-or-full. `issue` records the
 command `python3 affected_tests.py run --base B --head H ...` as an ordinary --test command,
-so the receipt binds it and the pre-push `verify` re-runs exactly the same decision on the
-same two commits. Nobody passes a list of test files by hand.
+so the receipt binds it, and a `verify` that does re-run it (UNI-3566: a push that is not a
+work branch, a carried receipt) makes exactly the same decision on the same two commits.
+Nobody passes a list of test files by hand.
 
 FAIL-SAFE DIRECTION. Whenever the affected set cannot be computed, the answer is the FULL
 suite, under the per-repo heavy lock named by --heavy-lock (UNI-3541; required, because a

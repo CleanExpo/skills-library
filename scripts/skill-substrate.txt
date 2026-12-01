@@ -40,6 +40,7 @@ external ~/restoreassist-videos  # brand-video's reference build, on the machine
 external ~/.hermes      # hermes job/runtime state, machine-local by design
 external ~/.codex       # Codex CLI credentials and state; machine-local, never syncs
 external ~/.margot      # margot runtime state, machine-local
+external ~/.unite-group # the shared video-sync rule and verifier (VIDEO-SYNC-RULE.md, verify_sync.py) CLAUDE.md names; installed per machine, and the rule says a missing verifier is HOLD
 external ~/.composio    # Composio CLI credentials, machine-local
 external ~/session-handoffs  # MacBook handoff folder (the Mini's lives on its SSD); machine-local, does not sync
 external ~/.agents      # a machine-local skills directory; source of 9 of the 13 remaining symlinks

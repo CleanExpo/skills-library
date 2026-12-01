@@ -1,6 +1,6 @@
 ---
 name: supabase-write-gate
-description: Fail-closed PreToolUse gate on Supabase MCP writes. Read tools stay open; every write is denied unless a founder break-glass file names the project. Fires automatically on any mcp__*Supabase* call — you do not invoke it. Read this when a Supabase write is blocked, when adding a machine to the fleet, when a new Supabase read tool needs allowlisting, or when deciding how a schema change should reach production.
+description: Fail-closed PreToolUse gate on Supabase MCP writes. Read tools stay open; every write is denied unless a founder break-glass file names the project. Fires automatically on any call that could change a Supabase project, whatever the tool is called — you do not invoke it. Read this when a Supabase write is blocked, when adding a machine to the fleet, when a new Supabase read tool needs allowlisting, or when deciding how a schema change should reach production.
 version: 1
 updated: 2026-07-29
 ---
@@ -37,6 +37,11 @@ predicted its name. Verified: a fabricated `obliterate_everything` is blocked.
 has to parse as a read AND contain no mutating or privileged construct anywhere.
 `SELECT 1; DROP TABLE "Foo";` is blocked. So is a `WITH … DELETE … RETURNING` CTE.
 Unparseable is denied, never allowed.
+
+**Which calls are ours** (UNI-3634): the word "supabase" in the tool's name, or a write action
+with the inputs only that action takes, or any action on a project reference (20 lowercase
+letters). The desktop app names its connector by an id, so a name alone decided nothing. Any
+tool that carries a `command` or `cmd` is read as a shell, whatever it is called.
 
 Every decision is appended to `~/.claude/logs/supabase-write-gate.jsonl`.
 
@@ -110,8 +115,9 @@ The mandated branch-first validation was not running.
 python3 ~/.claude/skills/supabase-write-gate/scripts/install_supabase_write_gate.py
 ```
 
-Registers three matchers, each once: the Supabase MCP tools, `Bash` and `PowerShell`; a
-re-run adds whichever is missing. Idempotent, backs up `settings.json`, validates the JSON
+Registers one matcher, once: every tool except `Read`, `Edit`, `Write`, `NotebookEdit`, `Glob`
+and `Grep` (`hooks/lib/tool_call.py`). Entries under the older matchers are moved to it.
+Those six stay out so a broken gate can still be read and repaired. Idempotent, backs up `settings.json`, validates the JSON
 before writing. `bootstrap.sh`
 calls it, so a fresh machine is covered without anyone remembering — `hooks/` and
 `settings.json` are gitignored and do **not** sync with this repo. Installed and

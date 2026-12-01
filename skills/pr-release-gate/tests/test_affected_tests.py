@@ -12,8 +12,8 @@ What these tests hold, each against the real code path:
 3. A receipt issued under --heavy-lock makes the pre-push re-run hold that lock too.
 4. `publish` and the PR-create check refuse while the declared full-suite check on the head
    is pending, failed, skipped, cancelled or missing, and pass only on success.
-5. A Node mismatch with no matching Node installed refuses in under 5 seconds and never
-   queues, even while another process holds the lock; a matching installed Node is picked.
+5. A Node mismatch with no matching Node installed refuses without waiting for the lock or
+   queueing on it, while another process holds it; a matching installed Node is picked.
 """
 from __future__ import annotations
 
@@ -26,10 +26,10 @@ import subprocess
 import sys
 import tempfile
 import textwrap
-import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "affected_tests.py"
@@ -383,19 +383,35 @@ class NodeBeforeAnyLock(Fixture):
         return bin_dir
 
     @unittest.skipIf(LOCK_TOOL, LOCK_TOOL or "")
-    def test_mismatch_with_no_matching_node_refuses_in_seconds_without_queueing(self):
+    def test_mismatch_with_no_matching_node_refuses_before_waiting_for_the_lock(self):
+        # UNI-3655: no clock. A 5-second limit here went red on a busy Mini at 10.5 s. The
+        # holder keeps the lock until it is let go, and it is let go the moment the gate
+        # starts any command on the lock. So "the holder is still running" when the refusal
+        # arrives means nothing waited, however long the refusal took; a wait that gives up
+        # is seen too, and a gate that does wait is never left hanging.
         gate.NODE_SEARCH_GLOBS = (str(self.tmp / "nodes" / "*" / "bin" / "node"),)
         self.fake_node("9.1.0")
-        holder = subprocess.Popen([*LOCK_PROBE[:-1], "600", self.lock, "sleep", "30"]
-                                  if LOCK_PROBE[0].endswith("lockf") else
-                                  [LOCK_PROBE[0], self.lock, "sleep", "30"])
-        self.addCleanup(holder.kill)
-        time.sleep(0.5)
-        started = time.monotonic()
-        with self.assertRaisesRegex(ValueError, "NODE VERSION MISMATCH"):
-            gate.issue(self.args())
-        self.assertLess(time.monotonic() - started, 5.0)
+        with subprocess.Popen([*LOCK_PROBE, self.lock, "sh", "-c", "echo held; exec cat"],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as holder:
+            self.assertEqual(holder.stdout.readline(), "held\n")
+
+            class LetGoOnWait(subprocess.Popen):
+                def __init__(proc, argv, *args, **kwargs):
+                    if self.lock in str(argv):
+                        holder.stdin.close()
+                        holder.wait()
+                    super().__init__(argv, *args, **kwargs)
+
+            refusal = ""
+            with mock.patch.object(subprocess, "Popen", LetGoOnWait):
+                try:
+                    gate.issue(self.args())
+                except ValueError as exc:
+                    refusal = str(exc)
+            still_held = holder.poll() is None
+        self.assertTrue(still_held, "the lock was waited for before the Node mismatch refused")
         self.assertEqual(self.queued, [], "a Node mismatch must refuse before queueing")
+        self.assertIn("NODE VERSION MISMATCH", refusal)
 
     def test_a_matching_installed_node_is_picked_and_put_first_on_path(self):
         gate.NODE_SEARCH_GLOBS = (str(self.tmp / "nodes" / "*" / "bin" / "node"),)
@@ -487,8 +503,9 @@ class VitestConfigFromTheRepoScript(Fixture):
 
 
 class IssueThenPrePushVerify(Fixture):
-    """End to end: `issue --affected-tests` records the command, and the pre-push `verify`
-    re-runs the same affected selection. A full plan queues the whole issue on the lock."""
+    """End to end: `issue --affected-tests` records the command. A `verify` that re-runs it
+    (no published refs given, so the destination is unknown) makes the same selection; a
+    work-branch push does not re-run it (UNI-3566)."""
 
     def setUp(self):
         super().setUp()
@@ -522,7 +539,7 @@ class IssueThenPrePushVerify(Fixture):
         gate.persist_review_report = lambda path, head: path
         self.mirror_gaps: list = []
 
-        def fake_mirror(root, head, gaps=()):
+        def fake_mirror(root, head, gaps=(), **_mirror_kwargs):
             self.mirror_gaps.append(list(gaps))
             report = state / f"{head}.json"
             report.write_text(json.dumps({"head_sha": head, "verdict": "PASS", "results": []}))
@@ -565,6 +582,9 @@ class IssueThenPrePushVerify(Fixture):
         self.assertEqual([c["argv"] for c in calls],
                          [["vitest", "related", "--run", "src/a.ts"]] * 2)
         self.assertFalse(any(c["lock_held"] for c in calls))
+        self.assertEqual(gate.verify_receipt(Path(self.repo), published=[
+            "refs/heads/uni-3566-slug"]), 0)
+        self.assertEqual(len(self.npx_calls()), 2, "a work-branch push ran the tests again")
 
     @unittest.skipIf(LOCK_TOOL, LOCK_TOOL or "")
     def test_package_json_change_runs_the_full_suite_under_the_lock_in_issue_and_verify(self):

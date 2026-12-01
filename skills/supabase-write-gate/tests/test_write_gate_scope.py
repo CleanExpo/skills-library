@@ -29,6 +29,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
 GATE = REPO / "hooks" / "PreToolUse" / "supabase_write_gate.py"
+# The one matcher both installers write (hooks/lib/tool_call.py, UNI-3634).
+MATCHER = "^(?!(?:Read|Edit|Write|NotebookEdit|Glob|Grep)$)"
 INSTALLER = REPO / "skills" / "supabase-write-gate" / "scripts" / "install_supabase_write_gate.py"
 SHELL_TOOLS = ("Bash", "PowerShell")
 
@@ -1066,7 +1068,7 @@ class InstallerRegistersEveryMatcher(GateCase):
 
     def test_fresh_install(self):
         got = self.gate_matchers(self.install({}))
-        self.assertEqual(sorted(got), sorted(["mcp__.*[Ss]upabase.*", "Bash", "PowerShell"]))
+        self.assertEqual(sorted(got), [MATCHER])
 
     def real_matchers(self, settings: dict, command: str) -> list[str]:
         return [m.get("matcher") for m in settings["hooks"]["PreToolUse"]
@@ -1076,16 +1078,16 @@ class InstallerRegistersEveryMatcher(GateCase):
         fresh = self.install({})
         return fresh["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
 
-    def test_upgrade_adds_missing_matchers_once(self):
+    def test_upgrade_leaves_one_entry_under_the_one_matcher(self):
         command = self.installer_command()
         old = {"hooks": {"PreToolUse": [
             {"matcher": m, "hooks": [{"type": "command", "command": command}]}
-            for m in ("mcp__.*[Ss]upabase.*", "Bash")]}}
+            for m in ("mcp__.*[Ss]upabase.*", "Bash", "PowerShell")]}}
         once = self.install(old)
         twice = self.install(once)
         self.assertEqual(twice, once)
         self.assertEqual(sorted(self.real_matchers(twice, command)),
-                         sorted(["mcp__.*[Ss]upabase.*", "Bash", "PowerShell"]))
+                         [MATCHER])
 
     def test_a_command_that_is_not_the_installers_is_not_the_gate(self):
         """Reviews of a7ea0f3b and db611864: a lookalike file name and an echo naming the file
@@ -1095,10 +1097,10 @@ class InstallerRegistersEveryMatcher(GateCase):
             with self.subTest(fake=fake):
                 old = {"hooks": {"PreToolUse": [
                     {"matcher": m, "hooks": [{"type": "command", "command": fake}]}
-                    for m in ("mcp__.*[Ss]upabase.*", "Bash", "PowerShell")]}}
+                    for m in (MATCHER, "Bash", "PowerShell")]}}
                 got = self.install(old)
                 self.assertEqual(sorted(self.real_matchers(got, command)),
-                                 sorted(["mcp__.*[Ss]upabase.*", "Bash", "PowerShell"]))
+                                 [MATCHER])
 
     def test_only_the_exact_entry_the_installer_writes_counts(self):
         """Review of 5b79b600: an entry with the exact command but `"async": true` (which cannot
@@ -1111,11 +1113,11 @@ class InstallerRegistersEveryMatcher(GateCase):
                              "unknown extra key": {**written, "asyncRewake": True}}.items():
             with self.subTest(label):
                 old = {"hooks": {"PreToolUse": [{"matcher": m, "hooks": [shape]}
-                                                for m in ("mcp__.*[Ss]upabase.*", "Bash", "PowerShell")]}}
+                                                for m in (MATCHER, "Bash", "PowerShell")]}}
                 got = self.install(old)
                 exact = [m.get("matcher") for m in got["hooks"]["PreToolUse"]
                          if written in m.get("hooks", [])]
-                self.assertEqual(sorted(exact), sorted(["mcp__.*[Ss]upabase.*", "Bash", "PowerShell"]))
+                self.assertEqual(sorted(exact), [MATCHER])
 
 
 if __name__ == "__main__":

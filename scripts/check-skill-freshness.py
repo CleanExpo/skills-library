@@ -32,6 +32,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import skill_scan
+from repo_ignored import ignored_under  # noqa: E402  (one rule for "git ignores it here")
 
 ROOT = Path(__file__).resolve().parent.parent
 RETIRED = ROOT / "scripts" / "retired-models.txt"
@@ -103,6 +104,12 @@ def scan(skills: Path, ids, declared: set[str] = frozenset(), **scan_kw
 
     The top level of skills/ goes through skill_scan.scan_top first, so an undeclared link is a
     named failure here exactly as it is in the other three checkers; a declared one is a note.
+
+    A file git ignores in this checkout (scripts/repo_ignored.py, the one rule) ships in no clone,
+    so it is skipped, counted, and named in one note. Outside a git checkout nothing is ignored
+    and every file on disk is read, which fails towards reporting. 28/11/2026: 16 such files on a
+    MacBook (skills/synced/*, skills/.trash/*, a .bak) failed this check there while every clone
+    passed, the third estate check to go red that way.
     """
     found, notes, rx = set(), [], matcher(ids)
     counts = {"checked": 0, "skipped": 0}
@@ -110,8 +117,14 @@ def scan(skills: Path, ids, declared: set[str] = frozenset(), **scan_kw
     notes.extend(top.skipped)
     files, failures = skill_scan.walk_files(skills)
     failures = top.problems() + failures
+    ignored = ignored_under(skills.parent, skills.name)
+    ignored_seen = 0
     for path in files:
         try:
+            if path.relative_to(skills.parent).as_posix() in ignored:
+                counts["skipped"] += 1
+                ignored_seen += 1
+                continue
             if path.is_symlink() or not path.is_file():
                 counts["skipped"] += 1
                 continue
@@ -126,6 +139,9 @@ def scan(skills: Path, ids, declared: set[str] = frozenset(), **scan_kw
         counts["checked"] += 1
         rel = path.relative_to(skills.parent).as_posix()
         found.update((rel, m.group(1)) for m in rx.finditer(text))
+    if ignored_seen:
+        notes.append(f"git ignores {ignored_seen} file{'s' if ignored_seen != 1 else ''} under {skills.name}/ "
+                     "in this checkout: not scanned (they ship in no clone)")
     if counts["checked"] == 0:
         failures.append("NOTHING-CHECKED the scan read no file under skills/")
     return found, failures, notes, counts

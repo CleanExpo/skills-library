@@ -120,7 +120,9 @@ Click paths are for github.com. Agents do not change repository settings.
 4. **Merge queue (optional, after a week of auto-merge).** Settings > Branches > `main` rule >
    tick "Require merge queue": merge method Squash, "Maximum pull requests to build" 1,
    "Minimum pull requests to merge" 1, "Only merge non-failing pull requests" on, status
-   check timeout 60 minutes. Without the queue, auto-merge alone is enough; turn on
+   check timeout longer than the `timeout-minutes` of the `checks` job in
+   `.github/workflows/estate-checks.yml` plus the wait for a free runner, or the queue treats
+   a healthy run as failed. Without the queue, auto-merge alone is enough; turn on
    "Require branches to be up to date before merging" in the same rule so the receipt binds
    to the commit that lands.
 5. **Reusable workflow access** (for the callers below): Settings > Actions > General >

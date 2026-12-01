@@ -22,6 +22,9 @@ the entry we write:
   - that interpreter ran a script of ours, the way the hook runs, and gave the computed answer.
     A name, a path or an exit code is not proof.
 Only a sound entry is ever removed, and only while a sound one stays that is at least as strong.
+An installer that moves to a wider matcher names the ones it replaces (`retired`). A sound entry
+under a retired matcher counts as one under the new matcher and is moved there, so the gate does
+not run twice on the tools both matchers cover (UNI-3634).
 Anything else is left as it is, and reported when it names our script, because it may be a second
 run of the gate that we cannot place.
 """
@@ -54,7 +57,7 @@ EXTRA = {
 
 class Change(NamedTuple):
     added: list[str]      # matchers that got this installer's entry
-    removed: list[str]    # matchers that lost a second sound entry, once for each
+    removed: list[str]    # matchers that lost a sound entry another one covers, once for each
     unplaced: list[str]   # matchers of entries that name the script and were left alone
 
     @property
@@ -154,20 +157,35 @@ def _unplaced(pre: list, matchers: list[str], command: str) -> list[str]:
             for hook in item["hooks"] if id(hook) not in placed and name in json.dumps(hook)]
 
 
-def ensure(pre: list, matchers: Iterable[str], command: str) -> Change:
+def ensure(pre: list, matchers: Iterable[str], command: str,
+           retired: Iterable[str] = ()) -> Change:
     """Leave exactly one sound entry for this command under each matcher, changing `pre` in place.
 
-    `command` is the installer's own: `<interpreter> "<script>" [arguments]`."""
+    `command` is the installer's own: `<interpreter> "<script>" [arguments]`.
+    `retired` names matchers that the one matcher given now covers."""
     if len(_split(_argv(command))[1]) < 1:
         raise ValueError(f"not an interpreter and a script: {command!r}")
-    matchers = list(matchers)
+    matchers, retired = list(matchers), list(retired)
+    if retired and len(matchers) != 1:
+        raise ValueError("only one matcher can replace the retired ones")
     added, removed = [], []
+    owned = {m: len(_sound(pre, m, command)) for m in matchers}
+    for old in retired:
+        for item, hook in _sound(pre, old, command):
+            item["hooks"][:] = [h for h in item["hooks"] if h is not hook]
+            if not item["hooks"]:
+                pre[:] = [i for i in pre if i is not item]
+            pre.append({"matcher": matchers[0], "hooks": [hook]})
+            removed.append(old)
     for matcher in matchers:
         found = _sound(pre, matcher, command)
         if found:
-            removed += [matcher] * _keep_one(pre, found)
+            _keep_one(pre, found)
         else:
             pre.append({"matcher": matcher, "hooks": [entry(command)]})
+        if owned[matcher]:
+            removed += [matcher] * (owned[matcher] - 1)
+        else:
             added.append(matcher)
     return Change(added, removed, _unplaced(pre, matchers, command))
 
@@ -186,12 +204,14 @@ def _private_file(folder: Path, prefix: str, data: bytes, like: Path | None) -> 
     return Path(name)
 
 
-def register(settings: Path, matchers: Iterable[str], command: str) -> Change:
+def register(settings: Path, matchers: Iterable[str], command: str,
+             retired: Iterable[str] = ()) -> Change:
     """ensure() on a settings.json. Backs up first, and writes nothing when nothing changed."""
     settings = Path(os.path.realpath(settings))     # never swap a symlink for a plain file
     before = settings.read_bytes() if settings.exists() else None
     data = json.loads(before.decode("utf-8")) if before is not None else {}
-    change = ensure(data.setdefault("hooks", {}).setdefault("PreToolUse", []), matchers, command)
+    change = ensure(data.setdefault("hooks", {}).setdefault("PreToolUse", []), matchers, command,
+                    retired)
     name = PurePath(_split(_argv(command))[1][0]).name
     if change.changed:
         # ensure_ascii=False: the default rewrote every non-ASCII character in the user's settings.
@@ -213,7 +233,7 @@ def register(settings: Path, matchers: Iterable[str], command: str) -> Change:
     for matcher in change.added:
         print(f"REGISTERED PreToolUse[{matcher}] -> {name}")
     for matcher in change.removed:
-        print(f"REMOVED a second PreToolUse[{matcher}] -> {name}")
+        print(f"REMOVED PreToolUse[{matcher}] -> {name} (one other entry covers it)")
     if not change.changed:
         print(f"ALREADY REGISTERED: {name}")
     for matcher in change.unplaced:

@@ -516,7 +516,11 @@ class ExemptionExactnessTests(unittest.TestCase):
         self.assertNotIn(("agent-pr-checks.yml", "security-scan", "Scan for Secrets"), steps)
         for e in data["exempt"]:
             self.assertTrue(str(e.get("reason", "")).strip())
-            self.assertNotEqual(e.get("step"), "*")
+        # A missing job or step matches everything, the same as "*". One whole-job entry is
+        # allowed: the GitHub-only receipt job (UNI-3654). Any other one fails here.
+        wide = [(e["workflow"], e.get("job", "*"), e.get("step", "*")) for e in data["exempt"]
+                if "*" in (e.get("job", "*"), e.get("step", "*"))]
+        self.assertEqual([("nexus-release-receipt.yml", "receipt", "*")], wide)
 
     def test_carsi_security_scans_declare_the_counted_gap(self):
         """Kind C: Snyk / Dependency Review / Trivy are checks; exempting them is a gap."""

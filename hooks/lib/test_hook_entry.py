@@ -17,6 +17,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -35,7 +36,9 @@ NOT_YET = {
     "skills/standards-guard/install/install-standards-egress-gate.py":
         "standards egress installer, outside grill 18",
 }
-SKIP_DIRS = {".git", "node_modules", "__pycache__", ".tmp-enforce"}
+# plugins/ holds other repositories (marketplace clones, plugin caches); their installers are
+# not this library's and are reviewed where they live.
+SKIP_DIRS = {".git", "node_modules", "__pycache__", ".tmp-enforce", "plugins"}
 
 
 def load(name: str, path: Path):
@@ -160,7 +163,7 @@ def release_installer(tmp: Path) -> Installer:
              REPO / "skills" / "pr-release-gate" / "scripts" / "install_pr_release_gate.py")
     m.SETTINGS = tmp / "settings.json"
     m.GATE = Path("/opt/pr-release-gate-test/pr_release_gate.py")
-    return Installer("pr_release_gate", m, m.SETTINGS, m.SHELL_MATCHERS, m.hook_command(),
+    return Installer("pr_release_gate", m, m.SETTINGS, m.MATCHERS, m.hook_command(),
                      m.install_claude_hook)
 
 
@@ -406,6 +409,77 @@ class OneSoundEntryPerMatcher(EveryInstaller):
                 left = [p.name for p in inst.settings.parent.glob("settings.json*")
                         if ".bak." not in p.name]
                 self.assertEqual(left, ["settings.json"])
+
+
+class AWiderMatcherReplacesTheOldOnes(EveryInstaller):
+    """UNI-3634: the gate is registered for every tool that can act. Each entry from before is moved,
+    never left beside the new one: two release gates on one command collided (UNI-3522)."""
+
+    OLD = {"pr_release_gate": ("Bash", "PowerShell"),
+           "supabase_write_gate": ("mcp__.*[Ss]upabase.*", "Bash", "PowerShell")}
+    SEEN = ("Bash", "PowerShell", "Monitor", "mcp__terminal__run_in_terminal",
+            "mcp__Desktop_Commander__start_process", "mcp__claude_ai_Supabase__apply_migration",
+            "mcp__8777c965-460d-4500-92f4-872faed47b19__apply_migration",
+            "mcp__github__merge_pull_request", "AToolAddedNextYear", "ReadAndRun", "BashRead")
+
+    def old(self, inst, **extra) -> dict:
+        hook = {"type": "command", "command": inst.command, **extra}
+        return {"hooks": {"PreToolUse": [{"matcher": m, "hooks": [dict(hook)]}
+                                         for m in self.OLD[inst.label]]}}
+
+    def test_old_entries_become_one(self):
+        for inst in self.installers():
+            with self.subTest(inst.label):
+                got = inst.install(self.old(inst))
+                self.assertEqual(got["hooks"]["PreToolUse"], [
+                    {"matcher": inst.matchers[0],
+                     "hooks": [{"type": "command", "command": inst.command}]}])
+                self.assertEqual(inst.install(got), got)
+
+    def test_the_strongest_old_entry_is_the_one_kept(self):
+        for inst in self.installers():
+            with self.subTest(inst.label):
+                data = self.old(inst)
+                data["hooks"]["PreToolUse"][0]["hooks"][0].update(timeout=3600, onFailure="block")
+                got = inst.install(data)["hooks"]["PreToolUse"]
+                self.assertEqual([i["matcher"] for i in got], list(inst.matchers))
+                self.assertEqual(got[0]["hooks"], [{"type": "command", "command": inst.command,
+                                                    "timeout": 3600, "onFailure": "block"}])
+
+    def test_another_hook_under_an_old_matcher_stays_there(self):
+        other = {"type": "command", "command": "python other.py"}
+        for inst in self.installers():
+            with self.subTest(inst.label):
+                data = self.old(inst)
+                data["hooks"]["PreToolUse"][0]["hooks"].append(other)
+                got = inst.install(data)["hooks"]["PreToolUse"]
+                self.assertIn({"matcher": self.OLD[inst.label][0], "hooks": [other]}, got)
+                self.assertEqual(len(got), 2)
+
+    def test_an_old_entry_that_cannot_block_is_left_and_reported(self):
+        for inst in self.installers():
+            with self.subTest(inst.label):
+                weak = self.old(inst, **{"async": True})
+                got = inst.install(weak)
+                self.assertEqual(inst.exact_matchers(got), list(inst.matchers))
+                self.assertEqual(len(got["hooks"]["PreToolUse"]), len(self.OLD[inst.label]) + 1)
+
+    def test_one_matcher_sees_every_tool_that_can_act_and_no_file_tool(self):
+        for inst in self.installers():
+            (matcher,) = inst.matchers
+            for tool in self.SEEN:
+                with self.subTest(installer=inst.label, tool=tool):
+                    self.assertTrue(re.search(matcher, tool))
+            for tool in ("Read", "Edit", "Write", "NotebookEdit", "Glob", "Grep"):
+                with self.subTest(installer=inst.label, tool=tool):
+                    self.assertFalse(re.search(matcher, tool))
+
+    def test_only_one_matcher_can_replace_others(self):
+        sys.path.insert(0, str(LIB))
+        self.addCleanup(sys.path.remove, str(LIB))
+        import hook_entry
+        with self.assertRaises(ValueError):
+            hook_entry.ensure([], ("A", "B"), 'python "x.py"', ("C",))
 
 
 class EveryHookInstallerUsesTheSharedRule(unittest.TestCase):

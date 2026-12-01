@@ -224,6 +224,16 @@ check(not blocked(f"The file's sha256 hash is `{DIGEST}`."),
 check(blocked(f"HEAD `{DIGEST}` pushed, sha256 verified."),
       "[main] a commit claim beside a digest label is refused")
 
+# The WSL rules sit beside main's other sources. Each must still be asked, or it is lost unseen.
+for source, reply in (("remote_sha_resolves", "The work is in commit `0d0fa08d`."),
+                      ("fleet_sha_resolves", "The work is in commit `0d0fa08d`."),
+                      ("fleet_rel_path_exists", "The note is at `docs/plan-wsl-test-3642.md`.")):
+    real_source = getattr(cv, source)
+    refused = blocked(reply)
+    setattr(cv, source, lambda *a, **k: True)
+    check(refused and not blocked(reply), f"[main] {source} is still asked, and its answer counts")
+    setattr(cv, source, real_source)
+
 cv.subprocess.run = real_run
 work.cleanup()
 print(f"{'PASS' if not failures else 'FAIL'}: WSL and file-hash rules ({len(failures)} failing)")

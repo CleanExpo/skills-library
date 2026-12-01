@@ -119,6 +119,11 @@ hooks/autonomy_gate_hook.py
 !estate/**
 skills/deprecated/
 skills/in-progress/
+# CARSI conveyor: on this MacBook only until its own PR lands (UNI-3615). It was committed on
+# the config-audit branch by mistake and reviewed there for the first time (a lost-update P1 in
+# its tick); Phill ruled 28/11/2026 to split it off. Ignored so the estate checks on a working
+# tree agree with a clone; the conveyor branch removes this line when it adds the folder.
+skills/carsi-conveyor/
 # nested third-party git clone (garrytan/gstack) — must not sync as a gitlink
 skills/gstack/
 # gstack's own setup links, created per machine by skills/adopt-gstack/install/install-gstack.sh
@@ -266,6 +271,32 @@ skills/**/*.pre-*
 # A hook script that settings.json runs from the folder root (UNI-3642). Ignored by default,
 # it existed on one machine only.
 !nexus-activity.sh
+
+# Explicit, narrowly scoped allowlist for the portable Home Repo. Runtime state and secrets remain ignored.
+!home/
+!home/START.md
+!home/REPO-MAP.md
+!home/INTELLIGENCE.md
+!home/ACCOUNT-CONTINUITY.md
+
+# Third-party managed skill packs (28/11/2026). skills/arkcli-* (25 dirs, 135 files) and their
+# manifest are installed and re-fetched by the BytePlus `arkcli` tool, which owns them
+# (`.arkcli-managed-skills.json` records its content hashes). Same class as skills/synced/
+# above: a copy of an upstream source with a first home elsewhere, so this repo must not
+# become its second home. Per-machine install, like gstack.
+skills/arkcli-*/
+skills/.arkcli-managed-skills.json
+
+# Editor/script backups of bin/ tools, same class and reason as the hooks/ and skills/ rules
+# above. bin/find-cred.bak-20261025-twilio sat untracked from 25/10/2026 and, because the
+# release gate counts `??`, blocked the push it was in the way of.
+bin/**/*.bak-*
+
+# Retired Stop hook. Founder directive 12/11/2026: boards do not control whether a
+# conversation may end; do not re-register hooks/Stop/06_keep_working.py or recreate its
+# marker. The file stays on this disk until Phill approves its removal, but it must not sync
+# as if it were live enforcement.
+hooks/Stop/06_keep_working.py
 
 # Python bytecode caches, everywhere. KEEP THIS BLOCK LAST. Every `!dir/**` negation above
 # re-includes the caches inside that folder, so each new negation needed its own cache rule

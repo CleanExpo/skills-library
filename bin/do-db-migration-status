@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Read-only migration status for every DigitalOcean managed Postgres cluster on this account.
+# Connection strings are resolved internally and never printed. Each query runs in a
+# READ ONLY transaction, so this script cannot change any database.
+# Output per cluster: name, then "<n> applied, latest <migration>" or the connection error class.
+# Written 15/10/2026 at Phill's request so Claude can check DB state without seeing secrets.
+# 28/11/2026: the URI is split into libpq PG* variables for the psql child instead of being passed
+# as an argument, because process arguments are visible to every process on the machine (ps),
+# redirects or not. libpq does not expand a URI handed to it through PGDATABASE (checked against
+# psql 17.4: it tried the local socket), so the split is done here, with python3 reading the URI
+# from stdin for the same reason.
+set -u
+export PGCONNECT_TIMEOUT="${PGCONNECT_TIMEOUT:-10}"
+SQL="BEGIN READ ONLY; SELECT count(*)||' applied, latest '||coalesce(max(migration_name),'(none)') FROM _prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL; COMMIT;"
+SPLIT='import sys
+from urllib.parse import parse_qs, unquote, urlparse
+u = urlparse(sys.stdin.read().strip())
+if u.scheme not in ("postgres", "postgresql") or not u.hostname:
+    sys.exit(1)
+q = parse_qs(u.query)
+print(u.hostname, u.port or 5432, unquote(u.username or ""), unquote(u.password or ""),
+      unquote((u.path or "/").lstrip("/")) or "postgres", (q.get("sslmode") or ["require"])[0], sep="\n")'
+
+doctl databases list --format ID,Name,Engine --no-header | while read -r id name engine; do
+  if [ "$engine" != "pg" ]; then
+    echo "== $name: skipped ($engine, not Postgres)"
+    continue
+  fi
+  # </dev/null: nothing inside the loop may read the cluster list that the loop itself is reading.
+  uri="$(doctl databases connection "$id" --format URI --no-header 2>/dev/null </dev/null)"
+  if [ -z "$uri" ]; then
+    echo "== $name: could not resolve connection (not printed)"
+    continue
+  fi
+  h=""; po=""; us=""; pw=""; db=""; ssl=""
+  { IFS= read -r h; IFS= read -r po; IFS= read -r us; IFS= read -r pw; IFS= read -r db; IFS= read -r ssl; } < <(printf '%s' "$uri" | python3 -c "$SPLIT")
+  unset uri
+  if [ -z "$h" ]; then
+    echo "== $name: connection string not in the expected shape (not printed)"
+    continue
+  fi
+  out="$(PGHOST="$h" PGPORT="$po" PGUSER="$us" PGPASSWORD="$pw" PGDATABASE="$db" PGSSLMODE="$ssl" psql -At -v ON_ERROR_STOP=1 -c "$SQL" 2>&1 </dev/null | grep -v '^BEGIN$\|^COMMIT$' | tail -1)"
+  unset pw us h po db ssl
+  case "$out" in
+    *applied,*) echo "== $name: $out" ;;
+    *"does not exist"*) echo "== $name: reachable, no _prisma_migrations table in the default database" ;;
+    *"timeout"*|*"accepting TCP/IP"*|*"Connection refused"*) echo "== $name: UNREACHABLE from this machine (DigitalOcean trusted sources)" ;;
+    *"password authentication failed"*) echo "== $name: credentials rejected" ;;
+    *) echo "== $name: error (details withheld)" ;;
+  esac
+done

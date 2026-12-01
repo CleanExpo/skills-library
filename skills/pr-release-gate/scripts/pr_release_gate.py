@@ -1710,15 +1710,114 @@ def push_refspec_sources(tokens: list[str]) -> list[str] | None:
     return sources
 
 
+def push_default(root: Path) -> str:
+    """`push.default` in lower case; "" when it is not set."""
+    setting = subprocess.run(["git", "config", "--get", "push.default"], cwd=root,
+                             text=True, capture_output=True, check=False)
+    return setting.stdout.strip().lower() if setting.returncode == 0 else ""
+
+
+def typed_push_refs(command: str, root: Path) -> list[str] | None:
+    """The full ref a typed `git push` publishes to, or None when the text does not settle it.
+
+    Only one spelling is read: `origin`, then nothing, HEAD or the checked-out branch, with no
+    destination. It publishes to the branch of the same name, unless push.default is
+    `upstream`, which sends it to whatever the branch tracks (it can be main). Every other
+    form is None, and the caller then treats the destination as unknown (UNI-3566)."""
+    segments = shell_segments(command)
+    sources = push_refspec_sources(segments[0]) if len(segments) == 1 else None
+    if sources is None:
+        return None
+    operands = push_operands(segments[0])
+    branch = run_git("symbolic-ref", "--short", "HEAD", cwd=root)
+    if (push_default(root) not in ("", "simple", "current")
+            or any(operand not in ("HEAD", branch) for operand in operands[1:])):
+        return None
+    return [f"refs/heads/{branch}"] if pushes_to_origin(root, operands[:1]) else None
+
+
+# The settings a remote may carry without changing where, or how, a push to it is delivered
+# (its addresses are checked by value). Any other one, such as `vcs` or `receivepack`, is unknown.
+ORIGIN_SETTINGS = {"url", "pushurl", "fetch", "prune", "tagopt", "gh-resolved"}
+
+
+def pushes_to_origin(root: Path, remote: list[str]) -> bool:
+    """Does a push to `remote` reach the GitHub repository whose checks test it?
+
+    Asked of git, never inferred from one setting: the addresses it would really push to, after
+    pushurl, insteadOf and pushInsteadOf from every scope and the environment. Yes only when
+    there is exactly one and it is the same github.com repository as this clone's own
+    remote.origin.url, the one whose checks `publish` and the PR actions read. Everything else
+    is no, which runs the commands again. Not read: what carries the bytes to that address (ssh
+    config, core.sshCommand, a proxy, DNS)."""
+    if remote != ["origin"]:
+        return False
+
+    def read(*args: str) -> list[str]:
+        return subprocess.run(["git", *args], cwd=root, text=True, capture_output=True,
+                              check=False).stdout.splitlines()
+    keys = {line.rsplit(".", 1)[-1].lower()
+            for line in read("config", "--name-only", "--get-regexp", r"^remote\.origin\.")}
+    named = read("config", "--local", "--get", "remote.origin.url")
+    sent = read("remote", "get-url", "--push", "--all", "origin")
+    try:
+        return ({"url"} <= keys <= ORIGIN_SETTINGS and len(sent) == 1
+                and origin_github_repo(named[0]) == origin_github_repo(sent[0]))
+    except (IndexError, ValueError):
+        return False
+
+
+def push_operands(tokens: list[str]) -> list[str]:
+    """The words of a push that are not flags: the remote, then the refspecs. Only for a form
+    push_refspec_sources reads (it refuses every flag that could take the next word)."""
+    rest = tokens[1:]
+    if rest[:1] == ["-C"]:
+        rest = rest[2:]
+    return [token for token in rest[1:] if not token.startswith("-")]
+
+
+# --- which pushes GitHub proves, so the Mac does not prove them again (UNI-3566) ---------------
+# `issue` runs every recorded command on the clean HEAD it signs. The push hook, git's pre-push
+# and `gh pr create` then each ran all of them again on the same commit: 4959ccef had a review
+# in 5 minutes on 29/11/2026 and reached GitHub about two hours later. For a work branch that
+# repeat proves nothing more, because GitHub runs the declared full suite on the same commit and
+# no PR opens, and no receipt status is published, before it succeeds. For any other push it can
+# be the only execution between a signed claim and a deploy, so it stays.
+# Allow-list, not a list of protected names: a branch it does not recognise is re-run, which
+# costs time, never a check.
+WORK_BRANCH = re.compile(
+    r"refs/heads/(?:(?:[A-Za-z0-9._-]+/)?(?:uni|ra|gp|syn)-[0-9]+(?:-[A-Za-z0-9._-]+)?"
+    r"|(?:fix|feat|docs|chore|test|claude|codex|phillmcgurk)/[A-Za-z0-9._/-]+)")
+
+
+def is_work_branch(ref: str) -> bool:
+    return (WORK_BRANCH.fullmatch(ref) is not None
+            and ref.rsplit("/", 1)[-1] not in DELETION_PROTECTED_REFS)
+
+
+def rerun_needed(root: Path, base: str, head: str, receipt: dict,
+                 published: list[str] | None) -> bool:
+    """Must the recorded commands run again before this release action? Yes, unless ALL hold:
+      - the receipt was issued on this exact commit, not carried to it (`issue` never ran the
+        commands on a carried receipt's commit);
+      - every ref published is a work branch (`published` is None when that is not known; []
+        is a PR action, which publishes no commit);
+      - the repository declares the GitHub check that runs the full suite, and the commit on
+        main this branch started from declares the same: a branch cannot declare its own proof."""
+    if "carried" in receipt or published is None:
+        return True
+    if not all(is_work_branch(ref) for ref in published):
+        return True
+    declared = _affected_module().declared_full_suite_checks
+    return not declared(root, head) or declared(root, head) != declared(root, base)
+
+
 def push_remote_operand(tokens: list[str]) -> str | None:
     """The remote a typed `git push` names, or None when it names none or the form is not
     one push_refspec_sources reads. Same grammar, so the two never disagree on a command."""
     if push_refspec_sources(tokens) is None:
         return None
-    rest = tokens[1:]
-    if rest[:1] == ["-C"]:
-        rest = rest[2:]
-    operands = [token for token in rest[1:] if not token.startswith("-")]
+    operands = push_operands(tokens)
     return operands[0] if operands else None
 
 
@@ -1828,9 +1927,7 @@ def assert_push_publishes_head(command: str, root: Path, head: str) -> None:
             raise ValueError(f"git config `{name}` makes this push publish refs the command "
                              "does not name, so nothing binds them to the reviewed head")
     if not sources:
-        setting = subprocess.run(["git", "config", "--get", "push.default"], cwd=root,
-                                 text=True, capture_output=True, check=False)
-        default = setting.stdout.strip().lower() if setting.returncode == 0 else ""
+        default = push_default(root)
         if default not in PUSH_DEFAULT_CURRENT_ONLY:
             raise ValueError(
                 f"`push.default={default}` publishes refs this command does not name")
@@ -2012,6 +2109,16 @@ def pre_push_branches(path: str | Path) -> list[str]:
         if remote_ref.startswith("refs/heads/") and set(local_sha) != {"0"}:
             names.append(remote_ref[len("refs/heads/"):])
     return names
+
+
+def pre_push_refs(path: str | Path, remote: str) -> list[str] | None:
+    """Every ref the push publishes, in full and tags included (deletions skipped); None when
+    it goes anywhere but origin. Read after pre_push_branches, which refuses a line that is
+    not four fields."""
+    if not pushes_to_origin(Path.cwd(), [remote]):
+        return None
+    fields = [line.split() for line in Path(path).read_text().splitlines() if line.strip()]
+    return [parts[2] for parts in fields if set(parts[1]) != {"0"}]
 
 
 def pre_push_commits(path: str | Path) -> list[str]:
@@ -2350,15 +2457,26 @@ ATTEST_ALLOWED_GIT_VARS = frozenset({"GIT_EDITOR", "GIT_PAGER", "GIT_ASKPASS"})
 _GIT_CONFIG_ENTRY = re.compile(r"GIT_CONFIG_(KEY|VALUE)_(0|[1-9][0-9]*)")
 
 
+def _safe_config_key(key: str) -> bool:
+    """True for a config key that cannot move the publication target.
+
+    hook.* runs only Cloudroom's own hooks. core.quotepath only changes how paths print
+    (Claude Code exports it on every shell, RA-8145). No other core.* key is safe:
+    core.hooksPath, core.fsmonitor, core.worktree and similar run or redirect git."""
+    k = key.lower()
+    return k.startswith("hook.") or k == "core.quotepath"
+
+
 def redirecting_env_names() -> list[str]:
     """Names of environment variables that could move the publication target.
 
     Every GIT_* is refused except the editor/pager/askpass trio and one narrow shape:
     the GIT_CONFIG_COUNT/KEY_n/VALUE_n triple that Cloudroom shells export for their
     own hooks. That triple passes only when COUNT is a canonical integer, the KEY_n and
-    VALUE_n indices are exactly 0..COUNT-1, and every KEY_n starts with "hook." (any
-    other key, such as remote.*, url.*.insteadOf or core.*, can redirect git). Values
-    are never read, except KEY_n, which holds a config key name, not a secret."""
+    VALUE_n indices are exactly 0..COUNT-1, and every KEY_n is a safe key (see
+    _safe_config_key: hook.* or core.quotepath; remote.*, url.*.insteadOf and other
+    core.* keys can redirect git). Values are never read, except KEY_n, which holds a
+    config key name, not a secret."""
     cfg = {n for n in os.environ if n == "GIT_CONFIG_COUNT" or _GIT_CONFIG_ENTRY.fullmatch(n)}
     allowed: set[str] = set()
     count = os.environ.get("GIT_CONFIG_COUNT")
@@ -2366,7 +2484,7 @@ def redirecting_env_names() -> list[str]:
         n = int(count)
         expected = {f"GIT_CONFIG_{kind}_{i}" for i in range(n) for kind in ("KEY", "VALUE")}
         if cfg - {"GIT_CONFIG_COUNT"} == expected and all(
-                os.environ[f"GIT_CONFIG_KEY_{i}"].lower().startswith("hook.") for i in range(n)):
+                _safe_config_key(os.environ[f"GIT_CONFIG_KEY_{i}"]) for i in range(n)):
             allowed = cfg
     return sorted(
         name for name in os.environ
@@ -2383,8 +2501,12 @@ GIT_REDIRECT_VARS = (
 
 
 def clean_test_env() -> dict:
-    """The ambient environment minus anything that would redirect a `git` child."""
-    return {k: v for k, v in os.environ.items() if k not in GIT_REDIRECT_VARS}
+    """The ambient environment minus anything that would redirect a `git` child.
+
+    GIT_CONFIG_COUNT / GIT_CONFIG_KEY_n / GIT_CONFIG_VALUE_n inject config (for example
+    url.*.insteadOf) into every git child, so they are stripped with the redirect list."""
+    return {k: v for k, v in os.environ.items()
+            if k not in GIT_REDIRECT_VARS and not k.startswith("GIT_CONFIG_")}
 
 
 def default_sigint() -> None:
@@ -2433,14 +2555,25 @@ def pipefail_argv(command: str) -> list[str] | None:
     return [bash, "-o", "pipefail", "-c", command]
 
 
+def check_recorded_tests(tests: object) -> None:
+    """The receipt's recorded results, read on EVERY verify, whether or not anything is run
+    again (UNI-3566). A verify that runs nothing rests on these records alone, so they are an
+    allow-list: at least one, each a real command with the integer exit code 0."""
+    if not isinstance(tests, list) or not tests or not all(
+            isinstance(test, dict)
+            and isinstance(test.get("command"), str) and test["command"].strip()
+            and type(test.get("exit_code")) is int and test["exit_code"] == 0
+            for test in tests):
+        raise ValueError("receipt contains missing or failed tests")
+
+
 def run_tests(root: Path, tests: list[dict], heavy_lock: dict | None = None) -> None:
     """Run each recorded command. `heavy_lock` ({path, timeout}, from a receipt issued under
     --heavy-lock) makes the pre-push re-run hold the same per-repo lock (UNI-3541): before,
     the re-run of the full suite raced every other holder and timed out."""
+    check_recorded_tests(tests)
     for test in tests:
-        command = str(test.get("command", "")).strip()
-        if not command or test.get("exit_code") != 0:
-            raise ValueError("receipt contains missing or failed tests")
+        command = test["command"].strip()
         print(f"PR release gate: running {command}", flush=True)
         argv = pipefail_argv(command)
         if heavy_lock:
@@ -3133,6 +3266,49 @@ def remove_temporary_worktree(root: Path, worktree: Path) -> None:
     subprocess.run(["git", "worktree", "prune"], cwd=root, capture_output=True, text=True)
 
 
+def mirror_in_clean_checkout(root: Path, commit: str, label: str, run) -> dict:
+    """Check `commit` out detached in a temporary worktree, provision it, call `run(worktree)`
+    and remove the worktree, on a crash as on a pass.
+
+    The one owner of that rule for both mirror runs. GitHub's runner gets a fresh checkout of
+    the commit; the installed checkout here carries gitignored files GitHub never has. On
+    29/11/2026 (skills-library fix/config-audit-20261128, fifth receipt red) the branch's own
+    mirror ran in `~/.claude` and `check-skill-fork.py` failed on four arkcli-* skills that
+    were gitignored and installed there by other tooling: not in the tree at the head, not on
+    main. The mirror removed only gitignored files a mirrored job WROTE; a file on disk before
+    it started stayed. A clean checkout has neither. Nothing in the installed tree is touched.
+    """
+    scratch = Path(tempfile.mkdtemp(prefix=f"pr-gate-{label}-"))
+    worktree = scratch / label
+    try:
+        added = subprocess.run(
+            ["git", "-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach", "--quiet",
+             str(worktree), commit], cwd=root, capture_output=True, text=True)
+        if added.returncode != 0:
+            raise ValueError(f"could not check out {commit[:12]} in a temporary worktree for the "
+                             f"CI mirror: {added.stderr.strip()[-300:]}")
+        provision(worktree)
+        return run(worktree)
+    finally:
+        remove_temporary_worktree(root, worktree)
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def run_branch_mirror(root: Path, head: str, branch: str,
+                      full_suite_gaps: list[str] | tuple = ()) -> dict:
+    """The branch's own CI mirror run, on a clean checkout of HEAD (see mirror_in_clean_checkout).
+
+    HEAD is detached there, so the branch name GitHub's `github.head_ref` would carry is
+    passed in; the report keeps its default name, the head, which the receipt binds."""
+    print(f"PR release gate: running the CI mirror on a clean checkout of {head[:12]} (as "
+          "GitHub's runner will; the installed tree may hold gitignored files it never has)",
+          flush=True)
+    return mirror_in_clean_checkout(
+        root, head, "head",
+        lambda worktree: run_ci_mirror(worktree, head, full_suite_gaps,
+                                       mirror_args=("--head-ref", branch)))
+
+
 def verify_merged_with_main(root: Path, head: str, branch: str, merge: dict,
                             full_suite_gaps: list[str] | tuple = ()) -> dict:
     """Run the CI mirror on HEAD merged with main, as GitHub's pull_request run will.
@@ -3161,29 +3337,19 @@ def verify_merged_with_main(root: Path, head: str, branch: str, merge: dict,
         raise ValueError(f"could not build the merge of this branch with main {main[:12]}: "
                          f"{commit.stderr.strip()[-300:]}")
     merged = commit.stdout.strip()
-    scratch = Path(tempfile.mkdtemp(prefix="pr-gate-merged-"))
-    worktree = scratch / "merged"
     print(f"PR release gate: running the CI mirror on HEAD merged with main {main[:12]} "
-          f"(as GitHub's pull_request run will) in {worktree}", flush=True)
-    try:
-        added = subprocess.run(
-            ["git", "-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach", "--quiet",
-             str(worktree), merged], cwd=root, capture_output=True, text=True)
-        if added.returncode != 0:
-            raise ValueError(f"could not check out the merge with main {main[:12]} in a temporary "
-                             f"worktree: {added.stderr.strip()[-300:]}")
-        provision(worktree)
+          "(as GitHub's pull_request run will) in a temporary worktree", flush=True)
+
+    def run(worktree: Path) -> dict:
         try:
-            mirror = run_ci_mirror(worktree, merged, full_suite_gaps,
-                                   stem=f"{head}-merged-{main[:12]}",
-                                   mirror_args=("--base", main, "--pull-request-only", "--head-ref", branch))
+            return run_ci_mirror(worktree, merged, full_suite_gaps,
+                                 stem=f"{head}-merged-{main[:12]}",
+                                 mirror_args=("--base", main, "--pull-request-only", "--head-ref", branch))
         except ValueError as exc:
             raise ValueError(f"this branch passes alone but NOT merged with current main "
                              f"({main[:12]}), which is what GitHub's pull_request run tests. "
                              f"Update the branch from main and fix it: {exc}") from None
-    finally:
-        remove_temporary_worktree(root, worktree)
-        shutil.rmtree(scratch, ignore_errors=True)
+    mirror = mirror_in_clean_checkout(root, merged, "merged", run)
     return {"main_sha": main, "merged_tree": tree, "merged_commit": merged, **mirror}
 
 
@@ -3233,8 +3399,28 @@ def _gh_api(path: str, cwd: str) -> object:
 DISPATCH_DECLARATION = Path(".github") / "pr-release-gate-dispatch"
 
 
-def dispatch_hint(root: Path) -> str:
+def started_workflows(read, head: str) -> set | None:
+    """The workflow files with a run on this head, in any state, or None when GitHub's list
+    could not be read in full. `read` takes a path below `repos/<this repository>/`. Unread is
+    not empty: the hint then names no workflow (UNI-3640)."""
+    try:
+        body = read(f"actions/runs?head_sha={head}&per_page=100")
+        runs = body["workflow_runs"]
+        if type(runs) is not list or body["total_count"] != len(runs) or any(
+                run["head_sha"] != head for run in runs):
+            return None
+        return {run["path"].split("@")[0].removeprefix(".github/workflows/") for run in runs}
+    except Exception:  # noqa: BLE001 - a refused or malformed read is unread
+        return None
+
+
+def dispatch_hint(root: Path, started: set | None) -> str:
     """When a head has no checks, say how to give GitHub a run to read.
+
+    `started` is the answer of started_workflows. A workflow with a run on the head is never
+    named, because starting it again cancels or doubles that run, and an unread list names
+    none. Which check a workflow makes is never inferred: only GitHub's own list of runs says
+    which file each came from (UNI-3640).
 
     Some repositories run their workflows only on `pull_request` and pushes to main, to stop
     every branch push billing twice (Pi-Dev-Ops, RA-7222). There a push alone never gives this
@@ -3267,12 +3453,20 @@ def dispatch_hint(root: Path) -> str:
         return (". If this repo's workflows do not run on a branch push, start its PR checks on "
                 f"this branch by hand (gh workflow run <file> --ref {shlex.quote(branch)}) and wait "
                 f"for them to finish green; list the safe ones in {DISPATCH_DECLARATION} and this "
-                "message will name them")
+                "message will name them. If they are already running on this head, only wait")
+    if started is None:
+        return (". The workflow runs on this head could not be read in full, so no workflow to "
+                "start is named: look at the runs on GitHub first")
+    names = [n for n in names if n not in started]
+    if not names:
+        return (". Every workflow this repository declares already has a run on this head: look "
+                "at it on GitHub, and wait if it is running")
     # Both quoted: the hint is meant to be pasted, and a file name is as untrusted as a branch.
     commands = "; ".join(f"gh workflow run {shlex.quote(n)} --ref {shlex.quote(branch)}"
                          for n in names)
     return (". If this repo's workflows do not run on a branch push, run its declared PR checks "
-            f"on this branch and wait for them to finish green: {commands}")
+            f"on this branch and wait for them to finish green: {commands}. If they are already "
+            "running on this head, only wait")
 
 
 MERGE_READY = Path(__file__).resolve().parent / "pr_merge_ready.py"
@@ -3340,6 +3534,23 @@ def full_suite_problems(root: Path, head: str, runs: list) -> list[str]:
     return problems
 
 
+def hand_start_hint(root: Path, head: str, runs: list, read) -> str:
+    """dispatch_hint when a run GitHub never made is what a refusal of `head` is about, else "".
+
+    The one rule for WHEN the hint is shown; dispatch_hint owns what it says, and `read` is
+    the caller's own reader of this repository (see started_workflows). Every refusal
+    that judged the check runs of a head asks here, because which of them fires first depends
+    on the repository: where `main` requires the receipt status, the publish step refuses
+    before head_github_problems is reached, and RestoreAssist's declaration was never shown
+    (UNI-3640, 29/11/2026). A suite that ran, or is running, is not absent: no hint, because
+    a second start cancels or doubles the first. Only GitHub Actions runs count, because a
+    hand start makes one: another app's check of the same name does not."""
+    names = {r.get("name") for r in runs if (r.get("app") or {}).get("slug") == "github-actions"}
+    if names and names.issuperset(_affected_module().declared_full_suite_checks(root, head)):
+        return ""
+    return dispatch_hint(root, started_workflows(read, head))
+
+
 def head_github_problems(head: str, cwd: str, api=_gh_api) -> list[str]:
     """Before a PR is opened: GitHub itself must already have run this exact commit green.
 
@@ -3349,6 +3560,9 @@ def head_github_problems(head: str, cwd: str, api=_gh_api) -> list[str]:
     can run the checks at all, so a PR may only open once GitHub has proven the head. The
     workflows run on `push` to any branch for exactly this reason.
     """
+    def read(path: str) -> object:
+        return api(f"repos/{{owner}}/{{repo}}/{path}", cwd)
+
     runs: list = []
     complete = False
     for page in range(1, 21):  # every page: a failure on page 2 must not vanish (round 24)
@@ -3366,13 +3580,15 @@ def head_github_problems(head: str, cwd: str, api=_gh_api) -> list[str]:
                 "or over 20 pages); refusing rather than judging a partial list"]
     if not runs:
         return [f"GitHub has run no checks on {head[:12]} yet; push the branch and wait for them"
-                + dispatch_hint(Path(cwd))]
+                + hand_start_hint(Path(cwd), head, runs, read)]
     try:
         workflows = api(f"repos/{{owner}}/{{repo}}/actions/runs?head_sha={head}&per_page=100", cwd)
     except Exception:  # noqa: BLE001 - unread workflows supersede nothing; every run is judged
         workflows = None
     runs = without_superseded_runs(runs, workflows)
-    problems = []
+    # The diagnosis: at most two entries whatever the repository declares, and always first,
+    # because the callers print only the first eight problems.
+    diagnosis, problems = [], []
     # Only a GitHub Actions run proves GitHub ran this repo's workflows. A green from another
     # app (Cursor Bugbot, CodeRabbit) is not that proof (review round 23 on a7c30db), and
     # neither is a head where every Actions job was skipped (round 24): one must have succeeded.
@@ -3380,8 +3596,8 @@ def head_github_problems(head: str, cwd: str, api=_gh_api) -> list[str]:
     if not actions:
         # Same advice as an empty head: on Pi-Dev-Ops, Vercel and Railway post a result on
         # every push, so a head is rarely empty and this is the refusal agents actually see.
-        problems.append(f"no GitHub Actions run on {head[:12]}; another app's result is not "
-                        "proof that this repo's workflows ran" + dispatch_hint(Path(cwd)))
+        diagnosis.append(f"no GitHub Actions run on {head[:12]}; another app's result is not "
+                         "proof that this repo's workflows ran")
     for run in runs:
         name = run.get("name") or "?"
         if run.get("status") != "completed":
@@ -3401,7 +3617,13 @@ def head_github_problems(head: str, cwd: str, api=_gh_api) -> list[str]:
             (r.get("conclusion") or "").upper() == "SUCCESS" for r in actions):
         problems.append(f"no GitHub Actions check succeeded on {head[:12]}; skipped or neutral "
                         "alone is not proof the checks ran")
-    return problems + full_suite_problems(Path(cwd), head, runs)
+    suites = full_suite_problems(Path(cwd), head, runs)
+    if suites:
+        diagnosis.append("; ".join(suites))
+    problems = diagnosis + problems
+    if problems:
+        problems[0] += hand_start_hint(Path(cwd), head, runs, read)
+    return problems
 
 
 def issue_preflight(args: argparse.Namespace) -> dict:
@@ -3590,7 +3812,7 @@ def issue_after_preflight(args: argparse.Namespace, found: dict) -> int:
     plan = found.get("affected_plan")
     declared = _affected_module().declared_full_suite_checks(root, head)
     gaps = declared if plan and plan["mode"] == "affected" else []
-    mirror = run_ci_mirror(root, head, gaps)
+    mirror = run_branch_mirror(root, head, found["branch"], gaps)
     if not mirror.get("full_suite", True) and not declared and not (plan and plan["mode"] == "full"):
         raise ValueError(
             "the mirror ran a sharded test job partially (one shard, never the full suite) and "
@@ -3759,7 +3981,8 @@ def verify_receipt(root: Path | None = None, rerun_tests: bool = True,
                    destinations: list[str] | tuple[str, ...] = (),
                    push_command: str | None = None,
                    pushed_commits: list[str] | tuple[str, ...] = (),
-                   pre_push_remote: str | None = None) -> int:
+                   pre_push_remote: str | None = None,
+                   published: list[str] | None = None) -> int:
     # The exemption is decided BEFORE `repo_state`, which resolves `origin/main` and
     # raises without it. A declared repository that has no such ref — a fresh clone, a
     # vault tracking a differently named branch — would otherwise be blocked by a
@@ -3801,6 +4024,7 @@ def verify_receipt(root: Path | None = None, rerun_tests: bool = True,
     # After the exemption above, so a declared repository's pushes are still not read.
     if push_command is not None:
         assert_push_publishes_head(push_command, root, head)
+        published = typed_push_refs(push_command, root)
     for sha in pushed_commits:
         _require_commit_is_head(root, sha[:12], sha, head)
     # A receipt carried across GitHub's update-branch merge (resign-after-update) holds the
@@ -3821,7 +4045,8 @@ def verify_receipt(root: Path | None = None, rerun_tests: bool = True,
     check_engineering_requirements(root, base, head)
     if not clean(root) or not has_content_delta(root, base, head):
         raise ValueError("dirty worktree or empty effective content delta")
-    if rerun_tests:
+    check_recorded_tests(receipt.get("tests"))
+    if rerun_tests and rerun_needed(root, base, head, receipt, published):
         ensure_node(root)
         run_tests(root, receipt.get("tests", []), receipt.get("heavy_lock"))
         if not clean(root) or run_git("rev-parse", "HEAD", cwd=root) != head:
@@ -3977,6 +4202,94 @@ def non_draft_create_refusal(gh_actions: list, segments: list[list[str]]) -> boo
     return True
 
 
+# A release through a service instead of a shell (UNI-3634), known by what the call does: its
+# action's words and the thing it changes, never by the server's name or a list of actions. Every
+# excuse below is an allow-list over ALL the action's words, so no one word can excuse the rest, and
+# every input is read through Call.values, so no one input can hide another.
+SERVICE_READS = frozenset({"get", "list", "search", "read", "find", "view", "fetch", "compare",
+                           "download"})
+SERVICE_READ_NOUNS = frozenset({
+    "pull", "request", "pr", "file", "content", "commit", "ref", "tree", "release", "tag", "branch",
+    "latest", "by", "review", "comment", "thread", "status", "check", "diff", "code", "issue",
+    "repository", "repo", "all", "my", "open", "closed", "patch", "info", "mergeability", "reaction",
+    "user", "recent", "in", "changed", "filename", "name", "combined", "blob", "workflow", "run",
+    "job", "log", "step", "artifact", "author", "reviewer", "label", "of", "for"})
+SERVICE_FILES = frozenset({"blob", "file", "content", "commit", "ref", "tree", "release", "tag", "push",
+                           "merge", "pull", "pr", "ready"})
+SERVICE_DISCUSSION = frozenset({
+    "review", "comment", "note", "add", "create", "update", "edit", "delete", "write", "submit",
+    "dismiss", "reply", "to", "resolve", "unresolve", "pending", "pull", "pr", "request", "commit",
+    "issue", "thread", "reaction", "reviewer", "label", "remove", "from"})
+SERVICE_TALK = frozenset({"review", "comment", "note", "thread", "reaction", "reviewer", "label"})
+SERVICE_AUTO = frozenset({"auto", "merge", "pull", "request", "pr", "set", "enable", "update"})
+SERVICE_AUTO_OFF = frozenset({"disable", "cancel", "pull", "request", "pr", "auto", "merge"})
+SERVICE_PR_EDIT = frozenset({"update", "edit", "pull", "request", "pr"})
+SERVICE_PR_NO_RELEASE = frozenset({"bind", "unbind", "close", "pull", "request", "pr"})
+SERVICE_PR_TO_DRAFT = frozenset({"convert", "pull", "request", "pr", "to", "draft"})
+SERVICE_TEXT = frozenset({"title", "body", "description", "comment", "message"})
+
+
+def service_releases(call) -> bool:
+    """True when this service call would publish code, open, ready or merge a pull request."""
+    words = [word if len(word) < 3 or word.endswith(("ss", "us"))
+             else word.removesuffix("es" if word.endswith("uses") else "s")
+             for word in call.action.split("_")]
+    for i in range(len(words) - 1):  # GitLab's name for a pull request
+        if words[i:i + 2] == ["merge", "request"]:
+            words[i] = "pull"
+    said = set(words)
+    if SERVICE_READS & said and SERVICE_READS | SERVICE_READ_NOUNS >= said:
+        return False
+    if {"auto", "merge"} <= said:  # turning auto-merge off releases nothing
+        enabled = call.values("enabled")
+        if enabled and all(value is False for value in enabled) and SERVICE_AUTO >= said:
+            return False
+        return not ({"disable", "cancel"} & said and SERVICE_AUTO_OFF >= said)
+    if SERVICE_TALK & said and SERVICE_DISCUSSION >= said:
+        return False
+    pull = "pr" in said or {"pull", "request"} <= said
+    if (pull or "diff" in said) and ({"merge", "ready"} & said or _asks_to_release(call)):
+        return True
+    if pull and {"update", "edit"} & said and SERVICE_PR_EDIT >= said:  # an edit, unless it changes the draft state
+        return any(value is not True for value in call.values("draft"))
+    if pull:
+        return not (({"bind", "unbind", "close"} & said and SERVICE_PR_NO_RELEASE >= said)
+                    or ({"convert", "draft"} <= said and SERVICE_PR_TO_DRAFT >= said))
+    if "push" in said and {"git", "branch", "commit", "repo", "repository", "fork"} & said:
+        return True
+    if any(call.values("project_id")) and {"release", "tag"} & set(words[1:]):
+        return True
+    return _names_repository(call) and bool(SERVICE_FILES & said)
+
+
+def _names_repository(call) -> bool:
+    """An input with the word repo or repository in its name, whatever its other words (repo,
+    repository_full_name, repo_slug), or GitLab's project with a branch, ref or tag. A folder on this
+    machine (repo_path) is not one."""
+    for name, value in call.items():
+        words = set(name.split("_"))
+        if value and {"repo", "repository"} & words and not {"path", "dir", "folder"} & words:
+            return True
+    return any(call.values("project_id")) and any(
+        call.values("branch", "ref", "tag_name", "commit_message"))
+
+
+def _asks_to_release(call) -> bool:
+    """An input that is one word or name, not free text, and says to ready or merge."""
+    return any(isinstance(value, str) and re.fullmatch(r"[A-Za-z_-]+", value)
+               and {"ready", "merge"} & set(_tool_call().spell(value).split("_"))
+               for name, value in call.items() if name not in SERVICE_TEXT)
+
+
+def _tool_call():
+    """hooks/lib/tool_call.py, loaded only by the hook. If it cannot load, the hook refuses."""
+    lib = str(Path(__file__).resolve().parents[3] / "hooks" / "lib")
+    if lib not in sys.path:
+        sys.path.append(lib)
+    import tool_call
+    return tool_call
+
+
 def hook() -> int:
     """The PreToolUse hook; every refusal is written to the shared block log."""
     return run_logged("pr_release_gate", _hook)
@@ -3988,20 +4301,47 @@ def _hook() -> int:
     except Exception:
         sys.stderr.write("PR release gate BLOCKED: malformed hook payload\n")
         return 2
-    if not isinstance(payload, dict) or not isinstance(payload.get("tool_input"), dict):
+    call = _tool_call().Call(payload) if isinstance(payload, dict) else None
+    if call is None or not call.has_input:
         sys.stderr.write("PR release gate BLOCKED: missing hook tool_input schema\n")
         return 2
-    tool_input = payload["tool_input"]
-    command = str(tool_input.get("command") or tool_input.get("cmd") or "")
-    if not command.strip():
+    tool = call.tool
+    commands = call.commands()
+    if not commands and tool in ("", "Bash", "PowerShell"):
         sys.stderr.write("PR release gate BLOCKED: missing hook command\n")
         return 2
+    # A server's own shell runs in a folder this hook cannot know, so a release there is refused
+    # below. Every other check on the command's text is the same for every shell.
+    served = tool.startswith("mcp__")
+    if served and service_releases(call):
+        sys.stderr.write(
+            f"PR release gate BLOCKED: `{tool}` carries no release receipt, so this gate cannot "
+            "check what it would publish. Push with git and open the draft with "
+            "`pr_release_gate.py pr-create`, from the session's own shell. Ready and merge "
+            "are Phill's.\n")
+        return 2
+    if not commands:
+        return 0
+    try:
+        folder = call.folder()
+    except ValueError as exc:
+        sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
+        return 2
+    # Which of two commands a tool runs is not known, so each is judged, and the first refusal stands.
+    for command in commands[1:]:
+        refused = _hook_command(command, tool, folder)
+        if refused:
+            return refused
+    return _hook_command(commands[0], tool, folder)
+
+
+def _hook_command(command: str, tool: str, hook_cwd: str | None) -> int:
+    served = tool.startswith("mcp__")
     if os.environ.get("PR_RELEASE_GATE_HUMAN_OVERRIDE") == "1" and (
         invokes(command, "git") or invokes(command, "gh")
     ):
         log_human_override(command)
         return 0
-    hook_cwd = tool_input.get("cwd") or tool_input.get("workdir") or payload.get("cwd") or None
     global _HOOK_CWD
     _HOOK_CWD = str(hook_cwd) if hook_cwd else None  # one directory for every heredoc pass
     # A command run through wsl.exe executes inside WSL: its repository, git aliases and
@@ -4072,6 +4412,14 @@ def _hook() -> int:
     if is_draft_undo(command):
         sys.stderr.write("PR release gate: `ready --undo` returns a PR to draft; allowed\n")
         return 0
+    if served and (is_push_invocation(release_view)
+                   or any(action in RELEASE_ACTIONS | UPDATE_ACTIONS for action in gh_actions)
+                   or (wsl is not None and not _release_is_plain(shlex.join(wsl[2])))
+                   or (wsl is not None and is_push_invocation(shlex.join(wsl[2])))):
+        sys.stderr.write(
+            f"PR release gate BLOCKED: `{tool}` runs its own shell, and this gate cannot tell "
+            "which folder that shell is in. Run the release command in the session's own shell.\n")
+        return 2
     if wsl is not None:
         # The command inside an admitted wsl.exe call is held to the plain-release rule (see
         # release_not_plain) here, before WSL is asked, whatever gate version WSL has.
@@ -4130,13 +4478,13 @@ def _hook() -> int:
         return 2
     if has_update:
         return update_branch_hook(command, typed_command, release_view, gh_actions,
-                                  tool_input, payload)
+                                  hook_cwd)
     if is_push and not has_gh_release and is_branch_deletion_only(command):
         sys.stderr.write(
             "PR release gate: branch-deletion push, receipt waived; no other check was skipped\n")
         return 0
     try:
-        default_cwd = tool_input.get("cwd") or tool_input.get("workdir") or payload.get("cwd") or os.getcwd()
+        default_cwd = hook_cwd or os.getcwd()
         targets = release_targets(command, str(default_cwd))
         if len(targets) != 1 or not targets[0]:
             raise ValueError(
@@ -4147,7 +4495,8 @@ def _hook() -> int:
             )
         target = Path(str(targets[0])).expanduser()
         os.chdir(target)
-        status = verify_receipt(**({"push_command": command} if is_push else {}))
+        # A PR action publishes no commit: GitHub's checks on the head are read below.
+        status = verify_receipt(**({"push_command": command} if is_push else {"published": []}))
         if status == 0 and any(a in ("create", "ready") for a in gh_actions):
             status = publish_if_required(target)
         if status == 0 and "create" in gh_actions:
@@ -4181,7 +4530,7 @@ def pr_head_oid(selector: str, cwd: Path) -> str:
 
 
 def update_branch_hook(command: str, typed_command: str, release_view: str,
-                       gh_actions: list, tool_input: dict, payload: dict) -> int:
+                       gh_actions: list, hook_cwd: str | None) -> int:
     """`gh pr update-branch`: allowed only for a receipted head that IS the PR head.
 
     GitHub then merges main into the PR branch, which moves the head off the receipt.
@@ -4204,7 +4553,7 @@ def update_branch_hook(command: str, typed_command: str, release_view: str,
         selector = next((t for t in after if not t.startswith("-")), "")
         if selector and not selector.isdigit():
             raise ValueError("name the PR by its number (or none, for this branch's PR)")
-        default_cwd = tool_input.get("cwd") or tool_input.get("workdir") or payload.get("cwd") or os.getcwd()
+        default_cwd = hook_cwd or os.getcwd()
         targets = release_targets(command, str(default_cwd))
         if len(targets) != 1 or not targets[0]:
             raise ValueError("update-branch must target exactly one repository context")
@@ -4682,13 +5031,16 @@ def pr_conflicts_with_main(root: Path, repo: str, head: str) -> bool:
 
 def checked_prerequisites(root: Path, repo: str, head: str, policy: list, runs: list,
                           statuses: list) -> None:
-    """publication_prerequisites, naming a conflicting PR as the cause of an absent check."""
+    """publication_prerequisites, naming a conflicting PR as the cause of an absent check, and
+    the workflow to start by hand when GitHub made no run. A conflicting PR gets no such hint:
+    starting one by hand would not make it mergeable."""
     try:
         publication_prerequisites(policy, runs, statuses)
-    except MissingRequiredCheck:
-        if pr_conflicts_with_main(root, repo, head):
+    except ValueError as exc:
+        if isinstance(exc, MissingRequiredCheck) and pr_conflicts_with_main(root, repo, head):
             raise ValueError(CONFLICTING_PR) from None
-        raise
+        hint = hand_start_hint(root, head, runs, publication_reader(root, repo))
+        raise type(exc)(f"{exc}{hint}") from exc
 
 
 def publication_prerequisites(policy: list, runs: list, statuses: list) -> None:
@@ -4713,10 +5065,16 @@ def publication_prerequisites(policy: list, runs: list, statuses: list) -> None:
         sys.stderr.write("Publication advisory checks (not required by policy): " + ", ".join(advisory) + "\n")
 
 
-def publication_full_suite(root: Path, head: str, runs: list) -> None:
+def publication_reader(root: Path, repo: str):
+    """Read this repository by name: gh's default one could be a fork's parent."""
+    return lambda path: _publication_api(f"repos/{repo}/{path}", root)
+
+
+def publication_full_suite(root: Path, repo: str, head: str, runs: list) -> None:
     problems = full_suite_problems(root, head, runs)
     if problems:
-        raise ValueError("; ".join(problems))
+        raise ValueError("; ".join(problems)
+                         + hand_start_hint(root, head, runs, publication_reader(root, repo)))
 
 
 def published_status(statuses: list, receipt: dict, actor: int) -> bool:
@@ -4751,13 +5109,13 @@ def publish(args) -> int:
             raise ValueError("receipt context requires a GitHub App publisher; raw attester cannot satisfy it")
         runs, statuses = publication_checks(root, repo, head)
         checked_prerequisites(root, repo, head, policy[0], runs, statuses)
-        publication_full_suite(root, head, runs)
+        publication_full_suite(root, repo, head, runs)
         if publication_identity(root) != identity or publication_policy(root, repo) != policy:
             raise ValueError("publication identity or required-check policy changed; retry")
         # Re-observe checks as well: a rerun or newer failure must supersede old success.
         runs, statuses = publication_checks(root, repo, head)
         checked_prerequisites(root, repo, head, policy[0], runs, statuses)
-        publication_full_suite(root, head, runs)
+        publication_full_suite(root, repo, head, runs)
         revalidated: dict = {}
         if verify_receipt(root, rerun_tests=False, validated=revalidated) != 0 or revalidated.get("receipt") != receipt:
             raise ValueError("authenticated receipt changed before publication")
@@ -4770,7 +5128,7 @@ def publish(args) -> int:
         # The POST's exit alone is never success, including a lost acknowledgement.
         runs, statuses = publication_checks(root, repo, head)
         checked_prerequisites(root, repo, head, policy[0], runs, statuses)
-        publication_full_suite(root, head, runs)
+        publication_full_suite(root, repo, head, runs)
         if publication_identity(root) != identity or publication_policy(root, repo) != policy:
             raise ValueError("publication identity or policy drifted during attestation")
         if not published_status(statuses, receipt, actor["id"]):
@@ -4860,7 +5218,7 @@ def attest(args) -> int:
         # status is never posted while the declared full-suite check on the head is pending,
         # failed, skipped, cancelled or absent.
         if _affected_module().declared_full_suite_checks(root, receipted):
-            publication_full_suite(root, receipted, publication_checks(root, repo, receipted)[0])
+            publication_full_suite(root, repo, receipted, publication_checks(root, repo, receipted)[0])
     except Exception as exc:
         sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
         return 2
@@ -4936,6 +5294,9 @@ def main() -> int:
                               pushed_commits=pre_push_commits(args.pre_push_refs)
                               if args.pre_push_refs else (),
                               pre_push_remote=args.pre_push_remote
+                              if args.pre_push_refs else None,
+                              published=pre_push_refs(args.pre_push_refs,
+                                                      args.pre_push_remote or "")
                               if args.pre_push_refs else None)
     if args.action == "provision":
         provision(provision_root(args.repo_path))

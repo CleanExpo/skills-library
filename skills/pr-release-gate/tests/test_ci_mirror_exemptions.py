@@ -22,6 +22,8 @@ EXEMPT_DIR = SCRIPTS.parent / "ci-mirror-exempt"
 # ac7167fd). Each value was read from the consumer repo's default-branch workflow on
 # 08/11/2026 (blob SHA in the comment). A new undeclared exemption needs a row here.
 SHIPPED_STEP_USES = {
+    ("CleanExpo__ATO.json", "test.yml", "unit-tests", "Upload coverage to Codecov"):
+        "codecov/codecov-action@v4",  # ATO main 1015060f, blob ad3c1895 (read 28/11/2026)
     ("CleanExpo__CCW-CRM.json", "security.yml", "trivy-scan",
      "Upload Trivy results to GitHub Security tab"):
         "github/codeql-action/upload-sarif@v3",  # CCW-CRM main, blob 04583b0d

@@ -133,7 +133,7 @@ SWEEP_EVERY_S = 3600
 # What this file names its scratch dirs, pid included since 12/10/2026 (group 1). The
 # legacy shapes carry no pid; tempfile's random tail is always 8 of [a-z0-9_].
 # exec- is the per-job Playwright copy on the internal disk (not the scratch volume).
-SCRATCH_NAME = re.compile(r"ci-mirror-(?:home-|job-|runner-temp-|rt-|timeout-|sudo-|artifacts-|venv-|exec-)?(?:(\d+)-)?[a-z0-9_]{8}")
+SCRATCH_NAME = re.compile(r"ci-mirror-(?:home-|job-|runner-temp-|rt-|timeout-|sudo-|artifacts-|venv-|exec-|origin-)?(?:(\d+)-)?[a-z0-9_]{8}")
 _scratch: list[str] = []
 # Isolated browser copies must not live under /Volumes: launching a Chromium binary from a
 # removable volume triggers TCC kTCCServiceSystemPolicyRemovableVolumes on every exec, and
@@ -1420,6 +1420,117 @@ def repo_slug(root: Path) -> str:
         return ""
     m = re.search(r"[:/]([^/:]+)/([^/]+?)(?:\.git)?$", url)
     return f"{m.group(1)}__{m.group(2)}" if m else ""
+
+
+# An origin that is reached over the network, so a job's empty HOME holds no sign-in for it.
+NETWORK_ORIGIN = re.compile(r"(?:https?|ssh|git)://|[\w.-]+@[\w.-]+:", re.IGNORECASE)
+ORIGIN_REDIRECT = ".ci-mirror-origin.gitconfig"
+
+
+def checks_out_this_repo(step: dict, ctx: "Ctx") -> bool:
+    """True for an actions/checkout step that, on GitHub, leaves a sign-in for this
+    repository's origin in the checkout: its own repository, persist-credentials not false."""
+    if str(step.get("uses", "")).split("@")[0] != "actions/checkout":
+        return False
+    with_ = step.get("with") or {}
+
+    def value(key: str, default: str) -> str:
+        return ctx.sub(str(with_.get(key, default))).strip().lower()
+
+    own = str(ctx.values["github.repository"]).lower()
+    return value("persist-credentials", "true") != "false" and value("repository", own) in ("", own)
+
+
+def sync_stand_in(root: Path, stand_in: Path) -> None:
+    """Make the stand-in's branches and tags exactly this repository's remote-tracking refs and
+    tags. Run before every step: a fetch from the stand-in writes its values back into those
+    refs, so an old copy would rewind a ref another session had since moved."""
+    listing = "--format=%(objectname) %(refname) %(symref)"
+    wanted = {}
+    for line in git(root, "for-each-ref", listing, "refs/remotes/origin", "refs/tags").splitlines():
+        sha, ref, *symbolic = line.split()
+        if not symbolic:  # origin/HEAD only points at another ref in this list
+            wanted[re.sub(r"^refs/remotes/origin/", "refs/heads/", ref)] = sha
+    have = {}
+    for line in git(stand_in, "for-each-ref", listing).splitlines():
+        sha, ref = line.split()[:2]
+        have[ref] = sha
+    # Deletions first and on their own: a branch `a` may have been replaced by `a/b`.
+    for commands in ([f"delete {ref}\n" for ref in have if ref not in wanted],
+                     [f"update {ref} {sha}\n" for ref, sha in wanted.items()
+                      if have.get(ref) != sha]):
+        if commands:
+            subprocess.run(["git", "-C", str(stand_in), "update-ref", "--stdin"],
+                           input="".join(commands), check=True, capture_output=True, text=True)
+
+
+def build_stand_in(root: Path, ctx: "Ctx", slug: str) -> Path:
+    """A bare repository that answers as origin: this repository's objects (borrowed), its
+    remote-tracking refs as origin's branches, its tags, and every push refused."""
+    stand_in = Path(scratch_dir("ci-mirror-origin-")) / f"{slug}.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(stand_in)], check=True, capture_output=True)
+    common = Path(git(root, "rev-parse", "--git-common-dir"))
+    common = common if common.is_absolute() else Path(root) / common
+    (stand_in / "objects" / "info").mkdir(parents=True, exist_ok=True)
+    (stand_in / "objects" / "info" / "alternates").write_bytes(
+        os.fsencode((common.resolve() / "objects").as_posix()) + b"\n")
+    sync_stand_in(root, stand_in)
+    head = subprocess.run(["git", "-C", str(root), "symbolic-ref", "-q",
+                           "refs/remotes/origin/HEAD"], capture_output=True, text=True).stdout.strip()
+    default = head.replace("refs/remotes/origin/", "", 1) or ctx.values["github.base_ref"]
+    git(stand_in, "symbolic-ref", "HEAD", f"refs/heads/{default}")
+    hook = stand_in / "hooks" / "pre-receive"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_bytes(b"#!/bin/sh\necho 'ci-mirror: the local stand-in for origin refuses "
+                     b"every push' >&2\nexit 1\n")
+    hook.chmod(0o755)
+    git(stand_in, "config", "core.hooksPath", hook.parent.as_posix())
+    return stand_in
+
+
+def refresh_origin_stand_in(root: Path, ctx: "Ctx") -> None:
+    if getattr(ctx, "origin_stand_in", None):
+        try:
+            sync_stand_in(root, ctx.origin_stand_in)
+        except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+            raise Unrunnable(f"could not refresh the local stand-in for origin: {exc}") from exc
+
+
+def answer_origin_reads(root: Path, ctx: "Ctx") -> str:
+    """Do for this job what actions/checkout's persisted sign-in does on GitHub, without a
+    credential: reads of origin from this checkout are answered by origin_stand_in().
+
+    On a runner, checkout leaves a token in the checkout, so a later `git fetch origin` works.
+    Here each job has an empty HOME, so against a private repository those steps failed with
+    `could not read Username` (UNI-3697). The host's sign-in is never given to a step: steps
+    run the pull request's own code. The redirect lives in the job's scratch HOME and applies
+    to this checkout's git directory only. Returns the note for the checkout step's row."""
+    home = getattr(ctx, "job_home", None)
+    if not home:
+        return ""
+    redirect = Path(home) / ORIGIN_REDIRECT
+    try:
+        found = subprocess.run(["git", "-C", str(root), "config", "--get", "remote.origin.url"],
+                               capture_output=True, text=True)
+        url = found.stdout.strip()
+        # No origin, a local path, or a URL that carries its own user: left as it is.
+        if redirect.exists() or not NETWORK_ORIGIN.match(url) \
+                or re.match(r"https?://[^/]*@", url, re.IGNORECASE):
+            return ""
+        stand_in = build_stand_in(root, ctx, str(ctx.values["github.repository"]) or "local/origin")
+        git(root, "config", "--file", str(redirect), f"url.{stand_in.as_posix()}.insteadOf", url)
+        # A fetch must not add or move refs/remotes/origin/HEAD in the real repository.
+        git(root, "config", "--file", str(redirect), "remote.origin.followRemoteHEAD", "never")
+        git_dir = git(root, "rev-parse", "--absolute-git-dir")
+        pattern = re.sub(r"([\\*?\[])", r"\\\1", git_dir)  # a glob to git; match it literally
+        git(root, "config", "--file", str(Path(home) / ".gitconfig"), "--add",
+            f"includeIf.gitdir:{pattern}.path", redirect.as_posix())
+        ctx.origin_stand_in = stand_in
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        raise Unrunnable("could not set up the local stand-in for origin that replaces "
+                         f"checkout's sign-in: {exc}") from exc
+    return ("origin reads in this job are answered from this repository's refs "
+            "(no sign-in is given to a step); pushes are refused")
 
 
 def repo_variables(root: Path) -> dict[str, str]:
@@ -3439,6 +3550,7 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
     (step_limit_s). A number is a fixed per-step limit chosen by the caller (tests)."""
     ctx.job_failed = False
     ctx.python_venv = None
+    ctx.origin_stand_in = None  # set by this job's checkout step (answer_origin_reads)
     def record_step(name, status, detail="", secs=0.0):
         if status == "FAIL":
             ctx.job_failed = True
@@ -3481,7 +3593,8 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
                 warn = check_runtime(step, ctx, env)
                 if not is_setup(step):
                     raise Unrunnable(f"third-party action {step['uses']} cannot run locally")
-                record_step(name, "WARN-runtime" if warn else "SKIP-setup", warn or "")
+                note = answer_origin_reads(root, ctx) if checks_out_this_repo(step, ctx) else ""
+                record_step(name, "WARN-runtime" if warn else "SKIP-setup", warn or note)
             elif fetches_present_head(step, job, wf, root, ctx, env):
                 record_step(name, "SKIP-setup", "the PR head commit is already in this repository")
             elif is_setup(step) and not installs_browsers(step, ctx) \
@@ -3517,6 +3630,7 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
                 measured = measured_duration(durations_path(), key) if key else None
                 limit_s, declared = ((int(timeout_s), True) if timeout_s is not None
                                      else step_limit_s(job, measured))
+                refresh_origin_stand_in(root, ctx)
                 status, detail = run_step(step, job, wf, root, ctx, env, files, limit_s, shared)
                 if status == "FAIL" and detail == f"timed out after {limit_s}s":
                     detail = timeout_detail(limit_s, declared, measured)

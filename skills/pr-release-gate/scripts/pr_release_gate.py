@@ -905,8 +905,8 @@ def substitution_release_reason(body: str, cwd: str | None = None) -> str | None
     return None
 
 
-def git_subcommand(tokens: list[str]) -> str | None:
-    """The git subcommand in a segment: first non-flag token after `git`."""
+def _git_subcommand_index(tokens: list[str]) -> int | None:
+    """Index of the git subcommand in a segment: first non-flag token after `git`."""
     try:
         index = tokens.index("git") + 1
     except ValueError:
@@ -914,7 +914,13 @@ def git_subcommand(tokens: list[str]) -> str | None:
     while index < len(tokens) and tokens[index].startswith("-"):
         flag = tokens[index].split("=", 1)[0]
         index += 2 if flag in GIT_VALUE_FLAGS and "=" not in tokens[index] else 1
-    return tokens[index] if index < len(tokens) else None
+    return index if index < len(tokens) else None
+
+
+def git_subcommand(tokens: list[str]) -> str | None:
+    """The git subcommand in a segment: first non-flag token after `git`."""
+    index = _git_subcommand_index(tokens)
+    return tokens[index] if index is not None else None
 
 
 def _ansi_c_unquoted(command: str) -> str:
@@ -1468,17 +1474,62 @@ _VARIABLE_WORD = re.compile(r"[$`]")
 _MAX_ALIAS_DEPTH = 3
 
 
-def _git_alias_value(name: str, cwd: str | None) -> str | None:
-    """The alias git would expand `git <name>` to in cwd, or None. Never raises."""
+class _AliasUnknown(Exception):
+    """The gate could not learn what `git <name>` expands to in the config git will read."""
+
+
+# Commands git ships. Git runs its own command and ignores an alias of the same name, so an
+# unreadable alias table cannot turn one of these into a push. Everything else may be an alias.
+_GIT_BUILTINS = _GIT_NO_RELEASE | {"push", "send-pack", "http-push", "submodule", "bisect",
+                                   "rebase", "filter-branch", "difftool", "mergetool"}
+# Environment names that change which config files git reads. GIT_CONFIG* is refused outright.
+_GIT_CONFIG_ENV = {"HOME", "XDG_CONFIG_HOME", "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR",
+                   "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_NAMESPACE"}
+# Wrappers that run the command as typed: same user, directory and environment.
+_CONTEXT_NEUTRAL_WRAPPERS = {"nice", "nohup", "time", "timeout", "stdbuf", "command", "builtin",
+                             "exec", "xargs"}
+
+
+def _git_alias_value(name: str, cwd: str | None, global_options: list[str] | None = None,
+                     assignments: list[str] | None = None) -> str | None:
+    """The alias git would expand `git <name>` to, or None when git reports there is none.
+
+    Read with the same global options (-C, --git-dir, -c ...) and config-relevant assignments
+    the typed command carries, so it is the config git itself will read. Raises _AliasUnknown
+    when that cannot be learned: a timeout, git failing to start, any exit code other than 1
+    (git's "no such key"), or an option or assignment built at run time. Returning None in
+    those cases let `git shipit` (alias shipit = push) through on a loaded CI runner,
+    run 46565761427: the 5 s lookup timed out and "unknown" was read as "no alias".
+    """
     if not name or name.startswith("-") or "/" in name:
         return None
+    global_options = global_options or []
+    env = dict(os.environ)
+    for assignment in assignments or []:
+        key, value = assignment.split("=", 1)
+        if key.startswith("GIT_") and key not in _GIT_CONFIG_ENV:
+            raise _AliasUnknown(f"{key} may change the git config")
+        if key in _GIT_CONFIG_ENV:
+            if _VARIABLE_WORD.search(value):
+                raise _AliasUnknown(f"{key} is built at run time")
+            env[key] = value
+    if any(_VARIABLE_WORD.search(option) for option in global_options):
+        raise _AliasUnknown("a git option is built at run time")
+    git = shutil.which("git")  # the hook's own git, never one named by the typed command's PATH
+    if not git:
+        raise _AliasUnknown("git is not on the hook's PATH")
     try:
-        result = subprocess.run(["git", "config", "--get", f"alias.{name}"], cwd=cwd or None,
-                                capture_output=True, text=True, timeout=5)
-    except (OSError, subprocess.SubprocessError):
+        result = subprocess.run([git, *global_options, "config", "--get", f"alias.{name}"],
+                                cwd=cwd or None, capture_output=True, text=True, timeout=5,
+                                env=env)
+    except subprocess.TimeoutExpired:
+        raise _AliasUnknown("the alias lookup timed out") from None
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise _AliasUnknown(f"the alias lookup could not run ({type(exc).__name__})") from None
+    if result.returncode == 1:
         return None
     if result.returncode != 0:
-        return None
+        raise _AliasUnknown(f"the alias lookup exited {result.returncode}")
     return result.stdout.strip() or None
 
 
@@ -1502,38 +1553,72 @@ def _git_config_is_read(rest: list[str]) -> bool:
     return len(positional) <= (0 if modes[0] in ("-l", "--list") else 2)
 
 
-def _alias_releases(value: str, cwd: str | None, depth: int) -> bool:
-    """True when an alias value, followed as git would, can push or run a PR release."""
+def _alias_releases(value: str, cwd: str | None, depth: int,
+                    context: tuple[list[str], list[str]] | None = None) -> bool:
+    """True when an alias value, followed as git would, can push or run a PR release.
+
+    `context` is the assignments and git global options the alias was read under; a plain
+    alias is expanded under the same ones. A `!` alias runs a shell at the repository top
+    level, which the gate does not model, so an alias it names there counts as unknown.
+    """
     if value.startswith("!"):
         text = value[1:]
         return (is_push_invocation(text) or bool(literal_gh_pr_actions(text))
-                or hidden_release_reason(text, cwd, depth + 1) is not None)
+                or hidden_release_reason(text, cwd, depth + 1, context_known=False) is not None)
     try:
         words = shlex.split(value)
     except ValueError:
         return True
+    assignments, options = context or ([], [])
     return bool(words) and (words[0] == "push" or hidden_release_reason(
-        shlex.join(["git"] + words), cwd, depth + 1) is not None)
+        shlex.join(assignments + ["git"] + options + words), cwd, depth + 1) is not None)
 
 
-def hidden_release_reason(command: str, cwd: str | None = None, depth: int = 0) -> str | None:
+def _wrapper_keeps_context(prefix: list[str]) -> bool:
+    """True when a stripped wrapper prefix runs its command as the same user, in the same
+    directory, with the same environment apart from plain NAME=value assignments."""
+    if all(_ASSIGNMENT.match(t) for t in prefix):
+        return True
+    name = os.path.basename(prefix[0])
+    if name == "env":
+        return all(_ASSIGNMENT.match(t) or t == "--" for t in prefix[1:])
+    return name in _CONTEXT_NEUTRAL_WRAPPERS
+
+
+def hidden_release_reason(command: str, cwd: str | None = None, depth: int = 0,
+                          context_known: bool = True) -> str | None:
     """Why a command that is not literally `git push` / `gh pr ...` must still be refused.
 
     Refuses on possibility, not proof: an inline git alias definition, a gh command alias, or a
     gh api write against pull requests may be a release the classifier cannot see into.
+
+    A git subcommand that is not one of git's own commands may be an alias. It is allowed only
+    when the alias was read, in the config git itself will read, and does not release. If that
+    config cannot be known (a lookup that failed or timed out; an earlier segment, wrapper or
+    `!` alias that can change the directory, user or environment), it is refused.
     """
     if depth > _MAX_ALIAS_DEPTH:
         return "alias chain too deep to classify"
     for tokens in shell_segments(command):
         env_assignments: list[str] = []
+        segment_context_known = context_known
         while True:
             stripped, did, _ = _strip_wrapper(tokens)
             if not did:
                 break
-            env_assignments += [t for t in tokens[:len(tokens) - len(stripped)] if _ASSIGNMENT.match(t)]
+            prefix = tokens[:len(tokens) - len(stripped)]
+            env_assignments += [t for t in prefix if _ASSIGNMENT.match(t)]
+            segment_context_known = segment_context_known and _wrapper_keeps_context(prefix)
             tokens = stripped
         if not tokens:
+            if env_assignments:
+                context_known = False  # `HOME=/x; git y`: HOME is exported, so this changes it
             continue
+        # A later segment runs wherever this one leaves the shell (`cd other && git x`), so
+        # only segments known to leave directory and environment alone keep the context.
+        first = os.path.basename(tokens[0])
+        if first not in ("git", "gh") and first not in _DATA_ONLY:
+            context_known = False
         name = os.path.basename(tokens[0])
         rest = tokens[1:]
         if _VARIABLE_WORD.search(tokens[0]) and _RELEASE_WORDS.intersection(rest):
@@ -1550,8 +1635,23 @@ def hidden_release_reason(command: str, cwd: str | None = None, depth: int = 0) 
             reading = sub == "config" and _git_config_is_read(rest)
             if not reading and any(t.lower().startswith("alias.") for t in rest):
                 return "git alias definitions can hide a push"
-            alias = _git_alias_value(sub or "", cwd)
-            if alias is not None and _alias_releases(alias, cwd, depth):
+            if not sub:
+                continue
+            sub_index = _git_subcommand_index(["git"] + rest)
+            options = rest[:sub_index - 1] if sub_index is not None else []
+            try:
+                if not segment_context_known:
+                    raise _AliasUnknown("an earlier command, wrapper or shell alias can change "
+                                        "the directory, user or environment it runs in")
+                alias = _git_alias_value(sub or "", cwd, options, env_assignments)
+            except _AliasUnknown as exc:
+                if sub in _GIT_BUILTINS:
+                    alias = None  # git runs its own command and ignores an alias of that name
+                else:
+                    return (f"could not read what `git {sub}` runs ({exc}); refusing because "
+                            f"it may be an alias that pushes")
+            if alias is not None and _alias_releases(alias, cwd, depth,
+                                                     (env_assignments, options)):
                 return f"git alias `{sub}` expands to a release"
         elif name == "gh":
             if rest[:1] == ["alias"] and rest[1:2] and rest[1] in ("set", "import"):

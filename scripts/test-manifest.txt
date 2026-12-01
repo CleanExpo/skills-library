@@ -185,6 +185,7 @@ run  skills/pr-release-gate/tests/test_inert_text.py
 run  skills/pr-release-gate/tests/test_hook_matchers.py
 run  skills/pr-release-gate/tests/test_release_by_action.py
 run  skills/pr-release-gate/tests/test_wrapper_shapes.py
+run  skills/pr-release-gate/tests/test_alias_lookup_fail_closed.py
 run  skills/pr-release-gate/tests/test_publish.py
 run  skills/pr-release-gate/tests/test_receipt_base_binding.py
 run  skills/pr-release-gate/tests/test_push_binds_pushed_ref.py

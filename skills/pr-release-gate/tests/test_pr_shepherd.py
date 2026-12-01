@@ -70,7 +70,7 @@ class OutboxTest(HomeCase):
         return {"id": f"MAC-TEST-{n}", "title": f"t{n}", "status": status, "note": "n", "result": "n"}
 
     def test_outbox_unreachable_board_queues_card(self):
-        with mock.patch.object(self.ob, "_push", return_value=(False, "ssh exit 255")):
+        with mock.patch.object(self.ob, "_push", side_effect=self.ob.BoardDown("board unreachable")):
             msg = self.ob.send_ok(self.card())[1]
         self.assertIn("queued", msg)
         self.assertEqual(list(self.ob.pending()), ["MAC-TEST-1"])
@@ -102,11 +102,17 @@ class OutboxTest(HomeCase):
         self.assertEqual(list(self.ob.pending()), ["MAC-TEST-2"])
 
     def test_outbox_offline_board_costs_one_push_not_one_per_queued_card(self):
-        with mock.patch.object(self.ob, "_push", return_value=(False, "down")):
+        down = self.ob.BoardDown("board unreachable")
+        with mock.patch.object(self.ob, "_push", side_effect=down):
             for n in range(1, 4):
                 self.ob.send_ok(self.card(n))
         calls = []
-        with mock.patch.object(self.ob, "_push", side_effect=lambda c: (calls.append(c["id"]) or (False, "down"))):
+
+        def push(c):
+            calls.append(c["id"])
+            raise down
+
+        with mock.patch.object(self.ob, "_push", side_effect=push):
             self.ob.send_ok(self.card(9))
         self.assertEqual(len(calls), 1)
         self.assertEqual(sorted(self.ob.pending()), ["MAC-TEST-1", "MAC-TEST-2", "MAC-TEST-3", "MAC-TEST-9"])

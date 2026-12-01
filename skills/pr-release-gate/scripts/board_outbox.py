@@ -13,6 +13,18 @@ order. Nothing is lost while the Mini is away. Every card is written to the outb
 before the board is contacted, and only the replay pushes, so the board only ever receives
 the latest status for an id: a finished card is never reopened by an older queued copy.
 
+A card the board answers but does not take is kept, reported with the board's own words,
+and passed over, so it never holds back the cards behind it. Only a board that does not
+answer ends a send, and "unreachable" is said only when the ssh connection fails
+(UNI-3662: one refused close held the whole queue under "board unreachable").
+
+HOW A CARD CLOSES (UNI-3662). Callers send status "done" to mean "this alert no longer
+applies". These cards are alerts, not delivered work, so the sender claims no delivery: the
+board row becomes "superseded", with the caller's note saying what replaced it. The board's
+Done rule gates only a new "done" claim (UNI-3298 already marks replaced reviews
+"superseded"). A row that carries a pinned completion_contract is delivery work: "done" is
+sent unchanged and the Done rule alone decides.
+
 This is the one owner of the board write; bot_receipt.py, pr_shepherd.py and
 pr_shepherd_all.sh all call it.
 
@@ -35,6 +47,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import state_write  # noqa: E402  the one checked writer of state files
 
 BOARD = "/Volumes/Mini Mini 2T Storage/ops/jobs.json"
+SSH_TIMEOUT = 60
 
 CARD_SCRIPT = r'''
 import datetime, json, os, sys
@@ -46,9 +59,15 @@ def m(d):
     jobs = d["jobs"] if isinstance(d, dict) else d
     for j in jobs:
         if j.get("id") == card["id"]:
-            if card["status"] == "done" and j.get("status") == "done":
-                return True
-            j.update({k: v for k, v in card.items() if k != "id"}, updated=now)
+            fields = {k: v for k, v in card.items() if k != "id"}
+            if card["status"] == "done":
+                if j.get("status") in ("done", "superseded", "cancelled"):
+                    return True
+                if j.get("completion_contract") is None:
+                    fields["status"] = "superseded"
+                    if "needs_phill" in j:
+                        fields["needs_phill"] = False
+            j.update(fields, updated=now)
             return True
     if card["status"] != "done":
         jobs.append({**card, "claimed_by": None, "updated": now})
@@ -70,16 +89,36 @@ def _sh(s: str) -> str:
     return "'" + s.replace("'", "'\"'\"'") + "'"
 
 
+class BoardDown(Exception):
+    """The board did not answer, so nothing queued behind this card can be sent either."""
+
+
+def _last_line(text: str) -> str:
+    """The remote error itself: the last line, after any login-shell noise and traceback."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return lines[-1][:300] if lines else "no error text"
+
+
 def _push(card: dict) -> tuple[bool, str]:
-    """One ssh write to the Mini board. (True, '') on success, else (False, why)."""
+    """One ssh write to the Mini board. (True, '') taken; (False, why) the board answered but
+    did not take this card; raises BoardDown when there was no answer."""
     host = os.environ.get("BOARD_SSH_HOST", "mini")
     try:
         r = subprocess.run(["ssh", "-o", "ConnectTimeout=8", "-o", "BatchMode=yes", host, "python3", "-c",
                             _sh(CARD_SCRIPT), _sh(json.dumps(card)), _sh(BOARD)],
-                           capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return False, type(exc).__name__
-    return (r.returncode == 0, "" if r.returncode == 0 else f"ssh exit {r.returncode}")
+                           capture_output=True, text=True, errors="replace", timeout=SSH_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise BoardDown(f"no answer from the board within {SSH_TIMEOUT} s") from None
+    except OSError as exc:
+        raise BoardDown(f"board not contacted, ssh did not start ({type(exc).__name__})") from None
+    if r.returncode == 0:
+        return True, ""
+    why = f"ssh exit {r.returncode}: {_last_line(r.stderr or r.stdout)}"
+    if r.returncode == 255:  # ssh's own exit: the connection failed
+        raise BoardDown(f"board unreachable ({why})")
+    if r.returncode < 0:
+        raise BoardDown(f"no answer from the board, ssh was stopped by signal {-r.returncode}")
+    return False, why
 
 
 class _Locked:
@@ -191,19 +230,29 @@ def pending() -> dict:
         return _read()
 
 
-def _replay(cards: dict) -> tuple[bool, str]:
-    """Push queued cards in order, removing each one the board takes. Stops at the first
-    refusal so an offline board costs one connect timeout, not one per queued card."""
+def _replay(cards: dict) -> tuple[dict, str]:
+    """Push queued cards in order, removing each one the board takes. A card the board does not
+    take is kept, reported on stderr and passed over. A board that does not answer ends the run,
+    so an offline board costs one connect timeout, not one per queued card.
+
+    Returns ({card id: why it was not taken}, why the board did not answer or '')."""
+    refused: dict = {}
     for cid in list(cards):
-        ok, why = _push(cards[cid])
-        if not ok:
-            return False, why
-        del cards[cid]
-    return True, ""
+        try:
+            ok, why = _push(cards[cid])
+        except BoardDown as exc:
+            print(f"board_outbox: {exc}; stopped at {cid}", file=sys.stderr)
+            return refused, str(exc)
+        if ok:
+            del cards[cid]
+        else:
+            refused[cid] = why
+            print(f"board_outbox: {cid} not taken, kept in outbox: {why}", file=sys.stderr)
+    return refused, ""
 
 
 def flush() -> int:
-    """Replay queued cards in order; keep the ones the board still refuses. Returns how many remain."""
+    """Replay queued cards in order; keep the ones the board does not take. Returns how many remain."""
     with _Locked():
         cards = _read()
         _replay(cards)
@@ -225,8 +274,8 @@ def send_ok(card: dict) -> tuple[bool, str]:
     and is made durable in the outbox BEFORE the board is contacted. The outbox therefore
     only ever holds the latest status for an id. If the board takes the card and the clear
     afterwards fails, or the process dies in between, the next replay re-sends that same
-    latest status (CARD_SCRIPT treats done-on-done as a no-op), never an older todo that
-    would reopen a finished card.
+    latest status (CARD_SCRIPT leaves an already closed card alone on a repeated close),
+    never an older todo that would reopen a finished card.
     """
     try:
         lock = _Locked().__enter__()
@@ -241,15 +290,28 @@ def send_ok(card: dict) -> tuple[bool, str]:
         except OSError as exc:
             return False, f"board card NOT updated and NOT queued: {type(exc).__name__}"
         try:
-            _, why = _replay(cards)
+            refused, down = _replay(cards)
             _write(cards)
         except OSError as exc:
             # The outbox already holds this card's latest status; a later run replays it.
             return True, f"board card held in outbox; clearing it failed ({type(exc).__name__}), replayed next run"
     finally:
         lock.__exit__(None, None, None)
-    return True, ("board card updated" if card["id"] not in cards
-                  else f"board unreachable ({why}): card queued in outbox")
+    return True, _outcome(card["id"], cards, refused, down)
+
+
+def _outcome(cid: str, kept: dict, refused: dict, down: str) -> str:
+    """What happened to this card, and how many others the board did not take."""
+    if cid not in kept:
+        msg = "board card updated"
+    elif cid in refused:
+        msg = f"board did not take this card ({refused[cid]}): card queued in outbox"
+    else:
+        msg = f"{down}: card queued in outbox"
+    others = len(refused) - (cid in refused)
+    if others:
+        msg += f"; {others} other queued card(s) not taken by the board, kept (reasons on stderr)"
+    return msg
 
 
 def main() -> int:

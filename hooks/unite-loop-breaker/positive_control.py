@@ -22,7 +22,8 @@ exactly once, or the control reports UNPROVEN (exit 2) instead of testing someth
                 failure recorded before the queue; an unreadable inbox or ledger read as empty;
                 save() replacing an unreadable ledger; a lock that locks nothing, a save or an
                 inbox append without it, a hook that reads first; a Stop or a warning on a
-                record that did not land; session start hiding blockers or listing others than Stop
+                record that did not land; session start hiding blockers or listing others than Stop;
+                an old record binding a folder because its label appears somewhere in the path
                 -> test_ledger_owner.py or test_binding_blockers.py must fail
   installer     source-type check, plugins-folder check, symlink check, the whole boundary check,
                 the boundary check not seeing backup paths, writing without --go-live, taking any
@@ -112,6 +113,9 @@ MUTANTS = (  # (label, subject, anchor, replacement)
     ("guard: Stop binds every open record", GUARD,
      '    live = binding_blockers(d, data.get("cwd"))\n    if not live:\n        return\n    last_h',
      "    live = open_blockers(d)\n    if not live:\n        return\n    last_h"),
+    ("guard: a repo label anywhere in the path counts as this repo", GUARD,
+     '(r.get("repo") or "").lower() == here',
+     '(r.get("repo") or "").lower() in (cwd or "").replace("\\\\", "/").lower()'),
     ("guard: an unreadable ledger is shown as an empty one", GUARD,
      '    if _read_ledger(path)[0] != "unreadable":\n        return None\n', "    return None\n"),
     ("guard: session start is silent on an unreadable ledger", GUARD, "    problem = unread(LEDGER)\n", "    problem = None\n"),

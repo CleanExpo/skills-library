@@ -216,6 +216,7 @@ run  tests/test_cloud_secrets_gate_newlines.py
 run  tests/test_cloud_secrets_gate_names.py
 run  tests/test_cloud_secrets_gate_quoted.py
 run  tests/test_cloud_secrets_gate_author.py
+run  tests/test_cloud_secrets_gate_author_cleanup.py
 run  tests/test_cloud_secrets_gate_shipped.py
 run  tests/test_cloud_secrets_gate_single_line.py
 run  tests/test_harness_skill_slots.py

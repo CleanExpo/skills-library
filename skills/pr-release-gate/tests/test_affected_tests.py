@@ -150,27 +150,69 @@ class VitestSelection(Fixture):
         self.assertEqual([c["argv"] for c in calls], [["vitest", "related", "--run", "src/a.ts"]])
         self.assertFalse(calls[0]["lock_held"], "an affected run must never take the heavy lock")
 
+    # UNI-3681: in a repository whose declared GitHub check proves the full suite (declared the
+    # same on main), an affected set that cannot be computed adds NO local full run. Before this
+    # change each of these ran `vitest run` under the heavy lock, in `issue` and again at
+    # pre-push (RestoreAssist RA-8736: 1,059 s twice for a two-file workflow change).
     @unittest.skipIf(LOCK_TOOL, LOCK_TOOL or "")
-    def test_package_json_change_runs_full_suite_under_the_heavy_lock(self):
+    def test_github_only_change_in_a_declared_repo_runs_nothing_here(self):
+        self.write(".github/workflows/migration-merge-gate.yml", "on: pull_request\n")
+        self.write(".github/ci-mirror.exempt.json", "{}\n")
+        head = self.commit("workflow only")
+        done = self.run_affected(self.base, head)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.npx_calls(), [], "a declared repo ran tests locally for .github/")
+        self.assertIn("Unit tests", done.stdout)
+        decided = _load("affected_tests_plan_gh", SCRIPT).plan(self.repo, self.base, head)
+        self.assertEqual((decided["mode"], decided["command"]), ("github", None))
+
+    @unittest.skipIf(LOCK_TOOL, LOCK_TOOL or "")
+    def test_package_json_change_in_a_declared_repo_runs_only_the_traceable_files(self):
         self.write("package.json", json.dumps({"name": "f", "version": "2",
                                                "devDependencies": {"vitest": "3"}}))
         self.write("src/a.ts", "export const a = 3\n")
         head = self.commit("config")
         done = self.run_affected(self.base, head)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual([c["argv"] for c in self.npx_calls()], [["vitest", "run"]])
-        self.assertTrue(self.npx_calls()[0]["lock_held"], "the full suite must hold the lock")
-        self.assertIn("root config", done.stdout)
+        calls = self.npx_calls()
+        self.assertEqual([c["argv"] for c in calls], [["vitest", "related", "--run", "src/a.ts"]])
+        self.assertFalse(calls[0]["lock_held"])
+        self.assertIn("package.json", done.stdout)
 
     @unittest.skipIf(LOCK_TOOL, LOCK_TOOL or "")
-    def test_zero_tests_found_is_not_a_pass_it_runs_the_full_suite(self):
+    def test_zero_tests_found_in_a_declared_repo_is_left_to_the_github_check(self):
         self.write("src/b.ts", "export const b = 4\n")
         head = self.commit("untested file")
         done = self.run_affected(self.base, head, FAKE_NO_TESTS="1")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual([c["argv"] for c in self.npx_calls()],
-                         [["vitest", "related", "--run", "src/b.ts"], ["vitest", "run"]])
-        self.assertTrue(self.npx_calls()[1]["lock_held"])
+                         [["vitest", "related", "--run", "src/b.ts"]])
+        self.assertIn("Unit tests", done.stdout)
+
+    def test_mixed_change_drops_deleted_and_non_module_paths_from_the_related_run(self):
+        affected = _load("affected_tests_plan_mixed", SCRIPT)
+        self.write("src/a.ts", "export const a = 3\n")
+        self.write("data/rates.json", "{}\n")
+        git(self.repo, "rm", "-q", "src/b.ts")
+        head = self.commit("mixed")
+        decided = affected.plan(self.repo, self.base, head)
+        self.assertEqual((decided["mode"], decided["files"]), ("affected", ["src/a.ts"]))
+        self.assertEqual(decided["command"], "npx vitest related --run src/a.ts")
+
+    def test_a_branch_that_adds_or_changes_its_declaration_runs_the_full_suite_here(self):
+        # A branch cannot declare its own proof: the same rule as rerun_needed (UNI-3566).
+        affected = _load("affected_tests_plan_decl", SCRIPT)
+        self.write(".github/pr-release-gate-full-suite", "lint\n")
+        self.write("src/a.ts", "export const a = 3\n")
+        changed = self.commit("change the declaration")
+        decided = affected.plan(self.repo, self.base, changed)
+        self.assertEqual(decided["mode"], "full")
+        self.assertIn("declaration", decided["reason"])
+        git(self.repo, "rm", "-q", ".github/pr-release-gate-full-suite")
+        undeclared = self.commit("drop it")
+        self.write(".github/pr-release-gate-full-suite", "Unit tests\n")
+        added = self.commit("add it back on the branch")
+        self.assertEqual(affected.plan(self.repo, undeclared, added)["mode"], "full")
 
     @unittest.skipIf(LOCK_TOOL, LOCK_TOOL or "")
     def test_carried_receipt_reruns_on_a_merge_child_and_refuses_unrelated_history(self):
@@ -186,14 +228,16 @@ class VitestSelection(Fixture):
         self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
         self.assertIn("not HEAD or an ancestor", refused.stderr)
 
-    def test_deleted_file_and_non_module_file_choose_the_full_suite(self):
+    def test_deleted_file_and_non_module_file_in_a_declared_repo_plan_no_local_run(self):
         affected = _load("affected_tests_plan", SCRIPT)
         git(self.repo, "rm", "-q", "src/b.ts")
         head = self.commit("delete")
-        self.assertEqual(affected.plan(self.repo, self.base, head)["mode"], "full")
+        decided = affected.plan(self.repo, self.base, head)
+        self.assertEqual((decided["mode"], decided["command"]), ("github", None))
+        self.assertIn("Unit tests", decided["reason"])
         self.write("data/rates.json", "{}\n")
         head2 = self.commit("json")
-        self.assertEqual(affected.plan(self.repo, head, head2)["mode"], "full")
+        self.assertEqual(affected.plan(self.repo, head, head2)["mode"], "github")
 
     def test_no_full_suite_declaration_means_the_full_suite_runs_here(self):
         affected = _load("affected_tests_plan2", SCRIPT)
@@ -215,6 +259,73 @@ class VitestSelection(Fixture):
         self.assertIn(f"--heavy-lock {shlex.quote(self.lock)}", command)
         words = shlex.split(command)
         self.assertEqual(words[1:3], [str(SCRIPT), "run"])
+
+
+class UndeclaredVitestRunsTheFullSuiteHere(Fixture):
+    """A repository that declares no GitHub full-suite check keeps every local full fallback,
+    under the heavy lock: GitHub may not run its tests at all (UNI-3681 leaves this path)."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("package.json", json.dumps({"name": "f", "devDependencies": {"vitest": "3"}}))
+        self.write("src/a.ts", "export const a = 1\n")
+        self.write("src/b.ts", "export const b = 2\n")
+        self.base = self.commit("base")
+
+    @unittest.skipIf(LOCK_TOOL, LOCK_TOOL or "")
+    def test_package_json_change_runs_full_suite_under_the_heavy_lock(self):
+        self.write("package.json", json.dumps({"name": "f", "version": "2",
+                                               "devDependencies": {"vitest": "3"}}))
+        self.write("src/a.ts", "export const a = 3\n")
+        head = self.commit("config")
+        done = self.run_affected(self.base, head)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual([c["argv"] for c in self.npx_calls()], [["vitest", "run"]])
+        self.assertTrue(self.npx_calls()[0]["lock_held"], "the full suite must hold the lock")
+        self.assertIn("declares no GitHub full-suite check", done.stdout)
+
+    @unittest.skipIf(LOCK_TOOL, LOCK_TOOL or "")
+    def test_github_only_change_runs_full_suite_under_the_heavy_lock(self):
+        self.write(".github/workflows/ci.yml", "on: push\n")
+        head = self.commit("workflow")
+        done = self.run_affected(self.base, head)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual([c["argv"] for c in self.npx_calls()], [["vitest", "run"]])
+        self.assertTrue(self.npx_calls()[0]["lock_held"])
+
+    def test_deleted_file_and_non_module_file_choose_the_full_suite(self):
+        affected = _load("affected_tests_plan_undeclared", SCRIPT)
+        git(self.repo, "rm", "-q", "src/b.ts")
+        head = self.commit("delete")
+        self.assertEqual(affected.plan(self.repo, self.base, head)["mode"], "full")
+        self.write("data/rates.json", "{}\n")
+        head2 = self.commit("json")
+        self.assertEqual(affected.plan(self.repo, head, head2)["mode"], "full")
+
+
+class ZeroTestsWithoutGithubProof(Fixture):
+    """Zero tests found is never a pass: with no GitHub proof the full suite runs here."""
+
+    @unittest.skipIf(LOCK_TOOL, LOCK_TOOL or "")
+    def test_zero_tests_found_is_not_a_pass_it_runs_the_full_suite(self):
+        # plan() is stubbed to an affected plan that names no GitHub proof, so this holds the
+        # run() side of the rule on its own.
+        affected = _load("affected_tests_zero", SCRIPT)
+        self.write("package.json", json.dumps({"name": "f", "devDependencies": {"vitest": "3"}}))
+        self.write("src/b.ts", "export const b = 2\n")
+        base = self.commit("base")
+        self.write("src/b.ts", "export const b = 4\n")
+        head = self.commit("untested file")
+        decided = {"mode": "affected", "reason": "test", "runner": "vitest",
+                   "files": ["src/b.ts"], "github_checks": [],
+                   "command": "npx vitest related --run src/b.ts"}
+        with mock.patch.object(affected, "plan", lambda *a, **k: decided), \
+                mock.patch.dict(os.environ, {**self.env, "FAKE_NO_TESTS": "1"}):
+            rc = affected.run(self.repo, base, head, self.lock, 30.0, None)
+        self.assertEqual(rc, 0)
+        self.assertEqual([c["argv"] for c in self.npx_calls()],
+                         [["vitest", "related", "--run", "src/b.ts"], ["vitest", "run"]])
+        self.assertTrue(self.npx_calls()[1]["lock_held"])
 
 
 class PythonManifestSelection(Fixture):
@@ -243,11 +354,26 @@ class PythonManifestSelection(Fixture):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(self.marker.read_text().split(), ["a"])
 
-    def test_change_outside_a_skill_runs_the_whole_manifest(self):
+    def test_change_outside_a_skill_in_a_declared_repo_is_left_to_the_github_check(self):
         affected = _load("affected_tests_plan3", SCRIPT)
         self.write("scripts/helper.py", "Y = 1\n")
         head = self.commit("scripts")
         decided = affected.plan(self.repo, self.base, head)
+        self.assertEqual((decided["mode"], decided["command"]), ("github", None))
+        self.write("skills/a/tool.py", "X = 3\n")
+        self.write("scripts/helper.py", "Y = 2\n")
+        mixed = self.commit("skill plus scripts")
+        decided = affected.plan(self.repo, head, mixed)
+        self.assertEqual((decided["mode"], decided["files"]),
+                         ("affected", ["skills/a/tests/test_a.py"]))
+
+    def test_change_outside_a_skill_in_an_undeclared_repo_runs_the_whole_manifest(self):
+        affected = _load("affected_tests_plan3u", SCRIPT)
+        git(self.repo, "rm", "-q", ".github/pr-release-gate-full-suite")
+        base = self.commit("undeclared")
+        self.write("scripts/helper.py", "Y = 1\n")
+        head = self.commit("scripts")
+        decided = affected.plan(self.repo, base, head)
         self.assertEqual(decided["mode"], "full")
         self.assertEqual(decided["command"], "python3 scripts/run-estate-checks.py")
 
@@ -503,15 +629,18 @@ class VitestConfigFromTheRepoScript(Fixture):
         self.assertEqual(affected.full_command(self.repo, "vitest", None), "npm run test:unit")
 
 
-class IssueThenPrePushVerify(Fixture):
+class IssueFixture(Fixture):
     """End to end: `issue --affected-tests` records the command. A `verify` that re-runs it
     (no published refs given, so the destination is unknown) makes the same selection; a
     work-branch push does not re-run it (UNI-3566)."""
 
+    DECLARATION: str | None = "Unit tests\n"
+
     def setUp(self):
         super().setUp()
         self.write("package.json", json.dumps({"name": "f", "devDependencies": {"vitest": "3"}}))
-        self.write(".github/pr-release-gate-full-suite", "Unit tests\n")
+        if self.DECLARATION:
+            self.write(".github/pr-release-gate-full-suite", self.DECLARATION)
         self.write("src/a.ts", "export const a = 1\n")
         self.commit("base")
         git(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
@@ -571,6 +700,8 @@ class IssueThenPrePushVerify(Fixture):
                                   expect_branch=None, heavy_lock=lock, lock_timeout=30.0,
                                   affected_tests=True, full_command=None, held_heavy_lock=None)
 
+
+class IssueThenPrePushVerify(IssueFixture):
     @unittest.skipIf(LOCK_TOOL, LOCK_TOOL or "")
     def test_one_file_change_issue_and_verify_run_only_related_tests(self):
         self.write("src/a.ts", "export const a = 2\n")
@@ -588,6 +719,32 @@ class IssueThenPrePushVerify(Fixture):
         self.assertEqual(len(self.npx_calls()), 2, "a work-branch push ran the tests again")
 
     @unittest.skipIf(LOCK_TOOL, LOCK_TOOL or "")
+    def test_workflow_only_change_runs_no_suite_in_issue_or_verify_and_gaps_the_mirror(self):
+        # UNI-3681, the RA-8736 shape: a .github/-only change in a declared repo. Before, issue
+        # and the pre-push re-run each ran `vitest run` under the heavy lock and the mirror ran
+        # the declared job too. Now nothing runs here and the mirror leaves that job to GitHub.
+        self.write(".github/workflows/migration-merge-gate.yml", "on: pull_request\n")
+        self.commit("workflow only")
+        review = self.review(".github/workflows/migration-merge-gate.yml")
+        self.assertEqual(gate.issue(self.args(review, self.lock)), 0)
+        self.assertEqual(self.queued, [])
+        self.assertEqual(self.mirror_gaps, [["Unit tests"]], "the mirror ran the full suite")
+        self.assertEqual(gate.verify_receipt(Path(self.repo), rerun_tests=True), 0)
+        self.assertEqual(self.npx_calls(), [], "a test suite ran on the Mac")
+
+    def test_affected_tests_without_a_heavy_lock_refuses_before_any_work(self):
+        self.write("src/a.ts", "export const a = 2\n")
+        self.commit("one file")
+        with self.assertRaisesRegex(ValueError, "needs --heavy-lock"):
+            gate.issue(self.args(self.review("src/a.ts"), None))
+        self.assertEqual(self.npx_calls(), [])
+        self.assertEqual(self.mirror_gaps, [])
+
+
+class UndeclaredIssueThenPrePushVerify(IssueFixture):
+    DECLARATION = None
+
+    @unittest.skipIf(LOCK_TOOL, LOCK_TOOL or "")
     def test_package_json_change_runs_the_full_suite_under_the_lock_in_issue_and_verify(self):
         # Only the full-suite command holds the lock; the issue (and its CI mirror) is not
         # queued as a whole (RestoreAssist lead, 24/11/2026: the mirror left ra-heavy).
@@ -601,14 +758,6 @@ class IssueThenPrePushVerify(Fixture):
         calls = self.npx_calls()
         self.assertEqual([c["argv"] for c in calls], [["vitest", "run"]] * 2)
         self.assertTrue(all(c["lock_held"] for c in calls), calls)
-
-    def test_affected_tests_without_a_heavy_lock_refuses_before_any_work(self):
-        self.write("src/a.ts", "export const a = 2\n")
-        self.commit("one file")
-        with self.assertRaisesRegex(ValueError, "needs --heavy-lock"):
-            gate.issue(self.args(self.review("src/a.ts"), None))
-        self.assertEqual(self.npx_calls(), [])
-        self.assertEqual(self.mirror_gaps, [])
 
 
 

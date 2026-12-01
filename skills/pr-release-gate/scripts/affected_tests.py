@@ -15,14 +15,23 @@ so the receipt binds it, and a `verify` that does re-run it (UNI-3566: a push th
 work branch, a carried receipt) makes exactly the same decision on the same two commits.
 Nobody passes a list of test files by hand.
 
-FAIL-SAFE DIRECTION. Whenever the affected set cannot be computed, the answer is the FULL
-suite, under the per-repo heavy lock named by --heavy-lock (UNI-3541; required, because a
-path derived from TMPDIR differs between lanes and would exclude nobody): a root config file changed, a file was
-deleted, a file outside the module graph changed (JSON, SQL, a schema, docs), the repo has no
-runner this file understands, or the affected run found zero tests. Zero tests found is never
-a pass: `vitest related` exits 0 with "No test files found" (measured 24/11/2026, vitest in
-RestoreAssist's node_modules, including for a deleted path), so that text sends the run to the
-full suite rather than reading as green.
+WHO PROVES WHAT CANNOT BE TRACED (UNI-3681). Some changes cannot be traced to their tests: a
+root config file changed, a file was deleted, a file outside the module graph changed (JSON,
+SQL, a schema, docs), the repo has no runner this file understands, or the affected run found
+zero tests. Zero tests found is never a pass: `vitest related` exits 0 with "No test files
+found" (measured 24/11/2026, vitest in RestoreAssist's node_modules, including for a deleted
+path).
+  - When GitHub proves the full suite (`github_proof`: the head declares its full-suite check
+    and the main commit it started from declares the same), those paths add NO local run. The
+    traceable files still run here; the rest is left to the declared check, which `publish`,
+    `attest` and the PR-create check require to have succeeded on the exact pushed head. A
+    plan with nothing traceable is mode "github": nothing runs here. Before this, a two-file
+    workflow change ran 21,690 RestoreAssist tests twice on the Mac (RA-8736, 30/11/2026).
+  - Otherwise (no declaration, or a branch declaring its own proof) the answer is the FULL
+    suite, under the per-repo heavy lock named by --heavy-lock (UNI-3541; required, because a
+    path derived from TMPDIR differs between lanes and would exclude nobody).
+Named limit: a branch that edits the workflow behind the declared check is proven only by that
+workflow on GitHub and by the reviewer.
 
 VITEST: `vitest related --run [--config C] <files>`, not `--changed <base>`, with the same
 --config the repository's `test:unit` (or `test`) script passes. The full suite is that npm
@@ -190,39 +199,75 @@ def full_command(root: Path, runner: str | None, override: str | None) -> str:
                      "and no scripts/test-manifest.txt); pass --full-command")
 
 
+def github_proof(root: Path, base: str, head: str) -> list[str]:
+    """The declared GitHub full-suite checks that prove `head`, or [] when GitHub is not the
+    proof. The head must declare checks, and the main commit the branch started from (`base`)
+    must declare the same ones: a branch cannot declare its own proof. The same rule as
+    `rerun_needed` in pr_release_gate.py (UNI-3566)."""
+    declared = declared_full_suite_checks(root, head)
+    return declared if declared and declared == declared_full_suite_checks(root, base) else []
+
+
 def plan(root: Path, base: str, head: str, full_override: str | None = None) -> dict:
-    """{"mode": "affected"|"full", "reason", "command", "files"}. Pure apart from git reads."""
+    """{"mode": "affected"|"full"|"github", "reason", "command", "files", "github_checks"}.
+    Pure apart from git reads.
+
+    UNI-3681 (R1): when GitHub proves the full suite (`github_proof`), a change whose affected
+    set cannot be computed, or can be computed only in part, never runs the full suite here.
+    The traceable files run; the rest is left to the declared check, which `publish`, `attest`
+    and the PR-create check require to have succeeded on the exact pushed head. Mode "github"
+    means nothing runs here at all. Without that proof every such case is "full", as before."""
     runner = runner_of(root)
+    proof = github_proof(root, base, head)
 
     def full(reason: str) -> dict:
         return {"mode": "full", "reason": reason, "runner": runner, "files": [],
-                "command": full_command(root, runner, full_override)}
+                "command": full_command(root, runner, full_override), "github_checks": []}
+
+    def untraceable(reason: str) -> dict:
+        """The one decision for a change this planner cannot trace (UNI-3681)."""
+        if not proof:
+            return full(reason)
+        return {"mode": "github", "runner": runner, "files": [], "command": None,
+                "github_checks": proof,
+                "reason": f"{reason}; nothing runs here: the declared GitHub check(s) "
+                          f"{', '.join(proof)} prove the full suite on the pushed head"}
+
+    def affected(files: list[str], command: str, what: str, skipped: list[str]) -> dict:
+        reason = what
+        if skipped:
+            reason += (f"; left to the declared GitHub check(s) {', '.join(proof)}: "
+                       f"{', '.join(skipped[:5])}")
+        return {"mode": "affected", "reason": reason, "runner": runner, "files": files,
+                "command": command, "github_checks": proof}
 
     changed = changes(root, base, head)
     if not changed:
-        return full("no changed files between base and head, so nothing can be selected")
+        return untraceable("no changed files between base and head, so nothing can be selected")
     if runner is None:
-        return full("this repository has no runner the affected-test planner understands")
+        return untraceable("this repository has no runner the affected-test planner understands")
     if not declared_full_suite_checks(root, head):
         return full(f"the repository declares no GitHub full-suite check in "
                     f"{FULL_SUITE_DECLARATION}, so GitHub would not prove the full suite")
-    config = sorted({p for _, p in changed if is_root_config(p)})
-    if config:
-        return full(f"a root config file changed ({', '.join(config[:5])})")
-    deleted = sorted(p for s, p in changed if s == "D")
-    if deleted:
-        return full(f"a file was deleted or renamed away ({', '.join(deleted[:5])}); its "
-                    "dependants cannot be traced")
-    paths = sorted({p for _, p in changed})
+    if not proof:
+        return full(f"this branch's full-suite declaration ({FULL_SUITE_DECLARATION}) differs "
+                    "from the one on the main commit it started from, and a branch cannot "
+                    "declare its own proof")
+    # From here GitHub is the proof. A path no import graph or manifest can trace (a root
+    # config file, a deleted or renamed-away file, a file outside the module graph or outside
+    # any skills/<name>/ directory) selects nothing here; the declared check covers it.
+    skipped = sorted({p for s, p in changed if s == "D" or is_root_config(p)})
+    paths = sorted({p for _, p in changed} - set(skipped))
     if runner == "vitest":
-        outside = [p for p in paths if not JS_SOURCE.search(p)]
-        if outside:
-            return full(f"a changed file is outside the module graph ({', '.join(outside[:5])})")
+        skipped = sorted(set(skipped) | {p for p in paths if not JS_SOURCE.search(p)})
+        paths = [p for p in paths if JS_SOURCE.search(p)]
+        if not paths:
+            return untraceable(f"no changed file is in the module graph "
+                               f"({', '.join(skipped[:5])})")
         _, config = vitest_script(root)
         words = ["npx", "vitest", "related", "--run", *config, *paths]
-        return {"mode": "affected", "reason": f"{len(paths)} changed source/test file(s)",
-                "runner": runner, "files": paths,
-                "command": " ".join(shlex.quote(w) for w in words)}
+        return affected(paths, " ".join(shlex.quote(w) for w in words),
+                        f"{len(paths)} changed source/test file(s)", skipped)
     runs = manifest_runs(root)
     selected: set[str] = set()
     for path in paths:
@@ -232,13 +277,13 @@ def plan(root: Path, base: str, head: str, full_override: str | None = None) -> 
         if len(parts) >= 3 and parts[0] == "skills":
             selected.update(r for r in runs if r.startswith(f"skills/{parts[1]}/"))
         elif path not in runs:
-            return full(f"{path} is outside any skills/<name>/ directory")
+            skipped.append(path)
     if not selected:
-        return full("the touched skill directories hold no manifest suite")
+        return untraceable("no touched skill directory holds a manifest suite "
+                           f"({', '.join(sorted(set(skipped))[:5])})")
     files = sorted(selected)
-    return {"mode": "affected", "reason": f"{len(files)} manifest suite(s) beside the change",
-            "runner": runner, "files": files,
-            "command": "python3 -m pytest -q " + " ".join(shlex.quote(f) for f in files)}
+    return affected(files, "python3 -m pytest -q " + " ".join(shlex.quote(f) for f in files),
+                    f"{len(files)} manifest suite(s) beside the change", sorted(set(skipped)))
 
 
 def _gate():
@@ -286,6 +331,8 @@ def run(root: Path, base: str, head: str, lock: str, timeout: float,
     print(f"affected-tests: {decided['mode']} ({decided['reason']})", flush=True)
     if decided["mode"] == "full":
         return run_full(root, decided["command"], lock, timeout)
+    if decided["mode"] == "github":
+        return 0
     print(f"affected-tests: {decided['command']}", flush=True)
     proc = subprocess.Popen(bash(decided["command"]), cwd=root, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True)
@@ -295,6 +342,13 @@ def run(root: Path, base: str, head: str, lock: str, timeout: float,
         seen_no_tests = seen_no_tests or NO_TESTS_TEXT in line
     status = proc.wait()
     no_tests = (seen_no_tests if decided["runner"] == "vitest" else status == PYTEST_NO_TESTS)
+    if no_tests and decided.get("github_checks"):
+        # UNI-3681: not a pass here either. It adds no local full run: the declared check
+        # proves the full suite, and no receipt status or PR goes out until it has succeeded.
+        print("affected-tests: the affected run found zero tests, which is not a pass; the "
+              f"declared GitHub check(s) {', '.join(decided['github_checks'])} prove the full "
+              "suite on the pushed head", flush=True)
+        return 0
     if no_tests:
         print("affected-tests: the affected run found zero tests, which is not a pass; "
               "running the full suite instead", flush=True)

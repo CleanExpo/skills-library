@@ -42,7 +42,7 @@ Skip a phase only when its output already exists (an accepted brief, an approved
 | Phase | Question it answers | Entry-point(s) |
 |---|---|---|
 | 1 Intent | What does the founder actually want? | `capture-intent` (Mission Control box) · `/waterline` (ramble → challenged brief) · `grill-me` (stress a sketch) |
-| 2 Decide | Should we, and is it one session's work? | `/judge` · `/wayfinder` (too big or foggy) · `ceo-board` (strategic) |
+| 2 Decide | Should we, and is it one session's work? | `/judge` · `/wayfinder` (too big or foggy) · `ceo-board` (strategic) · `goal-loop`: a registered multi-session goal; picks this session's one item |
 | 3 Spec | What exactly gets built, and how is done proven? | `/spm` (runs `engineering-requirements` at step 7a) · `superpowers:writing-plans` (spec → steps) |
 | 4 Bar | What does "good" beat? | `gauntlet-loop` (named exemplar) · `gauntlet-ship` (launch: a production gate per item) |
 | 5 Build | Make it, test first | `superpowers:test-driven-development` · UI: `mobbin-ui-patterns` then `impeccable` · bugs: `superpowers:systematic-debugging` |

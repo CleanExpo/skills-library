@@ -25,6 +25,7 @@
 # ---- run ----------------------------------------------------------------------
 run  skills/done-harness/scripts/test_donectl_runtime.py
 run  tests/test_swarm_review.py
+run  tests/test_nexus_activity.py
 run  fence/test_surrogate_crash.py
 run  hooks/parse-guard/test_parse_guard.py
 run  hooks/unite-loop-breaker/test_ledger_owner.py
@@ -33,9 +34,13 @@ run  hooks/unite-loop-breaker/test_dod_gate.py
 run  hooks/unite-loop-breaker/test_structured_result.py
 run  hooks/unite-loop-breaker/test_failure_labels.py
 run  hooks/unite-loop-breaker/test_binding_blockers.py
+run  hooks/unite-loop-breaker/test_failure_records.py
 run  hooks/Stop/test_05_worktree_scan.py
 run  hooks/Stop/test_05_remote_sha.py
 run  hooks/Stop/test_05_remote_path.py
+run  hooks/Stop/test_05_wsl_and_hashes.py
+run  hooks/SessionStart/test_20_context_handoff_resume.py
+run  hooks/test_context_read_guard.py
 run  hooks/Stop/test_05_remote_resolution.py
 run  hooks/phone/test_backend_allowlist.py
 run  hooks/phone/test_gate_exit_code_class.py
@@ -183,6 +188,7 @@ run  skills/pr-release-gate/tests/test_inert_text.py
 run  skills/pr-release-gate/tests/test_hook_matchers.py
 run  skills/pr-release-gate/tests/test_release_by_action.py
 run  skills/pr-release-gate/tests/test_wrapper_shapes.py
+run  skills/pr-release-gate/tests/test_alias_lookup_fail_closed.py
 run  skills/pr-release-gate/tests/test_publish.py
 run  skills/pr-release-gate/tests/test_receipt_base_binding.py
 run  skills/pr-release-gate/tests/test_push_binds_pushed_ref.py
@@ -215,6 +221,7 @@ run  tests/test_cloud_secrets_gate_names.py
 run  tests/test_cloud_secrets_gate_quoted.py
 run  tests/test_cloud_secrets_gate_author.py
 run  tests/test_cloud_secrets_gate_shipped.py
+run  tests/test_cloud_secrets_gate_single_line.py
 run  tests/test_harness_skill_slots.py
 run  tests/test_py39_floor.py
 run  tests/test_gates_spaced_cd_paths.py

@@ -3,8 +3,9 @@
 15/10/2026: auto mode refused every action in a session "because of earlier conversation
 content", for the rest of that conversation. The session could not write a handoff itself,
 so the founder had to copy notes between chats by hand. This hook runs outside the
-classifier, so it can still write. No hook in this repo reads the folder: the next session
-is pointed at the file (see the additionalContext below).
+classifier, so it can still write. No installer wires a reader of the folder
+(hooks/SessionStart/20_context_handoff_resume.py is one, UNI-3642): the next session is pointed
+at the file (see the additionalContext below).
 
 Fail-open: any error exits 0 and changes nothing. One file per session (rewritten, not
 appended), so a locked session that keeps retrying cannot flood the folder.

@@ -127,6 +127,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [plaud-export](plaud-export/SKILL.md) — Push Plaud content or a generated artifact to Notion, Slack, HubSpot, Linear, Gmail, or a custom webhook.
 
 ## Empire-Ops
+- [goal-loop](goal-loop/SKILL.md) — One cycle toward a registered long-running goal: rehearse the whole journey (the Walk), take the first failing or unknown stage, build one item through the normal phases, record the lesson. Goals live in `references/goals/` (Nexus client delivery only).
 - [nexus-recall](nexus-recall/SKILL.md) — The estate's wiki-first RECALL GATE. Before answering/researching/planning any task, deterministically pulls grounding from the 2nd-Brain vault via `brain.js find` (scores every estate index, opens the one best section), cites it, and only reaches external on a genuine miss (which self-heals the index). Fable-5: cheap-first, context-lean. Wired into nexus G2. Read-gate counterpart to `nexus-copywriter`.
 - [nexus-search](nexus-search/SKILL.md) — Web search on the estate's own tooling instead of a metered vendor API. Vault first via `nexus-recall`, then Exa (proven route), native WebSearch as fallback, docs MCPs for library questions, a real browser only for JS-rendered pages. Reports what was read versus merely listed.
 - [nexus-extract](nexus-extract/SKILL.md) — URLs to clean text, batched in one call. Verifies each extraction returned real body content rather than a consent banner or truncation, and names every URL that failed instead of folding it into the summary.

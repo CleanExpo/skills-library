@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from urllib.parse import quote
 from collections import Counter
 from datetime import datetime, timedelta, timezone
@@ -904,8 +905,8 @@ def substitution_release_reason(body: str, cwd: str | None = None) -> str | None
     return None
 
 
-def git_subcommand(tokens: list[str]) -> str | None:
-    """The git subcommand in a segment: first non-flag token after `git`."""
+def _git_subcommand_index(tokens: list[str]) -> int | None:
+    """Index of the git subcommand in a segment: first non-flag token after `git`."""
     try:
         index = tokens.index("git") + 1
     except ValueError:
@@ -913,7 +914,13 @@ def git_subcommand(tokens: list[str]) -> str | None:
     while index < len(tokens) and tokens[index].startswith("-"):
         flag = tokens[index].split("=", 1)[0]
         index += 2 if flag in GIT_VALUE_FLAGS and "=" not in tokens[index] else 1
-    return tokens[index] if index < len(tokens) else None
+    return index if index < len(tokens) else None
+
+
+def git_subcommand(tokens: list[str]) -> str | None:
+    """The git subcommand in a segment: first non-flag token after `git`."""
+    index = _git_subcommand_index(tokens)
+    return tokens[index] if index is not None else None
 
 
 def _ansi_c_unquoted(command: str) -> str:
@@ -1467,17 +1474,74 @@ _VARIABLE_WORD = re.compile(r"[$`]")
 _MAX_ALIAS_DEPTH = 3
 
 
-def _git_alias_value(name: str, cwd: str | None) -> str | None:
-    """The alias git would expand `git <name>` to in cwd, or None. Never raises."""
+class _AliasUnknown(Exception):
+    """The gate could not learn what `git <name>` expands to in the config git will read."""
+
+
+# Commands git ships. Git runs its own command and ignores an alias of the same name, so an
+# unreadable alias table cannot turn one of these into a push. Everything else may be an alias.
+_GIT_BUILTINS = _GIT_NO_RELEASE | {"push", "send-pack", "http-push", "submodule", "bisect",
+                                   "rebase", "filter-branch", "difftool", "mergetool"}
+# Environment names the lookup reproduces: they change which config files git reads. An
+# allow-list: any OTHER assignment on the command (PATH picks a different git, LD_*/DYLD_*
+# change what it runs, an unlisted GIT_* changes what it reads) makes the alias unknown.
+_GIT_CONFIG_ENV = {"HOME", "XDG_CONFIG_HOME", "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR",
+                   "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_NAMESPACE"}
+# What bash expands in an assignment value or argument word: tilde, `$` (parameter, command
+# and arithmetic expansion) and backticks. The hook sees the text before the shell expands it,
+# so a word holding one of these is not the value git will get (HOME=~/x is not "~/x").
+_SHELL_EXPANDS = re.compile(r"[$`~]")
+# Wrappers that run the command as typed: same user, directory and environment.
+_CONTEXT_NEUTRAL_WRAPPERS = {"nice", "nohup", "time", "timeout", "stdbuf", "command", "builtin",
+                             "exec", "xargs"}
+
+
+def _git_alias_value(name: str, cwd: str | None, global_options: list[str] | None = None,
+                     assignments: list[str] | None = None,
+                     executable: str = "git") -> str | None:
+    """The alias git would expand `git <name>` to, or None when git reports there is none.
+
+    The lookup reproduces the typed command exactly or not at all: the same git executable,
+    the same global options (-C, --git-dir, -c ...) and the same config assignments, so it reads
+    the config the command itself will read. Raises _AliasUnknown when that cannot be learned:
+    a timeout, git failing to start, any exit code other than 1 (git's "no such key"), a typed
+    git that is not the hook's git, an assignment outside _GIT_CONFIG_ENV, or a word the shell
+    expands. Returning None in those cases let `git shipit` (alias shipit = push) through on a
+    loaded CI runner, run 46565761427: the 5 s lookup timed out and "unknown" became "no alias".
+    """
     if not name or name.startswith("-") or "/" in name:
         return None
+    global_options = global_options or []
+    env = dict(os.environ)
+    for assignment in assignments or []:
+        key, value = assignment.split("=", 1)
+        if key not in _GIT_CONFIG_ENV:
+            raise _AliasUnknown(f"{key} on the command may change which git runs or what it reads")
+        if _SHELL_EXPANDS.search(value):
+            raise _AliasUnknown(f"the shell expands the value of {key}")
+        env[key] = value
+    if any(_SHELL_EXPANDS.search(option) for option in global_options):
+        raise _AliasUnknown("the shell expands a git option")
+    git = shutil.which("git")
+    if not git:
+        raise _AliasUnknown("git is not on the hook's PATH")
+    if executable != "git":
+        typed = executable if os.path.isabs(executable) else os.path.join(cwd or os.getcwd(),
+                                                                         executable)
+        if _SHELL_EXPANDS.search(executable) or os.path.realpath(typed) != os.path.realpath(git):
+            raise _AliasUnknown(f"{executable} is not the git the gate can ask")
     try:
-        result = subprocess.run(["git", "config", "--get", f"alias.{name}"], cwd=cwd or None,
-                                capture_output=True, text=True, timeout=5)
-    except (OSError, subprocess.SubprocessError):
+        result = subprocess.run([git, *global_options, "config", "--get", f"alias.{name}"],
+                                cwd=cwd or None, capture_output=True, text=True, timeout=5,
+                                env=env)
+    except subprocess.TimeoutExpired:
+        raise _AliasUnknown("the alias lookup timed out") from None
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise _AliasUnknown(f"the alias lookup could not run ({type(exc).__name__})") from None
+    if result.returncode == 1:
         return None
     if result.returncode != 0:
-        return None
+        raise _AliasUnknown(f"the alias lookup exited {result.returncode}")
     return result.stdout.strip() or None
 
 
@@ -1501,38 +1565,72 @@ def _git_config_is_read(rest: list[str]) -> bool:
     return len(positional) <= (0 if modes[0] in ("-l", "--list") else 2)
 
 
-def _alias_releases(value: str, cwd: str | None, depth: int) -> bool:
-    """True when an alias value, followed as git would, can push or run a PR release."""
+def _alias_releases(value: str, cwd: str | None, depth: int,
+                    context: tuple[list[str], list[str]] | None = None) -> bool:
+    """True when an alias value, followed as git would, can push or run a PR release.
+
+    `context` is the assignments and git global options the alias was read under; a plain
+    alias is expanded under the same ones. A `!` alias runs a shell at the repository top
+    level, which the gate does not model, so an alias it names there counts as unknown.
+    """
     if value.startswith("!"):
         text = value[1:]
         return (is_push_invocation(text) or bool(literal_gh_pr_actions(text))
-                or hidden_release_reason(text, cwd, depth + 1) is not None)
+                or hidden_release_reason(text, cwd, depth + 1, context_known=False) is not None)
     try:
         words = shlex.split(value)
     except ValueError:
         return True
+    assignments, options = context or ([], [])
     return bool(words) and (words[0] == "push" or hidden_release_reason(
-        shlex.join(["git"] + words), cwd, depth + 1) is not None)
+        shlex.join(assignments + ["git"] + options + words), cwd, depth + 1) is not None)
 
 
-def hidden_release_reason(command: str, cwd: str | None = None, depth: int = 0) -> str | None:
+def _wrapper_keeps_context(prefix: list[str]) -> bool:
+    """True when a stripped wrapper prefix runs its command as the same user, in the same
+    directory, with the same environment apart from plain NAME=value assignments."""
+    if all(_ASSIGNMENT.match(t) for t in prefix):
+        return True
+    name = os.path.basename(prefix[0])
+    if name == "env":
+        return all(_ASSIGNMENT.match(t) or t == "--" for t in prefix[1:])
+    return name in _CONTEXT_NEUTRAL_WRAPPERS
+
+
+def hidden_release_reason(command: str, cwd: str | None = None, depth: int = 0,
+                          context_known: bool = True) -> str | None:
     """Why a command that is not literally `git push` / `gh pr ...` must still be refused.
 
     Refuses on possibility, not proof: an inline git alias definition, a gh command alias, or a
     gh api write against pull requests may be a release the classifier cannot see into.
+
+    A git subcommand that is not one of git's own commands may be an alias. It is allowed only
+    when the alias was read, in the config git itself will read, and does not release. If that
+    config cannot be known (a lookup that failed or timed out; an earlier segment, wrapper or
+    `!` alias that can change the directory, user or environment), it is refused.
     """
     if depth > _MAX_ALIAS_DEPTH:
         return "alias chain too deep to classify"
     for tokens in shell_segments(command):
         env_assignments: list[str] = []
+        segment_context_known = context_known
         while True:
             stripped, did, _ = _strip_wrapper(tokens)
             if not did:
                 break
-            env_assignments += [t for t in tokens[:len(tokens) - len(stripped)] if _ASSIGNMENT.match(t)]
+            prefix = tokens[:len(tokens) - len(stripped)]
+            env_assignments += [t for t in prefix if _ASSIGNMENT.match(t)]
+            segment_context_known = segment_context_known and _wrapper_keeps_context(prefix)
             tokens = stripped
         if not tokens:
+            if env_assignments:
+                context_known = False  # `HOME=/x; git y`: HOME is exported, so this changes it
             continue
+        # A later segment runs wherever this one leaves the shell (`cd other && git x`), so
+        # only segments known to leave directory and environment alone keep the context.
+        first = os.path.basename(tokens[0])
+        if first not in ("git", "gh") and first not in _DATA_ONLY:
+            context_known = False
         name = os.path.basename(tokens[0])
         rest = tokens[1:]
         if _VARIABLE_WORD.search(tokens[0]) and _RELEASE_WORDS.intersection(rest):
@@ -1543,14 +1641,31 @@ def hidden_release_reason(command: str, cwd: str | None = None, depth: int = 0) 
             # Section names are case-insensitive: ALIAS.x and Alias.x define aliases too.
             if any(t.lower().startswith(("-calias.", "--config-env=alias.")) for t in rest):
                 return "git alias definitions can hide a push"
-            sub = git_subcommand(tokens)
+            # Read from the word after whatever names git: `/path/to/git x` has no literal
+            # `git` token, so git_subcommand(tokens) found no subcommand and nothing was asked.
+            sub = git_subcommand(["git"] + rest)
             if sub and _VARIABLE_WORD.search(sub):
                 return "a variable as the git subcommand can hide push"
             reading = sub == "config" and _git_config_is_read(rest)
             if not reading and any(t.lower().startswith("alias.") for t in rest):
                 return "git alias definitions can hide a push"
-            alias = _git_alias_value(sub or "", cwd)
-            if alias is not None and _alias_releases(alias, cwd, depth):
+            if not sub:
+                continue
+            sub_index = _git_subcommand_index(["git"] + rest)
+            options = rest[:sub_index - 1] if sub_index is not None else []
+            try:
+                if not segment_context_known:
+                    raise _AliasUnknown("an earlier command, wrapper or shell alias can change "
+                                        "the directory, user or environment it runs in")
+                alias = _git_alias_value(sub, cwd, options, env_assignments, tokens[0])
+            except _AliasUnknown as exc:
+                if sub in _GIT_BUILTINS:
+                    alias = None  # git runs its own command and ignores an alias of that name
+                else:
+                    return (f"could not read what `git {sub}` runs ({exc}); refusing because "
+                            f"it may be an alias that pushes")
+            if alias is not None and _alias_releases(alias, cwd, depth,
+                                                     (env_assignments, options)):
                 return f"git alias `{sub}` expands to a release"
         elif name == "gh":
             if rest[:1] == ["alias"] and rest[1:2] and rest[1] in ("set", "import"):
@@ -3440,15 +3555,10 @@ def dispatch_hint(root: Path, started: set | None) -> str:
         branch = "<branch>"
     workflows = root / ".github" / "workflows"
     try:
-        declared = (root / DISPATCH_DECLARATION).read_text(encoding="utf-8").splitlines()
+        declared = (root / DISPATCH_DECLARATION).read_text(encoding="utf-8")
     except (OSError, UnicodeError):  # unreadable is undeclared, never a crash of the refusal
-        declared = []
-    names = []
-    for line in declared:
-        name = line.split("#", 1)[0].strip()
-        # A bare file name of a workflow that exists: no paths, nothing outside the directory.
-        if name and name == Path(name).name and (workflows / name).is_file() and name not in names:
-            names.append(name)
+        declared = ""
+    names = dispatch_names(declared, lambda name: (workflows / name).is_file())
     if not names:
         return (". If this repo's workflows do not run on a branch push, start its PR checks on "
                 f"this branch by hand (gh workflow run <file> --ref {shlex.quote(branch)}) and wait "
@@ -3466,7 +3576,112 @@ def dispatch_hint(root: Path, started: set | None) -> str:
                          for n in names)
     return (". If this repo's workflows do not run on a branch push, run its declared PR checks "
             f"on this branch and wait for them to finish green: {commands}. If they are already "
-            "running on this head, only wait")
+            "running on this head, only wait. `pr_release_gate.py publish --repo-path <repo>` "
+            "(or `pr-create`) starts them once and waits for you (RA-8653)")
+
+
+def dispatch_names(text: str, is_workflow) -> list[str]:
+    """The workflow file names a dispatch declaration lists: one bare file name per line (`#`
+    starts a comment), each a workflow `is_workflow` confirms exists. No paths, nothing outside
+    .github/workflows, no repeats. The one reader for the hint and for starting (RA-8653)."""
+    names = []
+    for line in text.splitlines():
+        name = line.split("#", 1)[0].strip()
+        if name and name == Path(name).name and is_workflow(name) and name not in names:
+            names.append(name)
+    return names
+
+
+def startable_workflows(root: Path, base: str, head: str) -> list[str]:
+    """The workflows `publish` may start on `head` (RA-8653): listed in DISPATCH_DECLARATION on
+    `base`, the main commit the branch started from, and present on `head`. Read from commits,
+    never the working tree, and never from the branch: a branch cannot add a workflow to start
+    (the same rule as its full-suite declaration, UNI-3566)."""
+    shown = subprocess.run(["git", "show", f"{base}:{DISPATCH_DECLARATION.as_posix()}"],
+                           cwd=root, text=True, capture_output=True)
+    if shown.returncode:
+        return []
+
+    def on_head(name: str) -> bool:
+        return subprocess.run(["git", "cat-file", "-e", f"{head}:.github/workflows/{name}"],
+                              cwd=root, capture_output=True).returncode == 0
+    return dispatch_names(shown.stdout, on_head)
+
+
+# RA-8653: how long `publish` and `pr-create` wait, by default, for a declared full-suite check
+# that is absent or still running. RestoreAssist's suite took about 20 minutes on GitHub
+# (25/11/2026); an hour leaves room for a queue. The PreToolUse hook never waits.
+FULL_SUITE_WAIT = 3600.0
+FULL_SUITE_POLL = 30.0
+_sleep = time.sleep
+_clock = time.monotonic
+
+
+def _dispatch_workflow(repo: str, workflow: str, ref: str, root: Path) -> None:
+    """Start one workflow_dispatch run of `workflow` on branch `ref` of github.com/`repo`."""
+    cp = subprocess.run(["gh", "api", "--method", "POST",
+                         f"repos/{repo}/actions/workflows/{quote(workflow, safe='')}/dispatches",
+                         "-f", f"ref={ref}", "--hostname", "github.com"],
+                        cwd=root, text=True, capture_output=True)
+    if cp.returncode:
+        raise ValueError(f"could not start {workflow} on {ref}: {cp.stderr.strip()[:200]}")
+
+
+def full_suite_settled(root: Path, head: str, runs: list) -> bool:
+    """Every declared full-suite check has a GitHub Actions run on `head`, and every run of
+    that name has finished. Whether it passed is full_suite_problems' question, not this one."""
+    declared = _affected_module().declared_full_suite_checks(root, head)
+    for name in declared:
+        matching = [r for r in runs if r.get("name") == name]
+        if not any((r.get("app") or {}).get("slug") == "github-actions" for r in matching):
+            return False
+        if any(r.get("status") != "completed" for r in matching):
+            return False
+    return True
+
+
+def start_full_suite(root: Path, repo: str, branch: str, head: str, base: str, runs: list,
+                     statuses: list, wait: float) -> tuple[list, list]:
+    """RA-8653: give GitHub a full-suite run on the exact pushed head, then wait for it.
+
+    RestoreAssist runs "Unit Tests" only on pull_request, so a new branch has none and
+    `publish` refused it, while no PR could open without `publish`: someone had to start
+    pr-checks.yml by hand (25/11/2026). Here, when a declared full-suite check is absent, the
+    workflows `startable_workflows` names that have no run on the head are started once each
+    on `branch` (whose remote tip publication_identity has just confirmed is `head`); then this
+    waits up to `wait` seconds until every declared check has finished. It decides nothing:
+    the caller judges the runs it returns exactly as before, so red, cancelled, skipped or
+    still running is refused as it always was.
+
+    Never started: an unreadable run list (a run may already exist), a workflow with a run on
+    the head (a second start cancels the first through its concurrency group, RA-8630), or
+    one this machine already started for this head (GitHub lists a new run seconds late)."""
+    if full_suite_settled(root, head, runs):
+        return runs, statuses
+    started = started_workflows(publication_reader(root, repo), head)
+    if started is None:
+        return runs, statuses
+    names = startable_workflows(root, base, head)
+    memory = STATE_DIR / "full-suite-starts"
+    marks = {n: memory / f"{repo.replace('/', '__')}@{head}@{n}" for n in names}
+    to_start = [n for n in names if n not in started and not marks[n].exists()]
+    if not to_start and not any(n in started or marks[n].exists() for n in names):
+        return runs, statuses  # nothing declared to start or to wait for: refuse as before
+    for name in to_start:
+        _dispatch_workflow(repo, name, branch, root)
+        memory.mkdir(parents=True, exist_ok=True)
+        marks[name].write_text(datetime.now(timezone.utc).isoformat() + "\n")
+        print(f"PR release gate: started {name} on {branch} ({head[:12]}) so GitHub runs the "
+              "declared full suite on this head", flush=True)
+    deadline = _clock() + max(0.0, wait)
+    while True:
+        runs, statuses = publication_checks(root, repo, head)
+        left = deadline - _clock()
+        if full_suite_settled(root, head, runs) or left <= 0:
+            return runs, statuses
+        print(f"PR release gate: waiting for the declared full-suite check on {head[:12]} "
+              f"({left:.0f}s left)", flush=True)
+        _sleep(min(FULL_SUITE_POLL, left))
 
 
 MERGE_READY = Path(__file__).resolve().parent / "pr_merge_ready.py"
@@ -3697,7 +3912,8 @@ def _affected_module():
 
 def affected_tests_command(args: argparse.Namespace, root: Path, base: str, head: str) -> str:
     """R1 (founder, 24/11/2026): the one --test command that runs only the tests this change
-    can affect, or the full suite under the per-repo heavy lock when that cannot be computed.
+    can affect. What cannot be traced is left to the declared GitHub full-suite check, or, in
+    a repo GitHub does not prove, runs as the full suite under the per-repo heavy lock (UNI-3681).
     affected_tests.py decides; the command is recorded in the receipt like any --test, so the
     pre-push re-run makes the same decision on the same two commits."""
     module = _affected_module()
@@ -3811,7 +4027,9 @@ def issue_after_preflight(args: argparse.Namespace, found: dict) -> int:
     run_tests(root, tests)
     plan = found.get("affected_plan")
     declared = _affected_module().declared_full_suite_checks(root, head)
-    gaps = declared if plan and plan["mode"] == "affected" else []
+    # Any plan but a local full run ("affected", or "github" for nothing here, UNI-3681) leaves
+    # the declared full-suite job to GitHub, so the mirror must not run it whole either.
+    gaps = declared if plan and plan["mode"] != "full" else []
     mirror = run_branch_mirror(root, head, found["branch"], gaps)
     if not mirror.get("full_suite", True) and not declared and not (plan and plan["mode"] == "full"):
         raise ValueError(
@@ -4816,7 +5034,7 @@ def pr_create(args) -> int:
         return rc
     try:
         ensure_branch_not_reused(root)
-        rc = publish_if_required(root)
+        rc = publish_if_required(root, getattr(args, "full_suite_wait", None))
         if rc != 0:
             return rc
         problems = head_github_problems(run_git("rev-parse", "HEAD", cwd=root), str(root))
@@ -5108,6 +5326,12 @@ def publish(args) -> int:
         if any(c == RECEIPT_STATUS_CONTEXT and app is not None for c, app in policy[0]):
             raise ValueError("receipt context requires a GitHub App publisher; raw attester cannot satisfy it")
         runs, statuses = publication_checks(root, repo, head)
+        # RA-8653: the command-line lanes start an absent declared full suite and wait for it.
+        # The hook passes no wait (it holds a tool call open) and keeps naming the way instead.
+        wait = getattr(args, "full_suite_wait", None)
+        if wait is not None:
+            runs, statuses = start_full_suite(root, repo, identity[1], head, base, runs,
+                                              statuses, wait)
         checked_prerequisites(root, repo, head, policy[0], runs, statuses)
         publication_full_suite(root, repo, head, runs)
         if publication_identity(root) != identity or publication_policy(root, repo) != policy:
@@ -5143,11 +5367,13 @@ def publish(args) -> int:
         return 2
 
 
-def publish_if_required(root: Path) -> int:
+def publish_if_required(root: Path, full_suite_wait: float | None = None) -> int:
+    """`full_suite_wait`: None never starts or waits on the declared full suite (the hook);
+    a number starts it when absent and waits that long (pr-create, RA-8653)."""
     publication_environment()
     repo = origin_github_repo(run_git("config", "--local", "--get", "remote.origin.url", cwd=root))
     if any(context == RECEIPT_STATUS_CONTEXT for context, _ in publication_policy(root, repo)[0]):
-        return publish(argparse.Namespace(repo_path=str(root)))
+        return publish(argparse.Namespace(repo_path=str(root), full_suite_wait=full_suite_wait))
     return 0
 
 
@@ -5275,10 +5501,14 @@ def main() -> int:
     create_parser.add_argument("--base", default="main")
     create_parser.add_argument("--title", required=True)
     create_parser.add_argument("--body-file", required=True)
+    # RA-8653: seconds to wait for an absent or running declared full-suite check, after
+    # starting its declared workflow once on the head when it has no run. 0 starts, never waits.
+    create_parser.add_argument("--full-suite-wait", type=float, default=FULL_SUITE_WAIT)
     attest_parser = sub.add_parser("attest")
     attest_parser.add_argument("--repo-path", required=True)
     publish_parser = sub.add_parser("publish")
     publish_parser.add_argument("--repo-path", required=True)
+    publish_parser.add_argument("--full-suite-wait", type=float, default=FULL_SUITE_WAIT)
     resign_parser = sub.add_parser("resign-after-update")
     resign_parser.add_argument("--repo-path", required=True)
     args = parser.parse_args()

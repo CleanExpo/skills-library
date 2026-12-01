@@ -125,8 +125,11 @@ CLASSES = [
     _class("build-fail", ["build failed", "compilation (?:errors?|failed)", r"(?:\w{1,80}\.){0,8}type ?errors?", "tsc"]),
 ]
 
-HEX = re.compile(r"\b[0-9a-f]{7,40}\b")
-NUM = re.compile(r"\b\d{4,}\b")
+# The only part of a command that does not name what it acts on is a commit hash: a retry after a new
+# commit is the same attempt. A number names an object (a PR, a run, an issue, a port), so it stays.
+# Until UNI-3663 a number of four digits became <n> and PR 2740 and PR 2741 were one command failing
+# twice. In 331 real failures on the PC (30/11/2026) that rule joined three pairs, each two objects.
+HEX = re.compile(r"\b(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b")
 WS = re.compile(r"\s+")
 ENVPRE = re.compile(r"^(?:[A-Z_][A-Z0-9_]*=\S+\s+)+")
 
@@ -276,8 +279,13 @@ def normalize(cmd):
     c = ENVPRE.sub("", (cmd or "").strip())
     c = c.replace('"', "").replace("'", "")
     c = HEX.sub("<sha>", c)
-    c = NUM.sub("<n>", c)
-    return WS.sub(" ", c).lower()[:300]
+    return WS.sub(" ", c).lower()
+
+
+def same_command(r, norm, repo):
+    """The one rule for which command a record is about. It reads the command, not the stored key, so
+    a record made under an earlier normalize() still binds, and is cleared by, its own command."""
+    return r.get("repo") == repo and normalize(r.get("cmd")) == norm
 
 
 def classify(text):
@@ -294,9 +302,36 @@ RUNNER_CMD = re.compile(r"\b(?:pytest|vitest|jest|(?:npm|pnpm|yarn|bun)(?:\s+run
 RUNNER_SUMMARY = re.compile(r"(?mi)^[ =]*(?:test(?:s| files)\b:?\s+)?[1-9]\d* failed\b")
 UNREADABLE_CMD = "<unreadable post-bash hook input>"
 
+# `gh pr checks --help`, additional exit codes: "8: Checks pending". gh exits 1 when a check failed, so
+# 8 is a reading that is not finished: not a failure, not a pass (UNI-3663). It means that only when gh
+# is all that ran, so the WHOLE command must be that one reading, after at most a `cd`, variables or
+# a wsl that only chooses where it runs. Anything else that exits 8 (a pipe, a second command, a substitution) is a failure as before.
+PENDING_EXIT = "8"      # compared as text: an exit code that cannot be read as a number is a failure
+EXIT_LINE = re.compile(r"\AExit code (\d+)(?:\s|\Z)")  # how the harness starts a failed command's `error`
+_SP = r"(?:[ \t]|\\\r?\n)+"                          # a newline ends a command unless a backslash is before it
+_ARG = r"(?:\"[^\"`$\\]*\"|'[^']*'|[^\s;&|()<>\"'`\\])+"
+_WORD = r"[^\s;&|()<>\"'`\\$]+"        # after `wsl --` a second shell reads the text, so quotes protect nothing
+
+
+def _gh(arg):
+    return (r"gh(?:\.exe)?" + _SP + "pr" + _SP + "(?:(?:-R|--repo)(?:" + _SP + "|=)" + arg + _SP + ")?checks"
+            "(?:" + _SP + "(?:" + arg + r"|\d?>>?[ \t]*" + arg + r"|\d?>&\d))*")
+
+
+PENDING_CMD = re.compile(
+    r"\A\s*(?:cd" + _SP + _ARG + r"[ \t]*(?:&&|;)\s*)?(?:[A-Za-z_]\w*=" + _ARG + _SP + r")*"
+    r"(?:wsl(?:\.exe)?" + _SP + "(?:(?:-d|--distribution|-u|--user|--cd)" + _SP + _ARG + _SP + ")*--" + _SP + _gh(_WORD) + "|" + _gh(_ARG) + ")"
+    r"\s*\Z")  # nothing after it
+
+
+def still_pending(cmd, code, interrupted):
+    """True when this run read checks that are not finished. outcome() is the only caller."""
+    return code == PENDING_EXIT and not interrupted and bool(PENDING_CMD.match(cmd))
+
 
 def outcome(data, cmd):
-    """(failed, text, cls) for THIS run, from the harness's structured result only.
+    """(failed, text, cls) for THIS run, from the harness's structured result only. `failed` is
+    True, False, or None when the result is not in yet (still_pending): no failure and no pass.
 
     PostToolUseFailure means the command did not return success; `error` is its own output.
     PostToolUse means it returned, unless the response carries a nonzero exit code or an
@@ -309,6 +344,9 @@ def outcome(data, cmd):
     if data.get("hook_event_name") == "PostToolUseFailure":
         err = data.get("error")
         text = err if isinstance(err, str) else (resp if isinstance(resp, str) else "")
+        line = EXIT_LINE.search(text)
+        if still_pending(cmd, line.group(1) if line else None, data.get("is_interrupt") is True):
+            return None, text, "unknown"
         return True, text, classify(text)
     if not isinstance(resp, dict):
         return True, "no structured tool_response (fail closed)", "unknown"
@@ -318,8 +356,10 @@ def outcome(data, cmd):
         if resp.get(key) is not None:
             try:
                 code = int(resp[key])
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 return True, "unreadable %s %r (fail closed)" % (key, resp[key]), "unknown"
+            if still_pending(cmd, str(resp[key]), resp.get("interrupted") is True):
+                return None, text, "unknown"
             if code != 0:
                 return True, text, classify(text)
     if resp.get("interrupted") is True:
@@ -375,6 +415,12 @@ def binding_blockers(d, cwd):
             and r.get("reassess_on", 0) <= now       # an assigned, parked blocker waits for its date
             and ((r.get("repo") or "").lower() in cwd
                  or (now - r.get("last_ts", now)) <= STOP_STALE_DAYS * 86400)]
+
+
+def newest(live):
+    """The record whose failure is the latest. Stop decides from it and names it (UNI-3663: it decided
+    from the latest failure and named the record with the most)."""
+    return max(live, key=lambda r: r.get("seq", 0))
 
 
 def write_card(rec):
@@ -446,8 +492,7 @@ def mode_pre_bash(d, data):
     norm = normalize(cmd)
     hot = []
     for k, r in d["attempts"].items():
-        if (not r.get("resolved") and r.get("norm") == norm and r.get("repo") == repo
-                and r.get("fails", 0) >= MAX_REPEAT):
+        if not r.get("resolved") and r.get("fails", 0) >= MAX_REPEAT and same_command(r, norm, repo):
             r = dict(r)
             r["key"] = k
             hot.append(r)
@@ -494,11 +539,12 @@ def mode_post_bash(d, data):
     repo = repo_of(data.get("cwd"))
     norm = normalize(cmd)
 
+    if failed is None:
+        return
     if not failed:
         # Success clears matching blockers.
         def clear(t):
-            mine = [r for r in t["attempts"].values()
-                    if r.get("norm") == norm and r.get("repo") == repo and not r.get("resolved")]
+            mine = [r for r in t["attempts"].values() if not r.get("resolved") and same_command(r, norm, repo)]
             for r in mine:
                 r["resolved"] = _now()
             return bool(mine)
@@ -506,7 +552,8 @@ def mode_post_bash(d, data):
         return
 
     cls = cls_guess
-    k = sig(cmd, cls, repo)
+    k = next((k for k, r in d["attempts"].items() if r.get("cls") == cls and same_command(r, norm, repo)),
+             sig(cmd, cls, repo))
 
     def fail(t):
         rec = t["attempts"].get(k) or {"repo": repo, "cmd": cmd, "norm": norm, "cls": cls,
@@ -549,8 +596,8 @@ def mode_stop(d, data):
     if not live:
         return
     last_h = d["hypotheses"][-1].get("seq", 0) if d["hypotheses"] else 0
-    newest_fail = max(r.get("seq", 0) for r in live)
-    if last_h > newest_fail:
+    r = newest(live)
+    if last_h > r.get("seq", 0):
         return
 
     def mark(t):
@@ -558,13 +605,13 @@ def mode_stop(d, data):
         return True
     if not change(d, mark):
         return  # an unrecorded block would repeat at every Stop, with no way out
-    r = live[0]
-    reason = ("Do not end here. %s still has an unresolved blocker (%s, %d failed attempts, %d days old) "
-              "and no new hypothesis has been recorded since the last failure. Before stopping: write the "
+    reason = ("Do not end here. %s still has an unresolved blocker (%s, %d failed attempts, %d days old, "
+              "ledger record %d, command: %s) and no new hypothesis has been recorded since the last failure. Before stopping: write the "
               "differential diagnosis, run the second-model audit, and log the result with "
               "guard.py hypothesis \"<theory> | <test>\". If it truly cannot be resolved this session, "
               "record the blocker and the exact question the founder must answer."
-              % (r.get("repo"), r.get("cls"), r.get("fails", 0), r.get("age_days", 0)))
+              % (r.get("repo"), r.get("cls"), r.get("fails", 0), r.get("age_days", 0), r.get("seq", 0),
+                 WS.sub(" ", r.get("cmd") or "")[:120]))
     # Current Claude Code docs (Sep 2026): Stop is blocked by hookSpecificOutput.permissionDecision="deny"
     # or by exit code 2 with the reason on stderr. The legacy top-level decision/reason keys are kept for
     # older CLIs. Exit 2 guarantees the block even if the JSON shape is ever rejected.

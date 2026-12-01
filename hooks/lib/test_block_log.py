@@ -86,6 +86,10 @@ class EveryWiredHookLogsItsRefusals(Box):
                 "model": "claude-opus-5-5", "usage": usage}}) + "\n", encoding="utf-8")
             return {"tool_name": "WebSearch", "tool_input": {"query": "x"},
                     "transcript_path": str(transcript), "session_id": "s-ceiling"}
+        if name == "context_read_guard":
+            big = self.tmp / "big.md"
+            big.write_bytes(b"x" * (1024 * 1024 + 1))
+            return {"tool_name": "Read", "tool_input": {"file_path": str(big)}, "session_id": "s-read"}
         if name == "fence":
             (self.tmp / "HARD_STOP").write_text("test", encoding="utf-8")
             return bash("ls")

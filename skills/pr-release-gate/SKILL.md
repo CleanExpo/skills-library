@@ -127,10 +127,12 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    ```
 
    `--affected-tests` adds one recorded command that runs only the tests this change can
-   affect, or the full suite under the heavy lock when that cannot be computed (root config,
-   deletion, no `.github/pr-release-gate-full-suite` declaration, zero tests found). The Node
-   check and the choice of a matching installed Node happen before any lock (UNI-3544).
-   `publish` then refuses until the declared full-suite check on the pushed head succeeded.
+   affect. What it cannot trace (root config, `.github/`, deletion, JSON or docs, zero tests
+   found) is left to the declared GitHub full-suite check when the repo declares one in
+   `.github/pr-release-gate-full-suite`, the same as on main (UNI-3681); otherwise the full
+   suite runs here under the heavy lock. The Node check and the choice of a matching installed
+   Node happen before any lock (UNI-3544). `publish` then refuses until the declared full-suite
+   check on the pushed head succeeded.
 
    `--primary-agent` is the agent releasing the change, and the report's `implementation_agent`
    must equal it — for a Dependabot or other bot-authored PR too, or `issue` refuses with
@@ -209,6 +211,14 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    a failed POST can recover only when the actual trusted latest status proves success.
    `pr-create` and the create/ready hook invoke this handoff automatically when policy requires
    the receipt; publication failure prevents the PR action. The original push guard remains.
+   **A declared full suite that GitHub never started (RA-8653).** Where the full-suite check
+   runs only on `pull_request` (RestoreAssist's "Unit Tests"), a new branch has no run of it.
+   `publish` and `pr-create` then start each workflow listed in `.github/pr-release-gate-dispatch`
+   on `main` (never the branch's own list) that has no run on the head, once, and wait up to
+   `--full-suite-wait` seconds (default 3600; 0 starts without waiting) for the check to
+   finish, then judge it as before: only success publishes. An unreadable run list, a run
+   already on the head, or a start this machine already made for the head starts nothing. The
+   create/ready hook never starts or waits; its refusal names the workflow and these commands.
    Raw `attest` remains available, but its POST exit alone is not publication readback proof.
    The branch read is the local branch's `origin` upstream when one is configured, else the
    local branch name. Publication refuses any `GIT_*` variable other

@@ -35,13 +35,16 @@ EARLY_FAIL = 'print("FAIL | early check broke")\n' + OK_60 + "raise SystemExit(1
 FALLBACK_LINE = '\nTMP_FALLBACKS = ("/tmp", "/var/tmp")\n'
 
 
-def run_fake(tmp, suite_source, timeout_s=None, log_dir=None, caller_tmp=None, fallbacks=None):
+def run_fake(tmp, suite_source, timeout_s=None, log_dir=None, caller_tmp=None, fallbacks=None,
+             others=None, args=()):
     """Run a copy of the runner over one fake suite. -> (exit code, output, body lines).
 
+    `others` adds more fake suites ({name: source}; a source of None is a skipped suite) and
+    `args` goes to the runner.
     Body lines are the fake suite's lines as the runner printed them, indent removed.
     """
     repo = os.path.join(tmp, "repo")
-    os.makedirs(os.path.join(repo, "scripts"))
+    os.makedirs(os.path.join(repo, "scripts"), exist_ok=True)
     with open(RUNNER, encoding="utf-8") as fh:
         source = fh.read()
     if timeout_s is not None:
@@ -56,6 +59,11 @@ def run_fake(tmp, suite_source, timeout_s=None, log_dir=None, caller_tmp=None, f
         fh.write(source)
     with open(os.path.join(repo, "scripts", "test-manifest.txt"), "w", encoding="utf-8") as fh:
         fh.write("run  test_fake.py\n")
+        for name, source in (others or {}).items():
+            fh.write("skip %s  # fake\n" % name if source is None else "run  %s\n" % name)
+    for name, source in (others or {}).items():
+        with open(os.path.join(repo, name), "w", encoding="utf-8") as fh:
+            fh.write(source or "raise SystemExit(1)\n")
     with open(os.path.join(repo, "test_fake.py"), "w", encoding="utf-8") as fh:
         fh.write(suite_source)
     try:
@@ -73,7 +81,8 @@ def run_fake(tmp, suite_source, timeout_s=None, log_dir=None, caller_tmp=None, f
     caller_tmp = caller_tmp or os.path.join(tmp, "caller_tmp")
     os.makedirs(caller_tmp, exist_ok=True)
     env.update(TMPDIR=caller_tmp, TMP=caller_tmp, TEMP=caller_tmp)
-    r = subprocess.run([sys.executable, os.path.join(repo, "scripts", "run-estate-checks.py")],
+    r = subprocess.run([sys.executable, os.path.join(repo, "scripts", "run-estate-checks.py"),
+                        *args],
                        capture_output=True, text=True, timeout=180, env=env)
     out = r.stdout + r.stderr
     body = [ln[len(INDENT):] for ln in out.splitlines() if ln.startswith(INDENT)]
@@ -339,7 +348,102 @@ def test_no_whitespace_free_temp_folder_fails_instead_of_falling_back(tmp):
     assert not os.path.exists(record), "the suite ran anyway"
 
 
+# ---------------------------------------------------------------- a selection (--only, UNI-3667)
+
+OK_SUITE = 'print("1/1 passed")\n'
+
+
+def test_only_runs_the_selected_suites_and_nothing_else(tmp):
+    code, out, _ = run_fake(tmp, "raise SystemExit(1)\n",
+                            others={"test_b.py": OK_SUITE, "test_c.py": OK_SUITE},
+                            args=["--only", "test_c.py", "test_b.py"])
+    assert code == 0, out
+    assert "PASS  test_b.py" in out and "PASS  test_c.py" in out, out
+    assert "test_fake.py" not in out and "2/2 suites passed" in out, out
+
+
+def test_only_refuses_a_suite_the_manifest_does_not_run(tmp):
+    """A name that selects nothing must never read as a pass: unknown, skipped, or no name."""
+    for i, args in enumerate((["--only", "test_gone.py"], ["--only", "test_s.py"], ["--only"],
+                              ["--only", "test_fake.py", "test_gone.py"],
+                              ["--only", "--list"])):
+        sub = os.path.join(tmp, str(i))
+        os.makedirs(sub)
+        code, out, _ = run_fake(sub, OK_SUITE, others={"test_s.py": None}, args=args)
+        assert code == 2, (args, code, out)
+        assert "PASS" not in out and "suites passed" not in out, (args, out)
+
+
+def test_only_with_any_other_option_is_refused(tmp):
+    """An option that returns early (--list, --self-test, --check-limits) would pass with the
+    selection not run. Before or after --only, known or not, it is exit 2."""
+    for i, opt in enumerate(("--list", "--self-test", "--check-limits", "--nope", "stray")):
+        for j, args in enumerate(([opt, "--only", "test_fake.py"],
+                                  ["--only", "test_fake.py", opt])):
+            sub = os.path.join(tmp, "%d%d" % (i, j))
+            os.makedirs(sub)
+            code, out, _ = run_fake(sub, OK_SUITE, args=args)
+            assert code == 2, (args, code, out)
+            assert "nothing ran" in out and "PASS" not in out, (args, out)
+
+
+def test_only_still_fails_on_an_undeclared_suite(tmp):
+    """The coverage check is not part of the selection: it fails as it does in CI."""
+    os.makedirs(os.path.join(tmp, "repo"))
+    with open(os.path.join(tmp, "repo", "test_new.py"), "w") as fh:
+        fh.write(OK_SUITE)
+    code, out, _ = run_fake(tmp, OK_SUITE, args=["--only", "test_fake.py"])
+    assert code == 1 and "NOT IN MANIFEST: test_new.py" in out, out
+
+
+def test_only_a_failing_suite_is_a_failure_even_beside_an_empty_one(tmp):
+    code, out, _ = run_fake(tmp, "raise SystemExit(5)\n", others={"test_e.py": "pass\n"},
+                            args=["--only", "test_fake.py", "test_e.py"])
+    assert code == 1 and "failed: test_fake.py" in out, out
+
+
+def test_only_a_suite_that_ran_no_test_has_its_own_exit_status(tmp):
+    """Exit 0 with no sign of a test is not a pass. The caller then runs the full suite."""
+    empty = {"nothing printed": "def test_x():\n    pass\n",
+             "unittest": 'import sys\nprint("Ran 0 tests in 0.000s\\n\\nOK", file=sys.stderr)\n',
+             "unittest 3.12": 'print("Ran 0 tests in 0.000s\\n\\nNO TESTS RAN")\n',
+             "pytest": 'print("=== no tests ran in 0.01s ===")\n',
+             "counted": 'print("0/0 passed")\n'}
+    for i, (label, src) in enumerate(empty.items()):
+        sub = os.path.join(tmp, "e%d" % i)
+        os.makedirs(sub)
+        code, out, _ = run_fake(sub, src, others={"test_b.py": OK_SUITE},
+                                args=["--only", "test_fake.py", "test_b.py"])
+        assert code == 5, (label, code, out)
+        assert "no sign that a test ran: test_fake.py" in out, (label, out)
+
+
+def test_only_output_of_an_inner_run_does_not_look_empty(tmp):
+    """A suite that shows an inner empty run and then its own count ran its own tests."""
+    for i, src in enumerate(('print("Ran 0 tests in 0.0s\\nNO TESTS RAN\\nRan 10 tests in 1s\\nOK")\n',
+                             'print("0/0 passed\\n10/10 passed")\n',
+                             'print("ok - the gate says no tests ran in 0.1s")\n',
+                             'print("10/10 passed")\n')):
+        sub = os.path.join(tmp, "i%d" % i)
+        os.makedirs(sub)
+        code, out, _ = run_fake(sub, src, args=["--only", "test_fake.py"])
+        assert code == 0, (src, code, out)
+
+
+def test_without_only_the_exit_status_is_unchanged(tmp):
+    code, out, _ = run_fake(tmp, "pass\n")
+    assert code == 0 and "1/1 suites passed" in out, out
+
+
 TESTS = [
+    test_only_runs_the_selected_suites_and_nothing_else,
+    test_only_refuses_a_suite_the_manifest_does_not_run,
+    test_only_with_any_other_option_is_refused,
+    test_only_still_fails_on_an_undeclared_suite,
+    test_only_a_failing_suite_is_a_failure_even_beside_an_empty_one,
+    test_only_a_suite_that_ran_no_test_has_its_own_exit_status,
+    test_only_output_of_an_inner_run_does_not_look_empty,
+    test_without_only_the_exit_status_is_unchanged,
     test_a_suite_never_sees_whitespace_in_its_temp_folder,
     test_an_ordinary_caller_tmpdir_is_kept_as_the_base,
     test_the_ordinary_case_holds_when_the_test_folder_has_spaces,

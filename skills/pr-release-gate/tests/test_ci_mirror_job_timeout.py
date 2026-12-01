@@ -26,7 +26,11 @@ sys.path.insert(0, str(ROOT / "skills/pr-release-gate/scripts"))
 import ci_mirror as m  # noqa: E402
 import mirror_state  # noqa: E402,F401
 
-SLOWEST_MEASURED_MINUTES = 33  # 1976.5 s, run-estate-checks.py at load 10-23, 26/11/2026
+# Slowest passing `checks` job since the limit was first declared (UNI-3575, merged
+# 26/11/2026 15:32 UTC): 49.8 min on the MacBook runner, job 140049189254, started
+# 26/11/2026 16:36 UTC, rounded up. Slower passes before then (up to 82.3 min) also fit under
+# twice this. On 30/11/2026 a busy MacBook was cancelled at the old 70 (UNI-3677).
+SLOWEST_MEASURED_MINUTES = 50
 
 
 class StepLimitTests(unittest.TestCase):

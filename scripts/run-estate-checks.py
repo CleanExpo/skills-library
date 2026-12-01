@@ -17,6 +17,11 @@ a suite can be unrun is if somebody wrote down why.
     python3 scripts/run-estate-checks.py --list       # print the plan, run nothing
     python3 scripts/run-estate-checks.py --self-test  # prove the coverage and cap checks can fail
     python3 scripts/run-estate-checks.py --check-limits  # caps in suite-time-limits.json vs 2x run time
+    python3 scripts/run-estate-checks.py --only A B   # run only these suites (UNI-3667)
+
+`--only` is for the release gate's affected tests (affected_tests.py): it runs the named suites
+exactly as the whole run would. Each must be a suite the manifest `run`s, or nothing runs (exit
+2). Exit 5 means every named suite passed but at least one shows no sign that a test ran.
 
 Each suite runs under the shared TIMEOUT unless scripts/suite-time-limits.json gives it a
 measured cap; a cap below twice the recorded run time fails the build (UNI-3535).
@@ -28,6 +33,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -45,6 +51,9 @@ LIMIT_FACTOR = 2   # founder rule 8: a long check's cap is about twice its measu
 TAIL_LINES = 40    # the end of a failing suite's output is always printed
 HEAD_LINES = 200   # at most this many lines from above the tail are printed
 LINE_CHARS = 1000  # no printed line is longer than this
+NO_TESTS_EXIT = 5  # --only: all passed, but a suite shows no sign that a test ran
+# A suite's own count of the tests it ran: unittest, this repo's plain scripts, pytest.
+TEST_COUNT = re.compile(r"(?:Ran (\d+) tests? in\b|\d+/(\d+) passed\b|=* ?(no tests) ran in\b)")
 
 
 def discover(root: Path) -> list[str]:
@@ -284,6 +293,20 @@ def run_suite(rel: str, base: str | None = None,
     return ok, time.monotonic() - start, output
 
 
+def ran_nothing(output: str) -> bool:
+    """True when a passing suite shows no sign that a test ran: it printed nothing, or the
+    last count it printed is zero (an earlier zero can belong to a run it was testing).
+
+    Exit 0 alone cannot tell: a file that defines its tests and never calls them exits 0. A
+    suite that prints something else and no count is taken to have run. Used by --only.
+    """
+    counts = [m for m in map(TEST_COUNT.match, map(str.strip, output.splitlines())) if m]
+    if not counts:
+        return not output.strip()
+    total = counts[-1].group(1) or counts[-1].group(2)
+    return total is None or int(total) == 0
+
+
 def self_test() -> int:
     """Prove check_coverage can return non-empty. A coverage check that cannot fail is
     the same green-light-wired-to-nothing this file was written to remove, so it does
@@ -383,6 +406,10 @@ def self_test() -> int:
 def main(argv: list[str]) -> int:
     if "--self-test" in argv:
         return self_test()
+    only = None
+    if "--only" in argv:
+        only = argv[argv.index("--only") + 1:]
+        argv = argv[:argv.index("--only")]
 
     found = discover(ROOT)
     decisions, errors = parse_manifest(MANIFEST)
@@ -418,6 +445,13 @@ def main(argv: list[str]) -> int:
         for f in skipped:
             print(f"  skip  {f}")
         return 0
+    if only is not None:
+        unknown = [s for s in only if decisions.get(s) != "run"]
+        if unknown or not only:
+            print("\n--only needs suites the manifest runs; nothing ran. Not one: "
+                  + (", ".join(unknown) or "(no suite named)"))
+            return 2
+        to_run = [f for f in to_run if f in only]
     if not to_run:
         print("\nNo suites to run. That is not a pass — discovery or the manifest is "
               "wrong, and a build that runs nothing must never report green.")
@@ -434,6 +468,7 @@ def main(argv: list[str]) -> int:
         print(f"TMPDIR {tempfile.gettempdir()!r} contains whitespace; suites use {base}")
 
     failures = []
+    empty = []
     for f in to_run:
         ok, secs, output = run_suite(f, base, cap_for(f, default_cap, caps))
         print(f"{'PASS' if ok else 'FAIL'}  {f}  ({secs:.1f}s)")
@@ -442,13 +477,19 @@ def main(argv: list[str]) -> int:
             print("\n".join("      " + ln for ln in failure_report(output)))
             if f in KEPT_TEMP:
                 print(f"  temp folder kept for inspection: {KEPT_TEMP[f]}")
+        elif ran_nothing(output):
+            empty.append(f)
 
     print(f"\n{len(to_run) - len(failures)}/{len(to_run)} suites passed"
           + (f"; {len(skipped)} declared skipped (NOT passes — see the manifest for why)"
              if skipped else ""))
     if failures:
         print("failed: " + ", ".join(failures))
-    return 1 if failures else 0
+        return 1
+    if only is not None and empty:
+        print("passed with no sign that a test ran: " + ", ".join(empty))
+        return NO_TESTS_EXIT
+    return 0
 
 
 if __name__ == "__main__":

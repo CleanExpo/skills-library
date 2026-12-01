@@ -4,8 +4,8 @@ by GitHub, the full local fallback under the heavy lock, and the Node check befo
 What these tests hold, each against the real code path:
 
 1. A one-file change runs only the tests related to that file (Vitest: `vitest related --run
-   <file>`, recorded by a stand-in `npx`; Python manifest repos: real pytest runs only the
-   suite beside the file).
+   <file>`, recorded by a stand-in `npx`; Python manifest repos: the runner CI uses runs only
+   the suite beside the file, each suite as a script, UNI-3667).
 2. A package.json change, a deleted file, a missing full-suite declaration, and an affected
    run that finds zero tests each run the FULL suite, and the full suite runs while the
    per-repo heavy lock is held (probed from inside the command with the system lock tool).
@@ -22,6 +22,7 @@ import importlib.util
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -33,6 +34,8 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "affected_tests.py"
+LIBRARY = ROOT.parents[1]
+ESTATE_RUNNER = LIBRARY / "scripts" / "run-estate-checks.py"
 sys.path.insert(0, str(ROOT / "tests"))
 
 
@@ -223,10 +226,15 @@ class PythonManifestSelection(Fixture):
         self.marker = self.tmp / "ran.txt"
         test = textwrap.dedent("""\
             import os
-            def test_x():
+            def test_x(tmp):  # an argument no pytest fixture supplies, as in skills/guardian
                 with open(os.environ["RAN_MARKER"], "a") as fh:
                     fh.write("{name}\\n")
+            if __name__ == "__main__":
+                test_x("tmp")
+                print("1/1 passed")
             """)
+        (self.repo / "scripts").mkdir()
+        shutil.copy(ESTATE_RUNNER, self.repo / "scripts" / ESTATE_RUNNER.name)
         self.write("skills/a/tests/test_a.py", test.format(name="a"))
         self.write("skills/b/tests/test_b.py", test.format(name="b"))
         self.write("skills/a/tool.py", "X = 1\n")
@@ -242,6 +250,44 @@ class PythonManifestSelection(Fixture):
         done = self.run_affected(self.base, head, RAN_MARKER=str(self.marker))
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(self.marker.read_text().split(), ["a"])
+        self.assertIn("1/1 suites passed", done.stdout)
+
+    @unittest.skipIf(LOCK_TOOL, LOCK_TOOL or "")
+    def test_a_failing_suite_fails_the_run_and_the_full_suite_does_not_replace_it(self):
+        self.write("skills/a/tests/test_a.py", "print('FAIL x')\nraise SystemExit(1)\n")
+        head = self.commit("broken suite")
+        done = self.run_affected(self.base, head, RAN_MARKER=str(self.marker))
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertNotIn("FULL suite", done.stdout)
+        self.assertFalse(self.marker.exists(), "the suite of another skill ran")
+
+    @unittest.skipIf(LOCK_TOOL, LOCK_TOOL or "")
+    def test_a_suite_that_ran_no_test_is_not_a_pass_the_full_suite_runs(self):
+        # Exits 0 and runs nothing: the test is defined and never called.
+        self.write("skills/a/tests/test_a.py", "def test_x():\n    pass\n")
+        head = self.commit("empty suite")
+        done = self.run_affected(self.base, head, RAN_MARKER=str(self.marker))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("found zero tests", done.stdout)
+        self.assertIn("FULL suite under the heavy lock", done.stdout)
+        self.assertEqual(self.marker.read_text().split(), ["b"])
+
+    def test_a_runner_that_cannot_run_a_selection_means_the_full_suite(self):
+        # A branch cut before UNI-3667: its runner ignores --only, so it would run everything
+        # without the heavy lock. The plan must say full, which takes the lock.
+        affected = _load("affected_tests_plan_old_runner", SCRIPT)
+        runner = self.repo / "scripts" / ESTATE_RUNNER.name
+        runner.write_text("raise SystemExit('a runner with no selection')\n")
+        base = self.commit("old runner")
+        self.write("skills/a/tool.py", "X = 3\n")
+        decided = affected.plan(self.repo, base, self.commit("one file"))
+        self.assertEqual(decided["mode"], "full", decided)
+        self.assertIn("cannot run a selection", decided["reason"])
+        runner.unlink()
+        self.write("skills/a/tool.py", "X = 4\n")
+        base = self.commit("no runner at all")
+        self.write("skills/a/tool.py", "X = 5\n")
+        self.assertEqual(affected.plan(self.repo, base, self.commit("one file"))["mode"], "full")
 
     def test_change_outside_a_skill_runs_the_whole_manifest(self):
         affected = _load("affected_tests_plan3", SCRIPT)
@@ -250,6 +296,40 @@ class PythonManifestSelection(Fixture):
         decided = affected.plan(self.repo, self.base, head)
         self.assertEqual(decided["mode"], "full")
         self.assertEqual(decided["command"], "python3 scripts/run-estate-checks.py")
+
+
+class GuardianChange(Fixture):
+    """UNI-3667, measured 30/11/2026 on 6fd433c3: the plan for a change in skills/guardian was
+    `python3 -m pytest`, every test stopped with "fixture 'tmp' not found", and no receipt could
+    be issued, while the same suites passed in CI, which runs them as scripts.
+
+    The real skill, the real runner, a manifest holding the skill's two quickest suites."""
+
+    SUITES = ("skills/guardian/tests/test_jobs_lock.py",
+              "skills/guardian/tests/test_review_supersede.py")
+
+    @unittest.skipIf(LOCK_TOOL, LOCK_TOOL or "")
+    def test_a_guardian_change_passes_the_run_ci_would_pass(self):
+        shutil.copytree(LIBRARY / "skills" / "guardian", self.repo / "skills" / "guardian",
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        (self.repo / "scripts").mkdir()
+        shutil.copy(ESTATE_RUNNER, self.repo / "scripts" / ESTATE_RUNNER.name)
+        tests = sorted(p.relative_to(self.repo).as_posix()
+                       for p in (self.repo / "skills").rglob("test_*.py"))
+        self.assertLessEqual(set(self.SUITES), set(tests))
+        self.write("scripts/test-manifest.txt", "".join(
+            f"run  {t}\n" if t in self.SUITES else f"skip {t}  # not needed here\n"
+            for t in tests))
+        self.write(".github/pr-release-gate-full-suite", "checks\n")
+        base = self.commit("base")
+        with open(self.repo / "skills" / "guardian" / "SKILL.md", "a") as fh:
+            fh.write("\nchanged\n")
+        done = self.run_affected(base, self.commit("guardian change"))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("affected-tests: affected", done.stdout)
+        self.assertNotIn("FULL suite", done.stdout)
+        for suite in self.SUITES:
+            self.assertIn(f"PASS  {suite}", done.stdout)
 
 
 @unittest.skipIf(LOCK_TOOL, LOCK_TOOL or "")

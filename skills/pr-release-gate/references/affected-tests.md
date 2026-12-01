@@ -70,13 +70,16 @@ A repository with no declaration keeps the full suite on the Mac: `--affected-te
   test that imports a changed source file, from the exact `base..head` list the receipt binds.
   `--changed` was not used: it re-reads git at run time and counts uncommitted edits.
 - **Python manifest repos** (skills-library): the touched suites the manifest runs, plus every
-  manifest suite in the same `skills/<name>/` directory as a touched file.
+  manifest suite in the same `skills/<name>/` directory as a touched file. They run through the
+  runner CI uses, `scripts/run-estate-checks.py --only <suites>`, so a suite passes or fails here
+  the way it does on GitHub (UNI-3667; it was pytest before, which CI does not use).
 - **Full suite instead**, under the heavy lock: a root config file changed (package.json, a
   lockfile, tsconfig, a vitest/vite/jest config, `.github/`, `.husky/`, pyproject, conftest,
   the test manifest), a file was deleted or renamed, a changed file is outside the module graph
-  (JSON, SQL, docs), the repo has no runner the planner knows, no full-suite check is declared,
-  or the affected run found zero tests ("No test files found" exits 0 in Vitest; it is not a
-  pass).
+  (JSON, SQL, docs), the repo has no runner the planner knows, its `run-estate-checks.py` has no
+  `--only` (a branch cut before UNI-3667), no full-suite check is declared, or the affected run
+  found zero tests ("No test files found" exits 0 in Vitest; a Python suite that exits 0 having
+  printed nothing, or a count of zero tests, makes `--only` exit 5; neither is a pass).
 
 ## The heavy lock (UNI-3541)
 

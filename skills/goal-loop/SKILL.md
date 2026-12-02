@@ -45,7 +45,9 @@ change nothing.
    on hosts the goal names; any script using --bare; the login end date from
    claude auth status --text; /usage headroom; GitHub Actions usage against its
    budget. Unreadable = UNKNOWN. A live paid path means no build this session: report
-   it first and do discovery only.
+   it first and do discovery only. Phill runs on Max and Pro plans with no API calls:
+   when every check is clean, report only "Subscription only: confirmed". Give detail
+   only for what breaks the rule or could not be read.
 
 **Done when:** register, cost and login each read as a fact or as UNKNOWN.
 
@@ -113,7 +115,8 @@ attempt limits in your rules; a founder-only step is next. Write the handoff to
     Found: [new gaps, one line each]
     Ready for you to merge: [green PRs with receipts, or "none"]
     One decision: [question and my recommendation, or "none"]
-    Cost and login: [paid paths / Actions budget / login end date / plan headroom]
+    Subscription only: [confirmed, or BROKEN / UNKNOWN: the one thing that breaks it or could not be read]
+    Login and budget: [login end date / Actions budget / plan headroom]
     Status: PASS only with evidence, otherwise UNPROVEN.
 
 ## 7. First session on a goal

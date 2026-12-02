@@ -25,6 +25,7 @@ Stdlib only, no pytest.
 
 from __future__ import annotations
 
+import importlib.util
 import shutil
 import subprocess
 import sys
@@ -37,6 +38,28 @@ SRC = Path(__file__).parent
 # the one it happens to live next to.
 REPO_ROOT = Path(__file__).resolve().parents[3]
 INSTALL_DIR = "skills/enforcement-loop/install"
+# A suite's time limit has one owner: scripts/run-estate-checks.py and this file. A fixed
+# 180 s of our own turned a slow runner into a red check twice (PR 323, 01/12 and 02/12/2026).
+LIMITS = REPO_ROOT / "scripts" / "suite-time-limits.json"
+
+
+def _runner():
+    spec = importlib.util.spec_from_file_location(
+        "run_estate_checks", REPO_ROOT / "scripts" / "run-estate-checks.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+RUNNER = _runner()
+
+
+def limit_for(sab: dict) -> int:
+    """The limit run-estate-checks.py gives this suite: its own cap, else the shared default."""
+    default, suites, errors = RUNNER.load_limits(LIMITS)
+    if errors:
+        raise SystemExit("suite-time-limits.json: " + "; ".join(errors))
+    return RUNNER.cap_for(f"{sab.get('dir', INSTALL_DIR)}/{sab['suite']}", default, suites)
 
 SABOTAGES = [
     {
@@ -357,10 +380,16 @@ def run_one(sab: dict) -> tuple[bool, str]:
                            f"Fix the anchor.")
         target.write_text(src.replace(sab["old"], sab["new"], 1))
 
-        r = subprocess.run(
-            [sys.executable, str(work / sab["suite"])],
-            capture_output=True, text=True, timeout=180,
-        )
+        try:
+            r = subprocess.run(
+                [sys.executable, str(work / sab["suite"])],
+                capture_output=True, text=True, timeout=limit_for(sab),
+            )
+        except subprocess.TimeoutExpired:
+            return False, (f"TIMED OUT after {limit_for(sab)}s — {sab['suite']} did not end, so "
+                           f"whether it catches this sabotage is UNKNOWN, not proven. Its limit "
+                           f"comes from scripts/suite-time-limits.json: record the slow run "
+                           f"there, or speed the suite up.")
         if r.returncode == 0:
             return False, (f"suite PASSED on sabotaged code — {sab['suite']} is broken and "
                            f"proves nothing.\n{r.stdout[-500:]}")
@@ -377,6 +406,10 @@ def run_one(sab: dict) -> tuple[bool, str]:
 
 def main() -> int:
     print(f"positive control: {len(SABOTAGES)} sabotages\n")
+    _, _, errors = RUNNER.load_limits(LIMITS)
+    if errors:                    # never fall back to a number of our own
+        print("time limits unreadable, nothing was run:\n  " + "\n  ".join(errors))
+        return 1
     failures = []
     for sab in SABOTAGES:
         held, detail = run_one(sab)

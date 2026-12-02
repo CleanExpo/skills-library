@@ -1,5 +1,5 @@
 {
-  "_why": "Per-suite time limits for scripts/run-estate-checks.py (UNI-3535); a suite not listed gets the runner's TIMEOUT default (900 s). Founder rule 8: a long check's cap is about twice its measured run time. cap_seconds must be at least 2 x measured_seconds; the runner's self-test and --check-limits fail the build otherwise. measured_seconds is the WORST pass seen in the cited runs, because the one Mini runner is shared and run times swing with load (test_ci_mirror_runtime_parity passed in 103 s and in 865 s). To change a cap, record a new measurement and its source here.",
+  "_why": "Per-suite time limits for scripts/run-estate-checks.py (UNI-3535) and for the sabotaged runs of skills/enforcement-loop/install/positive_control.py (UNI-3643), which read this file instead of a number of their own; a suite not listed gets the runner's TIMEOUT default (900 s). Founder rule 8: a long check's cap is about twice its measured run time. cap_seconds must be at least 2 x measured_seconds; the runner's self-test and --check-limits fail the build otherwise. measured_seconds is the WORST pass seen in the cited runs, because the one Mini runner is shared and run times swing with load (test_ci_mirror_runtime_parity passed in 103 s and in 865 s). To change a cap, record a new measurement and its source here.",
   "suites": {
     "skills/pr-release-gate/tests/test_ci_mirror_runtime_parity.py": {
       "cap_seconds": 1800,
@@ -15,6 +15,11 @@
       "cap_seconds": 180,
       "measured_seconds": 38.205,
       "source": "UNI-3562 isolated Mac worktree: 22/22 passed in 38.205s on 26/11/2026 after all discovery fixes; real Git, fresh-process corruption/integrity and contradictory-proof controls"
+    },
+    "skills/estate-sync/scripts/test_estate_sync.py": {
+      "cap_seconds": 1300,
+      "measured_seconds": 650,
+      "source": "installer job 143006240325 (run 46748903843, MacBook runner, PR 323 at bd54bb7d, 02/12/2026): the step that runs this suite alone passed in 650 s; positive_control.py's fixed 180 s then ended a sabotaged run of it. In the 30 installer runs from 14/11 to 02/12 it passed in 18-650 s; every run above 200 s turned the 180 s control red"
     }
   }
 }

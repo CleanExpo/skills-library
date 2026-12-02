@@ -2006,6 +2006,8 @@ _LANE_FUNCS = {
 
 LANES = []
 for _row in lane_registry.ordered():
+    if _row.get("explicit_only"):
+        continue  # B2 owns a separate commandless transport, never this shell chain.
     _fn = _LANE_FUNCS.get(_row["id"])
     if _fn is None:
         # Fail loudly at import. A registry lane marked live with no driver behind it
@@ -2321,6 +2323,9 @@ def main() -> int:
                          "in a disposable copy of it at --head; the cursor lane runs in it)")
     ap.add_argument("--lane", action="append",
                     help="restrict to these lanes, in order (repeatable)")
+    ap.add_argument("--b2-evidence", help="explicit Claude B2 exact-SHA test-result manifest")
+    ap.add_argument("--implementation-agent", choices=("codex", "claude"),
+                    help="required for B2 different-vendor admission")
     ap.add_argument("--paths", action="append", default=[],
                     help="restrict the diff to these pathspecs, so one pass covers one "
                          "bounded surface WHOLE instead of the whole diff partly "
@@ -2344,6 +2349,13 @@ def main() -> int:
                          "in the report")
     args = ap.parse_args()
 
+    b2 = args.b2_evidence is not None
+    if b2 and (args.lane != ["claude"] or args.implementation_agent != "codex"
+               or args.mode != "verdict" or args.paths):
+        ap.error("B2 needs --lane claude, --implementation-agent codex, verdict mode and whole diff")
+    if args.lane == ["claude"] and not b2:
+        ap.error("registered Claude lane requires --b2-evidence and --implementation-agent codex")
+
     if args.list_lanes:
         # Derived from LANES, never hardcoded. The hardcoded version of this
         # block survived the 29/08/2026 removal of the ollama lane and the
@@ -2360,7 +2372,7 @@ def main() -> int:
         # Registered but not routed — shown so a known lane that is merely not live is
         # never mistaken for a lane nobody has heard of.
         for row in lane_registry.ordered(enabled_only=False):
-            if not row["enabled"]:
+            if not row["enabled"] or row.get("explicit_only"):
                 print(f"    -  {row['id']:<11} {_probe_credential(row)}  "
                       f"[registered, not routed: {row['note'].splitlines()[0]}]")
         return 0
@@ -2400,7 +2412,7 @@ def main() -> int:
         # "NO LANE PRODUCED A VALID REPORT" banner with no lanes listed, exiting 2 —
         # byte-identical to genuine total exhaustion. That is how a review that never
         # ran gets recorded as a review that found nothing. Name it instead.
-        known = {n for n, _ in LANES}
+        known = {n for n, _ in LANES} | ({"claude"} if b2 else set())
         unknown = [n for n in args.lane if n not in known]
         if unknown:
             registered = {r["id"] for r in lane_registry.ordered(enabled_only=False)}
@@ -2483,6 +2495,11 @@ def main() -> int:
     stamp["static_precheck"] = precheck
 
     selected = [(n, f) for n, f in LANES if not args.lane or n in args.lane]
+    if b2:
+        import b2_review
+        selected = [("claude", lambda brief, root, out, base, head:
+                     b2_review.run(brief, root, out, base, head, args.b2_evidence,
+                                   args.implementation_agent))]
     if args.lane:
         order = {n: i for i, n in enumerate(args.lane)}
         selected.sort(key=lambda p: order.get(p[0], 99))

@@ -1,0 +1,50 @@
+# UNI-3696 B2 source candidate — 03/12/2026
+
+Tier 1: this changes admission to an independent release review. Owner B2 permits a
+commandless reviewer from a different vendor, with code supplying complete files
+and deterministic test results. Any actual refusal means no verdict. This source
+candidate cannot certify its own release.
+
+The registry names Claude as an explicit subscription-only file-review lane. The
+default shell lane chain is unchanged. The normal entry point accepts this route
+only with `--lane claude --implementation-agent codex --b2-evidence <manifest>` in
+whole-diff verdict mode. Existing brief, clean-head, discovery, static and output
+guards still run. The explicit route makes one attempt and never falls back.
+
+The evidence manifest contains exact `base_sha`, `head_sha` and nonempty `tests`.
+Each test has its complete `argv`, direct integer `exit_code: 0`, an absolute
+`output` file and its `sha256`. The driver captures and hashes the actual bytes,
+the complete diff and both complete revisions of every changed text file,
+including deletions. It refuses unreadable inputs and excess context instead of
+truncating. Binary inputs that cannot be decoded as UTF-8 are unreviewable here.
+
+The candidate's project settings and installed hooks remain in scope: the CLI
+starts in that candidate worktree. No settings sources are suppressed. The
+reviewer gets no built-in tools; strict empty MCP configuration, connector
+disablement and actual empty init inventories are required. Subscription auth is
+checked without changing settings or forwarding API-key environment variables.
+Account-level prevention of paid extra usage is a separate prerequisite.
+
+The driver captures its own session stream, process exit and cleanup record. It
+requires completed successful hook records, same-session empty init inventories,
+text-only assistant content, one final successful result and an explicitly empty
+terminal denial list. Missing, unknown, refused, failed or incomplete events,
+tool attempts, stderr and residual descendants mean no verdict. Quoted prose is
+not treated as a native refusal. Exact SHA, vendor, session, report schema,
+coverage, checklist and freshness checks follow admission. An existing report is
+never overwritten. Native transport evidence is retained beside the report.
+
+Local controls use synthetic streams and mocked native processes. They exercise
+the real entry point, capture real temporary Git fixtures and preserve complete
+test output. Deliberate fail-open mutations must fail the targeted assertions.
+These controls do **not** establish completeness of a real vendor stream,
+availability of pinned CLI flags, a real denied-action control, model defect
+detection, account controls or independent acceptance. Those remain UNPROVEN.
+
+Before this lane is used for release evidence, a lawful independent owner must
+establish those native controls on the exact candidate, without retrying a held
+command or bypassing hooks. Then obtain genuine different-vendor exact-commit
+review through the authorised process. Fresh repository checks, the normal
+release receipt, exact-head GitHub checks and Phill's merge remain mandatory.
+No installed copy, SDK hold, factory spec or diagnostic counter is changed by
+this candidate.

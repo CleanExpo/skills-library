@@ -43,6 +43,7 @@ SHELL = "shell"                      # has a repo, a shell and tools
 MUTATION = "mutation"                # can build a mutant and watch a control fail
 CORROBORATION = "corroboration"      # a second opinion; reasoning only
 LONG_CONTEXT = "long_context"        # whole-repo sized input
+FILE_REVIEW = "file_review"          # B2: runner supplies files; reviewer has no tools
 
 # cost_class drives order: owned subscriptions and free before anything metered.
 # Founder cost law, 29/08/2026 — OpenRouter's key is uncapped, so it is reached
@@ -60,6 +61,18 @@ LANES: list[dict] = [
         "usage_policy": {},
         "note": "ChatGPT subscription, never API credits. Exits 0 on quota exhaustion, so "
                 "it is judged on the report file and never on its exit code.",
+    },
+    {
+        "id": "claude",
+        "transport": "cli",
+        "capabilities": [FILE_REVIEW, CORROBORATION],
+        "cost_class": "owned_subscription",
+        "enabled": True,
+        "explicit_only": True,
+        "credential": {"kind": "binary", "bin": "claude"},
+        "usage_policy": {},
+        "note": "B2 only: Codex implementation, complete file evidence and native-event "
+                "admission. No command/tools. Never part of the default shell lane chain.",
     },
     {
         "id": "cursor",

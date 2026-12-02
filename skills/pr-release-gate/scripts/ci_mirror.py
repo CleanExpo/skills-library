@@ -3914,8 +3914,13 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
                 if status == "PASS" and key:
                     remember_duration(durations_path(), key, time.time() - start)
                 if git(root, "rev-parse", "--is-shallow-repository") == "true":
+                    # When the stand-in answered the step's fetch, it answers the repair too:
+                    # the host may have no sign-in for the real origin (UNI-3697, over SSH),
+                    # and a failed repair leaves every worktree of the repository shallow.
                     fetched = subprocess.run(["git", "fetch", "-q", "--unshallow", "origin"],
-                                             cwd=root, capture_output=True, text=True)
+                                             cwd=root, capture_output=True, text=True,
+                                             env={**os.environ,
+                                                  **origin_redirect_env(ctx, dict(os.environ))})
                     if git(root, "rev-parse", "--is-shallow-repository") == "true":
                         # git's own words are the only thing that says what to fix; a bare
                         # "--unshallow failed" sent reviewers back to rerun it blind.

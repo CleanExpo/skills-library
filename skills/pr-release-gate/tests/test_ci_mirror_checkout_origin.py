@@ -122,6 +122,16 @@ class CheckoutOriginTests(unittest.TestCase):
         self.assertEqual(_git(self.repo, "config", "--local", "--list"), config)
         self.assertEqual((self.host_home / ".gitconfig").read_text(), host)
 
+    def test_the_unshallow_repair_needs_no_host_sign_in(self):
+        """03/12/2026: over SSH the MacBook had no GitHub sign-in. A step's depth-1 fetch was
+        answered by the stand-in, the mirror's own repair went to the real origin and failed,
+        and the founder's shared Unite-Group repository was left shallow. The repair reads
+        the same stand-in the step read."""
+        (self.host_home / ".gitconfig").write_text("", encoding="utf-8")  # no route to origin
+        rows = self._job(CHECKOUT, COMPARE)
+        self.assertEqual(_git(self.repo, "rev-parse", "--is-shallow-repository"), "false", rows)
+        self.assertEqual(self._statuses(rows), ["SKIP-setup", "PASS"], rows)
+
     def test_what_origin_answers_is_what_the_repository_holds(self):
         step = {"name": "read", "run":
                 f'test "$(git ls-remote origin refs/heads/main | cut -f1)" = {self.base_sha}\n'

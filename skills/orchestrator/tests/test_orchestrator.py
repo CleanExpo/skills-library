@@ -29,6 +29,11 @@ def load():
 
 
 O = load()
+# No verdict here depends on how fast this machine is (UNI-3686). A claim that a limit in the
+# code stopped something is made by planting something that never ends by itself: a call that
+# returns at all was stopped by the code's own limit. HANG is the only wall-clock limit, and only
+# a stuck process reaches it.
+HANG = 120  # seconds
 LOGGED_IN = {"state": "LOGGED_IN", "reason": "logged_in"}
 
 
@@ -269,12 +274,18 @@ class TestRun(Base):
         self.assertEqual(row["stalls"], 2)
         self.assertIn("no timestamp", self.page())
 
-    def test_large_board_is_fast(self):
-        self.write_board([job("J%d" % i, priority="P%d" % (i % 4)) for i in range(2000)])
-        t = time.time()
-        row = O.run(self.cfg)
+    def test_large_board_is_ranked_in_one_pass(self):
+        # Work is counted, not timed: ranking asks about each job a fixed number of times. A pass
+        # that compares every job with every other one makes these counts grow with the square.
+        n = 2000
+        self.write_board([job("J%d" % i, priority="P%d" % (i % 4)) for i in range(n)])
+        with mock.patch.object(O, "prio", wraps=O.prio) as prio, \
+                mock.patch.object(O, "project", wraps=O.project) as project:
+            row = O.run(self.cfg)
         self.assertTrue(row["ok"])
-        self.assertLess(time.time() - t, 5)
+        self.assertEqual(row["jobs"], n)
+        self.assertLessEqual(prio.call_count, 2 * n)
+        self.assertLessEqual(project.call_count, 2 * n + 2 * O.TOP_N)
 
     def test_empty_board_says_no_todo_jobs(self):
         self.write_board([])
@@ -346,16 +357,20 @@ class TestProbes(Base):
         with open(script, "w") as f:
             f.write(textwrap.dedent("""\
                 #!/bin/sh
-                sleep 60 &
-                sleep 60
+                (while true; do sleep 60; done) &
+                while true; do sleep 60; done
                 """))
         os.chmod(script, 0o755)
         argv = (script,)
+        # Neither the script nor its grandchild ever ends by itself, and the grandchild holds the
+        # output pipe open: run_cmd returns only if it killed the whole process group.
+        done = []
         with mock.patch.object(O, "ALLOWED_ARGV", O.ALLOWED_ARGV | {argv}):
-            t = time.time()
-            rc, out = O.run_cmd(argv, 1)
-        self.assertIsNone(rc)
-        self.assertLess(time.time() - t, 10)
+            th = threading.Thread(target=lambda: done.append(O.run_cmd(argv, 1)), daemon=True)
+            th.start()
+            th.join(HANG)
+        self.assertTrue(done, "run_cmd was still waiting for the grandchild after %d s (HANG)" % HANG)
+        self.assertIsNone(done[0][0])
 
 
 class TestDeadman(Base):
@@ -386,14 +401,15 @@ class TestDeadman(Base):
             except OSError:
                 pass
 
-        timer = threading.Timer(8, release)
+        # Nothing opens the FIFO until HANG, so the read blocks for good: main returns before
+        # then only if its own deadline stopped it, and a main that waited for the release
+        # reads an empty mirror and succeeds.
+        timer = threading.Timer(HANG, release)
         timer.start()
-        start = time.time()
         try:
             rc = O.main(["orchestrator.py", "--deadman"])
         finally:
             timer.cancel()
-        self.assertLess(time.time() - start, 5)
         self.assertNotEqual(rc, 0)
         self.assertTrue(self.page().startswith("ORCHESTRATOR STALE"))
 
@@ -409,14 +425,12 @@ class TestDeadman(Base):
             except OSError:
                 pass
 
-        timer = threading.Timer(8, release)
+        timer = threading.Timer(HANG, release)  # as above: only the deadline can end this before HANG
         timer.start()
-        start = time.time()
         try:
             O.main(["orchestrator.py"])
         finally:
             timer.cancel()
-        self.assertLess(time.time() - start, 5)
         with open(os.path.join(self.cfg["state"], "orchestrator-runs.jsonl")) as f:
             self.assertEqual(json.loads(f.read().splitlines()[-1])["error"], "deadline")
 

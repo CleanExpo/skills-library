@@ -472,6 +472,64 @@ class Unknown(Machine):
         self.expect("LAG", f"differs from main: {GATE}")
 
 
+class Checkout(Machine):
+    """checkout_problem() on a real clone (UNI-3686). A git that failed is never a clean main."""
+    drop_git = Unknown.drop_git
+
+    def problem(self):
+        return wiring.checkout_problem(self.claude)
+
+    def test_main_and_current_is_clean(self):  # the control: without it "always drift" would pass
+        self.assertEqual(self.problem(), "")
+
+    def test_behind_is_drift(self):
+        self.publish({"skills/rel/more.md": b"more\n"})
+        git("fetch", "-q", cwd=self.claude)
+        self.assertEqual(self.problem(), f"DRIFT {self.claude} is 1 commit(s) behind origin/main")
+
+    def test_a_detached_head_is_drift(self):
+        git("checkout", "-q", "--detach", cwd=self.claude)
+        self.assertIn("detached HEAD", self.problem())
+
+    def test_a_folder_with_no_git_is_not_a_checkout(self):
+        self.drop_git()
+        self.assertEqual(self.problem(), "")
+
+    def test_a_git_that_fails_is_drift_not_clean(self):
+        self.drop_git()
+        (self.claude / ".git").write_text("not a gitdir\n")
+        got = self.problem()
+        self.assertIn("DRIFT cannot tell whether", got)
+        self.assertIn("git branch failed (exit ", got)
+
+    def test_no_origin_main_to_count_against_is_drift_not_clean(self):
+        git("update-ref", "-d", "refs/remotes/origin/main", cwd=self.claude)
+        self.assertIn("git rev-list failed (exit ", self.problem())
+
+    def test_a_git_that_cannot_start_is_drift_not_clean(self):
+        with mock.patch.object(wiring.subprocess, "run", side_effect=FileNotFoundError("git")):
+            got = self.problem()
+        self.assertIn("git branch gave no answer (FileNotFoundError)", got)
+
+
+class GitCannotStart(Machine):
+    """_git when git itself cannot be started: OSError is no answer, never 'git said no'."""
+
+    def test_oserror_is_not_known_and_not_git_failed(self):
+        with mock.patch.object(wiring.subprocess, "run", side_effect=PermissionError(13, "denied")):
+            with self.assertRaises(wiring.NotKnown) as caught:
+                wiring._git(self.claude, "rev-parse", "--show-cdup")
+        self.assertNotIsInstance(caught.exception, wiring.GitFailed)
+        self.assertEqual(str(caught.exception), "git rev-parse gave no answer (PermissionError)")
+
+    def test_hook_lag_says_no_answer_not_no_checkout(self):
+        with mock.patch.object(wiring.subprocess, "run", side_effect=FileNotFoundError("git")):
+            state, findings, notes = self.lag()
+        self.assertEqual((state, findings), ("UNKNOWN", ""))
+        self.assertIn("git rev-parse gave no answer (FileNotFoundError)", notes)
+        self.assertNotIn("is not a git checkout:", notes)
+
+
 class PluginShapes(Machine):
     def whole(self, plugin_hooks=None, enabled=True):
         """The checker as fleet.py runs it: source on stdin, HOME pointing at the planted machine."""

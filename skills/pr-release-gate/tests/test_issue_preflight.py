@@ -254,7 +254,10 @@ class RealLockToolTests(unittest.TestCase):
 
     def _stop_holders(self):
         for proc in self.holders:
-            proc.kill()
+            try:  # the whole group: a long `sleep` must not outlive the test holding the lock
+                os.killpg(proc.pid, 9)
+            except (OSError, AttributeError):
+                proc.kill()
             proc.wait()
 
     def probe(self) -> int:
@@ -264,35 +267,61 @@ class RealLockToolTests(unittest.TestCase):
 
     def hold(self, seconds: float) -> None:
         # The same shape every real holder has: the lock tool wrapped around a command.
-        self.holders.append(subprocess.Popen(
-            [*gate.heavy_lock_prefix(self.lock, 600), "sleep", str(seconds)]))
-        deadline = time.monotonic() + 20
-        while self.probe() == 0:
-            self.assertLess(time.monotonic(), deadline, "the holder never took the lock")
+        # The holder says when it has the lock by creating `held`: the test waits on that
+        # event, not on a short deadline. 120 s is a HANG limit only a stuck holder reaches.
+        held = self.dir / "held"
+        holder = subprocess.Popen(
+            [*gate.heavy_lock_prefix(self.lock, 600), "sh", "-c",
+             f"touch {shlex.quote(str(held))}; sleep {seconds}"], start_new_session=True)
+        self.holders.append(holder)
+        hang = time.monotonic() + 120
+        while not held.exists():
+            self.assertIsNone(holder.poll(), "the holder ended without taking the lock")
+            self.assertLess(time.monotonic(), hang, "HANG: the holder never took the lock")
             time.sleep(0.1)
 
     def test_a_lock_not_won_in_time_refuses_and_runs_nothing(self):
-        self.hold(30)
-        started = time.monotonic()
-        with self.assertRaisesRegex(ValueError, "timed out"):
-            gate.run_under_heavy_lock(
-                self.lock, 1, ["touch", str(self.marker)])
-        self.assertLess(time.monotonic() - started, 15)
+        # The holder does not end by itself within the test (cleanup kills it), so a call that
+        # returns at all was stopped by the lock's own limit. No clock is read; 120 s is a
+        # HANG limit only a call with no working limit reaches.
+        self.hold(3600)
+        result: dict = {}
+
+        def call():
+            try:
+                gate.run_under_heavy_lock(self.lock, 1, ["touch", str(self.marker)])
+            except ValueError as exc:
+                result["error"] = str(exc)
+
+        caller = threading.Thread(target=call, daemon=True)
+        caller.start()
+        caller.join(120)
+        self.assertFalse(caller.is_alive(), "HANG: nothing stopped the wait for the lock")
+        self.assertIn("timed out", result.get("error", "no ValueError was raised"))
         self.assertFalse(self.marker.exists())
 
     def test_a_waiter_runs_after_the_holder_and_excludes_the_next_one_while_it_runs(self):
         self.hold(2)  # lockf deletes the lock file when this ends: the handoff that broke flock
+        # The waiter keeps the lock until the test releases it by creating `release`, so the
+        # exclusion check below does not race a timer. Waits are on events (the marker
+        # appearing); 120 s limits are HANG limits only a stuck process reaches.
+        release = self.dir / "release"
         result: dict = {}
         worker = threading.Thread(target=lambda: result.update(status=gate.run_under_heavy_lock(
-            self.lock, 60, ["sh", "-c", f"touch {shlex.quote(str(self.marker))}; sleep 3"])))
+            self.lock, 120, ["sh", "-c",
+                             f"touch {shlex.quote(str(self.marker))}; "
+                             f"while [ ! -e {shlex.quote(str(release))} ]; do sleep 0.1; done"])))
         worker.start()
         self.addCleanup(worker.join)
-        deadline = time.monotonic() + 40
+        self.addCleanup(release.touch)  # runs before the join: a failed test cannot hang it
+        hang = time.monotonic() + 120
         while not self.marker.exists():
-            self.assertLess(time.monotonic(), deadline, "the waiter never got the lock")
+            self.assertTrue(worker.is_alive(), "the waiter ended without running its command")
+            self.assertLess(time.monotonic(), hang, "HANG: the waiter never got the lock")
             time.sleep(0.1)
         self.assertNotEqual(self.probe(), 0, "a second run got the lock while the first held it")
-        worker.join(30)
+        release.touch()
+        worker.join(120)
         self.assertEqual(result.get("status"), 0)
         self.assertEqual(self.probe(), 0, "the lock was not released afterwards")
 

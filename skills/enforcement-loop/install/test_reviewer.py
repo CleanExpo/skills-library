@@ -31,6 +31,11 @@ import tempfile
 from pathlib import Path
 
 REVIEWER = Path(__file__).parent / "reviewer.py"
+# No verdict here depends on how fast this machine is (UNI-3686). A hung stub never ends by
+# itself, so a reviewer that returns at all was stopped by its own --timeout. HANG is the only
+# wall-clock limit, and only a stuck reviewer reaches it.
+HANG = 120  # seconds
+NEVER_ENDS = "import time\nwhile True: time.sleep(60)\n"
 
 
 def _stub_claude(tmp: Path, body: str) -> dict:
@@ -47,7 +52,7 @@ def _run(env: dict, draft: str = "a draft long enough to be reviewed", role: str
          timeout: str = "5") -> dict:
     r = subprocess.run(
         [sys.executable, str(REVIEWER), "--role", role, "--timeout", timeout],
-        input=draft, capture_output=True, text=True, env=env, timeout=30,
+        input=draft, capture_output=True, text=True, env=env, timeout=HANG,
     )
     assert r.stdout.strip(), f"reviewer emitted nothing. stderr={r.stderr[:300]}"
     return json.loads(r.stdout)
@@ -81,7 +86,7 @@ def t3_invalid_verdict(tmp: Path) -> None:
 
 def t4_timeout(tmp: Path) -> None:
     """A hung reviewer -> NO, not a silent pass."""
-    env = _stub_claude(tmp, "import time; time.sleep(30)")
+    env = _stub_claude(tmp, NEVER_ENDS)
     v = _run(env, timeout="1")
     assert v["verdict"] == "NO", f"T4 failed OPEN on timeout: {v}"
     assert v.get("_error") == "timeout", f"T4 wrong error class: {v}"
@@ -113,16 +118,13 @@ def t11_timeout_with_full_draft(tmp: Path) -> None:
     """A hung reviewer on a maximum-size draft still returns within --timeout.
 
     The draft is cut to 30,000 chars, so the prompt is ~31 KB: larger than a
-    default 16 KB pipe. Wall time is the assertion, not just the verdict:
-    a timeout that fires after the child exits on its own is no timeout.
+    default 16 KB pipe. The stub never ends by itself, so a reviewer that comes
+    back at all was stopped by --timeout; one that does not is stopped by HANG
+    and this test fails. No clock is read (UNI-3686).
     """
-    import time
-    env = _stub_claude(tmp, "import time; time.sleep(30)")
-    started = time.monotonic()
+    env = _stub_claude(tmp, NEVER_ENDS)
     v = _run(env, draft="x" * 40000, timeout="1")
-    elapsed = time.monotonic() - started
     assert v.get("_error") == "timeout", f"T11 wrong error class: {v}"
-    assert elapsed < 10, f"T11: --timeout 1 took {elapsed:.1f}s; the timeout did not bound the call"
 
 
 def t5_binary_missing(tmp: Path) -> None:
@@ -139,7 +141,7 @@ def t6_unknown_role(tmp: Path) -> None:
     env = _stub_claude(tmp, "print('irrelevant')")
     r = subprocess.run(
         [sys.executable, str(REVIEWER), "--role", "not-a-role"],
-        input="draft", capture_output=True, text=True, env=env, timeout=30,
+        input="draft", capture_output=True, text=True, env=env, timeout=HANG,
     )
     assert r.returncode != 0, "T6: unknown role was accepted — reviewer would run an empty prompt"
 

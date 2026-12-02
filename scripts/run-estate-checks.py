@@ -179,6 +179,229 @@ def _text(captured) -> str:
     return captured
 
 
+# ---- how a run ends (UNI-3686) ---------------------------------------------------------
+# A wall-clock limit is not a verdict. The positive control passed 22 of 22 in 121 s on a
+# quiet Mini and stopped at its 180 s limit at load 76, and one suite took 6 minutes on a
+# busy MacBook. The same code, judged by how busy the machine was. So no run is stopped for
+# being slow. A run is stopped only when it is stuck, by one of two measures that do not
+# change with machine speed or load:
+#   - no progress for HANG_IDLE seconds: its processes used no CPU time and printed nothing;
+#   - more CPU seconds than its cap (cap_for): a loop that never ends uses CPU without end.
+# A run stopped either way is HUNG. HUNG is UNKNOWN: never a pass, never a verdict on the code.
+# One owner: run_suite calls run_bounded and keeps no time limit of its own. Any other runner
+# that must tell "slow" from "stuck" calls run_bounded instead of copying it.
+HANG_IDLE = 300
+POLL_SECONDS = 1.0
+
+
+def _cpu_seconds(text: str) -> float:
+    """ps's TIME column, [[dd-]hh:]mm:ss[.cc], as seconds."""
+    days, _, clock = text.rpartition("-")
+    seconds = 0.0
+    for part in clock.split(":"):
+        seconds = seconds * 60 + float(part)
+    return (int(days) if days else 0) * 86400 + seconds
+
+
+def _posix_rows() -> dict[int, tuple[int, int, float]] | None:
+    """{pid: (ppid, pgid, cpu seconds)} for every process, or None when unreadable."""
+    rows: dict[int, tuple[int, int, float]] = {}
+    proc = Path("/proc")
+    if (proc / "self" / "stat").is_file():
+        tick = os.sysconf("SC_CLK_TCK")
+        for d in proc.iterdir():
+            if not d.name.isdigit():
+                continue
+            try:
+                stat = (d / "stat").read_text()
+                f = stat[stat.rfind(")") + 2:].split()  # the name in () may hold spaces
+                rows[int(d.name)] = (int(f[1]), int(f[2]), (int(f[11]) + int(f[12])) / tick)
+            except (OSError, ValueError, IndexError):
+                continue  # a process that ended while it was read
+        return rows or None
+    try:  # macOS: no /proc
+        out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,pgid=,time="], capture_output=True,
+                             text=True, timeout=60, stdin=subprocess.DEVNULL).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    for line in out.splitlines():
+        p = line.split()
+        try:
+            rows[int(p[0])] = (int(p[1]), int(p[2]), _cpu_seconds(p[3]))
+        except (ValueError, IndexError):
+            continue
+    return rows or None
+
+
+class _PosixTree:
+    """The run's process group plus every process descended from it."""
+
+    def __init__(self, proc: subprocess.Popen):
+        self.root = proc.pid
+
+    def sample(self):
+        rows = _posix_rows()
+        if rows is None:
+            return None
+        kids: dict[int, list[int]] = {}
+        for pid, (ppid, _, _) in rows.items():
+            kids.setdefault(ppid, []).append(pid)
+        todo = [self.root] + [pid for pid, (_, pgid, _) in rows.items() if pgid == self.root]
+        tree: dict[int, float] = {}
+        while todo:
+            pid = todo.pop()
+            if pid in rows and pid not in tree:
+                tree[pid] = rows[pid][2]
+                todo += kids.get(pid, [])
+        return tree
+
+    def kill(self, last) -> None:
+        import signal
+        try:
+            os.killpg(self.root, signal.SIGKILL)
+        except OSError:
+            pass
+        for pid in last or ():
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+    def close(self) -> None:
+        pass
+
+
+class _WinJob:
+    """A Windows job object. Every process the run starts joins it, so its CPU total covers
+    them all, ended ones included. The child joins a moment after it starts; a process it
+    starts in that moment would not be counted (it is still Python starting up)."""
+
+    def __init__(self, proc: subprocess.Popen):
+        import ctypes
+        from ctypes import wintypes
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.CreateJobObjectW.restype = wintypes.HANDLE
+        k.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+        k.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        k.QueryInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
+                                                wintypes.DWORD, ctypes.c_void_p]
+        k.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        k.CloseHandle.argtypes = [wintypes.HANDLE]
+
+        class Accounting(ctypes.Structure):  # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION
+            _fields_ = [("user", ctypes.c_int64), ("kernel", ctypes.c_int64),
+                        ("period_user", ctypes.c_int64), ("period_kernel", ctypes.c_int64),
+                        ("faults", wintypes.DWORD), ("processes", wintypes.DWORD),
+                        ("active", wintypes.DWORD), ("terminated", wintypes.DWORD)]
+
+        self.ctypes, self.k, self.info = ctypes, k, Accounting()
+        self.job = k.CreateJobObjectW(None, None)
+        if not self.job:
+            raise OSError(ctypes.get_last_error(), "CreateJobObjectW")
+        if not k.AssignProcessToJobObject(self.job, int(proc._handle)):
+            err = ctypes.get_last_error()
+            k.CloseHandle(self.job)
+            raise OSError(err, "AssignProcessToJobObject")
+
+    def sample(self):
+        c = self.ctypes
+        if not self.k.QueryInformationJobObject(self.job, 1, c.byref(self.info),
+                                                c.sizeof(self.info), None):
+            return None
+        return {0: (self.info.user + self.info.kernel) / 1e7, -1: float(self.info.processes)}
+
+    def kill(self, last) -> None:
+        self.k.TerminateJobObject(self.job, 1)
+
+    def close(self) -> None:
+        self.k.CloseHandle(self.job)
+
+
+def _watch(proc: subprocess.Popen):
+    """A CPU watcher for proc's whole tree, or None when this machine cannot give one."""
+    try:
+        tree = _WinJob(proc) if os.name == "nt" else _PosixTree(proc)
+    except (OSError, AttributeError):
+        return None
+    return tree if tree.sample() is not None else None
+
+
+def run_bounded(argv: list[str], cwd: str | None = None, env: dict | None = None,
+                cap: float = TIMEOUT, idle: float | None = None
+                ) -> tuple[str, int | None, str, float]:
+    """Run argv to its end unless it is stuck. -> (state, exit code, output, seconds).
+
+    state "ENDED": the process ended by itself and the exit code is its own.
+    state "HUNG": this runner stopped it (see HANG_IDLE above). The exit code is None and the
+    output ends with one line that says why. A caller must report HUNG as UNKNOWN.
+    On a machine whose CPU use cannot be read, cap applies as plain wall-clock seconds and the
+    HUNG line says so.
+    """
+    idle = HANG_IDLE if idle is None else idle
+    start = time.monotonic()
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        # Files, not pipes: a grandchild that keeps a pipe open never lets a read end.
+        proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out,
+                                stderr=err, start_new_session=(os.name != "nt"))
+        tree = _watch(proc)
+        why, last, used, seen = None, None, {}, (0, 0)
+        quiet_since = time.monotonic()
+        try:
+            while True:
+                try:
+                    proc.wait(timeout=POLL_SECONDS)
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
+                now = time.monotonic()
+                if tree is None:
+                    if now - start > cap:
+                        why = (f"HUNG: stopped by the wall-clock cap of {cap:g}s, because this "
+                               f"machine's CPU use could not be read")
+                        break
+                    continue
+                sample = tree.sample()
+                size = (os.fstat(out.fileno()).st_size, os.fstat(err.fileno()).st_size)
+                if (sample is not None and sample != last) or size != seen:
+                    quiet_since = now
+                last, seen = (sample if sample is not None else last), size
+                for pid, cpu in (sample or {}).items():
+                    if pid >= 0:
+                        used[pid] = max(cpu, used.get(pid, 0.0))
+                if sum(used.values()) > cap:
+                    why = f"HUNG: used more than {cap:g} CPU seconds, its cap, without ending"
+                    break
+                if now - quiet_since >= idle:
+                    why = (f"HUNG after {now - start:.0f}s: no CPU used and nothing printed "
+                           f"for {idle:g}s")
+                    break
+            if why:
+                if tree is not None:
+                    tree.kill(last)
+                try:
+                    proc.kill()
+                except OSError:
+                    pass  # the job or the group already ended it
+                proc.wait()
+        finally:
+            if proc.poll() is None:  # an error in the loop above must not leave the run going
+                if tree is not None:
+                    tree.kill(last)
+                proc.kill()
+                proc.wait()
+            if tree is not None:
+                tree.close()
+        out.seek(0)
+        err.seek(0)
+        # Line ends as text=True gave them: a Windows "\r\n" written back out would double.
+        output = (_text(out.read()) + _text(err.read())).replace("\r\n", "\n").replace("\r", "\n")
+    secs = time.monotonic() - start
+    if why:
+        kept = output.rstrip("\n") + "\n" if output.strip() else ""
+        return "HUNG", None, kept + why, secs
+    return "ENDED", proc.returncode, output, secs
+
+
 def is_pass_line(line: str) -> bool:
     """True only for a line that reports a pass, or a blank line.
 
@@ -264,15 +487,10 @@ def run_suite(rel: str, base: str | None = None,
         cap = cap_for(rel, default, suites)
     tmp = tempfile.mkdtemp(prefix="estate-suite-", dir=base or suite_temp_base())
     env = dict(os.environ, TMPDIR=tmp, TMP=tmp, TEMP=tmp)
-    try:
-        r = subprocess.run([sys.executable, rel], cwd=str(ROOT), capture_output=True,
-                           text=True, timeout=cap, env=env)
-        ok, output = r.returncode == 0, (r.stdout + r.stderr)
-    except subprocess.TimeoutExpired as e:
-        # Keep what the suite printed before it hung. That is the only clue to where.
-        partial = (_text(e.stdout) + _text(e.stderr)).rstrip("\n")
-        ok = False
-        output = (partial + "\n" if partial else "") + f"TIMED OUT after {cap}s"
+    # A HUNG run keeps what it printed before it stuck: the only clue to where. It fails the
+    # build, and its last line says it is HUNG, not that the code is wrong.
+    state, code, output = run_bounded([sys.executable, rel], cwd=str(ROOT), env=env, cap=cap)[:3]
+    ok = state == "ENDED" and code == 0
     if ok:
         shutil.rmtree(tmp, ignore_errors=True)
     else:
@@ -366,15 +584,72 @@ def self_test() -> int:
         print(f"{'ok  ' if hit else 'FAIL'}  an unreadable limits file is an error, not the default")
         failed += 0 if hit else 1
 
-    # The cap the runner enforces is the one it was handed, not a shared constant.
+    # How a run ends (UNI-3686). Slow is not stuck: a silent run that keeps using a little CPU
+    # goes past its cap in wall-clock seconds and still ends by itself. A run that does nothing,
+    # and a loop that never ends, are both stopped and called HUNG. No case reads a clock.
+    alive = ("import time\nend = time.monotonic() + 6\nwhile time.monotonic() < end:\n"
+             "    t = time.process_time() + 0.05\n    while time.process_time() < t: pass\n"
+             "    time.sleep(0.25)\n")
+    run_cases = [
+        ("a slow run that keeps working is not stopped at its cap",
+         dict(src=alive, cap=3, idle=30), ("ENDED", 0, None)),
+        ("a run that does nothing is HUNG",
+         dict(src="import time\ntime.sleep(600)\n", cap=900, idle=2),
+         ("HUNG", None, "no CPU used and nothing printed for 2s")),
+        ("a loop that never ends is HUNG at its CPU cap",
+         dict(src="while True: pass\n", cap=2, idle=600),
+         ("HUNG", None, "used more than 2 CPU seconds")),
+    ]
     with tempfile.TemporaryDirectory() as td:
-        slow = Path(td) / "slow.py"
-        slow.write_text("import time\ntime.sleep(30)\n")
-        ok_run, secs, out = run_suite(str(slow), cap=1)
-        hit = (not ok_run) and "TIMED OUT after 1s" in out and secs < 20
-        print(f"{'ok  ' if hit else 'FAIL'}  a suite is stopped at its own cap")
+        for label, c, (want_state, want_code, want_line) in run_cases:
+            src = Path(td) / "case.py"
+            src.write_text(c["src"])
+            state, code, out, _ = run_bounded([sys.executable, str(src)], cap=c["cap"],
+                                              idle=c["idle"])
+            hit = (state, code) == (want_state, want_code) and (
+                want_line is None or out.splitlines()[-1:] and want_line in out.splitlines()[-1])
+            print(f"{'ok  ' if hit else 'FAIL'}  {label}" + ("" if hit else f": {state} {code}"))
+            failed += 0 if hit else 1
+
+    # An error inside the watch loop must not leave the run going. The planted run writes a
+    # beat every 0.1 s and never ends by itself; after the error its file must stop growing.
+    # A stopped run writes nothing, so a slow machine cannot fail this; a live one is seen.
+    class _Broken:
+        def sample(self):
+            raise RuntimeError("planted watcher error")
+
+        def kill(self, last):
+            pass
+
+        def close(self):
+            pass
+
+    global _watch
+    real_watch, _watch = _watch, (lambda proc: _Broken())
+    with tempfile.TemporaryDirectory() as td:
+        beat, pid_file = Path(td) / "beat", Path(td) / "pid"
+        src = Path(td) / "beats.py"
+        src.write_text("import os, sys, time\nopen(sys.argv[2], 'w').write(str(os.getpid()))\n"
+                       "while True:\n    open(sys.argv[1], 'a').write('.')\n    time.sleep(0.1)\n")
+        raised = False
+        try:
+            run_bounded([sys.executable, str(src), str(beat), str(pid_file)], cap=900, idle=600)
+        except RuntimeError:
+            raised = True
+        finally:
+            _watch = real_watch
+        before = beat.stat().st_size if beat.exists() else 0
+        time.sleep(3)
+        after = beat.stat().st_size if beat.exists() else 0
+        hit = raised and after == before
+        if not hit and pid_file.exists():  # the planted run is still going: end it here
+            try:
+                os.kill(int(pid_file.read_text()), 9 if os.name != "nt" else 15)
+            except (OSError, ValueError):
+                pass
+        print(f"{'ok  ' if hit else 'FAIL'}  an error while watching stops the run, not leaves it"
+              + ("" if hit else f": raised={raised}, beat file grew {before} -> {after}"))
         failed += 0 if hit else 1
-        KEPT_TEMP.pop(str(slow), None)
 
     print("\nself-test: " + ("all controls held" if not failed else f"{failed} BROKEN"))
     return 1 if failed else 0

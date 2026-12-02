@@ -77,8 +77,56 @@ def test_a_lock_held_past_the_time_limit_is_not_a_code_failure(tmp):
     assert not (m.get("exit_code") == 124 and m["evidence"] == "FAILED"), (
         "queue time was counted against the check: %s" % m)
     assert m["evidence"] == "PROVEN" and rc == 0 and out["verification_status"] == "PASS", out
-    assert m["lock_wait_s"] >= 12 and m["duration_s"] < 10, m
+    assert m["lock_wait_s"] >= 12, m  # a lower bound: a slow machine can only make it longer
     assert os.path.exists(flag)
+
+
+class _Clock:
+    """The real `time` module, except that monotonic() reads a dial the test turns (UNI-3686)."""
+    def __init__(self):
+        self.now = 1000.0
+
+    def monotonic(self):
+        return self.now
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+def test_the_check_is_timed_from_the_moment_the_lock_is_held(tmp):
+    """A claim about durations is read off a virtual clock, never off how fast this machine ran."""
+    clock, timeouts = _Clock(), []
+
+    class Held:
+        entry_position = 0
+
+        def release(self):
+            pass
+
+    class QueuedTwelveSeconds:
+        @staticmethod
+        def acquire(path, wait_s=None, on_position=None, label=""):
+            clock.now += 12  # longer than the criterion's 10 s limit
+            return Held()
+
+    def run_for_four_tenths_of_a_second(recipe, cwd=None, timeout=None):
+        timeouts.append(timeout)
+        clock.now += 0.4
+        return 0, "ok" + chr(10)
+
+    locked([crit("C1", "/usr/bin/true", timeout=10, lock=lock_file(tmp))])
+    real = donectl.time, donectl._load_heavy_lock, donectl._run
+    donectl.time, donectl._load_heavy_lock = clock, lambda: QueuedTwelveSeconds
+    donectl._run = run_for_four_tenths_of_a_second
+    try:
+        out, rc = donectl.verify()
+    finally:
+        donectl.time, donectl._load_heavy_lock, donectl._run = real
+    m = out["matrix"][0]
+    assert timeouts == [10], timeouts
+    assert m["lock_wait_s"] == 12.0, m
+    assert m["duration_s"] == 0.4, ("queue time was counted as the check's time: %s" % m)
+    assert m["evidence"] == "PROVEN" and rc == 0, m
 
 
 def test_a_wait_past_the_cap_reports_did_not_run_never_failed_or_passed(tmp):

@@ -32,7 +32,7 @@ Ticket: UNI-3547.
 | --- | --- |
 | Tier 1 or Tier 2 | `scripts/tier_classify.py` plus the repo's `.github/tier1-paths.txt` |
 | Ready to merge (draft, exact head, checks, receipt, threads, merge state) | `scripts/pr_merge_ready.py` `evaluate` |
-| A real receipt (shape, Codex, publisher) | `pr_merge_ready.codex_blockers`, `receipt_autopublish.RECEIPT_DESCRIPTION` |
+| A real receipt (shared registry-derived shape, publisher) | `pr_merge_ready.codex_blockers`, `receipt_autopublish.RECEIPT_DESCRIPTION` |
 | Act on the decision, and the merge-queue receipt carry | `scripts/auto_merge.py` (`decide_pr`, `decide_queue`) |
 | Who may publish a receipt | the repo's `.github/receipt-publishers.txt` |
 
@@ -90,7 +90,7 @@ too. That would let an unreceipted head merge. So the receipt is carried instead
 - `tier2-auto-merge.yml` runs `auto_merge.py queue` on `merge_group`. It posts
   `nexus/release-receipt` success on the queue commit only when all of these hold:
   the ref names exactly one PR and its 40-character head; that is still the PR's head; that
-  head holds a Codex receipt from a listed publisher; the queue commit's parent is the base or
+  head holds an independent-review receipt from a listed publisher; the queue commit's parent is the base or
   an already-carried queue commit; and the queue commit's tree equals
   `git merge-tree --write-tree <parent> <PR head>`.
 - Anything else posts nothing, so the entry fails its required check and leaves the queue.

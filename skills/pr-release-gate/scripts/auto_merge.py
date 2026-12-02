@@ -10,7 +10,7 @@ GITHUB_TOKEN, is the only thing that enables auto-merge.
 
 One owner per rule, called, never copied:
   tier              tier_classify.classify (the base branch's .github/tier1-paths.txt)
-  "ready to merge"  pr_merge_ready.evaluate (not draft, exact head, every check green, Codex
+  "ready to merge"  pr_merge_ready.evaluate (not draft, exact head, every check green, independent
                     receipt from the gate publisher, no open thread, mergeState CLEAN)
   "a real receipt"  pr_merge_ready.codex_blockers / receipt_autopublish.RECEIPT_DESCRIPTION
 The decisions are pure functions over a facts dict (decide_pr, decide_queue); everything

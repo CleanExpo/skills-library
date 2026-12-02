@@ -71,3 +71,27 @@ review through the authorised process. Fresh repository checks, the normal
 release receipt, exact-head GitHub checks and Phill's merge remain mandatory.
 No installed copy, SDK hold, factory spec or diagnostic counter is changed by
 this candidate.
+
+## Receipt readers — owner-authorised source correction, 03/12/2026
+
+Phill explicitly directed resolution of the conflicting release-policy readers,
+keeping B2 and B5 intact. Final readiness and autopublish now share the same full
+receipt-description predicate. Its reviewer identities come from enabled,
+owned-subscription CLI review rows in the existing registry that offer shell or
+file-review capability and authenticate through an installed binary. The current
+rows are Codex and Claude. Disabled Cursor, unknown labels, API and metered rows
+do not gain receipt authority. No extra lane or transport is created.
+
+Publication continues to retain the actual admitted reviewer's identity and report
+digest. A receipt parser does not replace review admission: independent vendor,
+exact head/base, full event record, no refusal, freshness and coverage remain
+mandatory before publication. The latest status, authenticated publisher, complete
+description, dual-read agreement, CI, threads and human merge requirements remain
+unchanged. The historical codex_blockers function name stays for API compatibility;
+its rule no longer independently hard-codes a vendor.
+
+The previous B5 report applies only to 76151747 and cannot review this changed
+commit. Fresh B5 review and the normal release process remain necessary. Installed
+readers are unchanged until human merge and governed installation. The native
+UNI-3696 ledger remains BLOCKED at strategy 3 / attempt 3, with no reset or new
+model invocation. Local test success is neither release nor VERIFIED_SHIPPED.

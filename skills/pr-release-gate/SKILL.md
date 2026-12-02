@@ -247,10 +247,12 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
 
    **Merge-ready rule (founder, 16/10/2026).** Never tell Phill "press Merge" until
    `python3 scripts/pr_merge_ready.py --repo <owner/repo> --pr <n> --head <sha> --wait 900`
-   prints `PR_MERGE_READY`. It needs the Codex receipt on that head (it waits; none by
-   the end is NOT_READY), zero open threads and `mergeStateStatus` CLEAN (rules: script
-   docstring). Codex, not CodeRabbit (founder, 16/11/2026): never wait on, request or
-   report CodeRabbit. An open thread is work: fix it (new head, back through this gate)
+   prints `PR_MERGE_READY`. It needs the authenticated independent-review receipt on that head (none by
+   the end is NOT_READY), zero open threads and `mergeStateStatus` CLEAN. The shared
+   receipt predicate and supported registry lanes are defined in
+   [`receipt-autopublish.md`](references/receipt-autopublish.md); read it when validating
+   a reviewer label. B2 admission and any B5 bootstrap ruling still apply before a
+   receipt may be earned. Never wait on, request or report CodeRabbit. An open thread is work: fix it (new head, back through this gate)
    or reply with evidence and resolve it, then rerun.
 
 ## Before the first review: failure-path inventory

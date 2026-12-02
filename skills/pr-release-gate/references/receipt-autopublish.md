@@ -4,6 +4,23 @@
 receipt this machine holds, so a PR does not sit BLOCKED when nobody re-ran it (Unite-Group #1247,
 skills-library #131, RestoreAssist #2543).
 
+## One receipt-reader policy
+
+`RECEIPT_DESCRIPTION` is the shared full-description predicate for autopublish and
+final readiness, including the shepherd and merge controller. Reviewer identities
+come from `lane_registry.py`: enabled owned-subscription CLI lanes with binary
+credentials and shell or file-review capability. Unknown, disabled, API/metered and
+incapable lanes do not count. The registry is a statically visible dependency of
+the Tier 1 merge machinery, so its policy cannot authorise its own automatic merge.
+
+The status retains the actual reviewer and 12-character report digest. The release
+gate must first admit a genuine independent exact-head/base review under the
+applicable B2 or B5 process; parsing a status never establishes that admission.
+Only the latest successful status from the authenticated publisher counts.
+Readiness additionally requires matching listed/combined reads, CI, resolved
+threads and the normal human ready/merge boundary. A foreign or malformed status
+never substitutes for a review. Historical disabled-lane labels remain history.
+
 ## Which repos it checks
 
 Repos are discovered, not hand-listed. Unite-Group and skills-library are always checked. Any other

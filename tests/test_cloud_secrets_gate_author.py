@@ -16,7 +16,7 @@ Groups:
 Every secret-shaped value is generated when the suite runs. Names that carry a
 credential word are assembled from pieces so this file reads clean under the gate.
 """
-import importlib.util, os, secrets, subprocess, sys, tempfile
+import atexit, importlib.util, os, secrets, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 import pytest
@@ -28,9 +28,19 @@ REAL_RELEASE_GATE = ROOT / "skills/pr-release-gate/scripts/pr_release_gate.py"
 # keeps meaning after the fix has merged.
 PRE_FIX_COMMIT = "38cc882a"
 
-_HOME = tempfile.mkdtemp(prefix="gate-author-")
+# RA-8793: every temporary file this suite makes is under one scratch folder, removed
+# when the run ends. verdict() runs thousands of times, so it removes its own at once.
+_SCRATCH = tempfile.mkdtemp(prefix="gate-author-")
+atexit.register(shutil.rmtree, _SCRATCH, ignore_errors=True)
+_HOME = os.path.join(_SCRATCH, "home")
+os.mkdir(_HOME)
 os.environ["HOME"] = _HOME           # the gate's refusal log is under HOME
 os.environ["USERPROFILE"] = _HOME
+
+
+def scratch(prefix):
+    """A new folder inside this run's scratch folder."""
+    return Path(tempfile.mkdtemp(prefix=prefix, dir=_SCRATCH))
 
 
 def load(path, name):
@@ -60,10 +70,10 @@ def value():
 
 
 def verdict(mod, text, name="f.txt"):
-    d = Path(tempfile.mkdtemp(prefix="gate-author-f-"))
-    p = d / name
-    p.write_text(text)
-    return mod.holds_live_credentials(p)
+    with tempfile.TemporaryDirectory(prefix="gate-author-f-", dir=_SCRATCH) as d:
+        p = Path(d) / name
+        p.write_text(text)
+        return mod.holds_live_credentials(p)
 
 
 # ---- clears -------------------------------------------------------------------
@@ -261,7 +271,7 @@ def test_grid_guard_is_live():
 
 def test_real_release_gate_file_clears():
     assert REAL_RELEASE_GATE.is_file()
-    d = Path(tempfile.mkdtemp(prefix="gate-author-copy-"))
+    d = scratch("gate-author-copy-")
     copy = d / "pr_release_gate.py"
     copy.write_bytes(REAL_RELEASE_GATE.read_bytes())
     assert "GIT_%sOR_NAME" % AU in copy.read_text(), "fixture lost its identity block"
@@ -274,15 +284,14 @@ def _pre_fix_gate():
     if r.returncode != 0:
         pytest.skip("pre-fix commit %s not in this clone: red control UNKNOWN"
                     % PRE_FIX_COMMIT)
-    d = Path(tempfile.mkdtemp(prefix="gate-author-old-"))
-    p = d / "old_gate.py"
+    p = scratch("gate-author-old-") / "old_gate.py"
     p.write_bytes(r.stdout)
     return load(p, "gate_pre_fix")
 
 
 def test_red_control_pre_fix_gate_refused_the_real_file():
     old = _pre_fix_gate()
-    d = Path(tempfile.mkdtemp(prefix="gate-author-copy-"))
+    d = scratch("gate-author-copy-")
     copy = d / "pr_release_gate.py"
     copy.write_bytes(REAL_RELEASE_GATE.read_bytes())
     assert old.holds_live_credentials(copy) is not None
@@ -312,7 +321,7 @@ def _base_gate():
                        capture_output=True)
     if r.returncode != 0:
         pytest.skip("base commit %s not in this clone: comparison UNKNOWN" % BASE_COMMIT)
-    p = Path(tempfile.mkdtemp(prefix="gate-author-base-")) / "base_gate.py"
+    p = scratch("gate-author-base-") / "base_gate.py"
     p.write_bytes(r.stdout)
     return load(p, "gate_base")
 

@@ -62,6 +62,14 @@ class BindingBlockers(unittest.TestCase):
     def test_session_start_is_silent_about_a_foreign_old_blocker(self):
         self.assertEqual(self.binds(repo="elsewhere", first_ts=-32 * DAY, last_ts=-32 * DAY), (False, False))
 
+    # UNI-3682: a row labelled with the home folder's name bound every folder under home, for ever.
+    def test_an_old_blocker_binds_only_a_folder_of_the_same_name(self):
+        old = {"first_ts": -32 * DAY, "last_ts": -32 * DAY}
+        for label in ("work", "ep", ""):  # parent folder of /work/repo, a fragment of the path, no label
+            with self.subTest(label=label):
+                self.assertEqual(self.binds(repo=label, **old), (False, False))
+        self.assertEqual(self.binds(repo="Repo", **old), (True, True))
+
     def test_session_start_is_silent_about_a_single_failure(self):
         self.assertEqual(self.binds(fails=1), (False, False))
 

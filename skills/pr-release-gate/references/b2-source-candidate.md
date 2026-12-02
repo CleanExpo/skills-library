@@ -5,6 +5,13 @@ commandless reviewer from a different vendor, with code supplying complete files
 and deterministic test results. Any actual refusal means no verdict. This source
 candidate cannot certify its own release.
 
+Owner decision, 03/12/2026: Phill selected "Keep B2 and follow B5" and authorised
+proper source resolution of the missing review route. B5 grants this route change
+one review under the process the release gate already accepts, from a different
+vendor's registered lane on the exact commit, with complete event capture and no
+refused or denied action. The new B2 transport cannot review its own introduction.
+This decision neither installs this candidate nor creates a review verdict.
+
 The registry names Claude as an explicit subscription-only file-review lane. The
 default shell lane chain is unchanged. The normal entry point accepts this route
 only with `--lane claude --implementation-agent codex --b2-evidence <manifest>` in
@@ -33,6 +40,14 @@ tool attempts, stderr and residual descendants mean no verdict. Quoted prose is
 not treated as a native refusal. Exact SHA, vendor, session, report schema,
 coverage, checklist and freshness checks follow admission. An existing report is
 never overwritten. Native transport evidence is retained beside the report.
+
+Hook progress and completion share one output reader: all three output fields
+must be readable strings, and any observed block/stop/permission refusal at
+either stage prevents a verdict. A later empty successful completion cannot
+erase a refusal in progress. Synthetic controls first demonstrated both refused
+and unreadable progress being accepted on the old candidate, then rejected after
+the shared-reader correction. This is local predicate proof, not native-stream
+completeness or independent acceptance.
 
 Local controls use synthetic streams and mocked native processes. They exercise
 the real entry point, capture real temporary Git fixtures and preserve complete

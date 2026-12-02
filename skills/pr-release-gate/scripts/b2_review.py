@@ -47,6 +47,23 @@ def evidence_problem(evidence, base, head):
     return None
 
 
+def _hook_output_problem(event):
+    # Progress can carry output before the completion record. One reader for
+    # both stages prevents a later empty success from hiding an earlier denial.
+    for field in ("stdout", "stderr", "output"):
+        value = event.get(field)
+        if not isinstance(value, str):
+            return "hook output evidence missing"
+        if value.strip():
+            payload = _json(value)
+            if not isinstance(payload, dict) or payload.get("decision") == "block" or payload.get("continue") is False:
+                return "hook refusal/unknown output"
+            specific = payload.get("hookSpecificOutput", {})
+            if not isinstance(specific, dict) or specific.get("permissionDecision") in ("deny", "ask"):
+                return "hook permission refusal"
+    return None
+
+
 def admit(stream, exit_code, evidence, base, head, session, primary, changed):
     """Accept only a complete own-run stream. Returns (report or None, reason)."""
     import independent_review as legacy
@@ -75,20 +92,13 @@ def admit(stream, exit_code, evidence, base, head, session, primary, changed):
                     pending.add(hook)
                 elif hook not in pending:
                     return None, "hook response/progress without start"
+                if sub in ("hook_progress", "hook_response"):
+                    problem = _hook_output_problem(event)
+                    if problem:
+                        return None, problem
                 if sub == "hook_response":
                     if event.get("outcome") != "success" or type(event.get("exit_code")) is not int or event["exit_code"] != 0:
                         return None, "hook refused/failed or exit evidence missing"
-                    for field in ("stdout", "stderr", "output"):
-                        value = event.get(field)
-                        if not isinstance(value, str):
-                            return None, "hook output evidence missing"
-                        if value.strip():
-                            payload = _json(value)
-                            if not isinstance(payload, dict) or payload.get("decision") == "block" or payload.get("continue") is False:
-                                return None, "hook refusal/unknown output"
-                            specific = payload.get("hookSpecificOutput", {})
-                            if not isinstance(specific, dict) or specific.get("permissionDecision") in ("deny", "ask"):
-                                return None, "hook permission refusal"
                     pending.remove(hook)
             elif kind == "system" and sub == "init":
                 if init or assistant or event.get("tools") != [] or event.get("mcp_servers") != []:

@@ -248,6 +248,44 @@ class B2Controls(unittest.TestCase):
         self.assertEqual(raised.exception.code, 2)
         driver.assert_not_called()
 
+    def hook_progress_events(self, progress):
+        start = {"type": "system", "subtype": "hook_started", "hook_id": "h1", "session_id": SESSION}
+        done = {"type": "system", "subtype": "hook_response", "hook_id": "h1", "session_id": SESSION,
+                "outcome": "success", "exit_code": 0, "stdout": "", "stderr": "", "output": ""}
+        return [start, progress, done, *self.events]
+
+    def progress(self):
+        return {"type": "system", "subtype": "hook_progress", "hook_id": "h1", "session_id": SESSION,
+                "stdout": "", "stderr": "", "output": ""}
+
+    def test_hook_progress_refusal_never_yields_verdict(self):
+        for field in ("stdout", "stderr", "output"):
+            for payload in ({"decision": "block"}, {"continue": False},
+                            {"hookSpecificOutput": {"permissionDecision": "deny"}},
+                            {"hookSpecificOutput": {"permissionDecision": "ask"}}):
+                with self.subTest(field=field, payload=payload):
+                    progress = self.progress()
+                    progress[field] = json.dumps(payload)
+                    self.reject("hook", events=self.hook_progress_events(progress))
+
+    def test_hook_progress_unreadable_output_never_yields_verdict(self):
+        for field in ("stdout", "stderr", "output"):
+            for value in (None, 7, "unstructured output", "[]"):
+                with self.subTest(field=field, value=value):
+                    progress = self.progress()
+                    if value is None:
+                        del progress[field]
+                    else:
+                        progress[field] = value
+                    report, why = self.admit(events=self.hook_progress_events(progress))
+                    self.assertIsNone(report, "B2 accepted unreadable hook progress")
+
+    def test_inspected_safe_hook_progress_can_complete(self):
+        progress = self.progress()
+        progress["stdout"] = json.dumps({"continue": True})
+        report, why = self.admit(events=self.hook_progress_events(progress))
+        self.assertEqual(report, self.report, why)
+
     def test_hook_failure_or_missing_hook_completion(self):
         start = {"type": "system", "subtype": "hook_started", "hook_id": "h1", "session_id": SESSION}
         done = {"type": "system", "subtype": "hook_response", "hook_id": "h1", "session_id": SESSION,

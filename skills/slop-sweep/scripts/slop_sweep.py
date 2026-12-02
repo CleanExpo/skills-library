@@ -97,12 +97,24 @@ def main(argv):
         try:
             with open(args.config, encoding="utf-8") as handle:
                 config = json.load(handle)
-            brands += [str(b) for b in config.get("brands", [])]
-            phrases += [str(p) for p in config.get("phrases", [])]
-        except (OSError, ValueError, AttributeError) as error:
+            if not isinstance(config, dict):
+                raise ValueError("top level must be an object")
+            for key, into in (("brands", brands), ("phrases", phrases)):
+                values = config.get(key, [])
+                if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+                    raise ValueError(f'"{key}" must be a list of strings')
+                into.extend(values)
+        except (OSError, ValueError) as error:
             print(f"slop-sweep: cannot read config {args.config}: {error}", file=sys.stderr)
             return 2
     rules = build_rules(brands, phrases)
+
+    missing = [path for path in args.paths if not os.path.exists(path)]
+    if missing:
+        for path in missing:
+            print(f"slop-sweep: {path} does not exist; a named path that is missing is not a pass.",
+                  file=sys.stderr)
+        return 1
 
     files = []
     for path in args.paths:

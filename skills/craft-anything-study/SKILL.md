@@ -26,66 +26,78 @@ The binary is `craft-anything-cli`, built from a checkout with
 `cargo install --path apps/craft-anything-cli` (source used: `~/Developer/craft-anything`).
 Read that repo's README for current command names before relying on any here.
 
-**Done when:** `doctor` passes and `mcp --help` lists `--allow-run`, `--deep` and `--project`.
+**Done when:** `doctor` passes and `mcp --help` lists `--clean-room` and `--project`.
 
-## 2. Do not ask chat to approve opening a site
+## 2. Consent: approve one tool for one project, never everything
 
-Opening a website "runs code or changes a device", so Craft Anything asks the person first.
-In a headless run there is no person in the app. On 02/12/2026, `craft-anything-cli chat
---deep --project <dir>.cany ...` stopped at `web_site_open` with `consent_required`; approval
-typed in chat does not count, and `core_action_approve` is a permission check for coding
-agent actions, not site consent. The agent correctly stopped rather than fetch the site
-another way. Do not work around this gate.
+Opening a website runs the site's scripts, so Craft Anything asks first and refuses with
+`consent_required` when nobody is in the app. On 02/12/2026, `craft-anything-cli chat --deep
+--project <dir>.cany ...` stopped there: approval typed in chat does not count, and
+`core_action_approve` is a permission check for coding-agent actions, not site consent. The
+agent correctly stopped instead of fetching the site another way. Do not work around this.
 
-What worked: start the MCP server for this one run with the approval given on its command
-line (`--allow-run`), and give Claude Code only that server.
+The supported path is the refusal's own remedy, "allow it for this project": each project
+folder's `project.toml` has an `allowed_tools` list. The person running the study, before the
+run, approves exactly one tool for one throwaway project:
+
+```toml
+allowed_tools = ["web_site_open"]
+```
+
+Create the project with any command that names it (`craft-anything-cli --project
+<study-dir>/study.cany core-session-show`), then set that line. Tested 03/12/2026:
+`web_site_open` then succeeds in that project only, with no other tool approved.
+
+Do not use `--allow-run` for a study. It approves every run-code and device tool on the
+server at once; an independent review of this skill's first draft rejected that as a security
+exposure (UNI-3717), and the narrow route above makes it unnecessary.
 
 ## 3. Run the study
 
-Make a fresh study folder per run. Write two files into it.
+Make a fresh study folder per run, with an empty `captures/` folder inside it
+(`web_site_capture` refuses with `bad_input` when the parent folder is missing).
 
-`mcp.json` (one server, a throwaway project folder inside the study folder):
+`mcp.json`, one server in clean room on the throwaway project:
 
 ```json
 {
   "mcpServers": {
     "craft-anything": {
       "command": "<absolute path to craft-anything-cli>",
-      "args": ["mcp", "--allow-run", "--deep", "--project", "<study-dir>/references.cany"]
+      "args": ["mcp", "--all-tools", "--clean-room", "--project", "<study-dir>/study.cany"]
     }
   }
 }
 ```
 
 `prompt.md`: for each site, `web_site_open` the URL, `web_site_capture` into
-`<study-dir>/captures/<short-name>` (a folder that does not exist yet) at widths
-`[1440, 390]`, `web_page_show` for the layout outline, then `web_site_close`. Then write
+`<study-dir>/captures/<short-name>` at widths `[1440, 390]`, then `web_site_close`. The
+capture result carries the layout outline, fonts, colours and sizes. Then write
 `<study-dir>/reference-study.md` with one section per site (navigation, section order and the
 job of each section, how pricing is shown, calls to action and funnel steps, advertised
 features), ending with "Patterns worth adopting" and "Patterns to avoid". Tell it to describe
-patterns only, never copy wording, images, logos or styling values, to say when a site fails
-to load, and to cite the capture folder for each claim.
+patterns only, never copy wording, images, logos or styling values, to record any refused
+call with its error code and move on, and to cite the capture folder for each claim.
 
-The command that ran (on the Claude Max login; no `ANTHROPIC_API_KEY` in its environment):
+Run it on the Claude Max login, with only those three tools and writes to the study folder:
 
 ```bash
-timeout 2400 claude -p "<contents of prompt.md>" --mcp-config <study-dir>/mcp.json --strict-mcp-config --allowedTools "mcp__craft-anything__*" "Edit(<study-dir>/**)" --output-format text > <study-dir>/run.log 2>&1
+env -u ANTHROPIC_API_KEY timeout 2400 claude -p "<contents of prompt.md>" --mcp-config <study-dir>/mcp.json --strict-mcp-config --allowedTools "mcp__craft-anything__web_site_open" "mcp__craft-anything__web_site_capture" "mcp__craft-anything__web_site_close" "Edit(<study-dir>/**)" --output-format text > <study-dir>/run.log 2>&1
 ```
 
-- `--strict-mcp-config` means only this server is offered, whatever is in the user's MCP
-  list. The user-scope `craft-anything` server can stay parked (`mcp-toggle off
-  craft-anything`); MCP servers are off by default and this run does not need it on.
-- `--allow-run` pre-approves every run-code tool on this server, so scope it to this one
-  config file and this one prompt. Never put `--allow-run` on the user-scope server.
-- The 02/12 run passed `Write(<study-dir>/**)`; Claude Code warned that file rules are
-  matched as `Edit(...)` rules, so the line above uses `Edit`. The report was still written;
-  check `run.log` for the same warning.
-- Only the `--deep` run is proven. Clean room (`--clean-room`, the app default) reads only
-  what a visitor sees and should be enough for page patterns, but it has not been run with
-  this recipe; if you try it, say so in the notes.
+- `--strict-mcp-config` offers only this server, whatever is in the user's MCP list, so the
+  user-scope `craft-anything` server stays parked (`mcp-toggle off craft-anything`). MCP
+  servers are off by default and this run does not need one on.
+- Name each tool in `--allowedTools`; never a `mcp__craft-anything__*` wildcard. Use `Edit(...)`
+  for the file rule: Claude Code warns that `Write(...)` rules are not matched.
+- Clean room reads only what a visitor sees. `web_page_show` (a DOM read) is not offered in
+  clean room; the capture is enough for page patterns. Tested 03/12/2026 on one public page:
+  open, capture at both widths and close all succeeded, and the capture folder held
+  screenshots, `capture.json` and `README.md`. The six-site study of 02/12 ran on an earlier,
+  broader recipe (Deep mode); its findings in step 4 still apply.
 
-**Done when:** `run.log` ends with the agent's summary, `reference-study.md` exists, and
-every site either has a capture folder or is named as failed.
+**Done when:** `run.log` ends with the agent's summary, `reference-study.md` exists, every
+site has a capture folder or is named as failed, and no refused call was worked around.
 
 ## 4. Read the output critically
 
@@ -111,7 +123,7 @@ the gaps from step 4 are listed.
 
 ## 6. What never leaves the study folder
 
-The capture folders hold `screenshot-*.png`, `page.html` and `capture.json`, and the
+The capture folders hold `screenshot-*.png`, `capture.json` and (in Deep mode) `page.html`, and the
 `.cany` project holds evidence and a journal. These are working material only: never commit
 them, never copy them into `public/` or any asset folder, and never use a captured image or
 string in a design. Delete the study folder when the notes are written, and park the MCP

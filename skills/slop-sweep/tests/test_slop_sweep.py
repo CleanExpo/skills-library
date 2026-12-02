@@ -99,14 +99,26 @@ class SlopSweep(unittest.TestCase):
         self.assertEqual(code, 0, out)
 
     def test_empty_scan_is_not_a_pass(self):
-        code, out = sweep(str(self.dir / "does-not-exist"))
+        empty = self.dir / "empty"
+        empty.mkdir()
+        code, out = sweep(str(empty))
         self.assertEqual(code, 1, out)
         self.assertIn("no files found", out)
 
     def test_bad_config_is_refused(self):
-        config = self.write("bad.json", "{not json")
-        code, out = sweep("--config", config, self.write("clean.md", CLEAN_LINE + "\n"))
-        self.assertEqual(code, 2, out)
+        clean = self.write("clean.md", CLEAN_LINE + "\n")
+        for name, text in (("bad.json", "{not json"), ("int.json", '{"brands": 4}'),
+                           ("list.json", "[]"), ("mixed.json", '{"phrases": ["ok", 3]}')):
+            with self.subTest(config=name):
+                code, out = sweep("--config", self.write(name, text), clean)
+                self.assertEqual(code, 2, out)
+                self.assertNotIn("Traceback", out)
+
+    def test_missing_named_path_fails_even_beside_a_clean_file(self):
+        clean = self.write("clean.md", CLEAN_LINE + "\n")
+        code, out = sweep(str(self.dir / "missing.md"), clean)
+        self.assertEqual(code, 1, out)
+        self.assertIn("does not exist", out)
 
     def test_committed_fixtures(self):
         code, out = sweep(str(FIXTURES / "clean.md"))

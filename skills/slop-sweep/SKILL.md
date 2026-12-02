@@ -36,7 +36,8 @@ python3 ~/.claude/skills/slop-sweep/scripts/slop_sweep.py --config slop.json con
 - Config is JSON: `{"brands": ["Name"], "phrases": ["extra phrase"]}`. Keep one config per
   project in that project's repo; the brand list is per project, never global.
 - Exit 0: scanned and clean. Exit 1: hits, each printed as `file:line  kind "label"  text`,
-  or **no files found** (an empty scan is not a pass). Exit 2: unreadable config.
+  a named path that does not exist, or **no files found** (an empty scan is not a pass).
+  Exit 2: a config that is not valid JSON or not lists of strings.
 
 **Done when:** the command exits 0 on the exact files you will ship, and you can quote the
 `N file(s) clean` line.
@@ -72,6 +73,6 @@ portfolio brand names. This version takes brands as input and adds the unsourced
 
 Tests: [`tests/test_slop_sweep.py`](tests/test_slop_sweep.py) runs the script on planted and
 clean text: each banned pattern, emoji, a named brand, a config file, an unsourced figure
-with and without a source, a code-file width that must not fire, an empty scan and a bad
-config. It was run red before the script existed, and a copy with the `leverage` rule and
+with and without a source, a code-file width that must not fire, an empty scan, a missing
+named path and malformed configs. It was run red before the script existed, and a copy with the `leverage` rule and
 the figure check removed fails two named tests.

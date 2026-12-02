@@ -28,7 +28,7 @@ HANG = 120  # seconds
 # The real script on a virtual clock: sleeps are added up, not slept, and a child it would start
 # is written down, not started. Writes {"slept": seconds, "spawned": [...]} to argv[1].
 VIRTUAL = r"""
-import json, runpy, subprocess, sys, time
+import json, os, runpy, subprocess, sys, time
 record, script, args = sys.argv[1], sys.argv[2], sys.argv[3:]
 seen, start = {"slept": 0.0, "spawned": []}, time.time()
 def sleep(seconds):
@@ -37,6 +37,8 @@ time.sleep = sleep
 time.time = time.monotonic = lambda: start + seen["slept"]
 class Spawn:
     def __init__(self, argv, **kw):
+        if os.environ.get("STUCK_TEST_CRASH_SPAWN"):  # a crash planted inside arm() itself
+            raise OSError("planted: the waiter could not start")
         seen["spawned"].append({"argv": argv, "kw": kw})
     def __getattr__(self, name):
         raise AssertionError("the hook waited on its child: " + name)
@@ -305,6 +307,19 @@ def t_off_switch_after_arm_suppresses(tmp):
     os.unlink(state(env, "disabled"))           # control: only the switch held it back
     fire(env, waiter)
     assert len(REQUESTS) == 1, REQUESTS
+
+
+def t_planted_crash_inside_arm_fails_open(tmp):
+    # UNI-3686: the crashes below all end before arm() runs (a FILE where the state dir should
+    # be is caught in _disabled()). This one is planted inside arm(): the marker is written, then
+    # starting the waiter fails. The hook must still exit 0 and silent, and log the error.
+    env = env_for(tmp)
+    p, slept, spawned = quick("arm", dict(env, STUCK_TEST_CRASH_SPAWN="1"), note())
+    assert p.returncode == 0 and p.stdout == "" and p.stderr == "" and slept == 0, (p, slept)
+    assert spawned == [], spawned
+    assert os.path.exists(state(env, "sess-abc-123.json")), "the crash came before arm() ran"
+    events = [json.loads(ln) for ln in open(state(env, "log.jsonl"))]
+    assert {"event": "error", "mode": "arm"}.items() <= events[-1].items(), events
 
 
 def t_planted_crash_fails_open(tmp):

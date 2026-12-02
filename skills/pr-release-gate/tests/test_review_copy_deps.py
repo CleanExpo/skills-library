@@ -23,7 +23,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
-import time
+import threading
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -335,12 +335,24 @@ class ReviewCopyDepsTests(unittest.TestCase):
         self.assertTrue(stamped["lines"][0].startswith("deps not provisioned: "), stamped)
 
     def test_an_install_that_runs_too_long_is_stopped_and_recorded(self):
-        with mock.patch.dict(os.environ, {"FAKE_NPM_SLEEP": "60"}), \
+        # The planted install never ends by itself (a day), so provisioning that returns at all
+        # was stopped by the install limit; no elapsed time is compared. 120 s is a HANG limit
+        # only provisioning with no working limit reaches. On a very slow machine the 2 s may
+        # be used up before the install starts: the report then names the same limit.
+        got: dict = {}
+
+        def provision():
+            got["deps"], _, _ = self.provision()
+
+        with mock.patch.dict(os.environ, {"FAKE_NPM_SLEEP": "86400"}), \
                 mock.patch.object(review, "REVIEW_DEPS_TIMEOUT_S", 2):
-            started = time.monotonic()
-            deps, _, _ = self.provision()
-        self.assertLess(time.monotonic() - started, 30, "the install limit did not stop it")
-        self.assertIn("did not finish within the 2s install limit", deps.lines[0])
+            worker = threading.Thread(target=provision, daemon=True)
+            worker.start()
+            worker.join(120)
+        self.assertFalse(worker.is_alive(), "HANG: nothing stopped the install")
+        deps = got["deps"]
+        self.assertRegex(deps.lines[0],
+                         r"did not finish within the 2s install limit|the 2s install limit was used up")
         self.assertFalse(deps.provisioned)
 
     # ── the candidate is never written ───────────────────────────────────────

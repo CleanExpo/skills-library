@@ -27,6 +27,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 RUNNER = os.path.join(HERE, "run-estate-checks.py")
 INDENT = "      "  # the runner indents a failing suite's lines by six spaces
 TIMEOUT_LINE = "\nTIMEOUT = 900\n"
+IDLE_LINE = "\nHANG_IDLE = 300\n"
 
 OK_60 = 'for i in range(60): print("OK   | check %03d" % i)\n'
 EARLY_FAIL = 'print("FAIL | early check broke")\n' + OK_60 + "raise SystemExit(1)\n"
@@ -49,6 +50,9 @@ def run_fake(tmp, suite_source, timeout_s=None, log_dir=None, caller_tmp=None, f
         # looks for has moved, say so instead of silently testing a 900 second timeout.
         assert source.count(TIMEOUT_LINE) == 1, "the runner's TIMEOUT line changed; update this test"
         source = source.replace(TIMEOUT_LINE, "\nTIMEOUT = %d\n" % timeout_s)
+        # A suite that sleeps uses no CPU, so it is stopped by HANG_IDLE, not by its cap.
+        assert source.count(IDLE_LINE) == 1, "the runner's HANG_IDLE line changed; update this test"
+        source = source.replace(IDLE_LINE, "\nHANG_IDLE = %d\n" % timeout_s)
     if fallbacks is not None:
         assert source.count(FALLBACK_LINE) == 1, "the runner's TMP_FALLBACKS line changed; update this test"
         source = source.replace(FALLBACK_LINE, "\nTMP_FALLBACKS = %r\n" % (tuple(fallbacks),))
@@ -235,7 +239,8 @@ def test_timeout_keeps_what_the_suite_printed(tmp):
            "time.sleep(600)\n")
     code, out, body = run_fake(tmp, src, timeout_s=8)
     assert code == 1, out
-    assert "TIMED OUT after 8s" in body, out
+    assert body[-1].startswith("HUNG after ") and body[-1].endswith(
+        "no CPU used and nothing printed for 8s"), out
     assert "FAIL | printed before the hang" in body, "the partial output was dropped:\n" + out
 
 
@@ -243,7 +248,8 @@ def test_timeout_with_no_output_says_only_that(tmp):
     """A suite that hangs before it prints anything reports the timeout and nothing else."""
     code, out, body = run_fake(tmp, "import time\ntime.sleep(600)\n", timeout_s=4)
     assert code == 1, out
-    assert body == ["TIMED OUT after 4s"], out
+    assert len(body) == 1 and body[0].startswith("HUNG after ") and body[0].endswith(
+        "no CPU used and nothing printed for 4s"), out
 
 
 # ---------------------------------------------------------------- the suite's temp folder

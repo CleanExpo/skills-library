@@ -257,18 +257,32 @@ def autogit_problems(hooks: dict) -> list[str]:
     return [f"DRIFT autogit hook registered — {f}" for f in found]
 
 
-def checkout_problem(repo: Path, git=subprocess.run) -> str:
-    """~/.claude must be on main and not behind the origin/main it last fetched."""
-    def out(*args: str) -> str:
-        done = git(["git", "-C", str(repo), *args], capture_output=True, text=True, check=False)
-        return done.stdout.strip() if done.returncode == 0 else ""
-    branch = out("branch", "--show-current")
-    if not branch:
+def checkout_problem(repo: Path, git=None) -> str:
+    """~/.claude must be on main and not behind the origin/main it last fetched.
+
+    Only a folder with no .git at all is "not a checkout here". A git that failed or gave no
+    answer is not a clean checkout (UNI-3686): it is DRIFT that says the check could not look.
+    git is _git's shape, (cwd, *args) -> bytes or NotKnown; the self-test plants its own.
+    """
+    git = git or _git
+    try:
+        os.stat(repo / ".git")
+    except (FileNotFoundError, NotADirectoryError):
         return ""  # not a git checkout here: nothing to compare
-    if branch != "main":
-        return f"DRIFT {repo} is on branch {branch}, not main"
-    behind = out("rev-list", "--count", "HEAD..origin/main")
-    return f"DRIFT {repo} is {behind} commit(s) behind origin/main" if behind not in ("", "0") else ""
+    except OSError as e:
+        return f"DRIFT cannot tell whether {repo} is a git checkout ({type(e).__name__})"
+    try:
+        branch = os.fsdecode(git(repo, "branch", "--show-current")).strip()
+        if not branch:
+            return f"DRIFT {repo} has a detached HEAD, not main"
+        if branch != "main":
+            return f"DRIFT {repo} is on branch {branch}, not main"
+        behind = os.fsdecode(git(repo, "rev-list", "--count", "HEAD..origin/main")).strip()
+    except NotKnown as e:  # its text never carries git's own output
+        return f"DRIFT cannot tell whether {repo} is on a current main: {e}"
+    if not re.fullmatch(r"[0-9]+", behind):
+        return f"DRIFT cannot tell how far {repo} is behind origin/main: git gave no count"
+    return f"DRIFT {repo} is {int(behind)} commit(s) behind origin/main" if int(behind) else ""
 
 
 def drift_problems(hooks: dict) -> list[str]:
@@ -736,19 +750,22 @@ def git_bash_self_test() -> list[str]:
 
 def drift_self_test() -> list[str]:
     """Each drift check, planted both ways (RA-7802)."""
-    import subprocess as sp
     import tempfile
     failures = []
 
-    def fake_git(branch: str, behind: str = "0"):
-        def run(cmd, **_):
-            out = {"--show-current": branch, "--count": behind}
-            key = next((k for k in out if k in cmd), "")
-            return sp.CompletedProcess(cmd, 0 if out.get(key) else 1, stdout=out.get(key, ""))
+    def fake_git(branch, behind="0"):
+        """_git's shape. An answer that is an exception is raised, as _git raises it."""
+        def run(cwd, *args, **_):
+            answer = branch if "--show-current" in args else behind
+            if isinstance(answer, Exception):
+                raise answer
+            return answer.encode() + b"\n"
         return run
 
-    with tempfile.TemporaryDirectory() as td:
+    failed = GitFailed("git branch failed (exit 128)")
+    with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as bare:
         td = Path(td)
+        (td / ".git").mkdir()
         autogit = {"Stop": [{"hooks": [{"command": "cd x && autogit ship"}]}]}
         lookalike = {"Stop": [{"hooks": [{"command": "/bin/check-autogit-status"},
                                          {"command": "python3 /hooks/no-autogit-guard.py"}]}]}
@@ -761,7 +778,17 @@ def drift_self_test() -> list[str]:
             ("a side branch is drift", bool(checkout_problem(td, fake_git("feat/x"))), True),
             ("main but behind is drift", bool(checkout_problem(td, fake_git("main", "3"))), True),
             ("main and current is not drift", bool(checkout_problem(td, fake_git("main", "0"))), False),
-            ("no git checkout here is not drift", bool(checkout_problem(td, fake_git(""))), False),
+            ("no git checkout here is not drift",
+             bool(checkout_problem(Path(bare), fake_git(failed))), False),
+            ("a detached HEAD is drift", bool(checkout_problem(td, fake_git(""))), True),
+            ("a git that fails on the branch is drift, not clean",
+             bool(checkout_problem(td, fake_git(failed))), True),
+            ("a git that fails on the count is drift, not clean",
+             bool(checkout_problem(td, fake_git("main", failed))), True),
+            ("a git that gives no answer is drift, not clean",
+             bool(checkout_problem(td, fake_git(NotKnown("git branch gave no answer")))), True),
+            ("a count that is not a number is drift",
+             bool(checkout_problem(td, fake_git("main", "x"))), True),
             ("a quoted path with spaces stays whole",
              split_command('"C:\\Program Files\\node.exe" "C:\\Users\\A B\\hook.js" run')
              == ["C:\\Program Files\\node.exe", "C:\\Users\\A B\\hook.js", "run"], True),

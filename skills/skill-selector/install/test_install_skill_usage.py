@@ -11,13 +11,15 @@ import stat
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 INSTALLER = os.path.join(HERE, "install_skill_usage.py")
 HOOK_SRC = os.path.normpath(os.path.join(HERE, "..", "hooks", "skill_usage.mjs"))
 ENV_CANARY = "CANARY_env_value_z9"
+# No verdict depends on how fast this machine is (UNI-3686). HANG is the one wall-clock limit that
+# remains, a harness limit above the installer's own 90 s one: only a stuck process reaches it.
+HANG = 300  # seconds
 THIRD_PARTY = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo third-party"}]}
 
 
@@ -49,7 +51,7 @@ class Fixture(unittest.TestCase):
             os.environ["HOME"] = self._home
         shutil.rmtree(self.home, ignore_errors=True)
 
-    def run_cli(self, *args, env_extra=None, timeout=120):
+    def run_cli(self, *args, env_extra=None, timeout=HANG):
         env = {"HOME": self.home, "PATH": os.environ.get("PATH", "")}
         env.update(env_extra or {})
         return subprocess.run([sys.executable, INSTALLER, *args], capture_output=True, text=True, env=env,
@@ -172,11 +174,11 @@ class TestInstaller(Fixture):
 
     def test_live_check_times_out_with_exit_2(self):
         self.run_cli("--apply")
-        stub = self.stub("sleep 300")
-        t = time.monotonic()
-        r = self.run_cli("--check", "--live", env_extra={"SKILL_USAGE_CLAUDE": stub}, timeout=120)
+        # The stub never ends by itself, so an installer that came back at all was stopped by its
+        # own limit; one with no limit is stopped by HANG, run_cli raises, and this test errors.
+        stub = self.stub("exec sleep 86400")
+        r = self.run_cli("--check", "--live", env_extra={"SKILL_USAGE_CLAUDE": stub})
         self.assertEqual(r.returncode, 2)
-        self.assertLess(time.monotonic() - t, 100)
         self.assertIn("exceeded", r.stderr)
 
 

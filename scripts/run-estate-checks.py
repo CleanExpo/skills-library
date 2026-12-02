@@ -190,8 +190,10 @@ def _text(captured) -> str:
 #     seconds: a loop that never ends. A run that is still printing is never stopped for CPU;
 #   - where CPU use cannot be read: it printed nothing for HANG_IDLE seconds (said so);
 #   - it printed more than OUTPUT_CAP bytes: a loop that prints without end.
-# A run has ended only when its own process AND every process it started have ended.
-# A run stopped any of these ways is HUNG. HUNG is UNKNOWN: never a pass, never a verdict.
+# A run has ended only when its own process AND every process it started have ended, and
+# this runner can show it. Seeing nothing is not proof: where the process list cannot be read,
+# a run whose own process ended is UNKNOWN, not ENDED. (_PosixTree names the one macOS limit.)
+# A run stopped any of these ways is HUNG. HUNG and UNKNOWN are never a pass, never a verdict.
 # One owner: run_suite calls run_bounded and keeps no time limit of its own. Any other runner
 # that must tell "slow" from "stuck" calls run_bounded instead of copying it.
 HANG_IDLE = 300
@@ -208,9 +210,10 @@ def _cpu_seconds(text: str) -> float:
     return (int(days) if days else 0) * 86400 + seconds
 
 
-def _posix_rows() -> dict[int, tuple[int, int, float]] | None:
-    """{pid: (ppid, pgid, cpu seconds)} for every process, or None when unreadable."""
-    rows: dict[int, tuple[int, int, float]] = {}
+def _posix_rows() -> dict[int, tuple[int, int, float, str]] | None:
+    """{pid: (ppid, pgid, cpu seconds, start time)} for every live process, or None when the
+    process list cannot be read. A zombie has ended, so it is left out."""
+    rows: dict[int, tuple[int, int, float, str]] = {}
     proc = Path("/proc")
     if (proc / "self" / "stat").is_file():
         tick = os.sysconf("SC_CLK_TCK")
@@ -220,49 +223,78 @@ def _posix_rows() -> dict[int, tuple[int, int, float]] | None:
             try:
                 stat = (d / "stat").read_text()
                 f = stat[stat.rfind(")") + 2:].split()  # the name in () may hold spaces
-                rows[int(d.name)] = (int(f[1]), int(f[2]), (int(f[11]) + int(f[12])) / tick)
+                if f[0] == "Z":
+                    continue
+                rows[int(d.name)] = (int(f[1]), int(f[2]), (int(f[11]) + int(f[12])) / tick,
+                                     f[19])
             except (OSError, ValueError, IndexError):
                 continue  # a process that ended while it was read
         return rows or None
     try:  # macOS: no /proc
-        out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,pgid=,time="], capture_output=True,
-                             text=True, timeout=60, stdin=subprocess.DEVNULL).stdout
+        out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,pgid=,stat=,time=,lstart="],
+                             capture_output=True, text=True, timeout=60,
+                             stdin=subprocess.DEVNULL).stdout
     except (OSError, subprocess.SubprocessError):
         return None
     for line in out.splitlines():
         p = line.split()
         try:
-            rows[int(p[0])] = (int(p[1]), int(p[2]), _cpu_seconds(p[3]))
+            if p[3].startswith("Z"):
+                continue
+            rows[int(p[0])] = (int(p[1]), int(p[2]), _cpu_seconds(p[4]), " ".join(p[5:]))
         except (ValueError, IndexError):
             continue
     return rows or None
 
 
-class _PosixTree:
-    """The run's process group plus every process descended from it.
+def _linux_subreaper() -> bool:
+    """Make this process adopt every orphan the run leaves (Linux PR_SET_CHILD_SUBREAPER), so a
+    process that leaves the run's group and loses its parent is still found, as this runner's
+    child. False where the system has no such call."""
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        import ctypes
+        return ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) == 0
+    except (OSError, AttributeError):
+        return False
 
-    Before the run's own process is reaped, its pid seeds the walk. After, only its process
-    group does: POSIX does not give a group's id to a new process while the group exists, so a
-    process that later reuses the pid is never counted as part of the run."""
+
+class _PosixTree:
+    """Every live process the run started.
+
+    A process is in the run when it is the run's own process (until reaped), in the run's
+    process group, seen in the run at an earlier sample (same pid AND start time, so a reused
+    pid is not counted), on Linux a child of this runner (it adopts the run's orphans), or a
+    descendant of any of these. A process seen once stays tracked when it leaves the group.
+    Named limit (macOS, UNI-3686): macOS has no subreaper. A process that leaves the run's
+    process group and loses its parent before any sample sees it (samples are POLL_SECONDS
+    apart) is adopted by launchd, and this runner cannot see it."""
 
     def __init__(self, proc: subprocess.Popen):
         self.root = proc.pid
         self.reaped = False
+        self.seen: set[tuple[int, str]] = set()
+        self.subreaper = _linux_subreaper()
 
     def sample(self):
         rows = _posix_rows()
         if rows is None:
             return None
         kids: dict[int, list[int]] = {}
-        for pid, (ppid, _, _) in rows.items():
+        for pid, (ppid, _, _, _) in rows.items():
             kids.setdefault(ppid, []).append(pid)
         todo = [] if self.reaped else [self.root]
-        todo += [pid for pid, (_, pgid, _) in rows.items() if pgid == self.root]
+        todo += [pid for pid, (_, pgid, _, _) in rows.items() if pgid == self.root]
+        todo += [pid for pid, start in self.seen if pid in rows and rows[pid][3] == start]
+        if self.subreaper:
+            todo += kids.get(os.getpid(), [])
         tree: dict[int, float] = {}
         while todo:
             pid = todo.pop()
             if pid in rows and pid not in tree:
                 tree[pid] = rows[pid][2]
+                self.seen.add((pid, rows[pid][3]))
                 todo += kids.get(pid, [])
         return tree
 
@@ -283,7 +315,21 @@ class _PosixTree:
                 pass
 
     def close(self) -> None:
-        pass
+        """Reap every process of the run that became this runner's child (Linux adopts them).
+        Unreaped, an ended child stays a zombie, which still answers os.kill(pid, 0)."""
+        for _ in range(40):
+            left = False
+            for pid, _ in list(self.seen):
+                if pid == self.root:
+                    continue  # Popen reaps the run's own process
+                try:
+                    if os.waitpid(pid, os.WNOHANG)[0] == 0:
+                        left = True  # still running: just killed, or never ours to wait for
+                except ChildProcessError:
+                    pass  # not this runner's child, or already reaped
+            if not left:
+                return
+            time.sleep(0.05)
 
 
 class _WinJob:
@@ -367,6 +413,12 @@ def _stop(proc: subprocess.Popen, tree, last) -> None:
             tree.kill(last)
         except OSError:
             pass
+    elif os.name != "nt":  # no tracker: end at least the run's own process group
+        import signal
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
     try:
         proc.kill()
     except OSError:
@@ -383,6 +435,9 @@ def run_bounded(argv: list[str], cwd: str | None = None, env: dict | None = None
     code is the process's own.
     state "HUNG": this runner stopped it (see HANG_IDLE above). The exit code is None and the
     output ends with one line that says why. A caller must report HUNG as UNKNOWN.
+    state "UNKNOWN": its own process ended, but this machine could not show whether the
+    processes it started had ended (no process list). Not ENDED: ENDED needs that proof. The
+    exit code is None, so no caller can read it as a verdict; the last line says why.
     """
     idle = HANG_IDLE if idle is None else idle
     max_output = OUTPUT_CAP if max_output is None else max_output
@@ -392,6 +447,7 @@ def run_bounded(argv: list[str], cwd: str | None = None, env: dict | None = None
         proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out,
                                 stderr=err, start_new_session=(os.name != "nt"))
         tree, why, last, used, seen, code = None, None, None, {}, (0, 0), None
+        unknown = None
         try:  # from here on, nothing may leave the run going: see the except below
             tree = _watch(proc)
             quiet_since = printed_since = time.monotonic()
@@ -406,8 +462,15 @@ def run_bounded(argv: list[str], cwd: str | None = None, env: dict | None = None
                 else:
                     time.sleep(POLL_SECONDS)
                 sample = _sample(tree) if tree is not None else None
-                if code is not None and (tree is None or (sample is not None
-                                                          and not tree.alive(sample))):
+                if code is not None and tree is None:
+                    # Nothing seen is not "nothing running": without a process list, the end
+                    # of the processes it started cannot be shown.
+                    unknown = (f"UNKNOWN: its own process ended with exit {code}, but this "
+                               f"machine's processes could not be listed, so whether the "
+                               f"processes it started have ended is not known")
+                    _stop(proc, None, None)
+                    break
+                if code is not None and sample is not None and not tree.alive(sample):
                     break  # the run and every process it started have ended
                 now = time.monotonic()
                 size = (os.fstat(out.fileno()).st_size, os.fstat(err.fileno()).st_size)
@@ -447,9 +510,9 @@ def run_bounded(argv: list[str], cwd: str | None = None, env: dict | None = None
         # Line ends as text=True gave them: a Windows "\r\n" written back out would double.
         output = (_text(out.read()) + _text(err.read())).replace("\r\n", "\n").replace("\r", "\n")
     secs = time.monotonic() - start
-    if why:
+    if why or unknown:
         kept = output.rstrip("\n") + "\n" if output.strip() else ""
-        return "HUNG", None, kept + why, secs
+        return ("HUNG", None, kept + why, secs) if why else ("UNKNOWN", None, kept + unknown, secs)
     return "ENDED", code, output, secs
 
 
@@ -673,6 +736,14 @@ def self_test() -> int:
     # The parent ends at once; a child it started never ends and records its pid.
     left_behind = ("import subprocess, sys\np = subprocess.Popen([sys.executable, '-c', "
                    "'import time; time.sleep(100000)'])\nopen(sys.argv[1], 'w').write(str(p.pid))\n")
+    # A child in a new session (outside the run's process group) that never ends. "seen": the
+    # parent lives 2.5 s, so samples see the child before the parent ends. "now": the parent
+    # ends at once, so only a subreaper (Linux) or a job (Windows) can still find the child.
+    detached = ("import subprocess, sys, time\np = subprocess.Popen([sys.executable, '-c', "
+                "'import time; time.sleep(100000)'], start_new_session=True)\n"
+                "open(sys.argv[1], 'w').write(str(p.pid))\n")
+    detached_seen = detached + "time.sleep(2.5)\n"
+    detached_now = detached + "\n"
     printing = "import time\nfor i in range(15):\n    print(i, flush=True)\n    time.sleep(0.2)\n"
     run_cases = [
         # label, source, run_bounded options, CPU readable, (state, code, last line has)
@@ -695,8 +766,15 @@ def self_test() -> int:
         ("a child left running that never ends is HUNG, not ENDED",
          left_behind, dict(cap=900, idle=2), True,
          ("HUNG", None, "its own process ended with exit 0; processes it started had not")),
-        ("with CPU unreadable, a run that keeps printing past its cap is not stopped",
-         printing, dict(cap=1, idle=10), False, ("ENDED", 0, None)),
+        ("a child that leaves the run's group, seen once, is still tracked: HUNG, not ENDED",
+         detached_seen, dict(cap=900, idle=4), True,
+         ("HUNG", None, "its own process ended with exit 0; processes it started had not")),
+        ("a child that leaves the run's group as its parent ends is HUNG, not ENDED",
+         detached_now, dict(cap=900, idle=2), True,
+         ("HUNG", None, "its own process ended with exit 0; processes it started had not")),
+        ("with processes unreadable, a run that keeps printing is not stopped, and its end is "
+         "UNKNOWN, not ENDED", printing, dict(cap=1, idle=10), False,
+         ("UNKNOWN", None, "whether the processes it started have ended is not known")),
         ("with CPU unreadable, a run that prints nothing is HUNG and says CPU was not read",
          "import time\ntime.sleep(600)\n", dict(cap=5, idle=2), False,
          ("HUNG", None, "nothing printed for 2s, and this machine's CPU use could not be read")),
@@ -705,6 +783,9 @@ def self_test() -> int:
     real_watch = _watch
     with tempfile.TemporaryDirectory() as td:
         for label, source, opts, readable, (want_state, want_code, want_line) in run_cases:
+            if source is detached_now and sys.platform == "darwin":
+                print(f"limit {label}: not run here, the named macOS limit in _PosixTree")
+                continue
             src, mark = Path(td) / "case.py", Path(td) / "mark"
             src.write_text(source)
             mark.unlink(missing_ok=True)
@@ -722,7 +803,7 @@ def self_test() -> int:
             if source is outlived:
                 hit = hit and mark.exists()  # it returned only after the child had finished
                 got += f"; child finished: {mark.exists()}"
-            if source is left_behind and mark.exists():
+            if source in (left_behind, detached_seen, detached_now) and mark.exists():
                 pid = int(mark.read_text())
                 for _ in range(50):  # a killed child may stay a zombie until it is reaped
                     still = _pid_alive(pid)

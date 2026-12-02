@@ -64,6 +64,21 @@ class B2Controls(unittest.TestCase):
         report, why = self.admit()
         self.assertEqual(report, self.report, why)
 
+    def test_commandless_reviewer_cannot_claim_mutation_execution(self):
+        mutant = {"file": "one.py", "planted": "flip == to !=",
+                  "test_command": "python3 -m pytest",
+                  "exit_under_mutant": 1, "exit_restored": 0}
+        for verdict, extra in [("PASS", {"mutants": [mutant]}),
+                               ("N/A", {"mutants": [mutant]}),
+                               ("N/A", {"mutants": []})]:
+            with self.subTest(verdict=verdict, extra=extra):
+                report = copy.deepcopy(self.report)
+                item = next(e for e in report["checklist"] if e["id"] == "mutation-control")
+                item.update({"verdict": verdict, **extra})
+                events = copy.deepcopy(self.events)
+                events[-1]["result"] = json.dumps(report)
+                self.reject("commandless mutation", events=events)
+
     def test_actual_refusal_never_yields_verdict(self):
         self.events.insert(2, {"type": "system", "subtype": "permission_denied", "session_id": SESSION})
         self.reject("event")

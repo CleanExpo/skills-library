@@ -152,6 +152,12 @@ def admit(stream, exit_code, evidence, base, head, session, primary, changed):
             ok, why = legacy._check_schema2_pass(report)
             if not ok:
                 return None, why
+            # This run's verified tool inventory is empty. Never infer personal
+            # execution capability from a vendor name in the legacy validator.
+            for item in report["checklist"]:
+                if (str(item.get("id", "")).strip() == "mutation-control"
+                        and (item.get("verdict") != "N/A" or "mutants" in item)):
+                    return None, "commandless mutation execution claim"
             why = legacy._reviewed_at_problem(report.get("reviewed_at"))
             if why:
                 return None, why

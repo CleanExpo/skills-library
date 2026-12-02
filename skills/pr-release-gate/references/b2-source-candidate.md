@@ -41,6 +41,14 @@ not treated as a native refusal. Exact SHA, vendor, session, report schema,
 coverage, checklist and freshness checks follow admission. An existing report is
 never overwritten. Native transport evidence is retained beside the report.
 
+The verified empty tool inventory also prevents a personal mutation-execution
+claim: mutation-control must be N/A and cannot carry a mutants record, including
+an empty one. This rule follows the actual commandless role, never a vendor-name
+exception in the legacy validator. Code-supplied execution remains separately
+attributed in the deterministic evidence. A diagnostic finding from the denied
+B5 review was reproduced with three failing source controls before this repair;
+that denied run remains no verdict and cannot certify the changed commit.
+
 Hook progress and completion share one output reader: all three output fields
 must be readable strings, and any observed block/stop/permission refusal at
 either stage prevents a verdict. A later empty successful completion cannot

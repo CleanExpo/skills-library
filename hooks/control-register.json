@@ -673,6 +673,7 @@
     "hooks/lib/block_log.py": "shared block-log writer",
     "hooks/lib/tool_call.py": "shared rule for which tools the write gates see and what a call carries (UNI-3634)",
     "hooks/lib/hook_entry.py": "shared rule installers use to decide a hook entry is installed",
+    "hooks/lib/user_home.py": "shared rule installers use to find the home folder",
     "hooks/phone/_common.py": "library for the phone hooks",
     "hooks/phone/tier_classifier.py": "library for the phone gate",
     "hooks/phone/check_phone_gate_active.py": "operator report tool",

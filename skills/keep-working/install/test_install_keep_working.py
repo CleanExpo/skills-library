@@ -203,7 +203,7 @@ check("one owner: no skills/keep-working/hooks/lockout_handoff.py in the repo",
 # never on the real checkout.
 h = Path(tempfile.mkdtemp(prefix="kw-install-"))
 rc = h / ".claude"
-for part in ("hooks/PostToolUseFailure", "skills/keep-working/install", "skills/pr-release-gate/scripts"):
+for part in ("hooks/lib", "hooks/PostToolUseFailure", "skills/keep-working/install", "skills/pr-release-gate/scripts"):
     shutil.copytree(REPO / part, rc / part)
 sp = write_settings(h, {"PreToolUse": [{"matcher": "Bash", "hooks": [entry(UNRELATED_PRE)]}]})
 before_bytes = installed(h).read_bytes()
@@ -226,6 +226,7 @@ h = home()
 broken = h / ".claude" / "skills" / "keep-working" / "install"
 broken.mkdir(parents=True)
 shutil.copyfile(INSTALLER, broken / "install_keep_working.py")  # a checkout without hooks/PostToolUseFailure
+shutil.copytree(REPO / "hooks" / "lib", h / ".claude" / "hooks" / "lib")  # what the installer imports: where the home is
 r = subprocess.run([sys.executable, str(broken / "install_keep_working.py")], capture_output=True, text=True,
                    env=dict(os.environ, HOME=str(h), USERPROFILE=str(h)), timeout=120)
 check("missing source: installer exits 1 and says FAIL", r.returncode == 1 and "FAIL" in r.stdout, r.stdout + r.stderr)

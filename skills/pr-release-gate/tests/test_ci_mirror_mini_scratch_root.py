@@ -31,6 +31,7 @@ from unittest import mock
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import ci_mirror as mirror  # noqa: E402
+import mirror_state  # noqa: E402,F401
 
 SSD_UUID = "76BBC342-8EFB-4758-A917-2884994A95AB"  # the skill's table, hot tier
 UNIT_UUID = "26197317-E479-4856-A823-11F9999EC1CD"  # the skill's table, cold tier

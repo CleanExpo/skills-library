@@ -15,8 +15,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "hooks" / "lib"))
 from hook_entry import register  # noqa: E402
 from tool_call import MATCHER, RETIRED_SHELLS  # noqa: E402
+from user_home import user_home  # noqa: E402
 
-HOME = Path.home()
+HOME = Path(user_home())
 SETTINGS = HOME / ".claude" / "settings.json"
 GATE = HOME / ".claude" / "skills" / "pr-release-gate" / "scripts" / "pr_release_gate.py"
 DEFAULT_HOOKS = HOME / ".config" / "git" / "hooks"

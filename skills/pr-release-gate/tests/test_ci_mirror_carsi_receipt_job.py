@@ -17,6 +17,7 @@ from unittest import mock
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import ci_mirror as mirror  # noqa: E402
+import mirror_state  # noqa: E402,F401
 
 WORKFLOW = "nexus-release-receipt.yml"
 RUN_URL = ("      RUN_URL: ${{ github.server_url }}/${{ github.repository }}"

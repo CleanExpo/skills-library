@@ -16,6 +16,7 @@ from unittest import mock
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import ci_mirror as mirror  # noqa: E402
+import mirror_state  # noqa: E402,F401
 
 
 # tempfile follows TMPDIR, which on the estate Macs is often on an external SSD under
@@ -113,16 +114,11 @@ class DiskFloorTests(unittest.TestCase):
         mirror.STATE.mkdir(parents=True, exist_ok=True)
         holder = open(mirror.STATE / ".mirror.lock", "w")
         try:
-            try:
-                fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                pass  # a real mirror holds it: the lock is busy either way, which is the point
+            fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)  # our own folder: nobody else holds it
             with tempfile.TemporaryDirectory() as raw:
                 out = Path(raw) / "report.json"
-                # real HOME: no stale sweep of this machine's temp dirs inside a 60 s test
-                env = {**os.environ, "PR_RELEASE_GATE_MIN_FREE_GB": "1e12",
-                       "CI_MIRROR_STALE_HOURS": "0",
-                       "CI_MIRROR_SLOTS": "1"}  # one slot: the held lock is the whole machine's
+                # one slot: the held lock is the only one this run could take
+                env = mirror_state.child_env(PR_RELEASE_GATE_MIN_FREE_GB="1e12", CI_MIRROR_SLOTS="1")
                 env.pop("CI_MIRROR_NESTED", None)
                 proc = subprocess.run(
                     [sys.executable, str(SCRIPTS / "ci_mirror.py"), "--repo", raw,

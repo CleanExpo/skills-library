@@ -22,8 +22,13 @@ import tempfile
 import time
 from pathlib import Path
 
+# Where the home folder is has one owner. It stops when HOME and the Windows profile differ (UNI-3643).
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "hooks" / "lib"))
+from user_home import user_home  # noqa: E402
+
+HOME = user_home()
 MARKER = "skills/system-state/scripts/system_state.py"
-SCRIPT = os.path.join(os.path.expanduser("~"), ".claude", MARKER)
+SCRIPT = os.path.join(HOME, ".claude", MARKER)
 TIMEOUT = 60  # seconds; the generator's own per-command limit is 20 s and readers run in parallel
 
 
@@ -84,5 +89,5 @@ def install(path: Path) -> int:
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--settings", default=os.path.expanduser("~/.claude/settings.json"))
+    ap.add_argument("--settings", default=os.path.join(HOME, ".claude", "settings.json"))
     sys.exit(install(Path(ap.parse_args().settings)))

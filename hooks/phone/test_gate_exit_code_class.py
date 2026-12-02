@@ -102,10 +102,14 @@ PORT = srv.server_address[1]
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "hooks" / "lib"))
+from user_home import home_env  # noqa: E402
+
+
 def gate_env(home):
     env = dict(os.environ)
     env.update({
-        "HOME": home,
+        **home_env(home),
         "PICEO_BACKEND_URL": f"http://127.0.0.1:{PORT}",
         "PICEO_ALLOW_LOCAL_BACKEND": "1",
         "TAO_PASSWORD": "stub",

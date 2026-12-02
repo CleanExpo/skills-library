@@ -16,6 +16,9 @@ from pathlib import Path
 from unittest import mock
 
 CHECKER = Path(__file__).resolve().with_name("check-enforcement-wiring.py")
+sys.path.insert(0, str(CHECKER.parents[1] / "hooks" / "lib"))
+from user_home import home_env  # noqa: E402
+
 spec = importlib.util.spec_from_file_location("wiring", CHECKER)
 wiring = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(wiring)
@@ -485,7 +488,7 @@ class PluginShapes(Machine):
         self.assertEqual(source.count(shipped), 1)      # the shipped limits are the unstretched ones
         source = source.replace(shipped, b"\nGIT_PATIENCE = %d " % PATIENCE)
         p = subprocess.run([sys.executable, "-"], input=source, capture_output=True,
-                           timeout=HANG, env=dict(os.environ, HOME=str(self.home)))
+                           timeout=HANG, env=dict(os.environ, **home_env(self.home)))
         return p.returncode, (p.stdout + p.stderr).decode("utf-8", "replace")
 
     def here(self):

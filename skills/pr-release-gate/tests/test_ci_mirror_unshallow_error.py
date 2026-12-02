@@ -14,6 +14,7 @@ from unittest import mock
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import ci_mirror as m  # noqa: E402
+import mirror_state  # noqa: E402,F401
 
 
 class UnshallowErrorTests(unittest.TestCase):

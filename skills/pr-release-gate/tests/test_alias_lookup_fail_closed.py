@@ -24,6 +24,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "hooks" / "lib"))
+from user_home import home_env  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 HOOK = ROOT / "scripts" / "pr_release_gate.py"
 REAL_GIT = shutil.which("git")
@@ -44,7 +47,7 @@ def _clean_env(home: str) -> dict:
     env = {k: v for k, v in os.environ.items()
            if k not in ("PR_RELEASE_GATE_HUMAN_OVERRIDE", "GH_REPO", "GIT_DIR", "GIT_WORK_TREE",
                         "GIT_CONFIG_GLOBAL")}
-    env["HOME"] = home
+    env.update(home_env(home))
     return env
 
 

@@ -38,6 +38,10 @@ import tempfile
 import time
 import uuid
 
+# Where the home folder is has one owner. It stops when HOME and the Windows profile differ (UNI-3643).
+sys.path.insert(0, os.path.normpath(os.path.join(os.path.realpath(__file__), *[os.pardir] * 4, "hooks", "lib")))
+from user_home import user_home  # noqa: E402
+
 MARKER = "skill-usage-telemetry"
 EVENTS = ("PostToolUse", "PostToolUseFailure", "SessionStart")
 MATCHERS = {"PostToolUse": "Skill", "PostToolUseFailure": "Skill", "SessionStart": None}
@@ -47,7 +51,7 @@ LIVE_LIMIT_S = 90
 
 
 def home():
-    return os.environ.get("HOME") or os.path.expanduser("~")
+    return user_home()
 
 
 def claude_dir():

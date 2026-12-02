@@ -439,7 +439,8 @@ class InstallerOnWindows(unittest.TestCase):
                 self.run_as(platform, home, script)
                 self.assertEqual(len(self.commands()), 1)
                 r = subprocess.run([git_bash(), "-c", self.commands()[0]], input="{}",
-                                   capture_output=True, text=True, timeout=60)
+                                   capture_output=True, text=True, timeout=60,
+                                   env=dict(os.environ, HOME=home, USERPROFILE=home))
                 self.assertIn("transcript_path absent", r.stdout, r.stderr)
 
     def test_settings_keep_their_characters_line_endings_and_a_backup(self):

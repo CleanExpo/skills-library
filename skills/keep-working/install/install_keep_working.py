@@ -20,8 +20,12 @@ from __future__ import annotations
 import json, os, shutil, subprocess, sys, time
 from pathlib import Path
 
-HOME = Path(os.environ.get("USERPROFILE") or os.path.expanduser("~"))
 REPO = Path(__file__).resolve().parents[3]  # skills/keep-working/install -> the checkout
+# Where the home folder is has one owner. It stops when HOME and the Windows profile differ (UNI-3643).
+sys.path.insert(0, str(REPO / "hooks" / "lib"))
+from user_home import user_home  # noqa: E402
+
+HOME = Path(user_home())
 CANONICAL = REPO / "hooks" / "PostToolUseFailure"  # the one owner of every hook this installer places
 # The keep_working.py Stop hook is NOT installed (founder directive 12/11/2026: "open board cards
 # must never prevent a session from ending"). Boards track work; they do not control whether a

@@ -94,12 +94,16 @@ class Stub(BaseHTTPRequestHandler):
         pass
 
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "hooks" / "lib"))
+from user_home import home_env  # noqa: E402
+
+
 def run_gate(status, *, timeout_s="6", poll="0.5", home=None):
     """Drive the real gate against the stub, with the stub answering `status`."""
     Stub.status_to_serve = status
     env = dict(os.environ)
     env.update({
-        "HOME": home,
+        **home_env(home),
         "PICEO_BACKEND_URL": f"http://127.0.0.1:{PORT}",
         "PICEO_ALLOW_LOCAL_BACKEND": "1",
         "TAO_PASSWORD": "stub",

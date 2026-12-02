@@ -31,9 +31,11 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 
-# _common resolves its paths from HOME at import time, so redirect it BEFORE importing.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "hooks" / "lib"))
+from user_home import home_env  # noqa: E402
+# _common resolves its paths from HOME (USERPROFILE on Windows) at import time, so redirect it BEFORE importing.
 _tmp = tempfile.mkdtemp()
-os.environ["HOME"] = _tmp
+os.environ.update(home_env(_tmp))
 (Path(_tmp) / ".claude" / "hooks" / "phone").mkdir(parents=True, exist_ok=True)
 
 sys.path.insert(0, str(HERE))

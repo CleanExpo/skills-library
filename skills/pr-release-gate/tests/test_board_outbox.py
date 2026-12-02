@@ -23,6 +23,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "hooks" / "lib"))
+from user_home import home_env  # noqa: E402
+
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 
 # What the Mini prints when its Done rule refuses a close, after unrelated login-shell noise.
@@ -75,7 +78,7 @@ class Case(unittest.TestCase):
     def setUp(self):
         self.home = Path(tempfile.mkdtemp(prefix="outbox-home-"))
         self.addCleanup(shutil.rmtree, self.home, True)
-        env = mock.patch.dict(os.environ, {"HOME": str(self.home)})
+        env = mock.patch.dict(os.environ, home_env(self.home))
         env.start()
         self.addCleanup(env.stop)
         self.ob = load_outbox()

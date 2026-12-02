@@ -11,9 +11,12 @@ import subprocess
 import sys
 import tempfile
 import traceback
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import donectl  # noqa: E402
+sys.path.insert(0, os.path.normpath(os.path.join(os.path.realpath(__file__), *[os.pardir] * 4, "hooks", "lib")))
+from user_home import home_env  # noqa: E402
 
 
 def git(repo, *args):
@@ -21,7 +24,7 @@ def git(repo, *args):
 
 
 def make_repo(tmp):
-    os.environ["HOME"] = os.path.join(tmp, "home")
+    os.environ.update(home_env(os.path.join(tmp, "home")))
     r = os.path.join(tmp, "repo")
     os.makedirs(os.path.join(r, "sub"))
     git(r, "init", "-q", "-b", "main")
@@ -335,19 +338,18 @@ def test_a_recipe_can_expand_systemdrive_without_inheriting_it(repo):
 
 def main():
     tests =[(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
-    home, cwd, failed = os.environ.get("HOME"), os.getcwd(), 0
+    cwd, failed = os.getcwd(), 0
     for name, fn in tests:
         tmp = tempfile.mkdtemp(prefix="donectl-test-")
         try:
-            fn(make_repo(tmp))
+            with mock.patch.dict(os.environ):
+                fn(make_repo(tmp))
             print(f"PASS {name}")
         except Exception:  # noqa: BLE001
             failed += 1
             print(f"FAIL {name}\n{traceback.format_exc()}")
         finally:
             os.chdir(cwd)
-            if home is not None:
-                os.environ["HOME"] = home
             shutil.rmtree(tmp, ignore_errors=True)
     print(f"{len(tests) - failed}/{len(tests)} passed")
     return 1 if failed else 0

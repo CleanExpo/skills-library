@@ -12,8 +12,12 @@ written to a hard-coded path elsewhere is not seen.
 """
 import os, subprocess, sys, tempfile
 from pathlib import Path
+from unittest import mock
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hooks" / "lib"))
+from user_home import home_env  # noqa: E402
 
 SUITE = Path(__file__).resolve().parent / "test_cloud_secrets_gate_author.py"
 
@@ -44,18 +48,13 @@ def test_a_planted_leftover_is_seen():
 def test_child_finds_pytest_after_home_is_changed():
     # The release gate runs the author suite and this guard in one pytest session, and
     # the author suite changes HOME at import. The child must still import pytest.
-    saved = os.environ.get("HOME")
-    with tempfile.TemporaryDirectory(prefix="author-cleanup-home-") as home:
+    # Both names move together (home_env): on Windows a child reads USERPROFILE, not HOME.
+    # patch.dict puts every name back as it was when the block ends.
+    with tempfile.TemporaryDirectory(prefix="author-cleanup-home-") as home, \
+            mock.patch.dict(os.environ, home_env(home)):
         probe = Path(home) / "probe.py"
         probe.write_text("import pytest\n")
-        os.environ["HOME"] = home
-        try:
-            r, _ = run_in_empty_temp(probe)
-        finally:
-            if saved is None:
-                os.environ.pop("HOME", None)
-            else:
-                os.environ["HOME"] = saved
+        r, _ = run_in_empty_temp(probe)
     assert r.returncode == 0, r.stderr[-3000:]
 
 

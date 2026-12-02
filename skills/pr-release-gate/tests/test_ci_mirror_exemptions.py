@@ -7,6 +7,7 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import ci_mirror as mirror  # noqa: E402
+import mirror_state  # noqa: E402,F401
 
 
 def tearDownModule():
@@ -420,7 +421,7 @@ class NestedLockTests(unittest.TestCase):
         held = open(state / ".mirror.lock", "w")
         fcntl.flock(held, fcntl.LOCK_EX)  # the parent run
         import yaml  # a fake HOME hides user site-packages, so hand the child yaml's path
-        env = dict(os.environ, HOME=str(home),
+        env = dict(os.environ, **mirror_state.home_env(home),
                    PYTHONPATH=str(Path(yaml.__file__).resolve().parent.parent))
         env.pop("CI_MIRROR_NESTED", None)
         env["PR_RELEASE_GATE_MIN_FREE_GB"] = "0"  # this probes the lock, not the disk (RA-7876)

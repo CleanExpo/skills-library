@@ -17,6 +17,7 @@ from unittest import mock
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import ci_mirror as mirror  # noqa: E402
+import mirror_state  # noqa: E402,F401
 
 
 class StopServicesTests(unittest.TestCase):
@@ -262,7 +263,7 @@ class HungVolumeTests(unittest.TestCase):
         start = time.monotonic()
         p = subprocess.Popen([sys.executable, "-c", HUNG_CHILD, str(SCRIPTS), str(self.fifo), fn],
                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                             text=True)
+                             env=mirror_state.child_env(), text=True)
         try:
             out, err = p.communicate(timeout=30)
         except subprocess.TimeoutExpired:

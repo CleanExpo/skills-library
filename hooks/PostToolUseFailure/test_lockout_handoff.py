@@ -13,6 +13,9 @@ import unittest
 from pathlib import Path
 
 HOOK = Path(__file__).resolve().with_name("10_lockout_handoff.py")
+sys.path.insert(0, str(HOOK.parents[1] / "lib"))
+from user_home import home_env  # noqa: E402
+
 LOCKOUT = "Claude Code could not evaluate this action and is blocking it"
 MARKER = "DESK-PRIVATE-7f3a"
 
@@ -23,8 +26,7 @@ class LockoutHandoff(unittest.TestCase):
         (self.home / ".claude" / "state").mkdir(parents=True)
         (self.home / ".claude" / "state" / "live-desk.json").write_text(json.dumps(
             {"queue": [{"title": "T1", "detail": MARKER}], "ask": [{"text": "ask " + MARKER}]}), encoding="utf-8")
-        self.env = {k: v for k, v in os.environ.items() if k not in ("HOME", "USERPROFILE")}
-        self.env["HOME"] = str(self.home)
+        self.env = dict(os.environ, **home_env(self.home))
         self.handoffs = self.home / ".claude" / "handoffs"
 
     def run_hook(self, event):

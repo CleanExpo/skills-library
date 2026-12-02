@@ -21,6 +21,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hooks" / "lib"))
+from user_home import home_env  # noqa: E402
+
 ROOT = Path(os.environ.get("SKILLS_LIBRARY_ROOT", Path(__file__).resolve().parents[1]))
 HEYGEN = Path(os.environ.get("HEYGEN_SCRIPT", ROOT / "bin/heygen-key-setup"))
 DO_DB = Path(os.environ.get("DO_DB_SCRIPT", ROOT / "bin/do-db-migration-status"))
@@ -73,7 +76,7 @@ class Harness(unittest.TestCase):
             p.chmod(0o755)
         self.env = {
             "PATH": f"{self.bin}:/usr/bin:/bin",
-            "HOME": str(self.home),
+            **home_env(self.home),
             "TMPDIR": str(self.tmp),
             "RECORD_DIR": str(self.rec),
             "FAKE_KEY": FAKE_KEY,

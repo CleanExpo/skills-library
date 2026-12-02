@@ -24,6 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "skills/pr-release-gate/scripts"))
 import ci_mirror as m  # noqa: E402
+import mirror_state  # noqa: E402,F401
 
 # Slowest passing `checks` job since the limit was first declared (UNI-3575, merged
 # 26/11/2026 15:32 UTC): 49.8 min on the MacBook runner, job 140049189254, started
@@ -79,6 +80,39 @@ class DurationHistoryTests(unittest.TestCase):
         self.addCleanup(self.d.chmod, 0o700)
         m.remember_duration(self.f, "k", 10.0)  # must not raise
         self.assertIsNone(m.measured_duration(self.f, "k"))
+
+    def test_a_system_without_fchmod_still_remembers(self):
+        # Windows has no os.fchmod before Python 3.13. The call raised AttributeError, which
+        # nothing caught: the step failed and a .tmp file stayed in the state folder (UNI-3647).
+        import os
+        from types import SimpleNamespace
+        from unittest import mock
+        without = SimpleNamespace(**{k: getattr(os, k) for k in dir(os) if k != "fchmod"})
+        with mock.patch.object(m, "os", without):
+            m.remember_duration(self.f, "k", 10.0)
+        self.assertEqual(m.measured_duration(self.f, "k"), 10.0)
+        self.assertEqual([p.name for p in self.d.iterdir()], [self.f.name])
+
+    def test_a_write_that_fails_leaves_no_tmp_file(self):
+        from unittest import mock
+        with mock.patch.object(m.os, "replace", side_effect=PermissionError("in use")):
+            m.remember_duration(self.f, "k", 10.0)  # must not raise
+        self.assertEqual(list(self.d.iterdir()), [])
+
+    def test_a_write_never_touches_another_writers_file(self):
+        # The name was <history>.<pid>.tmp. A second writer in this process, or a live run whose
+        # pid looks the same from another container, had the same one: it was overwritten, and
+        # the clean-up after a failed write removed it (review of 830e2a2b).
+        import os
+        from unittest import mock
+        theirs = self.f.with_name(f"{self.f.name}.{os.getpid()}.tmp")
+        theirs.write_text("another writer")
+        with mock.patch.object(m.os, "replace", side_effect=PermissionError("in use")):
+            m.remember_duration(self.f, "k", 10.0)
+        self.assertEqual([p.name for p in self.d.iterdir()], [theirs.name])
+        m.remember_duration(self.f, "k", 10.0)
+        self.assertEqual(theirs.read_text(), "another writer")
+        self.assertEqual(m.measured_duration(self.f, "k"), 10.0)
 
 
 class JobLoopTests(unittest.TestCase):

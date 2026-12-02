@@ -15,11 +15,14 @@ import sys
 import tempfile
 import time
 import traceback
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DONECTL = os.path.join(HERE, "donectl.py")
 sys.path.insert(0, HERE)
 import donectl  # noqa: E402
+sys.path.insert(0, os.path.normpath(os.path.join(os.path.realpath(__file__), *[os.pardir] * 4, "hooks", "lib")))
+from user_home import home_env  # noqa: E402
 
 
 def git(repo, *args):
@@ -28,7 +31,7 @@ def git(repo, *args):
 
 def run(repo, *args):
     p = subprocess.run([sys.executable, DONECTL, *args], cwd=repo, capture_output=True,
-                       text=True, env={**os.environ, "HOME": os.path.join(repo, "..", "home")})
+                       text=True, env={**os.environ, **home_env(os.path.join(repo, "..", "home"))})
     try:
         out = json.loads(p.stdout)
     except ValueError:
@@ -182,8 +185,9 @@ def t_authoring_cannot_land_after_lock_wins_a_race(r, cpath):
     import threading
     out, rc = run(r, "criteria", "put", "--id", "C1", "--text", "t", "--recipe", "true")
     assert rc == 0, out
-    old_home, old_draft = os.environ.get("HOME"), donectl._draft_contract
-    os.environ["HOME"] = os.path.join(r, "..", "home")
+    old_draft = donectl._draft_contract
+    moved = mock.patch.dict(os.environ, home_env(os.path.join(r, "..", "home")))
+    moved.start()
     drafted = threading.Event()
 
     def slow_draft(*a, **kw):
@@ -205,10 +209,7 @@ def t_authoring_cannot_land_after_lock_wins_a_race(r, cpath):
         lk.join(10)
     finally:
         donectl._draft_contract = old_draft
-        if old_home is None:
-            os.environ.pop("HOME", None)
-        else:
-            os.environ["HOME"] = old_home
+        moved.stop()
     lockj = json.load(open(os.path.join(os.path.dirname(cpath), "lock.json")))
     assert lockj["contract_digest"] == donectl.digest(contract(cpath)), (res, contract(cpath))
     out, rc = run(r, "status")

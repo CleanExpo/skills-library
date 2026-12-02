@@ -56,6 +56,7 @@ The JSON result is what pr_release_gate binds to the head.
 from __future__ import annotations
 
 import argparse
+import datetime
 import glob
 import hashlib
 import json
@@ -1428,9 +1429,75 @@ ORIGIN_REDIRECT = ".ci-mirror-origin.gitconfig"
 # Whether GitHub's checkout leaves a working sign-in in the workspace root is read from the
 # workflow's own text against what is listed here, never from what this mirror's expression
 # evaluator makes of it. Anything not listed means no sign-in: a false red beats a false green.
-# v1 kept no sign-in; a branch name says nothing about what it runs.
-CHECKOUT_USES = re.compile(
-    r"actions/checkout@(?:v(?:[2-9]|[1-9]\d+)(?:\.\d+){0,2}|[0-9a-f]{40})")
+# Every actions/checkout release whose `persist-credentials` defaults to true (from v2.0.0;
+# v1 kept no sign-in), by tag and by the commit it names, read from
+# `git ls-remote --tags https://github.com/actions/checkout` on 03/12/2026, an annotated tag by
+# its `^{}` commit. Betas are left out. A commit pin of v1, a tag that does not exist and any
+# release after this list all get no sign-in; add a new release here from that same listing.
+CHECKOUT_RELEASES = {
+    "v2": "0717577d45739eb3c851188b29f50ed6c0b2194e",
+    "v2.0.0": "722adc63f1aa60a57ec37892e133b1d319cae598",
+    "v2.1.0": "01aecccf739ca6ff86c0539fbc67a7a5007bbc81",
+    "v2.1.1": "86f86b36ef15e6570752e7175f451a512eac206b",
+    "v2.2.0": "aabbfeb2ce60b5bd82389903509092c4648a9713",
+    "v2.3.0": "b4483adec309c0d01a5435c5e24eb40de5773ad9",
+    "v2.3.1": "28c7f3d2b5162b5ddd3dfd9a45aa55eaf396478b",
+    "v2.3.2": "2036a08e25fa78bbd946711a407b529a0a1204bf",
+    "v2.3.3": "a81bbbf8298c0fa03ea29cdc473d45769f953675",
+    "v2.3.4": "5a4ac9002d0be2fb38bd78e4b4dbde5606d7042f",
+    "v2.3.5": "1e204e9a9253d643386038d443f96446fa156a97",
+    "v2.4.0": "ec3a7ce113134d7a93b817d10a8272cb61118579",
+    "v2.4.1": "f25a3a9f25bd5f4c5d77189cab02ff357b5aedeb",
+    "v2.4.2": "7884fcad6b5d53d10323aee724dc68d8b9096a2e",
+    "v2.5.0": "e2f20e631ae6d7dd3b768f56a5d2af784dd54791",
+    "v2.6.0": "dc323e67f16fb5f7663d20ff7941f27f5809e9b6",
+    "v2.7.0": "ee0669bd1cc54295c223e0bb666b733df41de1c5",
+    "v2.8.0": "0717577d45739eb3c851188b29f50ed6c0b2194e",
+    "v3": "a37ce9120846195fa4ece8f58b268e6043cb2f26",
+    "v3.0.0": "a12a3943b4bdde767164f792f33f40b04645d846",
+    "v3.0.1": "dcd71f646680f2efd8db4afa5ad64fdcba30e748",
+    "v3.0.2": "2541b1294d2704b0964813337f33b291d3f8596b",
+    "v3.1.0": "93ea575cb5d8a053eaa0ac8fa3b40d7e05a33cc8",
+    "v3.2.0": "755da8c3cf115ac066823e79a1e1788f8940201b",
+    "v3.3.0": "ac593985615ec2ede58e132d2e21d2b1cbd6127c",
+    "v3.4.0": "24cb9080177205b6e8c946b17badbe402adc938f",
+    "v3.5.0": "8f4b7f84864484a7bf31766abe9204da3cbe65b3",
+    "v3.5.1": "83b7061638ee4956cf7545a6f7efe594e5ad0247",
+    "v3.5.2": "8e5e7e5ab8b370d6c329ec480221332ada57f0ab",
+    "v3.5.3": "c85c95e3d7251135ab7dc9ce3241c5835cc595a9",
+    "v3.6.0": "f43a0e5ff2bd294095638e18286ca9a3d1956744",
+    "v3.7.0": "a37ce9120846195fa4ece8f58b268e6043cb2f26",
+    "v4": "11d5960a326750d5838078e36cf38b85af677262",
+    "v4.0.0": "1e31de5234b9f8995739874a8ce0492dc87873e2",
+    "v4.1.0": "8ade135a41bc03ea155e62e844d188df1ea18608",
+    "v4.1.1": "b4ffde65f46336ab88eb53be808477a3936bae11",
+    "v4.1.2": "9bb56186c3b09b4f86b1c65136769dd318469633",
+    "v4.1.3": "1d96c772d19495a3b5c517cd2bc0cb401ea0529f",
+    "v4.1.4": "0ad4b8fadaa221de15dcec353f45205ec38ea70b",
+    "v4.1.5": "44c2b7a8a4ea60a981eaca3cf939b5f4305c123b",
+    "v4.1.6": "a5ac7e51b41094c92402da3b24376905380afc29",
+    "v4.1.7": "692973e3d937129bcbf40652eb9f2f61becf3332",
+    "v4.2.0": "d632683dd7b4114ad314bca15554477dd762a938",
+    "v4.2.1": "eef61447b9ff4aafe5dcd4e0bbf5d482be7e7871",
+    "v4.2.2": "11bd71901bbe5b1630ceea73d27597364c9af683",
+    "v4.3.0": "08eba0b27e820071cde6df949e0beb9ba4906955",
+    "v4.3.1": "34e114876b0b11c390a56381ad16ebd13914f8d5",
+    "v4.4.0": "11d5960a326750d5838078e36cf38b85af677262",
+    "v5": "fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
+    "v5.0.0": "08c6903cd8c0fde910a37f88322edcfb5dd907a8",
+    "v5.0.1": "93cb6efe18208431cddfb8368fd83d5badbf9bfd",
+    "v5.1.0": "fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
+    "v6": "d23441a48e516b6c34aea4fa41551a30e30af803",
+    "v6.0.0": "1af3b93b6815bc44a9784bd300feb67ff0d1eeb3",
+    "v6.0.1": "8e8c483db84b4bee98b60c0593521ed34d9990e8",
+    "v6.0.2": "de0fac2e4500dabe0009e67214ff5f5447ce83dd",
+    "v6.0.3": "df4cb1c069e1874edd31b4311f1884172cec0e10",
+    "v6.1.0": "d23441a48e516b6c34aea4fa41551a30e30af803",
+    "v7": "3d3c42e5aac5ba805825da76410c181273ba90b1",
+    "v7.0.0": "9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0",
+    "v7.0.1": "3d3c42e5aac5ba805825da76410c181273ba90b1",
+}
+CHECKOUT_REFS = frozenset(CHECKOUT_RELEASES) | frozenset(CHECKOUT_RELEASES.values())
 CHECKOUT_STEP_KEYS = frozenset({"name", "id", "uses", "with"})
 OWN_TOKEN = ("${{ github.token }}", "${{ secrets.GITHUB_TOKEN }}")
 COMMIT_UNDER_TEST = frozenset({"github.sha", "github.ref", "github.head_ref",
@@ -1508,26 +1575,65 @@ def job_token_reads_code(job: dict, wf: dict) -> bool:
     return given in ("read-all", "write-all")
 
 
+def is_checkout(uses: str) -> bool:
+    """Whether GitHub runs actions/checkout for this `uses`. GitHub finds an action whatever
+    the case of its owner and name, so any spelling counts: a checkout it cannot vouch for
+    still replaces what the root held."""
+    return uses.split("@")[0].strip().lower() == "actions/checkout"
+
+
+def checkout_release_keeps_sign_in(uses: str) -> bool:
+    """The one place that decides whether the checkout release a `uses` names leaves a
+    sign-in: only `actions/checkout@<ref>`, written exactly so, with ref a tag or commit in
+    CHECKOUT_RELEASES. Every other pin (v1's commits, an unknown tag, another spelling) is no."""
+    action, at, ref = uses.partition("@")
+    return action == "actions/checkout" and at == "@" and ref in CHECKOUT_REFS
+
+
+CHECKOUT_ROOT, CHECKOUT_SUBFOLDER, CHECKOUT_ELSEWHERE = "root", "subfolder", "elsewhere"
+
+
+def checkout_folder(with_: dict, root: Path) -> str:
+    """The one place that decides which folder a checkout writes: the workspace root, a folder
+    under it, or elsewhere (outside it, or not known). Only an absent `path`, or text that
+    names the workspace, is the root. The workflow loader reads an unquoted `false`, `no`, `0`
+    or a date as a bool, number or date; GitHub gives checkout that value as non-empty text
+    with no `/`, a folder of that name under the workspace, so such a value is a subfolder and
+    never the root (its exact spelling is not needed and is not guessed). Null, a list, a
+    mapping, binary or an expression is elsewhere: not known, so never trusted as the root."""
+    if "path" not in with_:
+        return CHECKOUT_ROOT
+    path = with_["path"]
+    if isinstance(path, (bool, int, float, datetime.date)):
+        return CHECKOUT_SUBFOLDER
+    if not isinstance(path, str) or "${{" in path:
+        return CHECKOUT_ELSEWHERE
+    workspace = os.path.normpath(str(root))
+    target = os.path.normpath(os.path.join(workspace, path.strip()))
+    if target == workspace:
+        return CHECKOUT_ROOT
+    if target.startswith(workspace + os.sep):
+        return CHECKOUT_SUBFOLDER
+    return CHECKOUT_ELSEWHERE
+
+
 def root_sign_in_after(step: dict, job: dict, wf: dict, root: Path, ctx: "Ctx") -> bool | None:
     """What this step leaves in the workspace root on GitHub. None: it is not a checkout of
     the root, so the root keeps what it had. True: this repository with a sign-in for origin.
     False: anything else, so an earlier sign-in is gone."""
     uses = str(step.get("uses", ""))
-    if uses.split("@")[0] != "actions/checkout":
+    if not is_checkout(uses):
         return None
-    with_ = step.get("with") or {}
+    # Only a mapping holds inputs; `with:` left empty, `false`, `0` or a list is not one.
+    with_ = step.get("with", {})
     if not isinstance(with_, dict):
         return False
-    path = str(with_.get("path") or "").strip()
-    if "${{" in path:
-        return False
-    workspace = os.path.normpath(str(root))
-    target = os.path.normpath(os.path.join(workspace, path))
-    if target.startswith(workspace + os.sep):
+    folder = checkout_folder(with_, root)
+    if folder == CHECKOUT_SUBFOLDER:
         return None
     own = str(ctx.values["github.repository"]).lower()
-    return (target == workspace
-            and CHECKOUT_USES.fullmatch(uses) is not None
+    return (folder == CHECKOUT_ROOT
+            and checkout_release_keeps_sign_in(uses)
             and set(step) <= CHECKOUT_STEP_KEYS
             and job_token_reads_code(job, wf)
             and all(checkout_input_keeps_sign_in(name, value, own)

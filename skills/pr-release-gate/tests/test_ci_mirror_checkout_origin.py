@@ -10,6 +10,7 @@ Here the "private" origin is a dead URL that only the host's own HOME can reach 
 insteadOf in that HOME), which is what a founder sign-in is to the mirror: absent from the
 job.
 """
+import datetime
 import os
 import subprocess
 import sys
@@ -301,6 +302,38 @@ class CheckoutOriginTests(unittest.TestCase):
                 rows = self._job(self._checkout_with(path=path), COMPARE)
                 self.assertEqual(self._statuses(rows), ["SKIP-setup", "PASS"], rows)
 
+    # Every YAML scalar type `path` can be (round 3 of review: an unquoted `false` or `0` was
+    # read as the root). The workflow loader turns `false`, `no`, `0` and `0.0` into a bool or
+    # a number; GitHub hands checkout the text, a folder of that name under the workspace.
+    NOT_TEXT_PATHS = (False, True, 0, 1, 10, 0.0, 1.5, float("inf"), datetime.date(2020, 1, 1),
+                      datetime.datetime(2020, 1, 1, 12, 0))
+
+    def test_a_path_that_is_not_text_is_a_subfolder_never_the_root(self):
+        for path in self.NOT_TEXT_PATHS:
+            with self.subTest(path=path):
+                # a subfolder checkout gives the root no sign-in ...
+                self.assertEqual(self._reads(self._checkout_with(path=path)), "FAIL")
+                # ... and leaves an earlier root sign-in where it was
+                later = self._checkout_with(path=path, persist_credentials="false")
+                rows = self._job(CHECKOUT, later, READ)
+                self.assertEqual(self._statuses(rows), ["SKIP-setup", "SKIP-setup", "PASS"],
+                                 rows)
+
+    def test_a_path_whose_folder_is_unknown_removes_the_root_sign_in(self):
+        # null, a list or a mapping: not proven to be a subfolder, so it may be the root
+        for path in (None, [], ["a"], {"a": "b"}, b"a"):
+            with self.subTest(path=path):
+                self.assertEqual(self._reads(self._checkout_with(path=path)), "FAIL")
+                rows = self._job(CHECKOUT, self._checkout_with(path=path), READ)
+                self.assertEqual(self._statuses(rows)[-1], "FAIL", rows)
+
+    def test_inputs_that_are_not_a_mapping_give_no_sign_in(self):
+        for with_ in (None, False, 0, "", [], "path: sub", ["path"]):
+            with self.subTest(with_=with_):
+                step = {"uses": "actions/checkout@v4", "with": with_}
+                self.assertEqual(self._reads(step), "FAIL")
+        self.assertEqual(self._reads({"uses": "actions/checkout@v4"}), "PASS")
+
     def test_a_subfolder_checkout_leaves_the_root_sign_in_alone(self):
         other = self._checkout_with(repository="acme/other", path="other")
         rows = self._job(CHECKOUT, other, COMPARE)
@@ -349,12 +382,52 @@ class CheckoutOriginTests(unittest.TestCase):
                 self.assertEqual(self._reads({"uses": "actions/checkout@v4", "with": inputs}),
                                  "PASS")
 
-    def test_only_a_checkout_version_that_keeps_a_sign_in_counts(self):
-        for ref, last in (("v2", "PASS"), ("v7.0.1", "PASS"), ("v12", "PASS"),
-                          ("3d3c42e5aac5ba805825da76410c181273ba90b1", "PASS"),
-                          ("v1", "FAIL"), ("main", "FAIL"), ("releases/v1", "FAIL")):
+    # Every way a workflow can name the checkout release (round 3 of review: a commit pin of
+    # v1 was trusted). Written from `git ls-remote --tags https://github.com/actions/checkout`
+    # on 03/12/2026, independently of the mirror's own table.
+    KNOWN_RELEASES = (
+        "v2", "v2.0.0", "v2.8.0", "v3", "v3.7.0", "v4", "v4.2.2", "v4.4.0", "v5.1.0",
+        "v6.0.3", "v7", "v7.0.1",
+        "722adc63f1aa60a57ec37892e133b1d319cae598",  # v2.0.0
+        "0717577d45739eb3c851188b29f50ed6c0b2194e",  # v2, v2.8.0
+        "11d5960a326750d5838078e36cf38b85af677262",  # v4, v4.4.0 (pinned in Unite-Group)
+        "df4cb1c069e1874edd31b4311f1884172cec0e10",  # v6.0.3, an annotated tag's commit
+        "3d3c42e5aac5ba805825da76410c181273ba90b1")  # v7, v7.0.1 (pinned in Unite-Group)
+    NOT_A_RELEASE_THAT_SIGNS_IN = (
+        "v1", "v1.0.0", "v1.2.0", "1.0.0", "v2-beta", "v6-beta",  # v1 keeps no sign-in
+        "v4.2", "v8", "v12", "v99.0.0", "V4", "main", "releases/v1", "",  # no such release
+        "50fbc622fc4ef5163becd7fab6573eac35f8462e",  # v1 and v1.2.0
+        "af513c7a016048ae468971c52ed77d9562c7c819",  # v1.0.0
+        "0b496e91ec7ae4428c3ed2eeb4c3a40df431f2cc",  # v1.1.0
+        "a6747255bd19d7a757dbdda8c654a9f84db19839",  # v2-beta
+        "9f698171ed81b15d1823a05fc7211befd50c8ae0",  # v6.0.3's tag object, not its commit
+        "3D3C42E5AAC5BA805825DA76410C181273BA90B1", "3d3c42e",  # other spellings of v7.0.1
+        "3d3c42e5aac5ba805825da76410c181273ba90b10",
+        "0000000000000000000000000000000000000000")
+
+    def test_only_a_known_checkout_release_leaves_a_sign_in(self):
+        for ref in self.KNOWN_RELEASES:
             with self.subTest(ref):
-                self.assertEqual(self._reads({"uses": f"actions/checkout@{ref}"}), last)
+                self.assertEqual(self._reads({"uses": f"actions/checkout@{ref}"}), "PASS")
+        for ref in self.NOT_A_RELEASE_THAT_SIGNS_IN:
+            with self.subTest(ref):
+                self.assertEqual(self._reads({"uses": f"actions/checkout@{ref}"}), "FAIL")
+                # and after a checkout that did sign in, the root's sign-in is gone
+                rows = self._job(CHECKOUT, {"uses": f"actions/checkout@{ref}"}, READ)
+                self.assertEqual(self._statuses(rows)[-1], "FAIL", rows)
+        for uses in ("actions/checkout", "actions/checkout@"):
+            with self.subTest(uses):
+                self.assertEqual(self._reads({"uses": uses}), "FAIL")
+
+    def test_checkout_named_in_another_case_removes_the_root_sign_in(self):
+        # GitHub finds an action whatever the case of its owner and name, so this is a
+        # checkout of the root; nothing proves what it keeps, so it keeps nothing.
+        self._job(CHECKOUT)
+        for uses in ("Actions/Checkout@v4", "actions/Checkout@v4", "ACTIONS/CHECKOUT@v4",
+                     " actions/checkout@v4"):
+            with self.subTest(uses):
+                self.assertIs(mirror.root_sign_in_after({"uses": uses}, {}, {}, self.checkout,
+                                                        self.ctx), False)
 
     def test_a_checkout_step_with_any_other_setting_gets_no_sign_in(self):
         plain = {"name": "get the code", "id": "code", **CHECKOUT}

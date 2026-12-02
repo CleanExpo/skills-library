@@ -84,8 +84,8 @@ step python3 "$DEST/skills/enforcement-loop/install/install-enforcement-loop.py"
 
 # unite-loop-breaker plugin: says whether the local unite-group marketplace holds the reviewed
 # copy, and writes nothing. Never add --go-live here: that flag changes the live guard at once, in
-# open sessions too, so a person decides when (UNI-3648). Windows-only by design (hooks.json
-# names a Windows Python). Elsewhere, and when a change waits for that person, it exits 3: declined.
+# open sessions too, so a person decides when (UNI-3648). Windows and macOS. On another system, on a Mac
+# without that marketplace, and when a change waits for that person, it exits 3: declined.
 step python3 "$DEST/hooks/unite-loop-breaker/install/install-unite-loop-breaker.py"
 
 # gstack (garrytan/gstack) at one pinned, reviewed commit, curated to an allowlist, for

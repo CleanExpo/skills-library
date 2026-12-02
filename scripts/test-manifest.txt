@@ -30,6 +30,7 @@ run  fence/test_surrogate_crash.py
 run  hooks/parse-guard/test_parse_guard.py
 run  hooks/unite-loop-breaker/test_ledger_owner.py
 run  hooks/unite-loop-breaker/test_install.py
+run  hooks/unite-loop-breaker/test_install_macos.py
 run  hooks/unite-loop-breaker/test_dod_gate.py
 run  hooks/unite-loop-breaker/test_structured_result.py
 run  hooks/unite-loop-breaker/test_failure_labels.py

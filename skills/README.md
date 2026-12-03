@@ -1,6 +1,6 @@
 ---
 type: skill-catalog
-updated: 2026-10-31
+updated: 2026-12-03
 ---
 
 # Skills Catalog — Full Inventory
@@ -329,6 +329,8 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [quick](quick/SKILL.md) — Use when the user says "/quick", "/quick 3", "give me the short version", "just the takeaways", or "bullet it".
 - [bro](bro/SKILL.md) — Use when the user says "/bro", "in plain English", "what does that mean", "explain that simply", or reacts to an answer as too long, too technical, or confusing.
 - [unslop](unslop/SKILL.md) — Cut AI tells from text you write or edit for a human reader (commit messages, PR titles and bodies, docs, code comments, replies).
+- [slop-sweep](slop-sweep/SKILL.md) — Mechanical banned-pattern lint for client-facing copy: doctrine banned phrases, emoji, excluded brand names per project, unsourced figures in prose. Stdlib script, exit 1 on any hit or an empty scan. Pairs with `unslop` (rewrite) and `nexus-copywriter` (claims).
+- [nexus-console-chat](nexus-console-chat/SKILL.md) — Recipe for a signed-in, spend-capped, streaming chat in Next.js + Supabase: refusals before spend, database reserve-then-settle caps, SSE with abort, browser-only history; with the review defect table from the first build (UNI-3712).
 - [setup-matt-pocock-skills](setup-matt-pocock-skills/SKILL.md) — Configure this repo for the engineering skills — set up its issue tracker, triage label vocabulary, and domain doc layout.
 
 ## Connectors / Substrates
@@ -383,6 +385,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [storm](storm/SKILL.md) — Use when the user wants a comprehensive, neutral, citation-grounded article, report, briefing, or explainer researched…
 - [deep-loop](deep-loop/SKILL.md) — Operator command `/deep-loop <topic>`: the one-topic research-DEPTH engine. Exa-first freshness (never-silent WebSearch/WebFetch fallback ladder) + honest Mixture-of-Agents rounds (perspective proposers → see-all aggregators → Opus synthesist) inside a loop-until-dry swarm that re-targets each round at the prior round's gap ledger. Inherits nexus G1/G3/G6/G7 by pointer; Executive Read over a fully cited report; watch: composes with built-in /loop, edge-triggered pings.
 - [research](research/SKILL.md) — Investigate a question against high-trust primary sources and capture the findings as a Markdown file in the repo.
+- [craft-anything-study](craft-anything-study/SKILL.md) — Headless Craft Anything study of reference sites (clean room, consent for `web_site_open` only in a throwaway project, three named tools; never `--allow-run`), turned into pattern notes; patterns only, never a site's look, copy or assets, and captures are never committed.
 - [teach](teach/SKILL.md) — (/teach, or /spm Learn lane) Teach the user a topic over many sessions: mission first, starting-point diagnostic, cited HTML lessons with a shuffling quiz component, learning records, spaced-review queue. Estate fork of mattpocock `teach`, pinned; changes in PROVENANCE.md.
 - [dream](dream/SKILL.md) — Use to curate machine-local memory from recent session transcripts — invoked as /dream, /dream status, or /dream apply 1,3.
 

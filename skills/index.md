@@ -1,6 +1,6 @@
 ---
 type: skill-index
-updated: 2026-11-06
+updated: 2026-12-03
 ---
 
 # Skills Index — Pure-Doc Router
@@ -51,6 +51,7 @@ Read on demand when selecting a workflow; keep routing descriptions concise. Int
 | "campaign" / "GTM" / "positioning" · "write/draft copy" / "post" / any public-facing words | `marketing-orchestrator` · `nexus-copywriter` |
 | "SEO" / "keyword research" / "backlinks" · "GEO" / "AI search visibility" · "E-E-A-T" | `seo` · `geo-optimization` · `eeat` |
 | "build me a deck / poster / page / prototype" from a short prompt · "AI website" / "GBP to site" | `creative-director` · `ai-website` |
+| "sweep for slop" / "lint the copy" / "banned phrases" · "study these sites" / "reference study" with Craft Anything · build a signed-in AI chat with a daily spend cap | `slop-sweep` · `craft-anything-study` · `nexus-console-chat` |
 | before any UI build / "Mobbin" · "/impeccable" de-slop a frontend · "SwiftUI" / "Liquid Glass" · foldable | `mobbin-ui-patterns` · `impeccable` · `swiftui-liquid-glass` · `swiftui-iphone-duo` |
 | "send invoice" / "stripe link" · "onboard {client}" · "SOW" / "draft scope" | `stripe-milestone-invoice` · `client-portal-provision` · `sow-draft` |
 | a draft email / reply / message for Phill to send (before saving or handing it over) | `draft-guard` |

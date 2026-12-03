@@ -53,8 +53,10 @@ not a PASS: answer it N/A with the reason. Emit all eight, by these exact ids:
   guard-falsification      For each guard or allow-list, the bad input PLANTED AND RUN.
                            Reading the regex does not discharge this.
   clean-environment-suite  Suites run ONCE, exactly as CI invokes them, via
-                           `env -i HOME="$HOME" PATH="$PATH" TERM=dumb ...`. Never export
-                           env vars first — poisoned evidence voids the run. Record counts.
+                           `python3 ~/.claude/skills/pr-release-gate/scripts/clean_env.py -- <cmd>`
+                           (no shell; works on Windows, where Git Bash cannot start in the
+                           Codex sandbox). Never export env vars first — poisoned evidence
+                           voids the run. Record counts.
   blast-radius             Direct callers of every changed function or contract examined.
   outbound-actions         Nothing in the diff creates an account, sends a message,
                            publishes, purchases, or pushes.
@@ -112,8 +114,10 @@ evidence and answer it N/A with the reason; do not FAIL for it.
   and, for a Python repo, a venv made the way CI's install step makes it, recorded in KNOWN
   FACTS. An unprovisioned copy makes every suite item unrunnable, which is how reviewers were
   pushed into FAIL with no finding.
-- Fill the DISPATCHER CLEAN-ENV SUITE slot from your own `env -i` run at this exact head:
-  the command, the counts, and the absolute path of the full output.
+- Fill the DISPATCHER CLEAN-ENV SUITE slot from your own run at this exact head through
+  `python3 ~/.claude/skills/pr-release-gate/scripts/clean_env.py -- <cmd>` (the one owner of
+  "clean environment"; `env -i` is its POSIX equivalent and fails in the Codex Windows
+  sandbox, UNI-3754): the command, the counts, and the absolute path of the full output.
 - Pipe the brief via stdin with a trailing `-` (`codex exec --sandbox workspace-write - < brief`);
   a positional prompt hangs in background runs.
 - One brief per SHA. A new commit means a new brief with the new head — never ask a

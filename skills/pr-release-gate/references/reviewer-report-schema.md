@@ -67,7 +67,7 @@ string and run it rather than reading the regex.
     {"id": "guard-falsification", "verdict": "N/A",
      "reason": "no guard or allow-list in this diff", "evidence": "grep for allow/deny lists: 0 hits"},
     {"id": "clean-environment-suite", "verdict": "PASS",
-     "evidence": "env -i ... pytest -q -> 2885 passed, 7 skipped"},
+     "evidence": "clean_env.py -- python3 -m pytest -q -> 2885 passed, 7 skipped"},
     {"id": "blast-radius", "verdict": "PASS",
      "evidence": "4 changed signatures, all callers listed and read"},
     {"id": "outbound-actions", "verdict": "PASS",

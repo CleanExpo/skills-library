@@ -1,0 +1,81 @@
+"""clean_env.py: the clean-environment runner reviewers use on every OS (UNI-3754).
+
+CATCHES: a poisoned caller variable reaching the suite; PATH/HOME/TERM missing; a Windows
+child that cannot start because SYSTEMROOT was dropped; the child's exit code lost.
+MISSES: whether Codex's sandbox allows python itself (proved by a live run, recorded on
+UNI-3754). CLEAN_ENV_SCRIPT points the tests at a temp copy for the red control.
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = Path(os.environ.get("CLEAN_ENV_SCRIPT") or ROOT / "scripts" / "clean_env.py")
+spec = importlib.util.spec_from_file_location("clean_env_under_test", SCRIPT)
+clean_env = importlib.util.module_from_spec(spec)
+assert spec.loader
+spec.loader.exec_module(clean_env)
+
+DUMP = "import json,os;print(json.dumps(dict(os.environ)))"
+
+
+def run_child(extra: dict) -> dict:
+    """Run clean_env.py as a real process with a poisoned caller env; return the child's env."""
+    caller = dict(os.environ, **extra)
+    caller.pop("CLEAN_ENV_SCRIPT", None)
+    out = subprocess.run([sys.executable, str(SCRIPT), "--", sys.executable, "-c", DUMP],
+                         env=caller, capture_output=True, text=True, check=True).stdout
+    return {k.upper(): v for k, v in json.loads(out).items()}
+
+
+class CleanEnvTests(unittest.TestCase):
+    def test_poisoned_variables_do_not_reach_the_child(self):
+        child = run_child({"NODE_OPTIONS": "--require /tmp/evil.js",
+                           "PYTHONPATH": "/tmp/evil", "FAKE_API_TOKEN": "not-a-real-token"})
+        for k in ("NODE_OPTIONS", "PYTHONPATH", "FAKE_API_TOKEN"):
+            self.assertNotIn(k, child, f"poisoned {k} reached the child")
+
+    def test_path_home_and_term_reach_the_child(self):
+        child = run_child({})
+        self.assertIn("PATH", child)
+        self.assertIn("HOME", child)
+        self.assertEqual(child["TERM"], "dumb")
+
+    def test_windows_keeps_only_the_start_up_keys(self):
+        src = {"Path": "C:\\bin", "SystemRoot": "C:\\Windows", "USERPROFILE": "C:\\Users\\u",
+               "TEMP": "C:\\t", "NODE_OPTIONS": "x", "GH_TOKEN": "y"}
+        env = clean_env.minimal_env(src, windows=True)
+        self.assertEqual(env["SYSTEMROOT"], "C:\\Windows")
+        self.assertEqual(env["HOME"], "C:\\Users\\u")  # derived from USERPROFILE
+        self.assertEqual(env["PATH"], "C:\\bin")
+        self.assertNotIn("NODE_OPTIONS", env)
+        self.assertNotIn("GH_TOKEN", env)
+
+    def test_posix_passes_only_path_home_term(self):
+        env = clean_env.minimal_env({"PATH": "/bin", "HOME": "/h", "SYSTEMROOT": "x", "AWS_SECRET": "y"},
+                                    windows=False)
+        self.assertEqual(env, {"PATH": "/bin", "HOME": "/h", "TERM": "dumb"})
+
+    def test_child_exit_code_is_returned(self):
+        r = subprocess.run([sys.executable, str(SCRIPT), "--", sys.executable, "-c", "raise SystemExit(7)"])
+        self.assertEqual(r.returncode, 7)
+
+    def test_unknown_command_is_127_not_a_crash(self):
+        r = subprocess.run([sys.executable, str(SCRIPT), "--", "no-such-command-uni3754"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 127)
+
+    def test_no_shell_is_used(self):
+        src = SCRIPT.read_text(encoding="utf-8")
+        self.assertNotIn("shell=True", src)
+        self.assertNotIn("os.system", src)
+
+
+if __name__ == "__main__":
+    unittest.main()

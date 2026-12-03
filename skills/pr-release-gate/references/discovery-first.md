@@ -48,7 +48,9 @@ surfaced the next instance of the same defect class. The default is now:
    commit in the rebased change (same stable patch-id, the test range-diff's `=` rows use;
    RA-8585). The verdict report then carries `matched_by`, `swept_range`, `swept_commits`
    and `current_range` as the proof. One commit whose patch changed, a merge in the swept
-   range, or a swept commit that is gone from the repository means sweeping again. When a
+   range, or a swept commit this clone does not hold means sweeping again. The walk never
+   fetches to find that out (UNI-3751: in a partial clone each such fetch took about a
+   minute to fail); if the swept commit is on the remote, `git fetch` it and rerun. When a
    sweep genuinely does not apply, `--skip-discovery "<reason>"` runs it anyway and writes
    `"discovery": {"skipped": "<reason>"}` into the report. `bot_receipt.py` uses this for
    allowlisted pin-only bot bumps.

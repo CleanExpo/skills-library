@@ -2168,17 +2168,20 @@ def find_discovery_match(workdir: Path, base: str, head: str) -> tuple[Path, dic
        range-diff` showed unchanged. Now a record under ANY merge-base matches when every
        non-merge commit it swept has a patch-identical commit (same `git patch-id --stable`,
        the test range-diff's `=` rows use) in this change. One commit that differs, a merge
-       commit in the swept range, or a swept commit git no longer has is a refusal, as before.
+       commit in the swept range, or a swept commit this clone does not hold is a refusal.
+       "Does not hold" is never answered by fetching (see _holds_commit): a sweep of a
+       commit that is only on the remote counts once somebody has fetched it.
 
     The second answer carries its proof: the verdict report names how the record was matched."""
     mb = merge_base_of(workdir, base, head)
     folder = discovery_dir()
     if not folder.is_dir():
         return None
+    held: dict[str, bool] = {}  # each sha a record names is asked about once per walk
     for path in sorted(folder.glob(f"{mb}__*.json")):
         rec = _read_record(path)
         if (rec and rec.get("merge_base") == mb
-                and _head_is_in_history(workdir, rec.get("head_sha"), head)):
+                and _head_is_in_history(workdir, rec.get("head_sha"), head, held)):
             return path, {}  # the report keeps its old shape for an ancestry match
     current: list[str] | None = None  # this change's patch-ids: read once, only if a record needs them
     for path in sorted(folder.glob("*.json")):
@@ -2187,7 +2190,7 @@ def find_discovery_match(workdir: Path, base: str, head: str) -> tuple[Path, dic
             continue  # same merge-base is the first loop's answer; a miss there stays a miss
         if current is None:
             current = _patch_ids(workdir, f"{mb}..{head}") or []  # git failing = nothing to match
-        proof = _patch_identical_proof(workdir, rec, mb, head, current)
+        proof = _patch_identical_proof(workdir, rec, mb, head, current, held)
         if proof:
             return path, proof
     return None
@@ -2220,16 +2223,31 @@ def _patch_ids(workdir: Path, rev_range: str) -> list[str] | None:
             if line.strip()]
 
 
+def _holds_commit(workdir: Path, sha: str, held: dict[str, bool]) -> bool:
+    """True only when `sha` is a commit this clone already holds; answered once per `held`.
+
+    GIT_NO_LAZY_FETCH is the point (UNI-3751). Records name commits from every repository
+    and clone on the machine, and in a partial (promisor) clone git answers "do you have
+    it?" by trying to download it: about a minute per failure, once per record, 45 to 60
+    minutes before a verdict review read any code (RestoreAssist, 3/12/2026). It is set on
+    this question only: reading the diffs of a commit that is here may still need to fetch
+    its blobs. Git older than 2.45 ignores the variable and behaves as before."""
+    if sha not in held:
+        held[sha] = subprocess.run(
+            ["git", "-C", str(workdir), "cat-file", "-e", f"{sha}^{{commit}}"],
+            capture_output=True, env=dict(os.environ, GIT_NO_LAZY_FETCH="1")).returncode == 0
+    return held[sha]
+
+
 def _patch_identical_proof(workdir: Path, rec: dict, mb: str, head: str,
-                           current: list[str]) -> dict | None:
+                           current: list[str], held: dict[str, bool]) -> dict | None:
     """The proof that every commit `rec` swept survives, patch-identical, in `mb..head`; None
     when it cannot be shown. Fails closed on every doubt."""
     old_mb, old_head = rec["merge_base"], rec["head_sha"]
     if not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (old_mb, old_head)):
         return None
-    for sha in (old_mb, old_head):  # a swept commit git no longer has cannot be compared
-        if subprocess.run(["git", "-C", str(workdir), "cat-file", "-e", f"{sha}^{{commit}}"],
-                          capture_output=True).returncode != 0:
+    for sha in (old_mb, old_head):  # a swept commit this clone lacks cannot be compared
+        if not _holds_commit(workdir, sha, held):
             return None
     swept_range = f"{old_mb}..{old_head}"
     merges = subprocess.run(["git", "-C", str(workdir), "rev-list", "--merges", swept_range],
@@ -2249,10 +2267,14 @@ def _patch_identical_proof(workdir: Path, rec: dict, mb: str, head: str,
             "compared_with": "git patch-id --stable"}
 
 
-def _head_is_in_history(workdir: Path, swept_head, head: str) -> bool:
+def _head_is_in_history(workdir: Path, swept_head, head: str, held: dict[str, bool]) -> bool:
     """True only when git itself says swept_head is head or an ancestor of it. Anything else,
     including a missing sha or a git error, is False (fail closed)."""
     if not isinstance(swept_head, str) or not re.fullmatch(r"[0-9a-f]{40}", swept_head):
+        return False
+    # Asked first because --is-ancestor also downloads a commit it lacks (UNI-3751). A
+    # commit this clone does not hold is not in the history of a head it does hold.
+    if not _holds_commit(workdir, swept_head, held):
         return False
     p = subprocess.run(["git", "-C", str(workdir), "merge-base", "--is-ancestor", swept_head, head],
                        capture_output=True, text=True)

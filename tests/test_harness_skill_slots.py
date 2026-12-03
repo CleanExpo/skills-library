@@ -48,3 +48,8 @@ def test_the_retired_vendored_harness_is_gone_and_nothing_routes_to_it() -> None
     assert listed.stdout == "", f"skills/{RETIRED} is tracked again"
     for doc in ("skills/index.md", "skills/README.md", "skills/HOMES.json"):
         assert RETIRED not in (ROOT / doc).read_text(encoding="utf-8"), f"{doc} still names {RETIRED}"
+
+
+if __name__ == "__main__":  # CI runs this file as a script (UNI-3667)
+    import pytest
+    raise SystemExit(pytest.main([__file__, "-q"]))

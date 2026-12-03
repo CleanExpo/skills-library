@@ -43,8 +43,11 @@ from git at run time and also counts uncommitted working-tree edits.
 
 PYTHON (skills-library and repos with scripts/test-manifest.txt): the touched test files that
 the manifest runs, plus every manifest `run` suite under the same `skills/<name>/` directory as
-a touched file. A touched file outside any `skills/<name>/` directory (scripts/, hooks/, the
-root) runs the whole manifest suite (`scripts/run-estate-checks.py`).
+a touched file. They are run by the runner CI uses, `scripts/run-estate-checks.py --only <suites>`,
+the one owner of how a manifest suite is run (UNI-3667: this file used to run pytest, which CI does
+not, so a suite whose tests take an argument pytest has no fixture for could never pass here). A
+touched file outside any `skills/<name>/` directory (scripts/, hooks/, the root) selects nothing,
+and neither does anything on a branch whose runner has no `--only`: see WHO PROVES above.
 
     python3 affected_tests.py plan --base B --head H            # JSON plan, runs nothing
     python3 affected_tests.py run  --base B --head H [--heavy-lock L] [--lock-timeout S]
@@ -79,7 +82,8 @@ ROOT_CONFIG_PATTERNS = (
 ROOT_CONFIG_DIRS = (".github/", ".husky/", ".circleci/")
 JS_SOURCE = re.compile(r"\.(?:[cm]?[jt]sx?)$")
 NO_TESTS_TEXT = "No test files found"
-PYTEST_NO_TESTS = 5  # pytest's exit status when nothing was collected
+ESTATE_RUNNER = "scripts/run-estate-checks.py"
+NO_TESTS_EXIT = 5  # the runner's exit status when a selected suite shows no sign of a test
 
 DEFAULT_LOCK_TIMEOUT = 14400.0
 # Set, to the lock path, in the environment of a command that already runs holding that lock
@@ -162,6 +166,13 @@ def manifest_runs(root: Path) -> list[str]:
     return runs
 
 
+def runner_selects(root: Path) -> bool:
+    """Whether this checkout's runner knows `--only`. One that does not would ignore it and run
+    every suite, outside the heavy lock."""
+    path = root / ESTATE_RUNNER
+    return path.is_file() and '"--only" in argv' in path.read_text(encoding="utf-8")
+
+
 def vitest_script(root: Path) -> tuple[str | None, list[str]]:
     """`(npm script name, its vitest --config words)` for the repo's unit-test script.
 
@@ -194,7 +205,7 @@ def full_command(root: Path, runner: str | None, override: str | None) -> str:
             return f"npm run {script}"
         return "npx vitest run"
     if runner == "python-manifest":
-        return "python3 scripts/run-estate-checks.py"
+        return f"python3 {ESTATE_RUNNER}"
     raise ValueError("no full-suite command is known for this repository (no vitest dependency "
                      "and no scripts/test-manifest.txt); pass --full-command")
 
@@ -281,8 +292,12 @@ def plan(root: Path, base: str, head: str, full_override: str | None = None) -> 
     if not selected:
         return untraceable("no touched skill directory holds a manifest suite "
                            f"({', '.join(sorted(set(skipped))[:5])})")
+    if not runner_selects(root):
+        return untraceable(f"this checkout's {ESTATE_RUNNER} cannot run a selection "
+                           "(--only)")
     files = sorted(selected)
-    return affected(files, "python3 -m pytest -q " + " ".join(shlex.quote(f) for f in files),
+    command = f"python3 {ESTATE_RUNNER} --only " + " ".join(shlex.quote(f) for f in files)
+    return affected(files, command,
                     f"{len(files)} manifest suite(s) beside the change", sorted(set(skipped)))
 
 
@@ -341,7 +356,7 @@ def run(root: Path, base: str, head: str, lock: str, timeout: float,
         sys.stdout.write(line)
         seen_no_tests = seen_no_tests or NO_TESTS_TEXT in line
     status = proc.wait()
-    no_tests = (seen_no_tests if decided["runner"] == "vitest" else status == PYTEST_NO_TESTS)
+    no_tests = (seen_no_tests if decided["runner"] == "vitest" else status == NO_TESTS_EXIT)
     if no_tests and decided.get("github_checks"):
         # UNI-3681: not a pass here either. It adds no local full run: the declared check
         # proves the full suite, and no receipt status or PR goes out until it has succeeded.

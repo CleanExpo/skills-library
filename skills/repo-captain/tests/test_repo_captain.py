@@ -213,3 +213,7 @@ def test_catches_missing_routing_note(tree: Path):
     sk = tree / "skills/tao/SKILL.md"
     sk.write_text(sk.read_text(encoding="utf-8").replace(ROUTING_NOTE, "use something else"), encoding="utf-8")
     assert any("skills/tao/SKILL.md" in p for p in check_wiring(tree))
+
+
+if __name__ == "__main__":  # CI runs this file as a script (UNI-3667)
+    raise SystemExit(pytest.main([__file__, "-q"]))

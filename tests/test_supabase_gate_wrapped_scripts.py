@@ -108,6 +108,11 @@ RUNS_SCRIPT = (
     "{s} python3",
     "{s} supabase status",
     "env X=1 {s} supabase status",
+    "lockf /tmp/x.lock {s}",
+    "lockf -k -t 10 /tmp/x.lock env X=1 {s}",
+    "sudo lockf /tmp/x.lock {s}",
+    "flock /tmp/x.lock {s}",
+    "caffeinate -i {s}",
 )
 
 # These name the script and do not run it, or only check it.
@@ -122,6 +127,7 @@ NAMES_SCRIPT_ONLY = (
     "chmod +x {s}",
     "bash -n {s}",
     "if cat {s}; then echo; fi",
+    "lockf /tmp/x.lock cat {s}",
 )
 
 
@@ -343,6 +349,52 @@ class CaseInsideSubstitution(GateCase):
         arms = f'case "$1" in a) {READ} ;; b) echo none ;; esac'
         self.assert_permits(f"out=$( {arms} )")
         self.assert_permits(f"cat $( {arms} )")
+
+
+class CaseArmsMainRefusedStayRead(GateCase):
+    """main refused every substitution holding a `case`. Reading one must find every arm."""
+
+    BODIES = (
+        "case x in\n a) echo ;;\n (cat) {w} ;;\n esac",
+        "case x in (a) echo ;; (echo) {w} ;; esac",
+        "case x\nin\n echo) {w} ;;\n esac",
+        "case x in a) echo hi ;| cat) {w} ;; esac",
+        "case x in a) echo hi ;;& cat) {w} ;; esac",
+        "case x in\n cat | echo) {w} ;;\n esac",
+        "case x in \")\") echo ;; cat) {w} ;; esac",
+        "case x in a) ;; cat) {w}\n esac",
+    )
+
+    def test_a_write_in_any_arm_spelling_is_refused(self):
+        for body in self.BODIES:
+            for frame in ("out=$( {b} )", "cat $( {b} )", "{b}"):
+                command = frame.format(b=body.format(w=WRITE))
+                with self.subTest(command=command):
+                    self.assert_blocks(command, "BLOCKED")
+
+    def test_a_script_run_after_a_cd_inside_an_arm_is_read(self):
+        self.script("sub/write-rows.sh", f"#!/bin/bash\n{WRITE}\n")
+        for command in ("out=$( case x in a) cd sub && ./write-rows.sh ;; esac )",
+                        "case x in\n a) cd sub\n ./write-rows.sh ;;\n esac",
+                        "out=$( case x in (a) cd sub ;; esac; ./write-rows.sh )"):
+            with self.subTest(command=command):
+                self.assert_blocks(command, "write-rows.sh")
+
+    def test_a_cd_inside_an_arm_does_not_hide_a_script_in_the_starting_folder(self):
+        self.script("rows.sh", f"#!/bin/bash\n{WRITE}\n")
+        self.script("sub/rows.sh", f"#!/bin/bash\n{READ}\n")
+        self.assert_blocks("case x in\n a) cd sub ;;\n esac\n./rows.sh", "rows.sh")
+
+    def test_a_heredoc_holding_a_case_substitution_is_refused(self):
+        for owner in ("cat", "tee out.txt", "python3", "psql -h " + REMOTE):
+            for inner in ("case x in a) echo ;; esac", f"case x in a) {WRITE} ;; esac"):
+                command = f"{owner} <<EOF\n$({inner})\nEOF"
+                with self.subTest(command=command):
+                    self.assert_blocks(command, "BLOCKED")
+                    self.assert_blocks(f"out=$(\n{command}\n)", "BLOCKED")
+
+    def test_a_quoted_heredoc_holding_case_text_stays_data(self):
+        self.assert_permits("cat <<'EOF'\n$(case x in a) echo ;; esac)\nEOF\n" + READ)
 
 
 class FindPatterns(GateCase):

@@ -710,8 +710,12 @@ SQL_WRITE_STATEMENT = re.compile(
 )
 
 
-def split_heredocs(command: str) -> tuple[str, list[str]]:
+def split_heredocs(command: str) -> tuple[str | None, list[str]]:
     """Separate a command into shell text and foreign-language bodies.
+
+    The text is None when an unquoted heredoc holds a `case` substitution, whose end cannot
+    be found: the caller refuses. Leaving it "to be parsed" refused only while every case in
+    a substitution did.
 
     - A shell interpreter owns it  -> the body IS shell, leave it to be parsed.
     - Another language owns it     -> return it separately for a content check;
@@ -720,8 +724,10 @@ def split_heredocs(command: str) -> tuple[str, list[str]]:
       commit message)              -> the body is DATA, blank it.
     """
     foreign: list[str] = []
+    unbounded = False
 
     def replace(match: re.Match) -> str:
+        nonlocal unbounded
         line_start = command.rfind("\n", 0, match.start()) + 1
         marker_end = command.find("\n", match.start())
         line_tail = command[match.start():marker_end if marker_end != -1 else len(command)]
@@ -749,7 +755,8 @@ def split_heredocs(command: str) -> tuple[str, list[str]]:
         if not match.group(1):
             inner = _substitutions(body, heredoc=True)
             if inner is None:
-                return match.group(0)  # cannot bound it: leave it to be parsed, fail closed
+                unbounded = unbounded or bool(_CASE_WORD.search(body))
+                return match.group(0)  # cannot bound it: leave it to be parsed
             kept = "".join(f"$({text})\n" for text in inner)
         if any(o in CODE_INTERPRETERS for o in owners):
             foreign.append(body)
@@ -764,9 +771,10 @@ def split_heredocs(command: str) -> tuple[str, list[str]]:
         return match.group(0)
 
     try:
-        return HEREDOC.sub(replace, command), foreign
+        text = HEREDOC.sub(replace, command)
     except Exception:  # noqa: BLE001
         return command, []  # never let tidying decide the verdict
+    return (None if unbounded else text), foreign
 
 
 # os.path.basename("psql.exe") is "psql.exe", which is in no client set, so every
@@ -921,6 +929,11 @@ def _is_punctuation(token: str) -> bool:
     return bool(token) and set(token) <= set("();<>|&")
 
 
+# Programs that run an operand after their own (`lockf <file> <command>` is how this estate
+# holds a heavy lock). Used only to find script files; the name rules do not change.
+_RUNS_AN_OPERAND = frozenset({"flock", "lockf", "caffeinate"})
+
+
 def _direct_run_words(tokens: list[str]) -> dict[str, bool]:
     """{word: is it in the program's own place} for each word the shell may run as a file.
 
@@ -948,6 +961,7 @@ def _direct_run_words(tokens: list[str]) -> dict[str, bool]:
             continue
         words[rest[0]] = words.get(rest[0], False) or own
         unsure = (any(_cmd_name(t) in WRAPPERS for t in part[:len(part) - len(rest)])
+                  or _cmd_name(rest[0]) in _RUNS_AN_OPERAND
                   or rest[0].startswith(("-", "<", ">")) or rest[0].isdigit())
         if unsure:
             for word in _program_words(_without_find_patterns(rest), past_option_values=True):
@@ -996,34 +1010,25 @@ def _ends_case_arm(token: str) -> bool:
 
 
 def _case_arm_commands(tokens: list[str]) -> list[list[str]]:
-    """The command of each `case` arm inside one segment, read IN ADDITION to the segment.
+    """The words after each `)` of a segment, up to the next arm end: read IN ADDITION to the
+    segment, for every segment from the first `case` on.
 
     `;;` does not end a segment, and an arm on its own line begins with its pattern, so a
     pattern named like a data reader (`cat) psql ...`) or an earlier arm (`a) bash -n x ;; b)
-    psql ...`) hid the command that runs. The segment itself is still judged as before.
+    psql ...`) hid the command that runs. NO pattern grammar is modelled: a first version
+    looked for arm starts and missed `(cat) psql ...` on its own line. An extra reading of
+    words that are not a command can only add a refusal.
     """
-    starts: list[int] = []
-    if len(tokens) > 1 and tokens[1].startswith(")"):
-        starts.append(0)
-    seen_case = False
-    for index, token in enumerate(tokens):
-        if token == "case":
-            seen_case = True
-        elif token == "in" and seen_case:
-            starts.append(index + 1)
-            seen_case = False
-        elif _ends_case_arm(token):
-            starts.append(index + 1)
+    command = _strip_wrappers(tokens)
+    if command and _cmd_name(command[0]) == "find" and ")" not in "".join(command[1:2]):
+        tokens = _without_find_patterns(command)  # `\( -name prisma \)`: still a pattern
     arms: list[list[str]] = []
-    for start in starts:
-        if tokens[start:start + 1] == ["esac"]:
-            continue
-        end = next((i for i in range(start, len(tokens)) if _ends_case_arm(tokens[i])),
-                   len(tokens))
-        close = next((i for i in range(start, end)
-                      if _is_punctuation(tokens[i]) and ")" in tokens[i]), None)
-        if close is not None and tokens[close + 1:end]:
-            arms.append(tokens[close + 1:end])
+    for index, token in enumerate(tokens):
+        if _is_punctuation(token) and ")" in token:
+            end = next((i for i in range(index + 1, len(tokens)) if _ends_case_arm(tokens[i])),
+                       len(tokens))
+            if tokens[index + 1:end]:
+                arms.append(tokens[index + 1:end])
     return arms
 
 
@@ -1974,31 +1979,38 @@ def _walk(command: str, bases: tuple[str, ...] = (),
     be tokenised; the second item is the foreign-language heredoc bodies.
     """
     command, foreign = split_heredocs(command)
-    if not _tokenisable(command):
+    if command is None or not _tokenisable(command):
         return None, foreign
     groups = _substitutions_by_segment(command)
     if groups is None or (any(groups) and _nesting >= _MAX_SUBSTITUTION_NESTING):
         return None, foreign
     cwd = list(bases)
+    armed = list(bases)  # cwd, also following a cd written in a `case` arm
     segments: list[_Segment] = []
-    arms: list[_Segment] = []  # `case` arm commands, judged as well as their segment
+    arms: list[_Segment] = []  # extra readings of a `case`, judged as well as the segments
+    in_case = False
     in_test = False  # inside a `[[` that an earlier segment opened
     for seg_tokens in _shell_segments(command):
         if not seg_tokens:
             continue
         targets = _cd_targets(seg_tokens)
         too_deep = targets is None
-        for target in targets or []:
-            if os.path.isabs(target) or (len(target) > 1 and target[1] == ":"):
-                cwd.append(target)
-            elif cwd:
-                cwd.append(os.path.join(cwd[-1], target))
-            else:
-                cwd.append(target)
+        _follow(cwd, targets or [])
+        _follow(armed, targets or [])
         here = tuple(cwd)
         segments.append(_segment(seg_tokens, here, too_deep, in_test))
         in_test = _test_still_open(seg_tokens, in_test)
-        arms.extend(_segment(arm, here, False) for arm in _case_arm_commands(seg_tokens))
+        in_case = in_case or "case" in seg_tokens
+        if not in_case:
+            continue
+        # Only one arm runs, so a cd in an arm never moves `cwd`: the later segments are read
+        # in both places, which can only add a refusal.
+        for arm in _case_arm_commands(seg_tokens):
+            moves = _cd_targets(arm)
+            _follow(armed, moves or [])
+            arms.append(_segment(arm, tuple(armed), moves is None))
+        if armed != cwd:
+            arms.append(_segment(seg_tokens, tuple(armed), False))
     # Every substitution body is a command of its own, read at the same depth as the command
     # around it (UNI-3385), in the folder of the segment it sits in. When the text-level
     # grouping does not line up with the segments, each body is read in every folder the
@@ -2023,6 +2035,15 @@ def _walk(command: str, bases: tuple[str, ...] = (),
                 return None, foreign
             first.extend(inner)
     return first + segments + arms, foreign
+
+
+def _follow(stack: list[str], targets: list[str]) -> None:
+    """Move a cd stack into each target in order."""
+    for target in targets:
+        if os.path.isabs(target) or (len(target) > 1 and target[1] == ":") or not stack:
+            stack.append(target)
+        else:
+            stack.append(os.path.join(stack[-1], target))
 
 
 def _segment(tokens: list[str], here: tuple[str, ...], too_deep: bool,

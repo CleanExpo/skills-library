@@ -208,6 +208,13 @@ class ClaimedRowTest(HomeCase):
         self.seed(status="doing", claimed_by="captain")
         self.assertEqual(self.write("done")["status"], "superseded")
 
+    def test_only_a_todo_write_is_held_back_on_a_claimed_row(self):
+        for status in ("blocked", "cancelled", "superseded"):
+            with self.subTest(status=status):
+                self.seed(status="doing", claimed_by="captain")
+                row = self.write(status)
+                self.assertEqual((row["status"], row["claimed_by"]), (status, "captain"))
+
     def test_new_row_is_todo_and_unclaimed(self):
         self.seed()
         row = self.write("todo")

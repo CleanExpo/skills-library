@@ -71,7 +71,7 @@ def m(d):
                     fields["status"] = "superseded"
                     if "needs_phill" in j:
                         fields["needs_phill"] = False
-            elif j.get("claimed_by") and j.get("status") not in closed:
+            elif card["status"] == "todo" and j.get("claimed_by") and j.get("status") not in closed:
                 del fields["status"]  # somebody is on it: a todo write never takes it back
             j.update(fields, updated=now)
             return True

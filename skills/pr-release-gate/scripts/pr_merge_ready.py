@@ -286,9 +286,10 @@ def evaluate(p, runs, statuses, want_head=None, *, workflow_runs):
     return hard, pending
 
 
-def verdict(repo, pr, want_head=None):
+def verdict(repo, pr, want_head=None, read=None):
     """Return (state, head, blockers): one read of the rule, as one word, for a caller that
     reports on many PRs. The only place that word is worked out, so no caller keeps its own copy.
+    `read` is a fetch() answer the caller already holds, judged instead of reading again.
 
       "ready"       evaluate() found nothing wrong: ready for the founder to press Merge.
       "draft_only"  being a draft is the ONLY thing evaluate() found, and the merge state is
@@ -301,7 +302,7 @@ def verdict(repo, pr, want_head=None):
     evaluate() does not judge the merge state once something else blocks, so for a draft it
     is judged here: a draft that conflicts with main is not "only a draft"."""
     try:
-        p, runs, statuses, workflow_runs = fetch(repo, pr)
+        p, runs, statuses, workflow_runs = fetch(repo, pr) if read is None else read
         hard, pending = evaluate(p, runs, statuses, want_head, workflow_runs=workflow_runs)
         head, merge_state = p["headRefOid"], p["mergeStateStatus"]
     except UNREADABLE as e:

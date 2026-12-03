@@ -220,12 +220,279 @@ def merge_card(repo, number, head, kind, status, note=None):
                                  "needs_phill": status == "todo", "url": url})
 
 
+# ---------------------------------------------------------------- the classifier (spec 9.2)
+
+INSIDE = {"OWNER", "MEMBER", "COLLABORATOR"}
+BOTS = ("app/dependabot", "dependabot[bot]", "dependabot")
+READY_STATES = ("ready", "draft_only")
+RECENT = 4 * 3600  # a head this young reads "wait: recently pushed"
+RESIGN_WINDOW = 24 * 3600  # a sign-off this young can be carried over update-branch
+
+
+class Missing(Exception):
+    """A read that a deciding rule needs failed."""
+
+
+def when(text):
+    """An ISO time from GitHub as a timestamp; raises ValueError on anything else."""
+    return datetime.datetime.fromisoformat(str(text).replace("Z", "+00:00")).timestamp()
+
+
+class Facts:
+    """What was read about one PR. The only I/O is through the readers the caller supplies
+    (association, behind, jobs, committed), and only a rule that needs one calls it."""
+
+    def __init__(self, f, now):
+        self.f, self.now = f, now
+        self.card = f.get("card")
+        self.problem = None if self.card is None else board_outbox.record_problem(self.card)
+        self.read, self.error = f.get("read"), f.get("read_error") or "not read"
+        self.head, self.moved = f["head"], False
+        self.state, self.why, self.pending, self.failing, self.bad_runs = None, [], [], [], []
+        self.asked = {}
+        if self.read is not None:
+            try:
+                self.judge()
+            except pr_merge_ready.UNREADABLE as exc:
+                self.read, self.state, self.error = None, None, f"{type(exc).__name__}: {exc}"
+        open_step = None
+        if self.card is not None and not self.problem:
+            open_step = board_outbox.open_step(self.card)
+        self.step = open_step["text"] if open_step else None
+
+    def judge(self):
+        """Ask pr_merge_ready about the read. No rule of its own about what is green or ready."""
+        p, runs, statuses, workflow_runs = self.read
+        self.head = p["headRefOid"]
+        self.moved = self.head != self.f["head"]
+        self.state, _, self.why = pr_merge_ready.verdict(self.f["repo"], self.f["number"],
+                                                         self.f["head"], read=self.read)
+        if self.state == "unreadable":
+            raise pr_merge_ready.ReadError("; ".join(self.why))
+        _, pending = pr_merge_ready.evaluate(p, runs, statuses, workflow_runs=workflow_runs)
+        if not p["receiptStatuses"]:  # a receipt nobody has started on is not GitHub working
+            unsigned = pr_merge_ready.codex_blockers(p, statuses)[1]
+            pending = [x for x in pending if x not in unsigned]
+        self.pending = pending
+        others = [s for s in statuses if s["context"] != RECEIPT]
+        hard, _ = pr_merge_ready.check_blockers(runs, others, workflow_runs)
+        self.failing = sorted({b.split(": ", 1)[1] for b in hard})
+        green = [w for w in workflow_runs
+                 if w.get("status") == "completed" and w.get("conclusion") in pr_merge_ready.GREEN]
+        self.bad_runs = [w for w in workflow_runs
+                         if w.get("status") == "completed" and w.get("conclusion") not in pr_merge_ready.GREEN
+                         and pr_merge_ready.check_blockers([], [], [w] + green)[0]]  # not superseded
+
+    def ask(self, name, *args):
+        key = (name, *args)
+        if key not in self.asked:
+            try:
+                self.asked[key] = self.f[name](*args)
+            except pr_merge_ready.UNREADABLE as exc:
+                raise Missing(f"GitHub could not be read for its {name} ({exc})") from None
+        return self.asked[key]
+
+    def no_runner(self):
+        """(run, attempt) for each live failed run holding a job that got no runner and ran nothing."""
+        found = []
+        for w in self.bad_runs:
+            if w.get("conclusion") == "startup_failure":
+                continue
+            for j in self.ask("jobs", w["id"]):
+                if j.get("conclusion") == "failure" and not j.get("runner_name") and not j.get("steps"):
+                    found.append((w, j.get("run_attempt") or w.get("run_attempt") or 1))
+                    break
+        return found
+
+    def holds(self, kind):
+        if self.card is None or self.problem:
+            return []
+        return [h for h in board_outbox.open_holds(self.card, self.head) if h["kind"] == kind]
+
+
+def held(c, holds, otherwise):
+    if all(h["passed_head"] for h in holds):  # cleared, but on another head
+        return f"re-confirm cleared hold on {c.head[:12]} (see {holds[-1]['link']})"
+    return f"{otherwise}, see {holds[-1]['link']}"
+
+
+def ruling_needed(c):
+    holds = c.holds("ruling")
+    return ("RULING NEEDED", held(c, holds, "one question for Phill")) if holds else None
+
+
+def review_held(c):
+    if c.problem:
+        return "REVIEW HELD", f"hold record unreadable ({c.problem}); repair the PR card"
+    holds = c.holds("review")
+    return ("REVIEW HELD", held(c, holds, "the captain fixes the failed review")) if holds else None
+
+
+def unknown(c):
+    if c.f.get("board_error"):
+        return "UNKNOWN", f"the board could not be read ({str(c.f['board_error'])[:200]})"
+    if c.read is None:
+        return "UNKNOWN", f"the merge rule could not read GitHub for this PR ({c.error[:200]})"
+    return None
+
+
+def waiting(c):
+    if c.read is None:
+        return None
+    if c.moved:
+        return "WAITING", "the head moved while it was read; it is read again next run"
+    if c.read[0]["state"] != "OPEN":
+        return "WAITING", f"GitHub now says the PR is {c.read[0]['state']}"
+    return ("WAITING", f"on GitHub checks: {c.pending}") if c.pending else None
+
+
+def ready_do_first(c):
+    return ("READY, DO FIRST", c.step) if c.state in READY_STATES and c.step else None
+
+
+def ready(c):
+    return ("READY", "merge" if c.state == "ready" else "Ready for review, then merge") \
+        if c.state in READY_STATES else None
+
+
+def founder_decision(c):
+    if c.read is None:
+        return None
+    reasons, missing = [], None
+    for w in c.bad_runs:
+        if w.get("conclusion") == "startup_failure":
+            if (w.get("triggering_actor") or {}).get("type") == "Bot":
+                reasons.append(f"a startup_failure run triggered by a bot ({w.get('name')})")
+            elif (w.get("run_attempt") or 1) >= 2:
+                reasons.append(f"a startup failure on run attempt {w['run_attempt']} ({w.get('name')})")
+    if c.f["author"] not in BOTS:
+        try:
+            association = c.ask("association")
+            if association not in INSIDE:
+                reasons.append(f"outside author (GitHub says {association})")
+        except Missing as exc:
+            missing = exc
+    try:
+        reasons += [f"no runner on run attempt {n} ({w.get('name')})" for w, n in c.no_runner() if n >= 2]
+    except Missing as exc:
+        missing = missing or exc
+    if reasons:
+        return "FOUNDER DECISION", "; ".join(reasons)
+    if missing:
+        raise missing
+    return None
+
+
+def machine_fault(c):
+    if c.read is None:
+        return None
+    reasons = [f"startup_failure ({w.get('name')})" for w in c.bad_runs if w.get("conclusion") == "startup_failure"]
+    reasons += [f"no runner ({w.get('name')})" for w, _ in c.no_runner()]
+    return ("MACHINE FAULT", "the captain re-runs it once: " + "; ".join(reasons)) if reasons else None
+
+
+def out_of_date(c):
+    if not c.failing:
+        return None
+    try:
+        behind = c.ask("behind")
+    except Missing:
+        raise Missing(f"RED on {c.failing} and UNKNOWN how far behind main: GitHub could not be read") from None
+    if not behind:
+        return None
+    if c.f["author"] in BOTS:
+        route = ("Dependabot rebase" if c.f["main_green"] else "no rebase while main is not green")
+        return "OUT OF DATE", f"red on {c.failing}, {behind} behind {'a green ' if c.f['main_green'] else ''}main: {route}"
+    latest = (c.read[0]["receiptStatuses"] or [{}])[0]
+    try:
+        fresh = latest.get("state") == "success" and c.now - when(latest.get("created_at")) < RESIGN_WINDOW
+    except ValueError:
+        fresh = False
+    route = ("the captain runs update-branch, then resign-after-update" if fresh
+             else "no allowed route seen until Phase 2")
+    return "OUT OF DATE", f"RED on {c.failing} ({behind} behind main): {route}"
+
+
+def needs_work(c):
+    if c.read is None:
+        return None
+    p, _, statuses, _ = c.read
+    if c.failing:
+        return "NEEDS WORK", f"fix: RED on {c.failing}"
+    if p["mergeStateStatus"] == "DIRTY":
+        return "NEEDS WORK", "fix: it conflicts with main"
+    threads = p["reviewThreads"]
+    if threads["pageInfo"]["hasNextPage"] or any(not t["isResolved"] for t in threads["nodes"]):
+        return "NEEDS WORK", "threads: review threads are open"
+    if any(pr_merge_ready.codex_blockers(p, statuses)):
+        return "NEEDS WORK", "sign: checks green, no valid release receipt on this head"
+    return None
+
+
+def unclassified(c):
+    return "UNCLASSIFIED", "no rule fits this state; shown to Phill"
+
+
+RULES = (ruling_needed, review_held, unknown, waiting, ready_do_first, ready,
+         founder_decision, machine_fault, out_of_date, needs_work, unclassified)
+AGEING = ("MACHINE FAULT", "OUT OF DATE", "NEEDS WORK")
+
+
+def classify(f, now):
+    """The class of one PR: spec 9.2, in order, first match wins.
+
+    `f` holds repo, number, head (as listed), author, main_green, card (the PR card row or
+    None), board_error, read (a pr_merge_ready.fetch answer or None), read_error and the
+    readers association(), behind(), jobs(run_id) and committed(). A reader that fails makes
+    the PR UNKNOWN only when the deciding rule needs it."""
+    c = Facts(f, now)
+    missing = None
+    try:
+        got = next((answer for answer in (rule(c) for rule in RULES) if answer), None)
+        if got and got[0] in AGEING:
+            try:
+                age = now - when(c.ask("committed"))
+            except ValueError as exc:
+                raise Missing(f"the commit date is not a time ({exc})") from None
+            if age < RECENT:
+                got = got[0], f"wait: recently pushed ({got[1]})"
+    except Missing as exc:
+        missing = str(exc)
+        got = "UNKNOWN", missing[:300]
+    if got is None:
+        return None
+    latest = (c.read[0]["receiptStatuses"] or [{}])[0] if c.read is not None else {}
+    return {"repo": f["repo"], "number": f["number"], "head": c.head, "listed_head": f["head"],
+            "class": got[0], "next": got[1], "why": list(c.why), "state": c.state, "step": c.step,
+            "failing": c.failing, "behind": c.asked.get(("behind",)), "moved": c.moved,
+            "signed": latest.get("state") == "success",
+            "read_failed": bool(c.read is None or f.get("board_error") or missing)}
+
+
+def need_line(got):
+    """What the report says a classified PR needs."""
+    cls, draft = got["class"], got["state"] == "draft_only"
+    if cls == "READY":
+        return ('DRAFT, everything else passed: Phill presses "Ready for review", then Merge' if draft
+                else "READY FOR PHILL'S MERGE (the pr_merge_ready rule passed on this head)")
+    if cls == "READY, DO FIRST":
+        then = 'press "Ready for review", then Merge' if draft else "merge"
+        return f"DO FIRST, then {then}: {got['step']} (the pr_merge_ready rule passed on this head)"
+    if cls == "UNKNOWN":
+        return f"UNKNOWN: {got['next']}; nothing was done for it this run"
+    why = "; ".join(got["why"])[:400]
+    return f"NOT READY for merge: {cls}: {got['next']}" + (f"; {why}" if why else "")
+
+
+# ---------------------------------------------------------------- the bot lane
+
+
 def lane_alive(pid):
     """True while that process is still a bot lane. When ps cannot be run it counts as running:
     not knowing must not start a second one."""
     try:
         r = run(["/bin/ps", "-p", str(pid), "-o", "command="])
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         return True
     return BOT.name in r.stdout
 

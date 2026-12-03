@@ -21,6 +21,7 @@
 #     file writes are state_write.py calls, each checked. (Review of 3596c5b7: an unchecked
 #     append to a scratch report file let a run publish a truncated report and exit 0.) The
 #     exit status is computed explicitly (RC), never left to a last command.
+# To stop it (UNI-3748): create ~/.local/state/pr-shepherd/PAUSE; remove the file to resume.
 # Test hooks (tests/test_pr_shepherd.py): SHEPHERD_SCRIPTS, SHEPHERD_REPOS, SHEPHERD_PYTHON.
 export PATH="/Users/phillmcgurk/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 unset GIT_ASKPASS
@@ -31,6 +32,16 @@ SW() { "$PY" "$SCRIPTS/state_write.py" "$@"; }
 die() { echo "pr_shepherd_all.sh: $*" >&2; exit 1; }
 RC=0
 fail() { echo "pr_shepherd_all.sh: $*" >&2; RC=1; }
+
+# Pause (UNI-3748), checked before anything else: a paused shepherd writes no card and no
+# report, and starts no repo, so no bot lane either. -L: a dangling link still pauses.
+PAUSE="$STATE/PAUSE"
+if [ -e "$PAUSE" ] || [ -L "$PAUSE" ]; then
+  since="an unknown time"
+  [ -e "$PAUSE" ] && since="$(date -u -r "$PAUSE" +%Y-%m-%dT%H:%M:%SZ)"
+  echo "pr_shepherd_all.sh: paused since $since; nothing was run or written. Remove $PAUSE to resume."
+  exit 0
+fi
 
 SW probe "$STATE" || die "state folder $STATE is not writable; no repo was run and no report can be kept"
 STAMP="$(date -u +%Y%m%dT%H%MZ)"

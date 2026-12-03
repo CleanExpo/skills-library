@@ -25,6 +25,9 @@ Done rule gates only a new "done" claim (UNI-3298 already marks replaced reviews
 "superseded"). A row that carries a pinned completion_contract is delivery work: "done" is
 sent unchanged and the Done rule alone decides.
 
+A CLAIMED ROW (UNI-3748). A "todo" write on an open row that somebody has claimed keeps that
+row's status; the rest of the write applies, and a close still works.
+
 This is the one owner of the board write; bot_receipt.py, pr_shepherd.py and
 pr_shepherd_all.sh all call it.
 
@@ -57,16 +60,19 @@ card = json.loads(sys.argv[1])
 now = datetime.datetime.now(datetime.timezone.utc).isoformat()
 def m(d):
     jobs = d["jobs"] if isinstance(d, dict) else d
+    closed = ("done", "superseded", "cancelled")
     for j in jobs:
         if j.get("id") == card["id"]:
             fields = {k: v for k, v in card.items() if k != "id"}
             if card["status"] == "done":
-                if j.get("status") in ("done", "superseded", "cancelled"):
+                if j.get("status") in closed:
                     return True
                 if j.get("completion_contract") is None:
                     fields["status"] = "superseded"
                     if "needs_phill" in j:
                         fields["needs_phill"] = False
+            elif card["status"] == "todo" and j.get("claimed_by") and j.get("status") not in closed:
+                del fields["status"]  # somebody is on it: a todo write never takes it back
             j.update(fields, updated=now)
             return True
     if card["status"] != "done":

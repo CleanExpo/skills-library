@@ -71,6 +71,7 @@ import socket
 import subprocess
 import sys
 import traceback
+import stat
 import tempfile
 import time
 # `fcntl` lives only in CPython's POSIX branch, and importing it unconditionally was the
@@ -1800,19 +1801,44 @@ def place_checkout_sign_in(ctx: "Ctx") -> None:
         return  # nothing was ever written, so nothing to add or take away
     home = getattr(ctx, "job_home", None)
     if not (home and os.path.basename(os.path.normpath(home)).startswith(JOB_HOME_PREFIX)
-            and os.path.isdir(home)):
+            and os.path.isdir(home) and not os.path.islink(home)):
         raise Unrunnable(f"no job HOME of the mirror's own to hold the checkout's sign-in "
                          f"(found {home!r}); the host's HOME is never written")
     config = os.path.join(home, ".gitconfig")
-    if getattr(ctx, "origin_signed_in", False):
-        command = ["git", "config", "--file", config, "--replace-all", include[0], include[1]]
+    # Steps run the pull request's code in this HOME, so one may have made .gitconfig a link
+    # to a real file (review of 9705d302, P1). Never write through it: read the current file
+    # without following a link, edit a private copy, and rename that over the name. A rename
+    # replaces whatever is at the name and never writes where a link points.
+    try:
+        fd = os.open(config, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except FileNotFoundError:
+        current = b""
+    except OSError as exc:  # ELOOP: a link; anything else: unreadable
+        raise Unrunnable(f"the job HOME's .gitconfig is a link or unreadable ({exc}); the "
+                         "checkout's sign-in is not written through it") from exc
     else:
-        command = ["git", "config", "--file", config, "--unset-all", include[0]]
-    done = subprocess.run(command, capture_output=True, text=True)
-    # --unset-all exits 5 when the key is not there: already as wanted.
-    if done.returncode and not (done.returncode == 5 and "--unset-all" in command):
-        raise Unrunnable("could not record the checkout's sign-in in the job HOME: "
-                         + (done.stderr or done.stdout or f"exit {done.returncode}").strip())
+        with os.fdopen(fd, "rb") as fh:
+            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                raise Unrunnable("the job HOME's .gitconfig is not a regular file; the "
+                                 "checkout's sign-in is not written through it")
+            current = fh.read()
+    tmp_fd, tmp = tempfile.mkstemp(prefix=".gitconfig-", dir=home)
+    try:
+        with os.fdopen(tmp_fd, "wb") as fh:
+            fh.write(current)
+        if getattr(ctx, "origin_signed_in", False):
+            command = ["git", "config", "--file", tmp, "--replace-all", include[0], include[1]]
+        else:
+            command = ["git", "config", "--file", tmp, "--unset-all", include[0]]
+        done = subprocess.run(command, capture_output=True, text=True)
+        # --unset-all exits 5 when the key is not there: already as wanted.
+        if done.returncode and not (done.returncode == 5 and "--unset-all" in command):
+            raise Unrunnable("could not record the checkout's sign-in in the job HOME: "
+                             + (done.stderr or done.stdout or f"exit {done.returncode}").strip())
+        os.replace(tmp, config)
+    finally:
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
 
 
 def own_git_sign_in(ctx: "Ctx") -> tuple[list[str], dict]:

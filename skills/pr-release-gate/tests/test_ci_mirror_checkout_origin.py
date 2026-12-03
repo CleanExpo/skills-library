@@ -532,6 +532,22 @@ class CheckoutOriginTests(unittest.TestCase):
         self.assertEqual(self._statuses(rows), ["SKIP-setup", "PASS", "SKIP-setup", "FAIL"],
                          rows)
 
+    def test_a_link_a_step_planted_is_never_written_through(self):
+        """Review of 9705d302 (P1): a step made $HOME/.gitconfig (or $HOME itself) a link to
+        a real file, and the next step's `git config --file` wrote the include there. The
+        file the link names stays byte-identical; the step that would need the write FAILs."""
+        outside = self.host_home.parent / "outside"
+        outside.mkdir()
+        target = outside / ".gitconfig"
+        plants = (("config link", f'ln -sf "{target}" "$HOME/.gitconfig"'),
+                  ("home link", f'cd /\nrm -rf "$HOME"\nln -s "{outside}" "$HOME"'))
+        for name, plant in plants:
+            with self.subTest(name):
+                target.write_bytes(b"[user]\n\tname = real\n")
+                rows = self._job(CHECKOUT, {"name": "plant", "run": plant}, READ)
+                self.assertEqual(target.read_bytes(), b"[user]\n\tname = real\n", rows)
+                self.assertEqual(self._statuses(rows), ["SKIP-setup", "PASS", "FAIL"], rows)
+
     def test_without_a_job_home_of_its_own_the_sign_in_is_not_written(self):
         """The sign-in goes only into the mirror's scratch HOME, never another folder."""
         for home in (None, str(self.host_home)):

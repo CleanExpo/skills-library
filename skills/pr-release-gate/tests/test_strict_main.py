@@ -27,6 +27,7 @@ TESTS = Path(__file__).resolve().parent
 CAPTAIN = TESTS.parents[1] / "repo-captain" / "tests" / "test_repo_captain.py"
 OWNER_SUITES = ("test_pr_pause.py", "test_pr_rule_unchanged.py")
 MARK = "STRICT MAIN: FAIL"
+ROOT_LINE = "ROOT = Path(__file__).resolve().parents[3]\n"
 
 
 def run(argv, cwd=None):
@@ -203,6 +204,10 @@ def test_zzfixture(zzbroken: None) -> None:
 
 def test_ledger_columns_match_real_ledger() -> None:
     pytest.skip("planted: unreadable ledger")
+
+
+def test_zzroot() -> None:
+    assert (ROOT / "skills" / "repo-captain" / "SKILL.md").is_file(), ROOT
 '''
 
 
@@ -210,7 +215,11 @@ class CaptainMainTest(TempCase):
     def setUp(self):
         super().setUp()
         self.copy = self.tmp / "test_copy.py"
-        self.copy.write_text(CAPTAIN.read_text(encoding="utf-8") + PLANT, encoding="utf-8")
+        source = CAPTAIN.read_text(encoding="utf-8")
+        # The copy is told where the repository is, never left to work it out from its folder.
+        self.assertEqual(source.count(ROOT_LINE), 1, "the captain suite's ROOT line has changed")
+        source = source.replace(ROOT_LINE, "ROOT = Path(%r)\n" % str(CAPTAIN.parents[3]))
+        self.copy.write_text(source + PLANT, encoding="utf-8")
         # Its own settings file, so its folder is the root. Without one pytest roots at the
         # folder shared with the caller and lists everything above the copy: minutes on a
         # full temp drive.
@@ -218,6 +227,12 @@ class CaptainMainTest(TempCase):
 
     def select(self, expression):
         return run([str(self.copy), "-k", expression], cwd=self.tmp)
+
+    def test_the_copy_reads_the_real_repository_wherever_it_is_put(self):
+        # A copy that works out the repository from its own folder breaks under a shallow
+        # temporary root such as /tmp on Linux, before any planted case runs.
+        r = self.select("zzroot")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_a_pass_alone_or_beside_the_allowed_skip_exits_0(self):
         for expression in ("zzpass", "zzpass or ledger_columns_match"):

@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -64,6 +65,31 @@ class CleanEnvTests(unittest.TestCase):
         env = clean_env.minimal_env({"PATH": "/bin", "HOME": "/h", "SYSTEMROOT": "x", "AWS_SECRET": "y"},
                                     windows=False)
         self.assertEqual(env, {"PATH": "/bin", "HOME": "/h", "TERM": "dumb"})
+
+    def test_posix_lowercase_path_and_home_cannot_override(self):
+        # Review of 33306991, P1: case-folding on POSIX let `path`/`home` win.
+        env = clean_env.minimal_env({"PATH": "/trusted/bin", "HOME": "/home/reviewer",
+                                     "path": "/untrusted/bin", "home": "/untrusted/home",
+                                     "NODE_OPTIONS": "--bad"}, windows=False)
+        self.assertEqual(env, {"PATH": "/trusted/bin", "HOME": "/home/reviewer", "TERM": "dumb"})
+
+    def test_a_program_in_the_working_directory_never_runs(self):
+        # Review of 33306991, P1: on Windows shutil.which searched cwd first, so a planted
+        # python.cmd ran (exit 23). The planted file must never be chosen over the clean PATH.
+        name = "python.cmd" if os.name == "nt" else "python3"
+        body = "@exit /b 23\r\n" if os.name == "nt" else "#!/bin/sh\nexit 23\n"
+        with tempfile.TemporaryDirectory() as d:
+            planted = Path(d) / name
+            planted.write_text(body, encoding="utf-8")
+            planted.chmod(0o755)
+            bare = "python" if os.name == "nt" else "python3"
+            r = subprocess.run([sys.executable, str(SCRIPT), "--", bare, "-c", "print(42)"],
+                               cwd=d, capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 23, "the program planted in the working directory ran")
+            # Also at the function level: "." and empty PATH entries are never searched.
+            found = clean_env.find_on_path(bare, {"PATH": os.pathsep.join(["", ".", d.replace(d, ".")]),
+                                                  "PATHEXT": ".CMD;.EXE"})
+            self.assertIsNone(found)
 
     def test_child_exit_code_is_returned(self):
         r = subprocess.run([sys.executable, str(SCRIPT), "--", sys.executable, "-c", "raise SystemExit(7)"])

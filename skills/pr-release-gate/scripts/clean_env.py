@@ -27,7 +27,6 @@ so Python reads files as UTF-8, as it does on the Linux CI. Nothing else is pass
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import sys
 from typing import List, Mapping
@@ -42,7 +41,10 @@ WINDOWS_KEYS = ("SYSTEMROOT", "WINDIR", "TEMP", "TMP", "USERPROFILE", "PATHEXT",
 def minimal_env(source: Mapping[str, str], windows: bool | None = None) -> dict:
     """The allow-listed environment for a clean run. Built up, never filtered down."""
     windows = (os.name == "nt") if windows is None else windows
-    upper = {k.upper(): v for k, v in source.items()}  # Windows env names are case-insensitive
+    # Windows env names are case-insensitive, so fold them there only. On POSIX they are
+    # case-sensitive: folding let a lowercase `path` or `home` override PATH and HOME
+    # (P1, independent review of 33306991). POSIX copies the exact uppercase keys.
+    upper = {k.upper(): v for k, v in source.items()} if windows else dict(source)
     keys = BASE_KEYS + (WINDOWS_KEYS if windows else ())
     env = {k: upper[k] for k in keys if k in upper}
     if "HOME" not in env and windows and "USERPROFILE" in env:
@@ -56,10 +58,39 @@ def minimal_env(source: Mapping[str, str], windows: bool | None = None) -> dict:
     return env
 
 
+def find_on_path(name: str, env: Mapping[str, str], windows: bool | None = None) -> str | None:
+    """Look for `name` in the explicit entries of the CLEAN PATH only.
+
+    Not shutil.which: on Windows it searches the current directory first even when a path
+    is given, so a python.cmd planted in the repository ran instead of Python (P1,
+    independent review of 33306991). Empty and "." entries are skipped for the same reason.
+    A name that already holds a directory part is returned as given: the caller chose it.
+    """
+    windows = (os.name == "nt") if windows is None else windows
+    if os.path.dirname(name):
+        return name
+    exts = [""]
+    if windows:
+        pathext = env.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD"
+        exts = [""] + [e for e in pathext.split(";") if e] if os.path.splitext(name)[1] else \
+               [e for e in pathext.split(";") if e]
+    for d in (env.get("PATH") or "").split(os.pathsep):
+        d = d.strip().strip('"')
+        if not d or d == "." or not os.path.isabs(d):
+            continue
+        for ext in exts:
+            cand = os.path.join(d, name + ext)
+            if os.path.isfile(cand) and (windows or os.access(cand, os.X_OK)):
+                return cand
+    return None
+
+
 def resolve(cmd: List[str], env: Mapping[str, str]) -> List[str]:
-    """Find the program on the CLEAN PATH (so `npm` finds npm.cmd on Windows). No shell."""
-    found = shutil.which(cmd[0], path=env.get("PATH"))
-    return [found or cmd[0]] + cmd[1:]
+    """Return the command with its program resolved on the clean PATH. No shell, no cwd."""
+    found = find_on_path(cmd[0], env)
+    if found is None:
+        raise FileNotFoundError(cmd[0])
+    return [found] + cmd[1:]
 
 
 def main(argv: List[str]) -> int:

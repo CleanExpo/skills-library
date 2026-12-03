@@ -1,0 +1,628 @@
+{
+ "author": {
+  "is_dependabot": false,
+  "type": "User"
+ },
+ "author_association": "OWNER",
+ "behind_main": 9,
+ "captured_at": "2026-12-03T06:41:11+00:00",
+ "failed_run_jobs": {
+  "46740766914": {
+   "jobs": [
+    {
+     "conclusion": "success",
+     "name": "money-oracle",
+     "run_attempt": 1,
+     "runner_name": "GitHub Actions 1000342139",
+     "steps": 8
+    },
+    {
+     "conclusion": "success",
+     "name": "Unit Tests shard 2/4",
+     "run_attempt": 1,
+     "runner_name": "GitHub Actions 1000342144",
+     "steps": 17
+    },
+    {
+     "conclusion": "success",
+     "name": "Unit Tests shard 4/4",
+     "run_attempt": 1,
+     "runner_name": "GitHub Actions 1000342143",
+     "steps": 17
+    },
+    {
+     "conclusion": "success",
+     "name": "Unit Tests shard 1/4",
+     "run_attempt": 1,
+     "runner_name": "GitHub Actions 1000342145",
+     "steps": 17
+    },
+    {
+     "conclusion": "failure",
+     "name": "Quality Checks",
+     "run_attempt": 1,
+     "runner_name": "GitHub Actions 1000342147",
+     "steps": 45
+    },
+    {
+     "conclusion": "success",
+     "name": "Unit Tests shard 3/4",
+     "run_attempt": 1,
+     "runner_name": "GitHub Actions 1000342146",
+     "steps": 17
+    },
+    {
+     "conclusion": "success",
+     "name": "Unit Tests",
+     "run_attempt": 1,
+     "runner_name": "GitHub Actions 1000342154",
+     "steps": 3
+    }
+   ],
+   "total_count": 7
+  }
+ },
+ "fetch": {
+  "check_runs": [
+   {
+    "app": {
+     "slug": "github-actions"
+    },
+    "check_suite": {
+     "id": 127129577863
+    },
+    "conclusion": "success",
+    "name": "receipt",
+    "status": "completed",
+    "workflow": {
+     "created_at": "2026-12-03T00:34:31Z",
+     "id": 432234689
+    }
+   },
+   {
+    "app": {
+     "slug": "github-actions"
+    },
+    "check_suite": {
+     "id": 127129577863
+    },
+    "conclusion": "success",
+    "name": "verdict-tests",
+    "status": "completed",
+    "workflow": {
+     "created_at": "2026-12-03T00:34:31Z",
+     "id": 432234689
+    }
+   },
+   {
+    "app": {
+     "slug": "github-actions"
+    },
+    "check_suite": {
+     "id": 126415319150
+    },
+    "conclusion": "success",
+    "name": "Unit Tests",
+    "status": "completed",
+    "workflow": {
+     "created_at": "2026-12-01T20:42:46Z",
+     "id": 254267762
+    }
+   },
+   {
+    "app": {
+     "slug": "github-actions"
+    },
+    "check_suite": {
+     "id": 126415318841
+    },
+    "conclusion": "success",
+    "name": "receipt",
+    "status": "completed",
+    "workflow": {
+     "created_at": "2026-12-01T20:42:46Z",
+     "id": 432234689
+    }
+   },
+   {
+    "app": {
+     "slug": "vercel"
+    },
+    "check_suite": {
+     "id": 126074096284
+    },
+    "conclusion": "success",
+    "name": "Vercel Preview Comments",
+    "status": "completed",
+    "workflow": null
+   },
+   {
+    "app": {
+     "slug": "github-actions"
+    },
+    "check_suite": {
+     "id": 126415319892
+    },
+    "conclusion": "success",
+    "name": "Route Safety Scan",
+    "status": "completed",
+    "workflow": {
+     "created_at": "2026-12-01T20:42:46Z",
+     "id": 291759026
+    }
+   },
+   {
+    "app": {
+     "slug": "github-actions"
+    },
+    "check_suite": {
+     "id": 126415319150
+    },
+    "conclusion": "success",
+    "name": "Unit Tests shard 3/4",
+    "status": "completed",
+    "workflow": {
+     "created_at": "2026-12-01T20:42:46Z",
+     "id": 254267762
+    }
+   },
+   {
+    "app": {
+     "slug": "github-actions"
+    },
+    "check_suite": {
+     "id": 126415319150
+    },
+    "conclusion": "failure",
+    "name": "Quality Checks",
+    "status": "completed",
+    "workflow": {
+     "created_at": "2026-12-01T20:42:46Z",
+     "id": 254267762
+    }
+   },
+   {
+    "app": {
+     "slug": "github-actions"
+    },
+    "check_suite": {
+     "id": 126415319150
+    },
+    "conclusion": "success",
+    "name": "Unit Tests shard 1/4",
+    "status": "completed",
+    "workflow": {
+     "created_at": "2026-12-01T20:42:46Z",
+     "id": 254267762
+    }
+   },
+   {
+    "app": {
+     "slug": "github-actions"
+    },
+    "check_suite": {
+     "id": 126415319150
+    },
+    "conclusion": "success",
+    "name": "Unit Tests shard 4/4",
+    "status": "completed",
+    "workflow": {
+     "created_at": "2026-12-01T20:42:46Z",
+     "id": 254267762
+    }
+   },
+   {
+    "app": {
+     "slug": "github-actions"
+    },
+    "check_suite": {
+     "id": 126415319150
+    },
+    "conclusion": "success",
+    "name": "Unit Tests shard 2/4",
+    "status": "completed",
+    "workflow": {
+     "created_at": "2026-12-01T20:42:46Z",
+     "id": 254267762
+    }
+   },
+   {
+    "app": {
+     "slug": "github-actions"
+    },
+    "check_suite": {
+     "id": 126415319326
+    },
+    "conclusion": "success",
+    "name": "Validate .claude/DESIGN.md",
+    "status": "completed",
+    "workflow": {
+     "created_at": "2026-12-01T20:42:46Z",
+     "id": 274591904
+    }
+   },
+   {
+    "app": {
+     "slug": "github-actions"
+    },
+    "check_suite": {
+     "id": 126415319265
+    },
+    "conclusion": "success",
+    "name": "Migration additive-only",
+    "status": "completed",
+    "workflow": {
+     "created_at": "2026-12-01T20:42:46Z",
+     "id": 436702009
+    }
+   },
+   {
+    "app": {
+     "slug": "github-actions"
+    },
+    "check_suite": {
+     "id": 126415319672
+    },
+    "conclusion": "success",
+    "name": "evals",
+    "status": "completed",
+    "workflow": {
+     "created_at": "2026-12-01T20:42:46Z",
+     "id": 348133258
+    }
+   },
+   {
+    "app": {
+     "slug": "github-actions"
+    },
+    "check_suite": {
+     "id": 126415319150
+    },
+    "conclusion": "success",
+    "name": "money-oracle",
+    "status": "completed",
+    "workflow": {
+     "created_at": "2026-12-01T20:42:46Z",
+     "id": 254267762
+    }
+   },
+   {
+    "app": {
+     "slug": "github-actions"
+    },
+    "check_suite": {
+     "id": 126415319157
+    },
+    "conclusion": "success",
+    "name": "Migration applied on production",
+    "status": "completed",
+    "workflow": {
+     "created_at": "2026-12-01T20:42:46Z",
+     "id": 426407255
+    }
+   },
+   {
+    "app": {
+     "slug": "github-actions"
+    },
+    "check_suite": {
+     "id": 126415318841
+    },
+    "conclusion": "success",
+    "name": "verdict-tests",
+    "status": "completed",
+    "workflow": {
+     "created_at": "2026-12-01T20:42:46Z",
+     "id": 432234689
+    }
+   },
+   {
+    "app": {
+     "slug": "github-actions"
+    },
+    "check_suite": {
+     "id": 126074524339
+    },
+    "conclusion": "success",
+    "name": "Unit Tests",
+    "status": "completed",
+    "workflow": {
+     "created_at": "2026-12-01T09:19:00Z",
+     "id": 254267762
+    }
+   },
+   {
+    "app": {
+     "slug": "github-actions"
+    },
+    "check_suite": {
+     "id": 126074524339
+    },
+    "conclusion": "success",
+    "name": "Unit Tests shard 4/4",
+    "status": "completed",
+    "workflow": {
+     "created_at": "2026-12-01T09:19:00Z",
+     "id": 254267762
+    }
+   },
+   {
+    "app": {
+     "slug": "github-actions"
+    },
+    "check_suite": {
+     "id": 126074524339
+    },
+    "conclusion": "success",
+    "name": "Unit Tests shard 3/4",
+    "status": "completed",
+    "workflow": {
+     "created_at": "2026-12-01T09:19:00Z",
+     "id": 254267762
+    }
+   },
+   {
+    "app": {
+     "slug": "github-actions"
+    },
+    "check_suite": {
+     "id": 126074524339
+    },
+    "conclusion": "success",
+    "name": "Unit Tests shard 1/4",
+    "status": "completed",
+    "workflow": {
+     "created_at": "2026-12-01T09:19:00Z",
+     "id": 254267762
+    }
+   },
+   {
+    "app": {
+     "slug": "github-actions"
+    },
+    "check_suite": {
+     "id": 126074524339
+    },
+    "conclusion": "success",
+    "name": "Unit Tests shard 2/4",
+    "status": "completed",
+    "workflow": {
+     "created_at": "2026-12-01T09:19:00Z",
+     "id": 254267762
+    }
+   },
+   {
+    "app": {
+     "slug": "github-actions"
+    },
+    "check_suite": {
+     "id": 126074524339
+    },
+    "conclusion": "success",
+    "name": "Quality Checks",
+    "status": "completed",
+    "workflow": {
+     "created_at": "2026-12-01T09:19:00Z",
+     "id": 254267762
+    }
+   },
+   {
+    "app": {
+     "slug": "github-actions"
+    },
+    "check_suite": {
+     "id": 126074524339
+    },
+    "conclusion": "success",
+    "name": "money-oracle",
+    "status": "completed",
+    "workflow": {
+     "created_at": "2026-12-01T09:19:00Z",
+     "id": 254267762
+    }
+   },
+   {
+    "app": {
+     "slug": "github-actions"
+    },
+    "check_suite": {
+     "id": 126074416344
+    },
+    "conclusion": "success",
+    "name": "evals",
+    "status": "completed",
+    "workflow": {
+     "created_at": "2026-12-01T09:18:45Z",
+     "id": 348133258
+    }
+   }
+  ],
+  "pull": {
+   "headRefOid": "527cecf323429259bb751dff60e257da45a611a2",
+   "isDraft": true,
+   "mergeStateStatus": "UNSTABLE",
+   "publisherId": 1000,
+   "receiptStatuses": [
+    {
+     "context": "nexus/release-receipt",
+     "creator": {
+      "id": 1000,
+      "login": "publisher"
+     },
+     "description": "PASS reviewer=codex review=09a96444c595",
+     "state": "success"
+    }
+   ],
+   "reviewThreads": {
+    "nodes": [],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "state": "OPEN"
+  },
+  "statuses": [
+   {
+    "context": "Vercel",
+    "description": null,
+    "state": "success"
+   },
+   {
+    "context": "nexus/release-receipt",
+    "description": "PASS reviewer=codex review=09a96444c595",
+    "state": "success"
+   },
+   {
+    "context": "CodeRabbit",
+    "description": null,
+    "state": "success"
+   }
+  ],
+  "workflow_runs": [
+   {
+    "check_suite_id": 127129577863,
+    "conclusion": "success",
+    "created_at": "2026-12-03T00:34:31Z",
+    "event": "pull_request_target",
+    "id": 47004393637,
+    "name": "Nexus release receipt (CI)",
+    "run_attempt": 1,
+    "status": "completed",
+    "triggering_actor": {
+     "type": "User"
+    },
+    "workflow_id": 432234689
+   },
+   {
+    "check_suite_id": 126415319157,
+    "conclusion": "success",
+    "created_at": "2026-12-01T20:42:46Z",
+    "event": "pull_request",
+    "id": 46740766919,
+    "name": "Migration merge gate",
+    "run_attempt": 1,
+    "status": "completed",
+    "triggering_actor": {
+     "type": "User"
+    },
+    "workflow_id": 426407255
+   },
+   {
+    "check_suite_id": 126415319326,
+    "conclusion": "success",
+    "created_at": "2026-12-01T20:42:46Z",
+    "event": "pull_request",
+    "id": 46740766982,
+    "name": "DESIGN.md lint",
+    "run_attempt": 1,
+    "status": "completed",
+    "triggering_actor": {
+     "type": "User"
+    },
+    "workflow_id": 274591904
+   },
+   {
+    "check_suite_id": 126415319265,
+    "conclusion": "success",
+    "created_at": "2026-12-01T20:42:46Z",
+    "event": "pull_request_target",
+    "id": 46740766962,
+    "name": "Migration additive-only check",
+    "run_attempt": 1,
+    "status": "completed",
+    "triggering_actor": {
+     "type": "User"
+    },
+    "workflow_id": 436702009
+   },
+   {
+    "check_suite_id": 126415318841,
+    "conclusion": "success",
+    "created_at": "2026-12-01T20:42:46Z",
+    "event": "pull_request_target",
+    "id": 46740766811,
+    "name": "Nexus release receipt (CI)",
+    "run_attempt": 1,
+    "status": "completed",
+    "triggering_actor": {
+     "type": "User"
+    },
+    "workflow_id": 432234689
+   },
+   {
+    "check_suite_id": 126415319672,
+    "conclusion": "success",
+    "created_at": "2026-12-01T20:42:46Z",
+    "event": "pull_request",
+    "id": 46740767131,
+    "name": "Agent evals",
+    "run_attempt": 1,
+    "status": "completed",
+    "triggering_actor": {
+     "type": "User"
+    },
+    "workflow_id": 348133258
+   },
+   {
+    "check_suite_id": 126415319892,
+    "conclusion": "success",
+    "created_at": "2026-12-01T20:42:46Z",
+    "event": "pull_request",
+    "id": 46740767258,
+    "name": "Route Safety Guard",
+    "run_attempt": 1,
+    "status": "completed",
+    "triggering_actor": {
+     "type": "User"
+    },
+    "workflow_id": 291759026
+   },
+   {
+    "check_suite_id": 126415319150,
+    "conclusion": "failure",
+    "created_at": "2026-12-01T20:42:46Z",
+    "event": "pull_request",
+    "id": 46740766914,
+    "name": "PR Quality Gates",
+    "run_attempt": 1,
+    "status": "completed",
+    "triggering_actor": {
+     "type": "User"
+    },
+    "workflow_id": 254267762
+   },
+   {
+    "check_suite_id": 126074524339,
+    "conclusion": "success",
+    "created_at": "2026-12-01T09:19:00Z",
+    "event": "workflow_dispatch",
+    "id": 46615234340,
+    "name": "PR Quality Gates",
+    "run_attempt": 1,
+    "status": "completed",
+    "triggering_actor": {
+     "type": "User"
+    },
+    "workflow_id": 254267762
+   },
+   {
+    "check_suite_id": 126074416344,
+    "conclusion": "success",
+    "created_at": "2026-12-01T09:18:45Z",
+    "event": "workflow_dispatch",
+    "id": 46615194392,
+    "name": "Agent evals",
+    "run_attempt": 1,
+    "status": "completed",
+    "triggering_actor": {
+     "type": "User"
+    },
+    "workflow_id": 348133258
+   }
+  ]
+ },
+ "head_committed_at": "2026-12-01T07:21:38Z",
+ "main_sha": "007e4439811728ba0795ae6f38009811864333e2",
+ "number": 2761,
+ "repo": "CleanExpo/RestoreAssist"
+}

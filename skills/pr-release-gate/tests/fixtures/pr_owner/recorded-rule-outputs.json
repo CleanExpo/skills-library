@@ -1,0 +1,168 @@
+{
+ "captured_at": "2026-12-03T06:41:11+00:00",
+ "code_revision": "20f9170349a3817e6f9ff71b51a5d4cf79e01d7d",
+ "outputs": {
+  "2713": {
+   "evaluate": {
+    "hard": [
+     "PR is a draft"
+    ],
+    "pending": [
+     "workflow run queued: Migration merge gate",
+     "no independent release receipt on head 47e8f838 yet (`pr_release_gate.py publish` writes the nexus/release-receipt status)"
+    ]
+   },
+   "verdict": {
+    "blockers": [
+     "PR is a draft",
+     "workflow run queued: Migration merge gate",
+     "no independent release receipt on head 47e8f838 yet (`pr_release_gate.py publish` writes the nexus/release-receipt status)"
+    ],
+    "head": "47e8f8389cc67550e35a1d2aa4813e0699a91303",
+    "state": "not_ready"
+   }
+  },
+  "2745": {
+   "evaluate": {
+    "hard": [
+     "PR is a draft",
+     "workflow run failure: Sketch E2E",
+     "check failure: Sketch E2E (chromium)",
+     "open thread lib/__tests__/trial-full-plan-bulk.test.ts:136 by coderabbitai: scrubbed",
+     "open thread lib/billing/addon-access.ts:300 by coderabbitai: scrubbed",
+     "open thread lib/billing/technician-seats.ts:171 by coderabbitai: scrubbed",
+     "open thread lib/integrations/webhook-processor.ts:44 by coderabbitai: scrubbed",
+     "open thread lib/billing/__tests__/technician-seat-enforcement.integration.test.ts:147 by coderabbitai: scrubbed"
+    ],
+    "pending": [
+     "no independent release receipt on head f06a7e64 yet (`pr_release_gate.py publish` writes the nexus/release-receipt status)"
+    ]
+   },
+   "verdict": {
+    "blockers": [
+     "PR is a draft",
+     "workflow run failure: Sketch E2E",
+     "check failure: Sketch E2E (chromium)",
+     "open thread lib/__tests__/trial-full-plan-bulk.test.ts:136 by coderabbitai: scrubbed",
+     "open thread lib/billing/addon-access.ts:300 by coderabbitai: scrubbed",
+     "open thread lib/billing/technician-seats.ts:171 by coderabbitai: scrubbed",
+     "open thread lib/integrations/webhook-processor.ts:44 by coderabbitai: scrubbed",
+     "open thread lib/billing/__tests__/technician-seat-enforcement.integration.test.ts:147 by coderabbitai: scrubbed",
+     "no independent release receipt on head f06a7e64 yet (`pr_release_gate.py publish` writes the nexus/release-receipt status)"
+    ],
+    "head": "f06a7e645bfeb2165bcc93de48dc40406b7cc218",
+    "state": "not_ready"
+   }
+  },
+  "2748": {
+   "evaluate": {
+    "hard": [
+     "PR is a draft",
+     "workflow run cancelled: PR Quality Gates",
+     "workflow run failure: Migration merge gate",
+     "workflow run failure: Sketch E2E",
+     "check failure: Unit Tests",
+     "check cancelled: Unit Tests shard 2/4",
+     "check cancelled: Unit Tests shard 4/4",
+     "check cancelled: Unit Tests shard 1/4",
+     "check cancelled: Unit Tests shard 3/4",
+     "check cancelled: money-oracle",
+     "check cancelled: Quality Checks",
+     "check failure: Sketch E2E (chromium)",
+     "check failure: Migration applied on production",
+     "status failure: Vercel"
+    ],
+    "pending": [
+     "no independent release receipt on head 521a5152 yet (`pr_release_gate.py publish` writes the nexus/release-receipt status)"
+    ]
+   },
+   "verdict": {
+    "blockers": [
+     "PR is a draft",
+     "workflow run cancelled: PR Quality Gates",
+     "workflow run failure: Migration merge gate",
+     "workflow run failure: Sketch E2E",
+     "check failure: Unit Tests",
+     "check cancelled: Unit Tests shard 2/4",
+     "check cancelled: Unit Tests shard 4/4",
+     "check cancelled: Unit Tests shard 1/4",
+     "check cancelled: Unit Tests shard 3/4",
+     "check cancelled: money-oracle",
+     "check cancelled: Quality Checks",
+     "check failure: Sketch E2E (chromium)",
+     "check failure: Migration applied on production",
+     "status failure: Vercel",
+     "no independent release receipt on head 521a5152 yet (`pr_release_gate.py publish` writes the nexus/release-receipt status)"
+    ],
+    "head": "521a51526a12288da774621c6878ab68979309c3",
+    "state": "not_ready"
+   }
+  },
+  "2758": {
+   "evaluate": {
+    "hard": [
+     "PR is a draft"
+    ],
+    "pending": [
+     "no independent release receipt on head 6ddbee52 yet (`pr_release_gate.py publish` writes the nexus/release-receipt status)"
+    ]
+   },
+   "verdict": {
+    "blockers": [
+     "PR is a draft",
+     "no independent release receipt on head 6ddbee52 yet (`pr_release_gate.py publish` writes the nexus/release-receipt status)"
+    ],
+    "head": "6ddbee52f8d8be63cd957eef55733bbbb0b05859",
+    "state": "not_ready"
+   }
+  },
+  "2759": {
+   "evaluate": {
+    "hard": [
+     "PR is a draft",
+     "workflow run startup_failure: Migration additive-only check",
+     "workflow run failure: PR Quality Gates",
+     "check failure: Quality Checks",
+     "open thread e2e/browser/auth-recovery.spec.ts:95 by coderabbitai: scrubbed",
+     "open thread lib/auth/get-api-session.ts:36 by coderabbitai: scrubbed"
+    ],
+    "pending": [
+     "no independent release receipt on head b89cd532 yet (`pr_release_gate.py publish` writes the nexus/release-receipt status)"
+    ]
+   },
+   "verdict": {
+    "blockers": [
+     "PR is a draft",
+     "workflow run startup_failure: Migration additive-only check",
+     "workflow run failure: PR Quality Gates",
+     "check failure: Quality Checks",
+     "open thread e2e/browser/auth-recovery.spec.ts:95 by coderabbitai: scrubbed",
+     "open thread lib/auth/get-api-session.ts:36 by coderabbitai: scrubbed",
+     "no independent release receipt on head b89cd532 yet (`pr_release_gate.py publish` writes the nexus/release-receipt status)"
+    ],
+    "head": "b89cd53279ad5e7b3bee241a05ecb2fdb8d1079d",
+    "state": "not_ready"
+   }
+  },
+  "2761": {
+   "evaluate": {
+    "hard": [
+     "PR is a draft",
+     "workflow run failure: PR Quality Gates",
+     "check failure: Quality Checks"
+    ],
+    "pending": []
+   },
+   "verdict": {
+    "blockers": [
+     "PR is a draft",
+     "workflow run failure: PR Quality Gates",
+     "check failure: Quality Checks"
+    ],
+    "head": "527cecf323429259bb751dff60e257da45a611a2",
+    "state": "not_ready"
+   }
+  }
+ },
+ "repo": "CleanExpo/RestoreAssist"
+}

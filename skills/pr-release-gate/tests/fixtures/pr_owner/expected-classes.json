@@ -1,0 +1,15 @@
+{
+ "about": "The class table 9.2 of the PR-owner spec gives each captured payload, written before any classifier exists. Judged from the payload alone, with no board hold or founder step recorded.",
+ "spec_sha256": "e275ea2fe65fdc4d0a5283ed8f46baafcecbe669fdd514982200aa7b02c8e982",
+ "classes": {
+  "2713": {"row": 4, "class": "WAITING", "reason": "a workflow run on the head is still queued (Migration merge gate), beyond the missing receipt",
+           "differs_from_spec_example": "the spec expected row 10 sign; GitHub had a queued run at capture"},
+  "2745": {"row": 9, "class": "OUT OF DATE", "reason": "a failing check and 15 commits behind main",
+           "differs_from_spec_example": "the spec expected row 10 for this draft; at capture it was red and behind, which row 9 takes first"},
+  "2748": {"row": 9, "class": "OUT OF DATE", "reason": "failing checks and 18 commits behind main; author is a collaborator and every failed or cancelled job had a runner",
+           "differs_from_spec_example": "the spec expected row 7; at capture there was no startup failure, outside author or no-runner job"},
+  "2758": {"row": 10, "class": "NEEDS WORK", "next": "sign", "reason": "nothing fails; only the release receipt is missing. With its review hold recorded it is row 2"},
+  "2759": {"row": 7, "class": "FOUNDER DECISION", "reason": "a startup_failure run triggered by a bot"},
+  "2761": {"row": 9, "class": "OUT OF DATE", "reason": "Quality Checks fails and the head is 9 commits behind main"}
+ }
+}

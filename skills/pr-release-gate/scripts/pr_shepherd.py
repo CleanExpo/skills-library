@@ -38,8 +38,10 @@ GitHub could not say how far behind main a red PR is (its line says UNKNOWN, nev
 and no rebase is asked for it this run). One failed read for one PR never ends the report.
 """
 import argparse
+import datetime
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -51,7 +53,9 @@ import pr_merge_ready  # noqa: E402
 import state_write  # noqa: E402
 
 GATE = Path.home() / ".claude/skills/pr-release-gate/scripts/pr_release_gate.py"
-STATE = Path.home() / ".local/state/pr-shepherd"
+STATE = board_outbox.state_dir()  # ~/.local/state/pr-shepherd, or PR_OWNER_STATE
+BOT = Path(__file__).resolve().parent / "bot_receipt.py"
+LANE_STARTS = 3  # starts on one head that may end with no result before it goes to the founder
 RECEIPT = "nexus/release-receipt"
 OK = {"SUCCESS", "NEUTRAL", "SKIPPED"}
 
@@ -144,6 +148,94 @@ def merge_card(repo, number, head, kind, status, note=None):
     return board_outbox.send_ok({"id": f"MAC-MERGE-READY-{repo.split('/')[-1].upper()}-{number}",
                                  "title": title, "status": status, "note": note, "result": note,
                                  "needs_phill": status == "todo", "url": url})
+
+
+def lane_alive(pid):
+    """True while that process is still a bot lane. When ps cannot be run it counts as running:
+    not knowing must not start a second one."""
+    try:
+        r = run(["/bin/ps", "-p", str(pid), "-o", "command="])
+    except OSError:
+        return True
+    return BOT.name in r.stdout
+
+
+def lane_result(log):
+    """(result, line) from the last BOT_RECEIPT line in a lane's log, or (None, "") without one."""
+    try:
+        text = Path(log).read_text(errors="replace")
+    except (OSError, TypeError):
+        return None, ""
+    found = re.findall(r"^BOT_RECEIPT ([a-z-]+): .*$", text, re.M)
+    if not found:
+        return None, ""
+    return found[-1], text[text.rfind("BOT_RECEIPT "):].splitlines()[0][:240]
+
+
+def settle_lanes(lanes):
+    """Mark each lane whose process has gone, and count the starts that ended with no result."""
+    for lane in lanes.values():
+        if not lane.get("running") or lane_alive(lane.get("pid")):
+            continue
+        result, lane["last"] = lane_result(lane.get("log"))
+        lane["running"] = False
+        if result in (None, "failed"):
+            lane["failed"] = lane.get("failed", 0) + 1
+
+
+def bot_lane(repo, local, number, head, branch, title, dry_run):
+    """Start bot_receipt.py for this head in its own session and return at once.
+
+    The gate run it holds can last hours, so the cycle never waits for it. It gets its own log
+    and no descriptor of this process: the wrapper reads this script through a pipe, and a child
+    that kept the pipe would hold the wrapper until the lane ended. One lane runs at a time. A
+    head on which LANE_STARTS starts have ended with no result is not started again."""
+    path = STATE / "bot-lanes.json"
+    try:
+        lanes = json.loads(path.read_text()) if path.is_file() else {}
+        settle_lanes(lanes)
+        running = sorted(k for k, v in lanes.items() if v.get("running"))
+    except (OSError, ValueError, AttributeError, TypeError) as exc:
+        return f"bot lane record {path} unreadable ({type(exc).__name__}): nothing started"
+    key = f"{repo}#{number}"
+    lane = lanes.get(key, {})
+    if lane.get("head") != head and not lane.get("running"):
+        lane = {"head": head, "failed": 0}
+    prior = bot_receipt.load_attempts().get(key)
+    start = False
+    if running:
+        said = f"bot lane running for {running[0]} since {lanes[running[0]].get('started_at')}"
+    elif bot_receipt.settled(prior, head) and not prior.get("card_pending"):
+        said = f"already tried this head: {prior['result']}: {prior['reason']}"
+    elif lane.get("failed", 0) >= LANE_STARTS:
+        said = (f"bot lane could not finish {LANE_STARTS} starts on this head, not started again; "
+                f"last log {lane.get('log')}")
+    elif dry_run:
+        said = "(dry-run) would start the bot lane"
+    else:
+        start = True
+    if dry_run:
+        return said
+    if start:
+        now = datetime.datetime.now(datetime.timezone.utc)
+        logs = STATE / "bot-lane-logs"
+        logs.mkdir(parents=True, exist_ok=True)
+        log = logs / f"{repo.replace('/', '__')}-{number}-{head[:12]}-{now:%Y%m%dT%H%M%S%fZ}.log"
+        argv = [sys.executable, str(BOT), "run", f"--repo={repo}", f"--local={local}",
+                f"--pr={number}", f"--head={head}", f"--branch={branch}", f"--title={title}"]
+        try:
+            with open(log, "xb") as out:
+                child = subprocess.Popen(argv, stdin=subprocess.DEVNULL,
+                                         stdout=out, stderr=subprocess.STDOUT,
+                                         start_new_session=True, close_fds=True)
+        except OSError as exc:
+            return f"bot lane could not be started: {exc}"
+        lane.update(pid=child.pid, running=True, log=str(log),
+                    started_at=f"{now:%Y-%m-%dT%H:%M:%SZ}")
+        lanes[key] = lane
+        said = f"bot lane started, log {log}"
+    state_write.write_atomic(path, json.dumps(lanes, indent=1).encode())
+    return said
 
 
 def sync_merge_card(repo, number, head, state, why, cards, save, dry_run):
@@ -282,10 +374,8 @@ def main():
                 # Dependabot cannot run the gate, and a report line alone left #1361 waiting
                 # six hours (04/11/2026). bot_receipt runs it for pin-only bumps and raises a
                 # board card for everything else.
-                result, why = bot_receipt.attempt(a.repo, a.local, n, head, p["headRefName"],
-                                                  p["title"], dry_run=a.dry_run)
                 need = "checks green, NO receipt: bot receipt lane"
-                action = f"{result}: {why}"
+                action = bot_lane(a.repo, a.local, n, head, p["headRefName"], p["title"], a.dry_run)
             else:
                 need = "checks green, NO receipt: needs independent review + receipt"
                 if carded.get(str(n)) == head:

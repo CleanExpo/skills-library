@@ -284,8 +284,19 @@ class Sandbox:
         return {k: v for k, v in env.items() if v is not None}
 
     def run(self, argv, timeout=120, **extra):
-        return subprocess.run([str(a) for a in argv], env=self.env(**extra), capture_output=True, text=True,
-                              timeout=timeout, cwd=str(self.root))
+        """A time limit kills the whole group: a limit that killed only the first child would
+        wait here on whatever it left holding the pipes."""
+        argv = [str(a) for a in argv]
+        p = subprocess.Popen(argv, env=self.env(**extra), cwd=str(self.root), stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        try:
+            out, err = p.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            os.killpg(p.pid, signal.SIGKILL)
+            self.kill_strays()
+            p.communicate(timeout=30)
+            raise
+        return subprocess.CompletedProcess(argv, p.returncode, out, err)
 
     def py(self, script, *args, **kw):
         return self.run([sys.executable, self.scripts / script, *args], **kw)

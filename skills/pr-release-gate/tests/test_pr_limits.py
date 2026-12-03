@@ -196,34 +196,88 @@ class HungReads(Bounded):
 
 
 class CycleEndsInsideItsDeadline(Bounded):
-    def cycle_ends(self, hang, edit=None):
-        sb = h.Sandbox(self)
-        if edit:
-            sb.edit("pr_shepherd.py", *edit)
-        sb.prs(h.ready())
-        sb.world["hang"] = [hang]
-        sb.save_world()
+    """AC-6: a read that never answers costs its own repository, never the cycle, the view or the
+    heartbeat."""
+
+    def cycle_ends(self, hang=None, edits=(), sb=None, repos=h.RA + ":/nowhere", deadline=12):
+        """One wrapper cycle with `hang` never answered. Returns (sandbox, report)."""
+        sb = sb or h.Sandbox(self)
+        for edit in edits:
+            sb.edit(*edit)
+        if not sb.world["repos"][h.RA]["prs"]:
+            sb.prs(h.ready())
+        if hang:
+            sb.world["hang"] = [hang]
+            sb.save_world()
         r = self.bounded(sb, ["/bin/bash", sb.scripts / "pr_shepherd_all.sh"], 60, "the cycle",
                          SHEPHERD_SCRIPTS=str(sb.scripts), SHEPHERD_PYTHON=str(sb.bin / "shepherd-python"),
-                         SHEPHERD_REPOS=h.RA + ":/nowhere", PR_OWNER_DEADLINE=str(time.time() + 12))
+                         SHEPHERD_REPOS=repos, PR_OWNER_DEADLINE=str(time.time() + deadline))
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         report = (sb.state / "latest.txt").read_text()
         self.assertNotIn("READY FOR PHILL", report)
         self.assertEqual(sb.hung_children(), [])
-        return report
+        self.stderr = r.stderr
+        return sb, report
+
+    def says_so(self, sb, said):
+        """The view and the heartbeat of a cycle that could not read something."""
+        beat = sb.heartbeat()
+        self.assertIsNotNone(beat, "the cycle left no heartbeat")
+        self.assertEqual(beat["exit"], 1, beat)
+        self.assertIn(said, sb.view())
+        self.assertNotIn("Nothing needs you", sb.view())
+        return beat
 
     def test_a_pr_list_that_never_answers(self):
-        self.assertIn("did not answer in time", self.cycle_ends("pr list"))
+        sb, report = self.cycle_ends("pr list")
+        self.assertIn("did not answer in time", report)
+        self.assertIn(h.RA, self.says_so(sb, "Could not read %s since " % h.RA)["repos_unknown"])
 
     def test_a_merge_read_that_never_answers_leaves_the_pr_unknown(self):
-        report = self.cycle_ends("api graphql")
+        sb, report = self.cycle_ends("api graphql")
         self.assertIn("#2715 ", report)
         self.assertIn("UNKNOWN", report)
+        self.assertIn([h.RA, 2715], self.says_so(sb, "Could not read 1 pull request(s) since ")["unknown_prs"])
 
     def test_a_publisher_read_that_never_answers_leaves_every_pr_unknown(self):
-        report = self.cycle_ends("api user", ("READ_LIMIT = 60  #", "READ_LIMIT = 3  #"))
+        sb, report = self.cycle_ends("api user", [("pr_shepherd.py", "READ_LIMIT = 60  #", "READ_LIMIT = 3  #")])
         self.assertIn("#2715 ", report)
         self.assertIn("the receipt publisher account could not be read", report)
+        self.assertIn([h.RA, 2715],
+                      self.says_so(sb, "Could not read the receipt publisher account since ")["unknown_prs"])
+
+    def test_an_ssh_that_never_answers_ends_with_a_view_and_says_the_heartbeat_was_not_written(self):
+        sb = h.Sandbox(self)
+        sb.flag("ssh.hang")
+        self.cycle_ends(sb=sb, edits=[("board_outbox.py", "SSH_TIMEOUT = 60", "SSH_TIMEOUT = 3")], deadline=20)
+        self.assertIn("Could not read the board since ", sb.view())
+        self.assertNotIn("Nothing needs you", sb.view())
+        # the heartbeat travels the same way: it cannot be written, and the wrapper says that
+        self.assertIsNone(sb.heartbeat())
+        self.assertIn("the heartbeat was not written", self.stderr)
+
+    def test_a_policy_read_that_never_answers_leaves_that_repo_unknown(self):
+        sb = h.Sandbox(self)
+        sb.checkout("RestoreAssist", h.RA)
+        sb.prs(h.ready())
+        for named in ("CleanExpo/CARSI", "CleanExpo/Pi-Dev-Ops"):
+            sb.prs(repo=named)
+        self.cycle_ends(h.RA + "/rules/branches/main", [("pr_shepherd.py", "POLICY_LIMIT = 60", "POLICY_LIMIT = 3")],
+                        sb=sb, repos=None, deadline=30)
+        beat = self.says_so(sb, "Could not read %s since " % h.RA)
+        self.assertIn(h.RA, beat["repos_unknown"])
+        self.assertIn("CleanExpo/CARSI", beat["repos_read"], "the other repositories were not walked")
+
+    def test_an_attest_that_never_ends_is_said_in_the_view_and_the_heartbeat(self):
+        sb = h.Sandbox(self)
+        local = self.signed_locally(sb, "hang()")
+        self.cycle_ends(sb=sb, repos="%s:%s" % (h.RA, local))
+        self.says_so(sb, "A step for #2715 did not finish")
+
+    def test_mutant_without_the_exit_trap_leaves_no_heartbeat(self):
+        sb, _ = self.cycle_ends("pr list", [("pr_shepherd_all.sh", "trap heartbeat EXIT\n", "\n")])
+        with self.assertRaisesRegex(AssertionError, "the cycle left no heartbeat"):
+            self.says_so(sb, "Could not read %s since " % h.RA)
 
     def test_mutant_reading_the_publisher_outside_the_limited_runner_waits(self):
         sb = h.Sandbox(self)

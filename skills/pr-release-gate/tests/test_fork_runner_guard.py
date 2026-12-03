@@ -7,8 +7,8 @@ one of these, or it fails here until someone decides about it:
 - it is started only by the events in COLLABORATOR_EVENTS; or
 - `pull_request` starts it too: the workflow and the job carry only the keys listed below,
   `runs-on` is RUNS_ON exactly, the first step is REFUSAL exactly, and header() (all that can
-  decide whether, where or when that step runs, triggers and their filters included) is the one
-  listed in PULL_REQUEST_JOBS; or
+  decide whether, where or when that step runs: triggers and their filters, and the actions the
+  later steps call, included) is the one listed in PULL_REQUEST_JOBS; or
 - it is listed in DEFAULT_BRANCH_ONLY: the workflow file and the files that call it are the
   reviewed ones, byte for byte.
 
@@ -56,8 +56,8 @@ JOB_KEYS = {"name", "runs-on", "timeout-minutes", "steps"}
 # (workflow, job) -> sha256 of header() for each job on our runners that `pull_request` starts.
 # Change one only after reading what changed; the failure prints the new text and hash.
 PULL_REQUEST_JOBS = {
-    ("estate-checks.yml", "checks"): "5dad3f4b270f69ce0bbf574292084e0283a0df9eb20cac87cab5226d669b2dcb",
-    ("enforcement-loop.yml", "installer"): "500944f5a1e7640dc2771ad5336fc596f6bbba21ec63ca727882d8d0d36e3ac7",
+    ("estate-checks.yml", "checks"): "d64335850d94fb9f47f5053d744e2586c0e762f39f824531484c3d10ec1c247e",
+    ("enforcement-loop.yml", "installer"): "a46f7b672ac334c9e52ccffd4c94e95379a2cb35d2cc32ecfcc97051ca24eb74",
 }
 # (workflow, job) -> the reviewed form of a job that other events start. The hashes are of the
 # whole files: change one only after reading the new file.
@@ -103,11 +103,14 @@ def digest(text: str) -> str:
 
 def header(wf: dict, job: dict) -> str:
     """Everything that can decide whether, where or when a job's first step runs, as one text:
-    the workflow without its name and jobs, and the job without its later steps (they cannot
-    un-fail a failed job) and its time limit (which has its own suite)."""
+    the workflow without its name and jobs, the job without its steps and its time limit (which
+    has its own suite), the first step, and the actions the later steps call. A later step cannot
+    un-fail a failed job, but an action's `pre` script runs before the first step."""
+    steps = job.get("steps") or []
     kept = {str(key): value for key, value in wf.items() if key not in ("name", "jobs")}
     kept["job"] = {key: value for key, value in job.items() if key not in ("steps", "timeout-minutes")}
-    kept["first step"] = (job.get("steps") or [None])[0]
+    kept["first step"] = steps[0] if steps else None
+    kept["later actions"] = [step["uses"] for step in steps[1:] if "uses" in step]
     return json.dumps(kept, sort_keys=True, default=str)
 
 
@@ -297,6 +300,13 @@ class TheRuleCanFail(unittest.TestCase):
     def test_later_steps_and_the_time_limit_may_change(self):
         self.assertEqual(self.changed("estate-checks.yml", "timeout-minutes: 100", "timeout-minutes: 120"), "")
         self.assertEqual(self.changed("estate-checks.yml", "fetch-depth: 0", "fetch-depth: 1"), "")
+
+    def test_a_new_or_changed_action_in_a_later_step_is_flagged(self):
+        checkout = "      - uses: actions/checkout@"
+        for old, new in ((checkout, "      - uses: someone/with-a-pre-script@v1\n" + checkout),
+                         (checkout, "      - uses: someone/checkout@")):
+            self.assertIn("estate-checks.yml:checks: header is not the reviewed one",
+                          self.changed("estate-checks.yml", old, new), new)
 
     def test_any_change_to_the_default_branch_job_or_its_caller_is_flagged(self):
         reusable, caller = "tier2-auto-merge-reusable.yml", "tier2-auto-merge.yml"

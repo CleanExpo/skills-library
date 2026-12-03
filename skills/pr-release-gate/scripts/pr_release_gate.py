@@ -3203,6 +3203,161 @@ def append_ledger(line: dict) -> Path:
     return path
 
 
+ADVISORY_MARKER = re.compile(r"[ \t]*#[ \t]*pr-release-gate:[ \t]*advisory[ \t]*")
+ADVISORY_PASS = "PASS-ADVISORY-WARN"
+# Raised whenever the rule gets stricter, so `verify` refuses a result judged under an older one.
+ADVISORY_RULE = 2
+# Every status a row may hold in a report that passes as advisory: FAIL (judged job by job) and
+# what a plain mirror PASS may hold. An allow-list: UNAVAILABLE-host, CRASH, REFUSED-DISK, the
+# retired SKIP-trigger and any status added later mean something was not proven, and refuse.
+ADVISORY_ROW_STATUSES = frozenset({"FAIL", "PASS", "SKIP-filter", "SKIP-setup", "SKIP-exempt",
+                                   "SKIP-test-gap", "WARN-runtime"})
+
+
+def marked_advisory(workflow_text: str) -> bool:
+    """Whether a workflow carries the marker in the comment and blank lines at its TOP.
+
+    Nothing precedes that block, so no line in it can be text inside a YAML value (a
+    `run: |` script, a quoted string); the rest of the file is never searched. splitlines
+    breaks at every line break YAML knows, so none can hide content inside a "comment".
+    Only space and tab are white space here, as in YAML: str.strip() drops more."""
+    for line in workflow_text.splitlines():
+        text = line.strip(" \t")
+        if text and not text.startswith("#"):
+            return False
+        if ADVISORY_MARKER.fullmatch(line):
+            return True
+    return False
+
+
+def mirror_failing_jobs(data: dict) -> set[tuple[str, str]]:
+    """The (workflow file, job id) of every FAIL row in a mirror report."""
+    return {(str(r.get("workflow")), str(r.get("job"))) for r in data.get("results", [])
+            if r.get("status") == "FAIL"}
+
+
+def advisory_report_failures(data: dict) -> set[tuple[str, str]]:
+    """The failing jobs of a mirror report an advisory pass may rest on, else ValueError.
+
+    The one owner of what the REPORT must show; `issue` and `verify` both call it."""
+    rows = data.get("results")
+    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+        raise ValueError("the report's rows cannot be read")
+    unproven = sorted({str(r.get("status")) for r in rows
+                       if str(r.get("status")) not in ADVISORY_ROW_STATUSES})
+    if unproven:
+        raise ValueError(f"the report holds work that was not proven: {', '.join(map(repr, unproven))}")
+    failing = mirror_failing_jobs(data)
+    if not failing or any(wf in ("-", "*") or job in ("-", "*") for wf, job in failing):
+        raise ValueError("no job-level failure to judge")
+    if not any(r.get("status") == "PASS" and (str(r.get("workflow")), str(r.get("job"))) not in failing
+               for r in rows):
+        raise ValueError("no other job passed, so nothing else was proven")
+    return failing
+
+
+def jobs_needing(workflow: dict, job_id: str) -> set[str]:
+    """Every job that `needs:` this one, directly or through another job."""
+    found: set[str] = set()
+    while True:
+        more = set()
+        for other, job in (workflow.get("jobs") or {}).items():
+            needs = job.get("needs") if isinstance(job, dict) else None
+            needs = [needs] if isinstance(needs, str) else needs or []
+            if str(other) not in found and {str(n) for n in needs} & (found | {job_id}):
+                more.add(str(other))
+        if not more:
+            return found
+        found |= more
+
+
+def job_check_names(workflow: dict, job_id: str) -> set[str]:
+    """Every GitHub check-run name this job can have, matrix-aware; ValueError if unknowable.
+
+    A job's check name is its `name:` (else its id); a matrix job gets one run per combination,
+    named from `name:` with `${{ matrix.k }}` filled in, or `<id> (v1, v2)` when it has none.
+    `include`/`exclude` matrices, reusable-workflow jobs and any other expression in a name
+    cannot be expanded here, so they are refused, never guessed."""
+    job = (workflow.get("jobs") or {}).get(job_id)
+    if not isinstance(job, dict) or "uses" in job:
+        raise ValueError(f"job {job_id} is not a plain job in the workflow")
+    name = job.get("name", job_id)
+    if not isinstance(name, str) or not name:
+        raise ValueError(f"job {job_id} has no usable name")
+    strategy = job.get("strategy")
+    matrix = strategy.get("matrix") if isinstance(strategy, dict) else None
+    if matrix is None:
+        if "${{" in name:
+            raise ValueError(f"job {job_id} name {name!r} holds an expression")
+        return {name}
+    if not isinstance(matrix, dict) or not matrix or any(k in matrix for k in ("include", "exclude")):
+        raise ValueError(f"job {job_id} matrix cannot be expanded")
+    keys = list(matrix)
+    if any(not isinstance(matrix[k], list) or not matrix[k] for k in keys):
+        raise ValueError(f"job {job_id} matrix has a non-list axis")
+    combos: list[list] = [[]]
+    for k in keys:
+        combos = [c + [v] for c in combos for v in matrix[k]]
+    names = set()
+    for combo in combos:
+        values = dict(zip(keys, combo))
+        if "name" not in job:
+            names.add(f"{job_id} ({', '.join(str(v) for v in combo)})")
+            continue
+        filled = re.sub(r"\$\{\{\s*matrix\.([A-Za-z0-9_-]+)\s*\}\}",
+                        lambda m: str(values[m.group(1)]) if m.group(1) in values else "\0", name)
+        if "${{" in filled or "\0" in filled:
+            raise ValueError(f"job {job_id} name {name!r} holds an expression other than matrix.*")
+        names.add(filled)
+    return names
+
+
+def advisory_mirror_failures(root: Path, data: dict) -> list[list[str]]:
+    """The failing mirror jobs, when ALL of them are advisory and some other job really passed.
+
+    Founder ruling 02/12/2026: GitHub's own rule decides. A failing job is advisory only when
+    (1) none of its check names is in publication_policy (the one owner of the required set,
+    called here, never copied) and (2) its workflow's copy on the BASE branch carries
+    `# pr-release-gate: advisory` in its top comment block (marked_advisory). The base copy is
+    read from a freshly fetched origin/main, so a PR cannot exempt itself by editing its own
+    workflow. Any doubt (a report row outside the allow-list, policy unreadable, name not
+    mappable, workflow missing on base, a failure outside a job, an unmarked failing job, a job
+    that needs a failing one and was not run, no other job that passed) raises ValueError and
+    the caller keeps the block."""
+    import yaml  # PyYAML, which `issue` already needs for the mirror itself
+
+    failing = advisory_report_failures(data)
+    repo = origin_github_repo(run_git("config", "--local", "--get", "remote.origin.url", cwd=root))
+    required = {context for context, _ in publication_policy(root, repo)[0]}
+    base = fetch_origin_main(root)
+    for wf, job_id in sorted(failing):
+        if "/" in wf or not wf.endswith((".yml", ".yaml")):
+            raise ValueError(f"unexpected workflow name {wf!r}")
+        path = f".github/workflows/{wf}"
+        # The file's own bytes: run_git strips the text, and Python strips more than YAML does.
+        base_text = subprocess.run(["git", "show", f"{base}:{path}"], cwd=root, check=True,
+                                   capture_output=True).stdout.decode("utf-8")
+        if not marked_advisory(base_text):
+            raise ValueError(f"{wf} on the base branch is not marked advisory")
+        # The job itself must exist on the base branch with the same check names, so a PR
+        # cannot move a blocking job into a marked workflow or rename one to escape the policy.
+        base_wf, head_wf = yaml.safe_load(base_text), yaml.safe_load((root / path).read_text())
+        base_names = job_check_names(base_wf if isinstance(base_wf, dict) else {}, job_id)
+        head_names = job_check_names(head_wf if isinstance(head_wf, dict) else {}, job_id)
+        if base_names != head_names:
+            raise ValueError(f"{wf} :: {job_id} has different check names on the base branch")
+        if (base_names | head_names) & required:
+            raise ValueError(f"{wf} :: {job_id} is a required check")
+        # Once its needed job has failed, a dependent's `if:` can leave it unrun here, and one
+        # that asks for `failure()` is a job GitHub WOULD run. Either way nothing is proven.
+        dependents = jobs_needing(head_wf, job_id)
+        unrun = sorted({str(r.get("job")) for r in data["results"] if r.get("status") == "SKIP-filter"
+                        and str(r.get("workflow")) == wf and str(r.get("job")) in dependents})
+        if unrun:
+            raise ValueError(f"{wf} :: {', '.join(unrun)} needs the failing job {job_id} and was not run")
+    return [list(item) for item in sorted(failing)]
+
+
 def run_ci_mirror(root: Path, head: str, full_suite_gaps: list[str] | tuple = (),
                   stem: str | None = None, mirror_args: tuple[str, ...] = ()) -> dict:
     """Run every pull_request workflow's steps locally (ci_mirror.py) and bind the result.
@@ -3302,6 +3457,23 @@ def run_ci_mirror(root: Path, head: str, full_suite_gaps: list[str] | tuple = ()
             f'{(data.get("host") or {}).get("platform")}), so whether a GitHub check would '
             f'fail on {head} is UNKNOWN, not failing. Nothing else FAILED. Run the mirror '
             f'on a host that can attempt them, or have the founder decide the gap: {detail}')
+    advisory: list[list[str]] = []
+    if proc.returncode != 0 and data.get("verdict") == "FAIL" and data.get("head_sha") == head:
+        try:
+            advisory = advisory_mirror_failures(root, data)
+        except Exception as exc:  # noqa: BLE001 - any doubt keeps the block
+            advisory = []
+            sys.stderr.write(f"ci-mirror: failure kept as a block (not judged advisory): {exc}\n")
+    if advisory:
+        for r in data.get("results", []):
+            if r.get("status") == "FAIL":
+                sys.stderr.write(f"ci-mirror WARN (advisory check, not blocking): {r.get('workflow')} :: "
+                                 f"{r.get('job')} :: {r.get('step')}: {r.get('detail')}\n")
+        stored = store_evidence("ci-mirror", stem, raw)
+        return {"report_path": str(stored), "report_sha256": hashlib.sha256(raw).hexdigest(),
+                "verdict": ADVISORY_PASS, "advisory_rule": ADVISORY_RULE, "advisory_failures": advisory,
+                "steps": len(data.get("results", [])),
+                "full_suite": data.get("full_suite", True) is not False}
     if proc.returncode != 0:
         raise ValueError(f"ci-mirror FAILED: a GitHub PR check would fail on this head; see {report}")
     if data.get("head_sha") != head or data.get("verdict") != "PASS":
@@ -3469,13 +3641,30 @@ def verify_merged_with_main(root: Path, head: str, branch: str, merge: dict,
 
 
 def check_ci_mirror(receipt: dict, head: str) -> None:
-    mirror = receipt.get("ci_mirror") or {}
+    check_mirror_result(receipt.get("ci_mirror") or {}, head)
+    merged = receipt.get("merged_with_main") or {}
+    if merged.get("verdict") == ADVISORY_PASS:
+        # An advisory result is judged again wherever the receipt holds one.
+        check_mirror_result(merged, str(merged.get("merged_commit")))
+
+
+def check_mirror_result(mirror: dict, head: str) -> None:
+    """One mirror result a receipt holds, checked against its stored report for `head`."""
     path = Path(str(mirror.get("report_path", "")))
     if not mirror or not path.is_file():
         raise ValueError("receipt has no ci-mirror PASS (every GitHub PR check run locally); re-issue it")
     if hashlib.sha256(path.read_bytes()).hexdigest() != mirror.get("report_sha256"):
         raise ValueError("ci-mirror report changed after the receipt was issued")
     data = json.loads(path.read_text())
+    if data.get("head_sha") == head and data.get("verdict") == "FAIL" and mirror.get("verdict") == ADVISORY_PASS:
+        # GitHub's policy, the base branch's marker and the workflow's jobs were judged at issue
+        # time under ADVISORY_RULE. Here the report is judged again by the same owner, and the
+        # receipt must list exactly its failing jobs, no more and no fewer.
+        if mirror.get("advisory_rule") != ADVISORY_RULE:
+            raise ValueError("this advisory result was judged under an older rule; re-issue the receipt")
+        failing = advisory_report_failures(data)
+        if {tuple(item) for item in mirror.get("advisory_failures") or []} == failing:
+            return
     if data.get("head_sha") != head or data.get("verdict") != "PASS":
         raise ValueError("ci-mirror report is not a PASS for this head")
 

@@ -1,0 +1,367 @@
+#!/usr/bin/env python3
+"""Watch the pull-request shepherd, and tell the founder what is waiting on him (UNI-3748, 9.6).
+
+  shepherd_watch.py                 on the board host, started by the 2-minute receipt_autopublish.py job
+  shepherd_watch.py --mac-check     on the shepherd's machine, once a cycle: is this watcher itself alive?
+  shepherd_watch.py --test-message  send one labelled test message; exit 0 only if delivery was confirmed
+
+ALARMS, each held on its own, sent when it starts, repeated daily, and followed by an all clear:
+the heartbeat is missing, unreadable or over 65 minutes old; no clean run for 65 minutes while not
+paused; three failed runs in a row. A condition that cannot be judged is left as it was: not
+being able to look is never an all clear. The founder lines are sent when their set changes.
+
+STOPS: the file ops/pr-owner/PAUSE beside the board is checked before anything else, and no more
+than 12 messages leave in a day. The day's count is on disk before a message leaves, so a run that
+cannot record cannot send. Anything is recorded as sent only on confirmed delivery.
+
+The sender is guardian's telegram(); no credential is read here. Messages carry repository, pull
+request number, link, class and a step the captain wrote, never a title or a body.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime
+import importlib.util
+import json
+import os
+import re
+import socket
+import sys
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPTS))
+import board_outbox  # noqa: E402  the board, its folders and the heartbeat's neighbours
+import state_write  # noqa: E402  the one checked writer of state files
+
+SENDER = SCRIPTS.parents[1] / "guardian" / "scripts" / "jev-cap-watcher.py"
+STALE = datetime.timedelta(minutes=65)
+REPEAT = datetime.timedelta(hours=24)
+DAY_CAP = 12
+FAILED_RUNS = 3
+FAILED_SENDS = 2
+MAX_LINES = 20
+CAPPED = "the daily limit of messages is reached"
+NO_SENDER = ("no sender", "no hermes env", "telegram not configured")
+DELIVERY_CARD = "MAC-PR-OWNER-ALERT-DELIVERY"
+STALE_CARD = "MAC-PR-OWNER-WATCHER-STALE"
+CLEARED = {"heartbeat": "the shepherd is reporting again",
+           "success": "the shepherd has had a clean run",
+           "failures": "the shepherd has stopped failing in a row"}
+
+
+def utcnow() -> datetime.datetime:
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def parse(text) -> datetime.datetime | None:
+    try:
+        when = datetime.datetime.fromisoformat(text)
+    except (TypeError, ValueError):
+        return None
+    return when if when.tzinfo else None
+
+
+def said(when: datetime.datetime) -> str:
+    return when.astimezone().strftime("%d/%m %H:%M")
+
+
+def load_state(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text())
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        print(f"shepherd_watch: {path} could not be read ({type(exc).__name__}); starting it again",
+              file=sys.stderr)
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_state(path: Path, state: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    state_write.write_atomic(path, json.dumps(state, indent=1).encode())
+
+
+def deliver(text: str) -> tuple[bool, str]:
+    """(True, ...) only when the sender confirms delivery."""
+    try:
+        spec = importlib.util.spec_from_file_location("owner_sender", SENDER)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        telegram = module.telegram
+    except Exception as exc:  # a sender that cannot be loaded is no sender, and must not end the run
+        print(f"shepherd_watch: no sender at {SENDER} ({type(exc).__name__})", file=sys.stderr)
+        return False, "no sender"
+    try:
+        ok, detail = telegram(text)
+    except Exception as exc:
+        return False, f"send failed: {type(exc).__name__}"
+    return ok is True, str(detail)
+
+
+def send(state: dict, path: Path, text: str, now: datetime.datetime) -> tuple[bool, str]:
+    """One message, counted against the day on disk before it leaves."""
+    day = now.astimezone().date().isoformat()
+    count = state.get("count", 0) if state.get("day") == day else 0
+    if count >= DAY_CAP:
+        return False, CAPPED
+    state.update(day=day, count=count + 1)
+    save_state(path, state)  # raises: then nothing is sent
+    ok, detail = deliver(text)
+    if not ok:
+        state["count"] = count
+    return ok, detail
+
+
+def raise_card(card_id: str, title: str, note: str) -> bool:
+    held, message = board_outbox.send_ok({"id": card_id, "title": title, "status": "todo", "note": note,
+                                          "result": note, "needs_phill": True})
+    print(f"shepherd_watch: {card_id}: {message}")
+    return held
+
+
+def close_card(card_id: str, title: str, note: str) -> bool:
+    held, message = board_outbox.send_ok({"id": card_id, "title": title, "status": "done", "note": note,
+                                          "result": note})
+    print(f"shepherd_watch: {card_id}: {message}")
+    return held
+
+
+# ------------------------------------------------------------------ on the board host
+
+def read_heartbeat(state: dict, now: datetime.datetime) -> tuple[dict | None, dict]:
+    """(the heartbeat, or None; {condition: what is wrong, or False}). A condition that cannot be
+    judged is left out."""
+    try:
+        beat = json.loads((board_outbox.ops_dir() / "heartbeat.json").read_text())
+        ended = parse(beat["ended_at"])
+        failed = beat["consecutive_nonzero"]
+        if ended is None or type(failed) is not int or type(beat["paused"]) is not bool:
+            raise ValueError("a heartbeat field has the wrong shape")
+    except FileNotFoundError:
+        return None, {"heartbeat": "the shepherd has left no heartbeat"}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None, {"heartbeat": "the shepherd's heartbeat cannot be read"}
+    found = {"heartbeat": f"the shepherd has not reported since {said(ended)}" if now - ended > STALE else False}
+    if beat["paused"]:
+        return beat, found
+    good = parse(beat.get("last_ok_at"))
+    if good is None:
+        since = parse(state.get("no_success_since")) or ended
+        state["no_success_since"] = since.isoformat()
+    else:
+        since = good
+        state.pop("no_success_since", None)
+    found["success"] = f"the shepherd has had no clean run since {said(since)}" if now - since > STALE else False
+    found["failures"] = f"the shepherd has failed {failed} runs in a row" if failed >= FAILED_RUNS else False
+    return beat, found
+
+
+def line_key(line: dict) -> tuple:
+    return (line["repo"], line["number"], line["class"], line["head"])
+
+
+def is_line(line) -> bool:
+    return (isinstance(line, dict) and isinstance(line.get("repo"), str)
+            and bool(re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+", line["repo"]))
+            and type(line.get("number")) is int and isinstance(line.get("class"), str)
+            and isinstance(line.get("head"), str))
+
+
+def founder_lines(beat: dict, sent: list) -> list:
+    """The lines to hold against what was last sent. A repository or pull request that could not
+    be read keeps its old line: not seeing it is not the same as it being gone."""
+    lines = [line for line in beat.get("lines") or [] if is_line(line)]
+    unread_repos = {r for r in beat.get("repos_unknown") or [] if isinstance(r, str)}
+    unread_prs = {tuple(p) for p in beat.get("unknown_prs") or [] if isinstance(p, list)}
+    seen = {(line["repo"], line["number"]) for line in lines}
+    for old in sent:
+        pr = (old["repo"], old["number"])
+        if pr not in seen and (old["repo"] in unread_repos or pr in unread_prs):
+            lines.append(old)
+    return sorted(lines, key=line_key)
+
+
+def message_lines(lines: list) -> str:
+    if not lines:
+        return "No pull request on the last list is waiting on you now."
+    out = ["Pull requests waiting on you:"]
+    for line in lines[:MAX_LINES]:
+        text = (f"- {line['class'][:40]}: {line['repo']} #{line['number']} "
+                f"https://github.com/{line['repo']}/pull/{line['number']}")
+        if line.get("step"):
+            text += f" (first: {str(line['step'])[:board_outbox.STEP_LIMIT]})"
+        out.append(text)
+    if len(lines) > MAX_LINES:
+        out.append(f"and {len(lines) - MAX_LINES} more: see view.md on the shepherd machine.")
+    return "\n".join(out)
+
+
+def stamp(now: datetime.datetime, paused: bool) -> None:
+    payload = dict(board_outbox.where(), at=now.isoformat(), paused=paused)
+    state_write.write_atomic(board_outbox.ops_dir() / "watch.json", json.dumps(payload, indent=1).encode())
+
+
+def paused_file() -> Path:
+    return board_outbox.ops_dir() / "PAUSE"
+
+
+def delivery_outcome(state: dict, ok: bool, detail: str) -> None:
+    """Two failed deliveries in a row put the fact on the board; a delivery closes it again."""
+    title = "Pull-request owner: messages are not reaching you"
+    if ok:
+        state["failed_sends"] = 0
+        if state.get("delivery_card") and close_card(DELIVERY_CARD, title, "A message was delivered."):
+            state["delivery_card"] = False
+        return
+    state["failed_sends"] = state.get("failed_sends", 0) + 1
+    if state["failed_sends"] >= FAILED_SENDS and not state.get("delivery_card"):
+        state["delivery_card"] = raise_card(
+            DELIVERY_CARD, title, f"{state['failed_sends']} sends failed in a row ({detail}). "
+            "Read ops/pr-owner on the Mini, or view.md on the MacBook, until delivery is repaired.")
+
+
+def watch(now: datetime.datetime | None = None) -> int:
+    now = now or utcnow()
+    folder = board_outbox.ops_dir()
+    if not folder.parent.is_dir():
+        print(f"shepherd_watch: the board folder {folder.parent} is not there; run this on the board host",
+              file=sys.stderr)
+        return 1
+    folder.mkdir(exist_ok=True)
+    if os.path.lexists(paused_file()):
+        stamp(now, paused=True)
+        print(f"shepherd_watch: paused by {paused_file()}; nothing was sent")
+        return 0
+    try:
+        if board_outbox.pending_ops():
+            board_outbox.replay_holds()  # holds recorded on this machine while the board was busy
+    except (OSError, ValueError) as exc:
+        print(f"shepherd_watch: queued holds could not be replayed: {exc}", file=sys.stderr)
+    path = board_outbox.state_dir() / "watch-state.json"
+    state = load_state(path)
+    beat, found = read_heartbeat(state, now)
+    conditions = state.setdefault("conditions", {})
+    parts, on_delivery = [], []
+    for key, wrong in found.items():
+        record = conditions.get(key)
+        if wrong:
+            record = conditions.setdefault(key, {"since": now.isoformat(), "sent_at": None})
+            last = parse(record.get("sent_at"))
+            if last is None or now - last >= REPEAT:
+                parts.append(f"ALARM: {wrong}.")
+                on_delivery.append(lambda r=record: r.update(sent_at=now.isoformat()))
+        elif record is not None:
+            if record.get("sent_at"):
+                parts.append(f"ALL CLEAR: {CLEARED[key]}.")
+                on_delivery.append(lambda k=key: conditions.pop(k, None))
+            else:
+                del conditions[key]  # it went before anyone was told
+    if beat and not beat["paused"] and found["heartbeat"] is False:
+        sent = [line for line in state.get("lines") or [] if is_line(line)]
+        lines = founder_lines(beat, sent)
+        if {line_key(x) for x in lines} != {line_key(x) for x in sent}:
+            parts.append(message_lines(lines))
+            on_delivery.append(lambda new=lines: state.update(lines=new))
+    if parts:
+        ok, detail = send(state, path, "\n".join(["Pull-request owner"] + parts), now)
+        print(f"shepherd_watch: message {'delivered' if ok else 'NOT delivered: ' + detail}")
+        if detail != CAPPED:
+            delivery_outcome(state, ok, detail)
+        if ok:
+            for record_sent in on_delivery:
+                record_sent()
+    save_state(path, state)
+    stamp(now, paused=False)  # last: a stamp means a run got all the way through
+    return 0
+
+
+# ------------------------------------------------------------------ on the shepherd's machine
+
+def watcher_state(state: dict, now: datetime.datetime):
+    """What is wrong with the watcher on the board host: a sentence; False when it is seen to be
+    alive; None when this cannot be told yet."""
+    try:
+        found = board_outbox.read()["watch"]
+    except board_outbox.BoardUnreadable as exc:
+        seen = parse(state.get("last_seen"))
+        since = seen or parse(state.get("unread_since")) or now
+        if not seen:
+            state["unread_since"] = since.isoformat()
+        if now - since <= STALE:
+            return None
+        return (f"the Mini's board cannot be read and its watcher has not been confirmed since {said(since)}"
+                f" ({str(exc)[:120]})")
+    state.pop("unread_since", None)
+    when = parse(found.get("at")) if isinstance(found, dict) else None
+    if when is None:
+        return "the watcher on the Mini has left no readable stamp (watch.json)"
+    state["last_seen"] = when.isoformat()
+    if now - when > STALE:
+        return f"the watcher on the Mini has not run since {said(when)}"
+    return False
+
+
+def mac_check(now: datetime.datetime | None = None) -> int:
+    """The watcher has no watcher on its own machine: if it stops while the Mini stays up, every
+    message stops with it. So the shepherd's machine looks at its stamp and speaks for itself."""
+    now = now or utcnow()
+    path = board_outbox.state_dir() / "watch-alarm.json"
+    state = load_state(path)
+    wrong = watcher_state(state, now)
+    title = "Pull-request owner: the watcher on the Mini is not running"
+    if wrong:
+        last = parse(state.get("sent_at"))
+        if last is None or now - last >= REPEAT:
+            ok, detail = send(state, path, f"Pull-request owner (shepherd machine)\nALARM: {wrong}.", now)
+            print(f"shepherd_watch: alarm {'delivered' if ok else 'NOT delivered: ' + detail}")
+            if ok:
+                state.update(sent_at=now.isoformat(), failed_sends=0)
+            elif detail != CAPPED:
+                state["failed_sends"] = state.get("failed_sends", 0) + 1
+                if (detail in NO_SENDER or state["failed_sends"] >= FAILED_SENDS) and not state.get("card"):
+                    state["card"] = raise_card(STALE_CARD, title, f"{wrong}. No message could be sent ({detail}).")
+    elif wrong is False:
+        if state.get("sent_at"):
+            ok, detail = send(state, path, "Pull-request owner (shepherd machine)\n"
+                              "ALL CLEAR: the watcher on the Mini is running again.", now)
+            print(f"shepherd_watch: all clear {'delivered' if ok else 'NOT delivered: ' + detail}")
+            if ok:
+                state.pop("sent_at")
+        state["failed_sends"] = 0
+        if state.get("card") and close_card(STALE_CARD, title, "The watcher's stamp is fresh again."):
+            state["card"] = False
+    save_state(path, state)
+    return 0
+
+
+def test_message(now: datetime.datetime | None = None) -> int:
+    now = now or utcnow()
+    if os.path.lexists(paused_file()):
+        print(f"shepherd_watch: paused by {paused_file()}; no test message was sent", file=sys.stderr)
+        return 1
+    path = board_outbox.state_dir() / "watch-state.json"
+    state = load_state(path)
+    ok, detail = send(state, path, f"TEST message from the pull-request owner watcher on {socket.gethostname()} "
+                      f"at {said(now)}. No action is needed.", now)
+    save_state(path, state)
+    print(f"shepherd_watch: test message {'delivered' if ok else 'NOT delivered: ' + detail}")
+    return 0 if ok else 1
+
+
+def main(argv: list | None = None) -> int:
+    ap = argparse.ArgumentParser()
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--mac-check", action="store_true")
+    mode.add_argument("--test-message", action="store_true")
+    a = ap.parse_args(argv)
+    if a.mac_check:
+        return mac_check()
+    if a.test_message:
+        return test_message()
+    return watch()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

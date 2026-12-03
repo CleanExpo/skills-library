@@ -186,7 +186,7 @@ class CodexNotCodeRabbit(unittest.TestCase):
         hard, pending = run(pr_with([]), statuses=[], head=SHA)
         self.assertEqual(hard, [])
         self.assertEqual(len(pending), 1)
-        self.assertIn(f"no Codex release receipt on head {SHA[:8]}", pending[0])
+        self.assertIn(f"no independent release receipt on head {SHA[:8]}", pending[0])
 
     def test_receipt_from_other_reviewer_blocks(self):
         for desc in ("PASS reviewer=kimi review=0123456789ab", "PASS reviewer=codexish review=0123456789ab",
@@ -195,7 +195,7 @@ class CodexNotCodeRabbit(unittest.TestCase):
                 r = receipt(desc)
                 hard, _ = run(pr_with([r]), statuses=[combined(r)], head=SHA)
                 self.assertEqual(len(hard), 1)
-                self.assertIn("not a Codex PASS", hard[0])
+                self.assertIn("not a registered subscription review PASS", hard[0])
 
     # Codex review of d62de9b9, finding 1: the publisher always writes "review=<12 hex>", so a bare
     # label or any other shape is not a published receipt.
@@ -207,7 +207,7 @@ class CodexNotCodeRabbit(unittest.TestCase):
                 r = receipt(desc)
                 hard, _ = run(pr_with([r]), statuses=[combined(r)], head=SHA)
                 self.assertEqual(len(hard), 1, hard)
-                self.assertIn("not a Codex PASS", hard[0])
+                self.assertIn("not a registered subscription review PASS", hard[0])
 
     # Codex review of d62de9b9, finding 2: a same-context status from any other writer proves nothing.
     def test_receipt_from_foreign_creator_blocks(self):
@@ -349,7 +349,7 @@ class MainLoop(unittest.TestCase):
         code, out, _ = run_main(FakeGitHub())
         self.assertEqual(code, 1, out)
         self.assertIn("PR_MERGE_NOT_READY", out)
-        self.assertIn(f"no Codex release receipt on head {SHA[:8]}", out)
+        self.assertIn(f"no independent release receipt on head {SHA[:8]}", out)
 
     def test_wait_keeps_polling_until_the_receipt_is_published(self):
         code, out, clock = run_main(FakeGitHub(polls=[OTHER_STATUSES, OTHER_STATUSES, RECEIPTED]), wait=900)
@@ -365,7 +365,7 @@ class MainLoop(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertEqual(clock.sleeps, [30, 30, 30])
         self.assertEqual(github.reads, 4)
-        self.assertIn("no Codex release receipt", out)
+        self.assertIn("no independent release receipt", out)
 
     def test_rate_limited_coderabbit_with_codex_receipt_is_ready(self):
         rabbit = {"context": "CodeRabbit", "state": "success", "description": "Review rate limited"}
@@ -480,7 +480,7 @@ class Verdict(unittest.TestCase):
         state, head, why = run_verdict(FakeGitHub(), head="b" * 40)
         self.assertEqual((state, head), ("not_ready", SHA))
         self.assertIn("head is aaaaaaaa, expected bbbbbbbb", why)
-        self.assertTrue(any("no Codex release receipt" in w for w in why), why)
+        self.assertTrue(any("no independent release receipt" in w for w in why), why)
 
     def test_verdict_failed_or_wrong_shape_read_is_unreadable_never_ready_or_not_ready(self):
         def down(args):

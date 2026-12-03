@@ -601,7 +601,7 @@ class MergeReadyRuleTest(ShepherdCase):
         # A success status named nexus/release-receipt is all the old shepherd looked for.
         self.assertEqual(self.run_shepherd([self.pr(receipt=True)]), 0)
         self.assert_not_called_ready()
-        self.assertIn("not a Codex PASS", self.need())
+        self.assertIn("not a registered subscription review PASS", self.need())
 
     def test_rule_answer_wins_over_a_perfect_looking_check_summary(self):
         # The shepherd holds no copy of the rule: whatever the rule answers is what it reports.

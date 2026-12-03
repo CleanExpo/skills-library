@@ -4,27 +4,25 @@
   python3 pr_merge_ready.py --repo owner/repo --pr N [--head SHA] [--wait SECONDS]
 
 READY needs all of: PR open and not draft, head equals --head when given, every
-check run, commit status and workflow run on the head finished green, the Codex
+check run, commit status and workflow run on the head finished green, the independent
 release receipt on the exact head, zero unresolved review threads, and GitHub's
 mergeStateStatus CLEAN, or UNSTABLE only when the sole non-green checks come from
 the Cursor GitHub app. A repo that requires conversation resolution stays BLOCKED
 with every check green while one thread is open; this is the check that catches it.
 
-Codex, not CodeRabbit (founder, 16/11/2026: "USE CODEX, and stop using CODERABBIT").
-The review READY needs is Codex's SHA-bound review, attested on the head by the
-`nexus/release-receipt` status that `pr_release_gate.py publish` writes. The latest
-such status on the head counts only when it is state success, was created by the
-account the gate publishes as (receipt_autopublish.publisher_id), and its description
-is the gate's full shape (receipt_autopublish.RECEIPT_DESCRIPTION) naming codex:
-"PASS reviewer=codex review=<12 hex>". The shape and the publisher come from
-receipt_autopublish, the one owner of "is this a real receipt"; they are not copied
-here. The status list endpoint is read for this, because the combined-status answer
-does not say who created a status. No receipt on the head is pending (not published
-yet); a receipt from another creator, another reviewer or in any other shape is a
-hard blocker. A `CodeRabbit` status and check runs from the Cursor GitHub app are
-ignored whatever they say (pending, failed, or "Review rate limited"), here and in
-ci_wait, which shares check_blockers. Open review threads still block, whoever
-wrote them: that is GitHub's conversation-resolution rule, not CodeRabbit's.
+The independent review is attested on the exact head by the `nexus/release-receipt`
+status that `pr_release_gate.py publish` writes. The latest such status counts only
+when it is state success, was created by the gate publisher, and fully matches
+receipt_autopublish.RECEIPT_DESCRIPTION. That single owner derives reviewer identities
+from enabled subscription CLI review lanes in lane_registry.py. The actual reviewer
+is retained; this reader does not create or admit a review. B2 admission and the B5
+bootstrap ruling remain separate prerequisites. Unknown and disabled reviewers fail
+closed. CodeRabbit is not a review lane (founder, 16/11/2026).
+
+The status list endpoint is read because the combined-status answer does not say who
+created a status. No receipt is pending; a foreign creator or invalid shape is hard.
+CodeRabbit statuses and Cursor GitHub-app check runs remain ignored by the shared CI
+reader. Open review threads still block regardless of author.
 
 --wait polls every 30s while something is still pending (checks running, receipt
 not published on the head, merge state UNKNOWN). A hard blocker (failed check, open
@@ -38,7 +36,6 @@ on 28/11/2026 the shepherd's own copy called two PRs with open threads merge-rea
 """
 import argparse
 import json
-import re
 import subprocess
 import sys
 import time
@@ -48,7 +45,6 @@ from receipt_autopublish import CONTEXT as RECEIPT_CONTEXT, RECEIPT_DESCRIPTION,
 GREEN = {"success", "skipped", "neutral"}
 IGNORED_STATUSES = {"CodeRabbit"}  # founder, 16/11/2026: stop using CodeRabbit
 IGNORED_CHECK_APPS = {"cursor"}  # founder, 18/11/2026: Cursor GitHub app is not a lane we use; its checks never finish.
-CODEX_REVIEWER = re.compile(r"PASS reviewer=codex .*")  # on top of RECEIPT_DESCRIPTION's full shape
 DRAFT = "PR is a draft"
 # The merge states GitHub gives a draft that has nothing else wrong (measured 28/11/2026:
 # BLOCKED; DIRTY when it conflicts with main). An allow-list: a state not named here is not ready.
@@ -187,23 +183,17 @@ def check_blockers(runs, statuses, workflow_runs):
 
 
 def codex_blockers(p, statuses):
-    """Return (hard, pending) for the Codex review of this exact head.
+    """Judge the exact-head receipt with the publisher's shared registry-derived shape.
 
-    The one rule for "Codex reviewed this head": the LATEST `nexus/release-receipt` status in
-    p["receiptStatuses"] (the head's status list, newest first) is state success, was created
-    by p["publisherId"] (the account the gate publishes as), and its description fully matches
-    the gate's RECEIPT_DESCRIPTION with reviewer codex. Commit statuses are per SHA, so a receipt
-    on this head is a receipt for this head. No receipt yet is pending; a pending latest receipt
-    is pending; any other state, creator, reviewer or shape is hard.
-
-    This is the only judge of the receipt: evaluate() removes the receipt context from the
-    combined statuses before check_blockers sees them, and first requires the combined copy to
-    agree with the listed latest receipt (state and description), else pending."""
+    Legacy function name retained for existing clients. Only the latest status counts;
+    exact publisher, success state and full description remain mandatory. evaluate()
+    also requires the listed and combined reads to agree before readiness is possible.
+    """
     hard, pending = [], []
     sha = p["headRefOid"][:8]
     receipts = p["receiptStatuses"]
     if not receipts:
-        pending.append(f"no Codex release receipt on head {sha} yet "
+        pending.append(f"no independent release receipt on head {sha} yet "
                        f"(`pr_release_gate.py publish` writes the {RECEIPT_CONTEXT} status)")
         return hard, pending
     latest = receipts[0]
@@ -219,8 +209,8 @@ def codex_blockers(p, statuses):
     if creator.get("id") != p["publisherId"]:
         hard.append(f"release receipt on head {sha} was not created by the gate publisher "
                     f"(created by {creator.get('login') or 'unknown'})")
-    if not (RECEIPT_DESCRIPTION.fullmatch(desc) and CODEX_REVIEWER.fullmatch(desc)):
-        hard.append(f"release receipt on head {sha} is not a Codex PASS: {desc or 'no description'}")
+    if not RECEIPT_DESCRIPTION.fullmatch(desc):
+        hard.append(f"release receipt on head {sha} is not a registered subscription review PASS: {desc or 'no description'}")
     return hard, pending
 
 

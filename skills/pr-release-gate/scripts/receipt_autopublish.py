@@ -259,7 +259,32 @@ def publisher_id() -> int:
     return me["id"]
 
 
-RECEIPT_DESCRIPTION = re.compile(r"PASS reviewer=\S+ review=[0-9a-f]{12}")
+def receipt_description_pattern():
+    """One receipt-reader policy, derived from the registry rather than vendor copies.
+
+    Admission still belongs to the release gate. A status cannot enable a disabled,
+    unknown, metered or non-CLI lane. Unreadable registry data raises, never falls back.
+    Older disabled lane labels remain historical data, not current release authority.
+    """
+    # Keep this a statically visible import: tier_classify follows this dependency
+    # so changing the registry cannot become a Tier 2 self-authorisation.
+    scripts = str(Path(__file__).resolve().parent)
+    if scripts not in sys.path:
+        sys.path.append(scripts)
+    import lane_registry as registry
+    reviewers = sorted(row["id"] for row in registry.LANES
+                       if row.get("enabled") is True
+                       and row.get("transport") == "cli"
+                       and row.get("cost_class") == "owned_subscription"
+                       and row.get("credential", {}).get("kind") == "binary"
+                       and {registry.SHELL, registry.FILE_REVIEW}.intersection(
+                           row.get("capabilities", [])))
+    names = "|".join(re.escape(name) for name in reviewers)
+    return re.compile(r"PASS reviewer=(?:" + names + r") review=[0-9a-f]{12}"
+                      if names else r"(?!)")
+
+
+RECEIPT_DESCRIPTION = receipt_description_pattern()
 
 
 def has_receipt(sha: str, actor: int, repo: str | None = None) -> bool:

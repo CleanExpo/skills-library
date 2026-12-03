@@ -2499,7 +2499,12 @@ def clone_browsers(src: str, home: str, platform: str,
             )
         dest_dir = home
     dest = Path(dest_dir) / "ms-playwright"
-    cmd = ["cp", "-cR", src, str(dest)] if platform == "darwin" else ["cp", "-a", "--reflink=auto", src, str(dest)]
+    # A cache that is a symlink (the Mac mini keeps ms-playwright on the SSD behind one) must
+    # be copied as files: `cp -R` of the link copies the link, which resolves back under
+    # /Volumes and is refused below. "/." copies the directory's contents into `dest`.
+    real_src = os.path.realpath(src)
+    cmd = (["cp", "-cR", real_src + "/.", str(dest)] if platform == "darwin"
+           else ["cp", "-a", "--reflink=auto", real_src + "/.", str(dest)])
     if subprocess.run(cmd, capture_output=True).returncode != 0 or links_escape(dest):
         shutil.rmtree(dest, ignore_errors=True)
         return None

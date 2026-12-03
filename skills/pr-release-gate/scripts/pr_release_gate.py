@@ -5070,6 +5070,8 @@ def take_main_refuse_receipted(root: Path, head: str) -> None:
         return
     try:
         named = json.loads(path.read_text())["head_sha"]
+        if not isinstance(named, str) or not SHA40.fullmatch(named):
+            raise ValueError(f"its head_sha names no commit: {named!r:.60}")
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise ValueError(f"cannot read this worktree's receipt {path} ({exc}); take-main will "
                          "not guess whether it names HEAD") from None

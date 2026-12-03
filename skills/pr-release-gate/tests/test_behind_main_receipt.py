@@ -305,6 +305,12 @@ class Refusals(Case):
         gate.receipt_path(self.fx.work).write_text("{torn")
         self.assert_refused("cannot read this worktree's receipt")
 
+    def test_receipt_that_names_no_commit(self):
+        for named in (None, 7, "", "abc123", self.head.upper(), [self.head]):
+            with self.subTest(head_sha=named):
+                gate.receipt_path(self.fx.work).write_text(json.dumps({"head_sha": named}))
+                self.assert_refused("names no commit")
+
     def test_branch_name_already_used(self):
         self.history.write_text(json.dumps([{"number": 3, "state": "MERGED", "mergedAt": "x"}]))
         self.assert_refused("closed, merged or superseded")

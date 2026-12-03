@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import re
 import shutil
+import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -213,3 +215,50 @@ def test_catches_missing_routing_note(tree: Path):
     sk = tree / "skills/tao/SKILL.md"
     sk.write_text(sk.read_text(encoding="utf-8").replace(ROUTING_NOTE, "use something else"), encoding="utf-8")
     assert any("skills/tao/SKILL.md" in p for p in check_wiring(tree))
+
+
+# ---- run as a script (UNI-3748) ---------------------------------------------------------
+# The estate runner starts every suite as `python <file>`. Without this block the file only
+# defined its tests, so CI ran none of them and read exit 0 as a pass.
+
+# The one skip a run may keep: the live ledger is a file on the Mac Mini that a runner may
+# be unable to read. It is printed as UNPROVEN, and every other skip fails the run.
+MAY_SKIP = "::test_ledger_columns_match_real_ledger"
+
+
+class Tally:
+    def __init__(self) -> None:
+        self.passed = 0
+        self.skipped: list[str] = []
+
+    def pytest_runtest_logreport(self, report) -> None:
+        if report.when == "call" and report.passed:
+            self.passed += 1
+        if report.skipped:
+            self.skipped.append(report.nodeid)
+
+    def pytest_collectreport(self, report) -> None:
+        if report.skipped:
+            self.skipped.append(report.nodeid)
+
+
+def strict_main(argv: list[str]) -> int:
+    tally = Tally()
+    # its own temp root: the shared pytest-of-<user> folder holds other runs' leftovers
+    with tempfile.TemporaryDirectory(prefix="repo-captain-") as base:
+        rc = int(pytest.main([__file__, "-q", "-p", "no:cacheprovider", "--basetemp", base, *argv],
+                             plugins=[tally]))
+    unexpected = [n for n in tally.skipped if not n.endswith(MAY_SKIP)]
+    for name in tally.skipped:
+        print(f"UNPROVEN, not run: {name}")
+    if not tally.passed:
+        print("STRICT MAIN: FAIL: no test passed", file=sys.stderr)
+        return rc or 1
+    if unexpected:
+        print(f"STRICT MAIN: FAIL: unexpected skip: {unexpected}", file=sys.stderr)
+        return rc or 1
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(strict_main(sys.argv[1:]))

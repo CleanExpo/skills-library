@@ -12,6 +12,15 @@ skills/pr-release-gate/scripts/auto_merge.py
 skills/pr-release-gate/scripts/pr_release_gate.py
 skills/pr-release-gate/install/
 
+# The pull-request owner (UNI-3748): what decides which pull request reaches the founder's
+# ready list, what writes the board for it, and the watcher that says it has stopped.
+# These lines stay even if that work is reverted.
+skills/pr-release-gate/scripts/pr_shepherd.py
+skills/pr-release-gate/scripts/pr_shepherd_all.sh
+skills/pr-release-gate/scripts/board_outbox.py
+skills/pr-release-gate/scripts/shepherd_watch.py
+skills/repo-captain/
+
 # Agent permission and refusal hooks, and the settings that register them.
 hooks/PreToolUse/
 settings.json

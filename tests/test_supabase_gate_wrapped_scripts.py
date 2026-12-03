@@ -1,0 +1,370 @@
+"""A script run behind a wrapper or a prefix is read like a bare one (03/12/2026).
+
+Two linked defects in hooks/PreToolUse/supabase_write_gate.py:
+
+1. The read-only `estate verify` call was refused as "cannot be tokenised". bin/estate holds
+   a `case` inside `$( )`, which the gate could not bound, and a `find ... -name prisma`,
+   which it read as running prisma.
+2. The direct-script branch looked up the FIRST word of a segment. Behind `env`, an
+   assignment, `timeout`, `sudo`, `if` and the like, that word is not the script, so a
+   script holding a database write passed unread.
+
+Fixing 2 without 1 would refuse every env-prefixed `estate apply`, so both are held here.
+Every refusal must name the script that was read, so a refusal for some other reason does
+not count. Every kind of refusal has a permit control beside it.
+
+Run: python3 tests/test_supabase_gate_wrapped_scripts.py
+SUPABASE_GATE_UNDER_TEST points it at another copy of the hook (used to watch it fail).
+"""
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+GATE = Path(os.environ.get("SUPABASE_GATE_UNDER_TEST")
+            or REPO / "hooks" / "PreToolUse" / "supabase_write_gate.py")
+
+REMOTE = "db.abcdefghijklmnop.supabase.co"
+WRITE = f'psql -h {REMOTE} -c "DROP TABLE users"'
+READ = f'psql -h {REMOTE} -c "SELECT 1"'
+
+# The constructs of the estate runner that the gate refused: a case inside $( ), arms that
+# run commands, a find that prunes a folder called prisma, and a `[[ ]]` file test whose
+# `-e "$2"` follows `&&` (read as a PowerShell encoded command).
+ESTATE_LIKE = """#!/bin/zsh
+emulate -L zsh
+run_row() {
+  local out rc
+  out=$( case "$1" in
+    worktree)          git -C "$2" status ;;
+    trash)             print -r -- "$(git -C "$2" rev-parse HEAD)" ;;
+    *) print -r -- "no automatic method" ;;
+  esac 2>&1 ); rc=$?
+  print -r -- "$out"
+}
+scan() {
+  [[ -d "$1" ]] || return 0
+  # a clone's own list is read below, not by walking its files (never inside one).
+  find "$1" -maxdepth 6 \\( -name .git -print -prune \\) -o \\( -type d \\( -name node_modules \\
+    -o -name lib -o -name prisma -o -name scripts \\) -prune \\) 2>/dev/null
+}
+v_rename() {
+  [[ ! -e "$1" && -e "$2" && ! -f "$2/.git" ]] || { echo "FAIL rename $1 -> $2"; return 1; }
+}
+run_row "$@"
+"""
+
+# Each form runs the script {s}. The shell runs it in every one.
+RUNS_SCRIPT = (
+    "{s}",
+    "{s} apply Repo row",
+    "X=1 {s}",
+    "A=1 B='two words' {s} verify",
+    "env X=1 {s}",
+    "env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=gc.auto GIT_CONFIG_VALUE_0=0 {s} apply Repo row",
+    "env -i X=1 {s}",
+    "env -u FOO {s}",
+    "env -- {s}",
+    "timeout 5 {s}",
+    "timeout -s KILL 5 {s}",
+    "nice -n 10 {s}",
+    "sudo {s}",
+    "sudo -u deploy {s}",
+    "sudo -u deploy env X=1 {s}",
+    "nohup {s} &",
+    "time {s}",
+    "time -p {s}",
+    "command {s}",
+    "exec {s}",
+    "stdbuf -oL {s}",
+    "xargs -n1 {s}",
+    "doppler run -- {s}",
+    "/usr/bin/env X=1 {s}",
+    "true && env X=1 {s}",
+    "if {s}; then echo done; fi",
+    "if true; then {s}; fi",
+    "while {s}; do break; done",
+    "until {s}; do break; done",
+    "! {s}",
+    "( {s} )",
+    "(true);{s}",
+    "{{ {s}; }}",
+    "f() {{ {s}; }}; f",
+    "case x in x) {s} ;; esac",
+    "X=$(date) {s}",
+    "X=$(date -u) env Y=2 {s}",
+    "X=`date -u` {s}",
+    "2>/dev/null {s}",
+    ">out.log {s}",
+    "2>&1 env X=1 {s}",
+    "DATABASE_URL=postgresql://u@localhost/db {s}",
+    "{s} python3",
+    "{s} supabase status",
+    "env X=1 {s} supabase status",
+)
+
+# These name the script and do not run it, or only check it.
+NAMES_SCRIPT_ONLY = (
+    "ls -l {s}",
+    "cat {s}",
+    "env X=1 cat {s}",
+    "sudo cat {s}",
+    "time grep -c x {s}",
+    "grep -n '(' {s}",
+    "git add {s}",
+    "chmod +x {s}",
+    "bash -n {s}",
+    "if cat {s}; then echo; fi",
+)
+
+
+class GateCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name) / "my dir"
+        self.dir.mkdir()
+        self.env = dict(os.environ, HOME=self.tmp.name, USERPROFILE=self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def script(self, name: str, body: str) -> Path:
+        path = self.dir / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body, encoding="utf-8")
+        path.chmod(0o755)
+        return path
+
+    def run_gate(self, command: str, tool: str = "Bash") -> subprocess.CompletedProcess:
+        payload = {"tool_name": tool, "tool_input": {"command": command}, "cwd": str(self.dir)}
+        return subprocess.run([sys.executable, str(GATE)], input=json.dumps(payload),
+                              capture_output=True, text=True, cwd=self.dir, env=self.env,
+                              timeout=60)
+
+    def assert_blocks(self, command: str, naming: str, tool: str = "Bash"):
+        result = self.run_gate(command, tool)
+        self.assertEqual(result.returncode, 2, f"permitted: {command}\n{result.stderr}")
+        self.assertIn(naming, result.stderr, f"refused for another reason: {command}")
+
+    def assert_permits(self, command: str, tool: str = "Bash"):
+        result = self.run_gate(command, tool)
+        self.assertEqual(result.returncode, 0, f"refused: {command}\n{result.stderr}")
+
+
+class WrappedAndPrefixedScripts(GateCase):
+    def test_a_write_script_is_read_in_every_form_that_runs_it(self):
+        s = shlex.quote(str(self.script("write-rows.sh", f"#!/bin/bash\n{WRITE}\n")))
+        for form in RUNS_SCRIPT:
+            with self.subTest(form=form):
+                self.assert_blocks(form.format(s=s), "write-rows.sh")
+
+    def test_a_read_script_stays_permitted_in_those_forms(self):
+        s = shlex.quote(str(self.script("read-rows.sh", f"#!/bin/bash\n{READ}\n")))
+        for form in RUNS_SCRIPT:
+            if "python3" in form or "supabase status" in form or "DATABASE_URL" in form:
+                continue  # the arguments are judged on their own, as before
+            with self.subTest(form=form):
+                self.assert_permits(form.format(s=s))
+
+    def test_naming_a_write_script_without_running_it_stays_permitted(self):
+        s = shlex.quote(str(self.script("write-rows.sh", f"#!/bin/bash\n{WRITE}\n")))
+        for form in NAMES_SCRIPT_ONLY:
+            with self.subTest(form=form):
+                self.assert_permits(form.format(s=s))
+
+    def test_a_relative_script_after_cd_is_read(self):
+        self.script("sub/write-rows.sh", f"#!/bin/bash\n{WRITE}\n")
+        self.assert_blocks("cd sub && env X=1 ./write-rows.sh", "write-rows.sh")
+
+    def test_a_shebang_script_with_no_suffix_is_read(self):
+        s = shlex.quote(str(self.script("runner", f"#!/bin/zsh\n{WRITE}\n")))
+        self.assert_blocks(f"env X=1 {s} apply", "runner")
+        self.assert_blocks(f"timeout 5 {s} apply", "runner")
+
+    def test_a_program_script_that_writes_is_read(self):
+        body = ("#!/usr/bin/env python3\nimport psycopg2\n"
+                f"c = psycopg2.connect(host='{REMOTE}')\n"
+                "c.cursor().execute('DELETE FROM users')\n")
+        s = shlex.quote(str(self.script("purge.py", body)))
+        self.assert_blocks(f"env X=1 {s}", "purge.py")
+        self.assert_blocks(f"sudo -u deploy {s}", "purge.py")
+
+    def test_a_source_file_passed_to_a_package_runner_is_an_argument(self):
+        self.script("lib/db.ts", "import { Client } from 'pg'\n"
+                    "const c = new Client(); c.connect(); c.query('DELETE FROM users')\n")
+        self.assert_permits("npx eslint lib/db.ts")
+        self.assert_permits("pnpm prettier --check lib/db.ts")
+
+    def test_powershell_runs_a_script_inside_a_block(self):
+        s = str(self.script("write-rows.ps1", f"{WRITE}\n"))
+        self.assert_blocks(f"if ($true) {{ & '{s}' }}", "write-rows.ps1", tool="PowerShell")
+
+
+class ReadingAScriptNeverGrantsAPass(GateCase):
+    """A migration tool installed as a script is still judged by its subcommand."""
+
+    def setUp(self):
+        super().setUp()
+        self.bin = shlex.quote(str(self.script("node_modules/.bin/prisma",
+                                               "#!/usr/bin/env node\nrequire('../build')\n")))
+
+    def test_a_write_subcommand_is_refused_bare_and_wrapped(self):
+        for form in ("{p} migrate deploy", "env X=1 {p} migrate deploy",
+                     "timeout 60 {p} db push"):
+            with self.subTest(form=form):
+                self.assert_blocks(form.format(p=self.bin), "not a known read-only subcommand")
+
+    def test_a_read_subcommand_stays_permitted(self):
+        self.assert_permits(f"{self.bin} generate")
+        self.assert_permits(f"env X=1 {self.bin} validate")
+
+
+class EstateRunnerConstructs(GateCase):
+    FORMS = ("{s} verify Repo row",
+             "env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=gc.auto GIT_CONFIG_VALUE_0=0 {s} apply Repo row")
+
+    def check(self, body: str, naming: str | None):
+        s = shlex.quote(str(self.script("estate", body)))
+        for form in self.FORMS:
+            with self.subTest(form=form):
+                if naming:
+                    self.assert_blocks(form.format(s=s), naming)
+                else:
+                    self.assert_permits(form.format(s=s))
+
+    def test_the_read_only_runner_is_permitted(self):
+        self.check(ESTATE_LIKE, None)
+
+    def test_a_write_after_the_runner_constructs_is_refused(self):
+        self.check(ESTATE_LIKE + WRITE + "\n", "in ")
+
+    def test_a_write_inside_a_case_arm_inside_a_substitution_is_refused(self):
+        body = ESTATE_LIKE.replace('git -C "$2" status ;;', f"{WRITE} ;;")
+        self.assertIn(WRITE, body)
+        self.check(body, "estate")
+
+
+class ShellParameterIsNotAnEncodedCommand(GateCase):
+    def test_a_file_test_on_a_positional_parameter_is_permitted(self):
+        for command in ('[[ -n "$1" && -e "$2" ]]',
+                        '[[ -e "$1" || -e "${2}" ]]',
+                        'if [[ -n x &&\n -e $2 ]]; then echo; fi'):
+            with self.subTest(command=command):
+                self.assert_permits(command)
+
+    def test_an_unreadable_encoded_command_is_still_refused(self):
+        # Only a positional parameter inside an open `[[` is a file test. Anything
+        # PowerShell could be given stays refused.
+        for command in ("powershell -e $2",
+                        "pwsh -EncodedCommand $1",
+                        "-e $2",
+                        "true && -e $2",
+                        "[[ -n x ]] && -e $2",
+                        "echo [[ && -e $2",
+                        "-e not*base64*",
+                        "[[ -n x && -e $payload ]]",
+                        "[[ -n x && -e $2$payload ]]",
+                        "[[ -n x && powershell -e $2 ]]"):
+            with self.subTest(command=command):
+                self.assert_blocks(command, "BLOCKED")
+
+    def test_a_bare_encoded_flag_from_powershell_is_still_refused(self):
+        for command in ("-e $2", "-e $payload"):
+            with self.subTest(command=command):
+                self.assert_blocks(command, "BLOCKED", tool="PowerShell")
+
+
+class CommentsAndQuotes(GateCase):
+    """The reader of lines and comments must follow the shell, or a later line goes unread."""
+
+    HIDDEN = (
+        "# the clone's list\ngrep x f\n",
+        'ls  # a "quoted word\ngrep x f\n',
+        "grep 'a\\' f\n",
+        "grep 'a\\' f\ngrep x f\n",
+        "ls a#b; ",
+        "ls a#b && ",
+        "echo $#; ",
+        "echo ${#x}; ",
+    )
+
+    def test_a_write_after_a_comment_or_hash_is_refused(self):
+        for before in self.HIDDEN:
+            with self.subTest(before=before):
+                self.assert_blocks(before + WRITE, "BLOCKED")
+
+    def test_a_script_hiding_a_write_the_same_way_is_refused(self):
+        for before in self.HIDDEN:
+            with self.subTest(before=before):
+                s = shlex.quote(str(self.script("hidden.sh", f"#!/bin/bash\n{before}{WRITE}\n")))
+                self.assert_blocks(f"env X=1 {s}", "hidden.sh")
+
+    def test_quoted_hashes_and_ansi_quotes_do_not_hide_a_write(self):
+        for before in ("echo '# x'\n", 'echo "a # b"; ', "echo \\# ; ", "grep x $'a\\'b'\n"):
+            with self.subTest(before=before):
+                self.assert_blocks(before + WRITE, "BLOCKED")
+
+    def test_comments_stay_data(self):
+        for command in ("# the clone's list\ngrep x f",
+                        "ls # don't\n" + READ,
+                        f"{READ} # {WRITE}",
+                        f"# {WRITE}\n{READ}",
+                        f"{READ} ;# {WRITE}",
+                        f"(# {WRITE}\n{READ} )",
+                        "echo 'a # b'\n" + READ):
+            with self.subTest(command=command):
+                self.assert_permits(command)
+
+
+class CaseInsideSubstitution(GateCase):
+    ARMS = f'case "$1" in a) bash -n x.sh ;; b) {WRITE} ;; esac'
+
+    def test_a_write_in_any_arm_is_refused(self):
+        for command in (self.ARMS,
+                        f"out=$( {self.ARMS} )",
+                        f"cat $( {self.ARMS} )",
+                        f"echo $( {self.ARMS} )",
+                        f'echo "$({self.ARMS})"',
+                        f"cat $( case x in a) npx supabase db push ;; esac )",
+                        f"cat $( echo $( case x in a) {WRITE} ;; esac ) )",
+                        f"out=$( case x in a) echo ;; esac ); cat $({WRITE})",
+                        f"cat <<EOF\n$( {self.ARMS} )\nEOF"):
+            with self.subTest(command=command):
+                self.assert_blocks(command, "BLOCKED")
+
+    def test_reads_in_every_arm_are_permitted(self):
+        arms = f'case "$1" in a) {READ} ;; b) echo none ;; esac'
+        self.assert_permits(f"out=$( {arms} )")
+        self.assert_permits(f"cat $( {arms} )")
+
+
+class FindPatterns(GateCase):
+    def test_a_pattern_naming_a_tool_is_data(self):
+        for command in ("find . -name prisma",
+                        "find . -maxdepth 3 -type d -name prisma -prune -o -name psql -print",
+                        "find . -iname supabase -o -path '*/knex'"):
+            with self.subTest(command=command):
+                self.assert_permits(command)
+
+    def test_a_tool_that_find_runs_is_refused(self):
+        for command in ("find . -exec prisma migrate deploy \\;",
+                        "find . -name x -exec prisma migrate deploy \\;",
+                        "find . -execdir supabase db push \\;",
+                        "find . -ok prisma db push \\;",
+                        "find . -exec env -name prisma migrate deploy \\;",
+                        f"find . -name x -exec {WRITE} \\;",
+                        "find . -name prisma && npx prisma migrate deploy",
+                        "find . -name $(npx supabase db push)"):
+            with self.subTest(command=command):
+                self.assert_blocks(command, "BLOCKED")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

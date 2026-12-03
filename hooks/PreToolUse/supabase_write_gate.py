@@ -547,7 +547,15 @@ SEPARATORS = frozenset({";", "|", "||", "&&", "&", "\n"})
 # `(`, `{`, `then`, `do` each made _segment_command name the segment after them,
 # which matched no known client, so the whole classification was skipped.
 GROUPING = frozenset({"(", ")", "{", "}", "then", "do", "else", "elif",
-                      "fi", "done", "!", "time"})
+                      "fi", "done", "!", "time", "if", "while", "until"})
+
+
+def _words(text: str) -> list[str]:
+    """shlex's words of comment-free text; ValueError when the quoting cannot be read."""
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""  # _split_unquoted_newlines is the one owner of comments
+    return list(lexer)
 
 
 def _shell_segments(command: str) -> list[list[str]]:
@@ -572,7 +580,7 @@ def _shell_segments(command: str) -> list[list[str]]:
     # Join continued lines BEFORE anything reads a newline, and tokenise the joined text:
     # every reader below (the newline split and shlex) must see what the shell sees.
     command = _join_continued_lines(command)
-    lines = _split_unquoted_newlines(command) if "\n" in command else [command]
+    lines = _split_unquoted_newlines(command)  # comments are gone from every part
     if len(lines) > 1:
         out: list[list[str]] = []
         for line in lines:
@@ -584,9 +592,7 @@ def _shell_segments(command: str) -> list[list[str]]:
             out.extend(got)
         return out
     try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-        lexer.whitespace_split = True
-        tokens = list(lexer)
+        tokens = _words(lines[0])
     except ValueError:
         # Undecidable. The comment here used to say "callers fail closed
         # elsewhere" -- they did not. bash_reason iterated the empty list and
@@ -824,7 +830,7 @@ def _segment_command(tokens: list[str]) -> tuple[str, list[str]]:
     command as "-u", so psql was never identified and the write was permitted.
     When a wrapper was stripped, scan on for the first token naming a known client.
     """
-    tokens = _strip_wrappers(tokens)
+    tokens = _without_find_patterns(_strip_wrappers(tokens))
     if not tokens:
         return "", []
     name = _cmd_name(tokens[0])
@@ -852,14 +858,173 @@ def _segment_programs(tokens: list[str]) -> frozenset[str]:
     not a printer). So the walk stops at the first program that reads or prints its words:
     `env -i base64 -d` counts base64, `docker run img echo base64` does not.
     """
-    tokens = _strip_wrappers(tokens)
-    programs: set[str] = set()
+    return frozenset(map(_cmd_name, _program_words(_without_find_patterns(_strip_wrappers(tokens)))))
+
+
+def _program_words(tokens: list[str], past_option_values: bool = False) -> list[str]:
+    """THE walk over the words that may be the program, in order.
+
+    `past_option_values`: a data reader's name that follows an option is that option's value
+    (`sudo -u git ./hook.sh`), so the walk for script files goes on past it. After `--` the
+    next word is the program, so the walk stops there as usual.
+    """
+    words: list[str] = []
     for index, token in enumerate(tokens):
+        words.append(token)
         name = _cmd_name(token)
-        programs.add(name)
+        before = tokens[index - 1] if index else ""
+        if past_option_values and before.startswith("-") and before != "--":
+            continue
         if not _rescans(name, tokens[index + 1:]) or name in _PRINTERS:
             break
-    return frozenset(programs)
+    return words
+
+
+# `find`'s name and path tests take a PATTERN. `-name prisma` prunes a folder; it runs nothing,
+# and reading it as the program refused the estate runner (03/12/2026). Only the word after one
+# of these tests is dropped, and only before the first -exec / -ok: every word find can run
+# stays in front of the walk.
+_FIND_PATTERN_TESTS = frozenset({"-name", "-iname", "-path", "-ipath", "-wholename",
+                                 "-iwholename", "-regex", "-iregex", "-lname", "-ilname"})
+_FIND_RUNS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
+
+
+def _without_find_patterns(tokens: list[str]) -> list[str]:
+    if not tokens or _cmd_name(tokens[0]) != "find":
+        return tokens
+    out: list[str] = []
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token in _FIND_RUNS:
+            return out + tokens[index:]
+        out.append(token)
+        index += 1
+        if (token in _FIND_PATTERN_TESTS and index < len(tokens)
+                and not tokens[index].startswith("-")):
+            index += 1
+    return out
+
+
+# A SCRIPT RUN BEHIND A WRAPPER OR A PREFIX IS READ LIKE A BARE ONE (03/12/2026). The reader
+# looked up the segment's FIRST word, so `env X=1 ./write.sh`, `X=1 ./write.sh`,
+# `timeout 5 ./write.sh` and `if ./write.sh` ran a script nobody read.
+#
+# Programs the gate already judges by name keep that judgement and are not read as files: a
+# full path to an interpreter is often a shim script, and the rule for the interpreter is the
+# stronger one.
+_JUDGED_BY_NAME = (SQL_CLIENTS | READ_CLIENTS | SHELL_INTERPRETERS | CODE_INTERPRETERS
+                   | frozenset(INLINE_RUNNERS))
+
+
+def _is_punctuation(token: str) -> bool:
+    return bool(token) and set(token) <= set("();<>|&")
+
+
+def _direct_run_words(tokens: list[str]) -> dict[str, bool]:
+    """{word: is it in the program's own place} for each word the shell may run as a file.
+
+    Assignments and shell keywords have a fixed grammar, so the next word is the program.
+    A wrapper's own options and operands do not (`timeout 5`, `sudo -u x`, `doppler run --`),
+    and neither does a redirection or a `$( )` written in front: there every word that may be
+    the program is a candidate, by the same walk the program names use. A candidate that is
+    only found by that walk counts when it could run on its own (see _scripts_run).
+    """
+    words: dict[str, bool] = {}
+    starts = [tokens]
+    rest = _strip_wrappers(tokens)
+    prefix = tokens[:len(tokens) - len(rest)]
+    if rest and (_cmd_name(rest[0]) not in DATA_CONSUMERS | _PRINTERS or "(" in prefix):
+        # What follows a `)` is a new command place: `X=$(date) ./w.sh`, `(true);./w.sh`.
+        starts += [tokens[i + 1:] for i, token in enumerate(tokens)
+                   if _is_punctuation(token) and ")" in token]
+    for number, part in enumerate(starts):
+        if not part:
+            continue
+        own = number == 0
+        words[part[0]] = words.get(part[0], False) or own
+        rest = _strip_wrappers(part)
+        if not rest:
+            continue
+        words[rest[0]] = words.get(rest[0], False) or own
+        unsure = (any(_cmd_name(t) in WRAPPERS for t in part[:len(part) - len(rest)])
+                  or rest[0].startswith(("-", "<", ">")) or rest[0].isdigit())
+        if unsure:
+            for word in _program_words(_without_find_patterns(rest), past_option_values=True):
+                words.setdefault(word, False)
+    return words
+
+
+def _has_shebang(path: str) -> bool:
+    try:
+        with open(path, "rb") as handle:
+            return handle.read(2) == b"#!"
+    except (OSError, ValueError):
+        return False
+
+
+def _scripts_run(tokens: list[str], here: tuple[str, ...]) -> list[tuple[str, str]]:
+    """(path, 'shell' | 'code') for each script file this segment may run directly."""
+    found: dict[str, str] = {}
+    for word, own_place in _direct_run_words(tokens).items():
+        if _cmd_name(word) in _JUDGED_BY_NAME:
+            continue
+        path = _resolve_local_path(word, here)
+        kind = _script_kind(path) if path else None
+        if not kind:
+            continue
+        # `npx eslint lib/db.ts` names a source file; without a #! line it cannot run itself.
+        if not own_place and kind == "code" and not _has_shebang(path):
+            continue
+        found[path] = kind
+    return list(found.items())
+
+
+def _script_reason(path: str, kind: str, depth: int, here: tuple[str, ...]) -> str | None:
+    """Why running this script file is refused, or None. Reading it can only add a refusal."""
+    body, unread = _named_script_body(path, depth)
+    if unread:
+        return unread
+    nested = (bash_reason(body, depth + 1, here) if kind == "shell" else
+              ("a program reaches a database and contains a write statement"
+               if _foreign_body_writes(body) else None))
+    return f"in {path}: {nested}" if nested else None
+
+
+def _ends_case_arm(token: str) -> bool:
+    return _is_punctuation(token) and (";;" in token or ";&" in token)
+
+
+def _case_arm_commands(tokens: list[str]) -> list[list[str]]:
+    """The command of each `case` arm inside one segment, read IN ADDITION to the segment.
+
+    `;;` does not end a segment, and an arm on its own line begins with its pattern, so a
+    pattern named like a data reader (`cat) psql ...`) or an earlier arm (`a) bash -n x ;; b)
+    psql ...`) hid the command that runs. The segment itself is still judged as before.
+    """
+    starts: list[int] = []
+    if len(tokens) > 1 and tokens[1].startswith(")"):
+        starts.append(0)
+    seen_case = False
+    for index, token in enumerate(tokens):
+        if token == "case":
+            seen_case = True
+        elif token == "in" and seen_case:
+            starts.append(index + 1)
+            seen_case = False
+        elif _ends_case_arm(token):
+            starts.append(index + 1)
+    arms: list[list[str]] = []
+    for start in starts:
+        if tokens[start:start + 1] == ["esac"]:
+            continue
+        end = next((i for i in range(start, len(tokens)) if _ends_case_arm(tokens[i])),
+                   len(tokens))
+        close = next((i for i in range(start, end)
+                      if _is_punctuation(tokens[i]) and ")" in tokens[i]), None)
+        if close is not None and tokens[close + 1:end]:
+            arms.append(tokens[close + 1:end])
+    return arms
 
 
 # echo and printf only print their words (`echo base64 | bash` runs no decoder: Codex review of
@@ -1086,11 +1251,26 @@ def _encoded_payloads(tokens: list[str]) -> list[str]:
     return found
 
 
-def _encoded_unreadable(tokens: list[str]) -> bool:
+def _encoded_unreadable(tokens: list[str], in_test: bool = False) -> bool:
     """True when PowerShell is given an encoded command this gate cannot decode."""
-    _, words = _powershell_words(tokens)
-    return any(_decode_ps_b64(value) is None
-               for value in _ps_switch_values(words, _is_ps_encoded_flag))
+    named, words = _powershell_words(tokens)
+    values = _ps_switch_values(words, _is_ps_encoded_flag)
+    if in_test and not named:
+        # `[[ -n x && -e "$2" ]]` splits at `&&` and leaves `-e $2`: a file test on a
+        # positional parameter, not a command (03/12/2026: it refused the estate runner).
+        # Only inside an open `[[`, which PowerShell does not have.
+        values = [value for value in values if not _POSITIONAL.fullmatch(value)]
+    return any(_decode_ps_b64(value) is None for value in values)
+
+
+_POSITIONAL = re.compile(r"\$(?:\d|\{\d+\})")
+
+
+def _test_still_open(tokens: list[str], was_open: bool) -> bool:
+    """True when this segment leaves a `[[ ... ]]` test open for the next one."""
+    if "]]" in tokens:
+        return False
+    return was_open or next((t for t in tokens if t not in GROUPING), "") == "[["
 
 
 def _decode_ps_b64(payload: str) -> str | None:
@@ -1214,7 +1394,7 @@ def _join_continued_lines(command: str) -> str:
             continue
         if ch in ("'", '"'):
             quote = ch
-        elif ch == "#" and (i == 0 or command[i - 1] in " \t\n;&|()"):
+        elif ch == "#" and (i == 0 or command[i - 1] in _COMMENT_AFTER):
             end = command.find("\n", i)     # a comment: copied whole, up to its newline
             end = n if end == -1 else end
             out.append(command[i:end])
@@ -1237,30 +1417,50 @@ def _split_unquoted_newlines(command: str) -> list[str]:
 
     A newline inside a quote is part of an argument. Only a newline at quote depth zero
     ends a command. Backslash-escaped quotes are honoured so an escaped quote inside a
-    literal does not flip the state.
+    literal does not flip the state; inside '...' a backslash is an ordinary character,
+    and inside $'...' it escapes again.
+
+    ONE OWNER FOR COMMENTS (03/12/2026): the parts come back without them, and the shlex
+    readers have their own comment rule switched off. Two other rules stood here before,
+    and neither was the shell's. This reader saw none, so the apostrophe in `# the
+    clone's list` opened a quote and glued the lines after it into one command, hiding a
+    write behind `grep`. shlex took ANY `#` as a comment, so `ls a#b; <write>` and
+    `echo $#; <write>` lost the write. A comment starts only where a word starts.
     """
     parts: list[str] = []
     buf: list[str] = []
     quote: str | None = None
-    escaped = False
+    escaped = dollar = comment = False
+    word_start = True
     for ch in command:
+        if comment:
+            if ch != "\n":
+                continue
+            comment = False
+        starts, word_start = word_start, False
+        after_dollar, dollar = dollar, False
         if escaped:
             buf.append(ch)
             escaped = False
             continue
-        if ch == "\\":
+        if ch == "\\" and quote != "'":
             buf.append(ch)
             escaped = True
             continue
         if quote:
             buf.append(ch)
-            if ch == quote:
+            if ch == quote[-1]:
                 quote = None
             continue
+        if ch == "#" and starts:
+            comment = True
+            continue
         if ch in ("'", '"'):
-            quote = ch
+            quote = "$'" if ch == "'" and after_dollar else ch
             buf.append(ch)
             continue
+        dollar = ch == "$" and not after_dollar  # `$$'a'` is the PID, then a plain quote
+        word_start = ch in _COMMENT_AFTER
         if ch == "\n":
             parts.append("".join(buf))
             buf = []
@@ -1268,6 +1468,9 @@ def _split_unquoted_newlines(command: str) -> list[str]:
         buf.append(ch)
     parts.append("".join(buf))
     return parts
+
+
+_COMMENT_AFTER = " \t\n;&|()<>"  # a `#` after one of these, unquoted, starts a comment
 
 
 # ---------------------------------------------------------------------------------------
@@ -1495,8 +1698,12 @@ def decodes_then_runs(command: str) -> bool:
 # to the same rules as any other segment, at the same depth, so no branch can stop before it.
 # A body is classified, never refused for existing: a harmless "$(git rev-parse HEAD)" passes.
 _MAX_SUBSTITUTION_NESTING = 8
-# `case x in a) ...` closes a parenthesis the shell does not count; the matcher below would end
-# the body early and leave the rest unread, so a body holding a case statement is unreadable.
+# `case x in a) ...` closes a parenthesis the shell does not count, so the matcher below ends
+# the body early. Where the `$(`, `<(` or `>(` is UNQUOTED that is safe: the text after the
+# early end is lexed in the same unquoted state the substitution itself has, it is already
+# part of the command's own words, and _case_arm_commands reads every arm. Inside quotes, a
+# heredoc body or backticks none of that holds, so such a body stays unreadable (03/12/2026:
+# the blanket refusal also refused the unquoted form, and with it the estate runner).
 _CASE_WORD = re.compile(r"(?:^|[\s;&|(])case\s")
 
 
@@ -1550,12 +1757,7 @@ def _substitutions_by_segment(text: str, heredoc: bool = False) -> list[list[str
     segment it sits in. A count that differs from _shell_segments' is _walk's to handle.
     """
     scanned = _lex(text, 0, heredoc=heredoc, nested=False)
-    if scanned is None:
-        return None
-    groups = scanned[0]
-    if any(_CASE_WORD.search(body) for group in groups for body in group):
-        return None
-    return groups
+    return None if scanned is None else scanned[0]
 
 
 def _lex(text: str, i: int, heredoc: bool = False,
@@ -1672,7 +1874,7 @@ def _lex(text: str, i: int, heredoc: bool = False,
             quote = None if quote == '"' else '"'
         elif char == "`":
             end = _skip_backticks(text, i)
-            if end is None:
+            if end is None or _CASE_WORD.search(text[i + 1:end]):
                 return None
             if not found(re.sub(r"\\([`$\\])", r"\1", text[i + 1:end])):
                 return None
@@ -1690,6 +1892,8 @@ def _lex(text: str, i: int, heredoc: bool = False,
             if inner is None:
                 return None
             end = inner[1]
+            if (heredoc or quote is not None) and _CASE_WORD.search(text[i + 2:end]):
+                return None  # the end of this body cannot be found (see _CASE_WORD)
             if not found(text[i + 2:end]):
                 return None
             i = end
@@ -1777,10 +1981,11 @@ def _walk(command: str, bases: tuple[str, ...] = (),
         return None, foreign
     cwd = list(bases)
     segments: list[_Segment] = []
+    arms: list[_Segment] = []  # `case` arm commands, judged as well as their segment
+    in_test = False  # inside a `[[` that an earlier segment opened
     for seg_tokens in _shell_segments(command):
         if not seg_tokens:
             continue
-        text = " ".join(seg_tokens)
         targets = _cd_targets(seg_tokens)
         too_deep = targets is None
         for target in targets or []:
@@ -1791,12 +1996,9 @@ def _walk(command: str, bases: tuple[str, ...] = (),
             else:
                 cwd.append(target)
         here = tuple(cwd)
-        name, rest = _segment_command(seg_tokens)
-        files = [path for path in (_resolve_local_path(t, here) for t in seg_tokens) if path]
-        payloads = _inline_sqls(seg_tokens) + _encoded_payloads(seg_tokens)
-        segments.append(_Segment(seg_tokens, text, here, name, rest, files, payloads,
-                                 _encoded_unreadable(seg_tokens) or too_deep,
-                                 _segment_programs(seg_tokens) | {name}))
+        segments.append(_segment(seg_tokens, here, too_deep, in_test))
+        in_test = _test_still_open(seg_tokens, in_test)
+        arms.extend(_segment(arm, here, False) for arm in _case_arm_commands(seg_tokens))
     # Every substitution body is a command of its own, read at the same depth as the command
     # around it (UNI-3385), in the folder of the segment it sits in. When the text-level
     # grouping does not line up with the segments, each body is read in every folder the
@@ -1820,7 +2022,18 @@ def _walk(command: str, bases: tuple[str, ...] = (),
             if inner is None:
                 return None, foreign
             first.extend(inner)
-    return first + segments, foreign
+    return first + segments + arms, foreign
+
+
+def _segment(tokens: list[str], here: tuple[str, ...], too_deep: bool,
+             in_test: bool = False) -> _Segment:
+    """One run of words as both passes see it."""
+    name, rest = _segment_command(tokens)
+    files = [path for path in (_resolve_local_path(t, here) for t in tokens) if path]
+    payloads = _inline_sqls(tokens) + _encoded_payloads(tokens)
+    return _Segment(tokens, " ".join(tokens), here, name, rest, files, payloads,
+                    _encoded_unreadable(tokens, in_test) or too_deep,
+                    _segment_programs(tokens) | {name})
 
 
 def names_database_surface(command: str, depth: int = 0,
@@ -1872,9 +2085,7 @@ def _tokenisable(command: str) -> bool:
     permission.
     """
     try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-        lexer.whitespace_split = True
-        list(lexer)
+        _words("\n".join(_split_unquoted_newlines(command)))
         return True
     except ValueError:
         return False
@@ -1888,9 +2099,9 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
     # present, so a still-untokenisable command fails closed.
     segments, foreign_bodies = _walk(command, bases)
     if segments is None:
-        return ("the command cannot be tokenised (unbalanced quoting or a trailing "
-                "escape), so this gate cannot tell a read from a write -- refusing "
-                "rather than guessing")
+        return ("the command cannot be tokenised (unbalanced quoting, a trailing escape, "
+                "or a `case` inside a quoted, heredoc or backtick substitution), so this "
+                "gate cannot tell a read from a write -- refusing rather than guessing")
     for body in foreign_bodies:
         if _foreign_body_writes(body):
             return ("an inline program reaches a database and contains a write "
@@ -1930,6 +2141,14 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
                 nested = bash_reason(payload, depth + 1, here)
                 if nested:
                     return nested
+        # A script run directly (`./deploy.sh`, `env X=1 ./deploy.sh`, `& C:\x\deploy.ps1`)
+        # is its contents, read FIRST: its arguments cannot hide it (`./write.sh python3`),
+        # and a clean read grants nothing -- every rule below still applies, so
+        # `./node_modules/.bin/prisma migrate deploy` is still judged by its subcommand.
+        for path, kind in _scripts_run(seg_tokens, here):
+            refusal = _script_reason(path, kind, depth, here)
+            if refusal:
+                return refusal
         if not name:
             continue
         if name in READ_CLIENTS:
@@ -2077,20 +2296,6 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
                 if _foreign_body_writes(payload):
                     return ("an inline program reaches a database and contains a write "
                             "statement")
-            continue
-
-        # A script run directly (`./deploy.sh`, `& C:\x\deploy.ps1`) is its contents.
-        direct = _resolve_local_path(seg_tokens[0], here)
-        kind = _script_kind(direct) if direct else None
-        if kind:
-            body, unread = _named_script_body(direct, depth)
-            if unread:
-                return unread
-            nested = (bash_reason(body, depth + 1, here) if kind == "shell" else
-                      ("a program reaches a database and contains a write statement"
-                       if _foreign_body_writes(body) else None))
-            if nested:
-                return f"in {direct}: {nested}"
             continue
 
         read_set = CLI_READ_SUBCOMMANDS.get(name)

@@ -21,7 +21,8 @@ Usage:
 
 On Windows, a few OS variables are kept because processes cannot start without them
 (SYSTEMROOT for the network and crypto stacks, TEMP/TMP, USERPROFILE for HOME, PATHEXT and
-COMSPEC to resolve `npm` and other .cmd launchers). Nothing else is passed.
+COMSPEC to resolve `npm` and other .cmd launchers), and PYTHONUTF8=1 is set to a fixed value
+so Python reads files as UTF-8, as it does on the Linux CI. Nothing else is passed.
 """
 from __future__ import annotations
 
@@ -46,6 +47,11 @@ def minimal_env(source: Mapping[str, str], windows: bool | None = None) -> dict:
     env = {k: upper[k] for k in keys if k in upper}
     if "HOME" not in env and windows and "USERPROFILE" in env:
         env["HOME"] = env["USERPROFILE"]
+    if windows:
+        # A fixed value, never the caller's. CI runs on Linux, where Python reads files as
+        # UTF-8; on Windows it would read them as cp1252, so a clean run here failed a test
+        # that CI passes (03/12/2026: test_unfinished_review, byte 0x90). This matches CI.
+        env["PYTHONUTF8"] = "1"
     env["TERM"] = "dumb"
     return env
 

@@ -56,6 +56,9 @@ class CleanEnvTests(unittest.TestCase):
         self.assertEqual(env["PATH"], "C:\\bin")
         self.assertNotIn("NODE_OPTIONS", env)
         self.assertNotIn("GH_TOKEN", env)
+        # Fixed so Windows reads files as UTF-8, as Linux CI does; never the caller's value.
+        self.assertEqual(env["PYTHONUTF8"], "1")
+        self.assertEqual(clean_env.minimal_env({"PYTHONUTF8": "0"}, windows=True)["PYTHONUTF8"], "1")
 
     def test_posix_passes_only_path_home_term(self):
         env = clean_env.minimal_env({"PATH": "/bin", "HOME": "/h", "SYSTEMROOT": "x", "AWS_SECRET": "y"},

@@ -28,19 +28,50 @@ sent unchanged and the Done rule alone decides.
 A CLAIMED ROW (UNI-3748). A "todo" write on an open row that somebody has claimed keeps that
 row's status; the rest of the write applies, and a close still works.
 
-This is the one owner of the board write; bot_receipt.py, pr_shepherd.py and
-pr_shepherd_all.sh all call it.
+A CARD WRITE sets only the fields named in the board script. It never writes holds, a
+founder step or a claim on an existing row.
 
-CLI (used by pr_shepherd_all.sh):
+THE PULL-REQUEST OWNER (UNI-3748). Each pull request has a card of its own,
+PR-OWNER-<OWNER>-<REPO>-<N>, holding the captain's holds (a failed review, or a ruling the
+founder owes) and any step he must do before merging. hold, clear-hold, step and clear-step
+change it in one locked write, read it back and exit non-zero unless the board shows the
+change. A hold or step that cannot be confirmed is kept in a second outbox and replayed
+(a failed review that was never written would let the pull request return to the ready list);
+a clear is never queued.
+
+A READY CARD (needs_phill true) is never queued: it goes to the board now or not at all.
+Inside the same locked write the board refuses a merge card while any hold on the PR card is
+uncleared for that head, or while a founder step is open and the card does not put it first.
+
+WHERE IT WRITES. On the board host the board script runs here; elsewhere over ssh. Both run
+under the same board lock. An explicit BOARD_SSH_HOST always means ssh to that host.
+
+This is the one owner of the board write; bot_receipt.py, pr_shepherd.py, shepherd_watch.py
+and pr_shepherd_all.sh all call it.
+
+CLI:
   board_outbox.py card --id ID --title T --status todo|done --note TEXT
   board_outbox.py flush
+  board_outbox.py read
+  board_outbox.py hold --repo O/R --pr N --head SHA --kind review|ruling --link URL --by WHO [--report FILE]
+  board_outbox.py clear-hold --repo O/R --pr N --hold-id ID --passed-head SHA --link URL
+  board_outbox.py step --repo O/R --pr N --text TEXT --by WHO
+  board_outbox.py clear-step --repo O/R --pr N
+  board_outbox.py replay
+  board_outbox.py beat --exit N [--paused] [--summary FILE]
 """
 from __future__ import annotations
 
 import argparse
+import datetime
 import fcntl
+import hashlib
 import json
 import os
+import platform
+import re
+import signal
+import socket
 import time
 import subprocess
 import sys
@@ -50,45 +81,328 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import state_write  # noqa: E402  the one checked writer of state files
 
 BOARD = "/Volumes/Mini Mini 2T Storage/ops/jobs.json"
+BOARD_HOST = "Phills-Mac-mini"  # the machine that holds BOARD; its gethostname() adds ".local"
 SSH_TIMEOUT = 60
+LOCK_WAIT = 40  # a hold waits this long for the board lock, inside the ssh limit
+PR_PREFIX = "PR-OWNER-"
+MERGE_PREFIX = "MAC-MERGE-READY-"
+# The files whose uncommitted edits make a heartbeat or watcher stamp say "dirty".
+OWNER_FILES = ("pr_shepherd.py", "pr_shepherd_all.sh", "board_outbox.py", "shepherd_watch.py",
+               "pr_merge_ready.py", "receipt_autopublish.py")
 
-CARD_SCRIPT = r'''
-import datetime, json, os, sys
+# The shape of a PR card, and when a ready card may be written over one. One text, run in two
+# places: here (the classifier reads cards with it) and inside the board scripts below, which
+# travel to the board host.
+RECORD_RULES = r'''
+HOLD_KEYS = ("hold_id", "head", "kind", "link", "recorded_by", "recorded_at",
+             "passed_head", "clear_link", "cleared_at")
+STEP_KEYS = ("text", "recorded_by", "recorded_at", "cleared_at")
+HOLD_KINDS = ("review", "ruling")
+STEP_LIMIT = 200
+
+def is_head(v):
+    return isinstance(v, str) and len(v) == 40 and all(c in "0123456789abcdef" for c in v)
+
+def _text(v):
+    return isinstance(v, str) and bool(v)
+
+def _hold_problem(h):
+    if not isinstance(h, dict) or sorted(h) != sorted(HOLD_KEYS):
+        return "a hold has the wrong fields"
+    if h["kind"] not in HOLD_KINDS or not is_head(h["head"]):
+        return "a hold has an unknown kind or head"
+    if not all(_text(h[k]) for k in ("hold_id", "link", "recorded_by", "recorded_at")):
+        return "a hold is missing text"
+    if h["passed_head"] is None:
+        if h["clear_link"] is not None or h["cleared_at"] is not None:
+            return "a hold is half cleared"
+    elif not (is_head(h["passed_head"]) and _text(h["clear_link"]) and _text(h["cleared_at"])):
+        return "a hold is half cleared"
+    elif h["kind"] == "review" and h["passed_head"] == h["head"]:
+        return "a review hold is cleared by the head it failed"
+
+def record_problem(row):
+    """Why a PR card is not the shape this reader knows (schema 1), or None."""
+    if not isinstance(row, dict) or row.get("schema") != 1:
+        return "not a schema 1 PR card"
+    if not isinstance(row.get("holds"), list) or "founder_step" not in row:
+        return "holds or founder_step is missing"
+    for h in row["holds"]:
+        why = _hold_problem(h)
+        if why:
+            return why
+    s = row["founder_step"]
+    if s is None:
+        return None
+    if not isinstance(s, dict) or sorted(s) != sorted(STEP_KEYS):
+        return "the founder step has the wrong fields"
+    if not (_text(s["text"]) and len(s["text"]) <= STEP_LIMIT and _text(s["recorded_by"])
+            and _text(s["recorded_at"]) and (s["cleared_at"] is None or _text(s["cleared_at"]))):
+        return "the founder step is unreadable"
+
+def open_holds(row, head):
+    """Holds not cleared for this head. A cleared hold closes only the head it passed on."""
+    return [h for h in row["holds"] if h["passed_head"] != head]
+
+def open_step(row):
+    s = row["founder_step"]
+    return s if s is not None and s["cleared_at"] is None else None
+
+def ready_refusal(card, pr_row):
+    """Why a ready (needs_phill) card may not be written over this PR card, or None."""
+    if pr_row is None:
+        return None
+    why = record_problem(pr_row)
+    if why:
+        return "the PR card is unreadable (%s)" % why
+    if open_holds(pr_row, card.get("head")):
+        return "an uncleared hold is recorded on this pull request"
+    step = open_step(pr_row)
+    if step and not (card.get("do_first") is True and step["text"] in str(card.get("note"))):
+        return "a founder step is open and this card does not put it first"
+'''
+exec(RECORD_RULES)  # defines is_head, record_problem, open_holds, open_step, ready_refusal
+
+_BOARD_PRELUDE = r'''
+import datetime, json, os, sys, tempfile
 sys.path.insert(0, os.path.expanduser("~/.local/bin"))
 import jobs_lock
+CLOSED = ("done", "superseded", "cancelled")
+def rows_of(d):
+    jobs = d["jobs"] if isinstance(d, dict) else d
+    if not isinstance(jobs, list):
+        raise ValueError("the board's jobs are not a list")
+    return jobs
+def find(jobs, jid):
+    return next((j for j in jobs if isinstance(j, dict) and j.get("id") == jid), None)
+'''
+
+CARD_SCRIPT = _BOARD_PRELUDE + RECORD_RULES + r'''
+FIELDS = ("title", "status", "note", "result", "needs_phill", "url", "owner", "head", "pr_card",
+          "withdrawn_by", "do_first")
 card = json.loads(sys.argv[1])
 now = datetime.datetime.now(datetime.timezone.utc).isoformat()
 def m(d):
-    jobs = d["jobs"] if isinstance(d, dict) else d
-    closed = ("done", "superseded", "cancelled")
-    for j in jobs:
-        if j.get("id") == card["id"]:
-            fields = {k: v for k, v in card.items() if k != "id"}
-            if card["status"] == "done":
-                if j.get("status") in closed:
-                    return True
-                if j.get("completion_contract") is None:
-                    fields["status"] = "superseded"
-                    if "needs_phill" in j:
-                        fields["needs_phill"] = False
-            elif card["status"] == "todo" and j.get("claimed_by") and j.get("status") not in closed:
-                del fields["status"]  # somebody is on it: a todo write never takes it back
-            j.update(fields, updated=now)
-            return True
-    if card["status"] != "done":
-        jobs.append({**card, "claimed_by": None, "updated": now})
+    jobs = rows_of(d)
+    if card["status"] == "todo" and card.get("needs_phill"):
+        if card["id"].startswith("MAC-MERGE-READY-"):
+            pr_id = str(card.get("pr_card"))
+            if not (is_head(card.get("head")) and pr_id.startswith("PR-OWNER-")
+                    and pr_id.endswith(card["id"][len("MAC-MERGE-READY"):])):
+                raise ValueError("ready card refused: a merge card must name its PR card and head")
+        if card.get("pr_card"):
+            why = ready_refusal(card, find(jobs, card["pr_card"]))
+            if why:
+                raise ValueError("ready card refused: " + why)
+    fields = {k: card[k] for k in FIELDS if k in card}
+    j = find(jobs, card["id"])
+    if j is not None:
+        if card["status"] == "done":
+            if j.get("status") in CLOSED:
+                return True
+            if j.get("completion_contract") is None:
+                fields["status"] = "superseded"
+                if "needs_phill" in j:
+                    fields["needs_phill"] = False
+        elif card["status"] == "todo" and j.get("claimed_by") and j.get("status") not in CLOSED:
+            del fields["status"]  # somebody is on it: a todo write never takes it back
+        j.update(fields, updated=now)
+        return True
+    if card["status"] != "done" and not card["id"].startswith("PR-OWNER-"):  # a PR card is made by hold or step
+        jobs.append({"id": card["id"], **fields, "claimed_by": None, "claimed_at": None, "updated": now})
     return True
 jobs_lock.update_jobs(sys.argv[2], m)
 print("board ok")
 '''
 
+HOLD_SCRIPT = _BOARD_PRELUDE + RECORD_RULES + r'''
+op = json.loads(sys.argv[1])
+path = sys.argv[2]
+kind = op["op"]
+def mutate(d):
+    jobs = rows_of(d)
+    row = find(jobs, op["pr_card"])
+    created = row is None
+    if created:
+        if kind not in ("hold", "step"):
+            raise ValueError("there is no PR card " + op["pr_card"])
+        row = {"id": op["pr_card"], "title": op["title"], "status": "todo", "note": op["title"], "url": op["url"],
+               "schema": 1, "holds": [], "founder_step": None, "claimed_by": None, "claimed_at": None}
+    why = record_problem(row)
+    if why:
+        raise ValueError("PR card %s is unreadable (%s); it must be repaired by hand" % (row.get("id"), why))
+    if kind == "hold":
+        if any(h["hold_id"] == op["hold"]["hold_id"] for h in row["holds"]):
+            return False
+        row["holds"].append(op["hold"])
+    elif kind == "step":
+        old = row["founder_step"]
+        if old is not None and max(old["recorded_at"], old["cleared_at"] or "") >= op["step"]["recorded_at"]:
+            return False  # the board already holds something newer: a late replay changes nothing
+        row["founder_step"] = op["step"]
+    elif kind == "clear-hold":
+        h = next((h for h in row["holds"] if h["hold_id"] == op["hold_id"]), None)
+        if h is None:
+            raise ValueError("no hold %s on %s" % (op["hold_id"], row["id"]))
+        if h["kind"] == "review" and op["passed_head"] == h["head"]:
+            raise ValueError("a review hold is not cleared by the head it failed")
+        if h["passed_head"] == op["passed_head"]:
+            return False
+        h.update(passed_head=op["passed_head"], clear_link=op["link"], cleared_at=op["now"])
+    elif kind == "clear-step":
+        s = open_step(row)
+        if s is None:
+            raise ValueError("no open founder step on " + row["id"])
+        s["cleared_at"] = op["now"]
+    else:
+        raise ValueError("unknown operation " + kind)
+    if created:
+        jobs.append(row)
+    row["updated"] = op["now"]
+    if kind in ("hold", "step"):
+        if row.get("status") in CLOSED:
+            row["status"] = "todo"
+        merge = find(jobs, op["merge_card"])
+        if merge is not None and merge.get("status") not in CLOSED:
+            note = "Withdrawn: a %s was recorded on this pull request (%s)." % (kind, op["link"] or op["pr_card"])
+            merge.update(status="superseded", needs_phill=False, withdrawn_by=op["marker"], note=note,
+                         result=note, updated=op["now"])
+    return True
+jobs_lock.update_jobs(path, mutate, timeout=op["lock_wait"])
+with open(path) as f:  # confirmed by what the board now holds, never by what was meant
+    row = find(rows_of(json.load(f)), op["pr_card"])
+if row is None or record_problem(row):
+    sys.exit("not confirmed: the board does not show a readable PR card after the write")
+if kind == "hold":
+    ok = any(h["hold_id"] == op["hold"]["hold_id"] for h in row["holds"])
+elif kind == "step":
+    s = row["founder_step"]
+    ok = s is not None and max(s["recorded_at"], s["cleared_at"] or "") >= op["step"]["recorded_at"]
+elif kind == "clear-hold":
+    ok = any(h["hold_id"] == op["hold_id"] and h["passed_head"] == op["passed_head"] for h in row["holds"])
+else:
+    ok = row["founder_step"] is not None and row["founder_step"]["cleared_at"] is not None
+if not ok:
+    sys.exit("not confirmed: the board does not show the change after the write")
+print("board ok")
+'''
+
+READ_SCRIPT = _BOARD_PRELUDE + r'''
+path = sys.argv[2]
+with open(path) as f:
+    jobs = rows_of(json.load(f))
+cards = {j["id"]: j for j in jobs
+         if isinstance(j, dict) and str(j.get("id", "")).startswith(("PR-OWNER-", "MAC-MERGE-READY-"))}
+watch = None
+stamp = os.path.join(os.path.dirname(path), "pr-owner", "watch.json")
+if os.path.lexists(stamp):
+    try:
+        with open(stamp) as f:
+            watch = json.load(f)
+    except Exception as exc:
+        watch = {"unreadable": type(exc).__name__}
+print(json.dumps({"schema": 1, "total": len(jobs), "cards": cards, "watch": watch}))
+'''
+
+BEAT_SCRIPT = r'''
+import json, os, sys, tempfile
+beat = json.loads(sys.argv[1])
+ops = os.path.dirname(sys.argv[2])
+if not os.path.isdir(ops):
+    sys.exit("the ops folder is not there: " + ops)
+folder = os.path.join(ops, "pr-owner")
+if not os.path.isdir(folder):
+    os.mkdir(folder)
+path = os.path.join(folder, "heartbeat.json")
+try:
+    with open(path) as f:
+        old = json.load(f)
+    if not isinstance(old, dict):
+        old = {}
+except (OSError, ValueError):
+    old = {}
+count = old.get("consecutive_nonzero") if isinstance(old.get("consecutive_nonzero"), int) else 0
+ok_at = old.get("last_ok_at")
+if not beat["paused"]:  # a paused run is neither a success nor a failure
+    count = 0 if beat["exit"] == 0 else count + 1
+    if beat["exit"] == 0:
+        ok_at = beat["ended_at"]
+beat.update(consecutive_nonzero=count, last_ok_at=ok_at)
+fd, tmp = tempfile.mkstemp(dir=folder, prefix=".heartbeat-")
+with os.fdopen(fd, "w") as f:
+    json.dump(beat, f, indent=1)
+    f.flush()
+    os.fsync(f.fileno())
+os.chmod(tmp, 0o644)
+os.replace(tmp, path)
+print("board ok")
+'''
+
+
+def pr_card_id(repo: str, number) -> str:
+    owner, name = repo.split("/", 1)
+    return f"{PR_PREFIX}{owner}-{name}-{int(number)}".upper()
+
+
+def merge_card_id(repo: str, number) -> str:
+    return f"{MERGE_PREFIX}{repo.split('/')[-1].upper()}-{int(number)}"
+
 
 def state_dir() -> Path:
+    override = os.environ.get("PR_OWNER_STATE")
+    if override:
+        return Path(override)
     return Path(os.environ.get("HOME") or Path.home()) / ".local/state/pr-shepherd"
+
+
+def ops_dir() -> Path:
+    """Where the heartbeat, the watcher stamp and the Mini pause file live, beside the board."""
+    return Path(BOARD).parent / "pr-owner"
 
 
 def outbox_path() -> Path:
     return state_dir() / "board-outbox.json"
+
+
+def holds_outbox_path() -> Path:
+    return state_dir() / "board-holds-outbox.json"
+
+
+def now_text() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="microseconds")
+
+
+def on_board_host(name: str | None = None) -> bool:
+    name = socket.gethostname() if name is None else name
+    return (name[:-len(".local")] if name.endswith(".local") else name) == BOARD_HOST
+
+
+def local_route() -> bool:
+    return not os.environ.get("BOARD_SSH_HOST") and on_board_host()
+
+
+def kill_group(p: subprocess.Popen) -> None:
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except OSError:
+        pass
+    try:
+        p.communicate(timeout=5)
+    except (subprocess.TimeoutExpired, ValueError, OSError):
+        pass
+
+
+def run_group(argv: list, timeout: float, cwd=None, env=None) -> subprocess.CompletedProcess:
+    """subprocess.run with a limit that kills the child's whole process group. A limit that
+    killed only the direct child waited for ever on a grandchild still holding the pipe."""
+    p = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, text=True, errors="replace", start_new_session=True)
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except BaseException:  # the time limit, or the cycle's own alarm
+        kill_group(p)
+        raise
+    return subprocess.CompletedProcess(argv, p.returncode, out, err)
 
 
 def _sh(s: str) -> str:
@@ -99,32 +413,74 @@ class BoardDown(Exception):
     """The board did not answer, so nothing queued behind this card can be sent either."""
 
 
+class BoardUnreadable(Exception):
+    """The board could not be read. Never an empty board."""
+
+
 def _last_line(text: str) -> str:
     """The remote error itself: the last line, after any login-shell noise and traceback."""
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     return lines[-1][:300] if lines else "no error text"
 
 
-def _push(card: dict) -> tuple[bool, str]:
-    """One ssh write to the Mini board. (True, '') taken; (False, why) the board answered but
-    did not take this card; raises BoardDown when there was no answer."""
-    host = os.environ.get("BOARD_SSH_HOST", "mini")
+def _run(argv: list, timeout: float, cwd=None) -> subprocess.CompletedProcess:
+    return run_group(argv, timeout, cwd=cwd)
+
+
+def _board(script: str, payload: dict, timeout: float | None = None) -> subprocess.CompletedProcess:
+    """Run one board script against BOARD: here on the board host, over ssh anywhere else.
+    Raises BoardDown when there was no answer; otherwise the caller judges the exit."""
+    timeout = SSH_TIMEOUT if timeout is None else timeout
+    local = local_route()
+    if local:
+        # -I and "/": jobs_lock comes from ~/.local/bin, as over ssh, never from a stray folder
+        argv, cwd = [sys.executable, "-I", "-c", script, json.dumps(payload), BOARD], "/"
+    else:
+        host = os.environ.get("BOARD_SSH_HOST") or "mini"
+        argv, cwd = ["ssh", "-o", "ConnectTimeout=8", "-o", "BatchMode=yes", host, "python3", "-c",
+                     _sh(script), _sh(json.dumps(payload)), _sh(BOARD)], None
     try:
-        r = subprocess.run(["ssh", "-o", "ConnectTimeout=8", "-o", "BatchMode=yes", host, "python3", "-c",
-                            _sh(CARD_SCRIPT), _sh(json.dumps(card)), _sh(BOARD)],
-                           capture_output=True, text=True, errors="replace", timeout=SSH_TIMEOUT)
+        r = _run(argv, timeout, cwd=cwd)
     except subprocess.TimeoutExpired:
-        raise BoardDown(f"no answer from the board within {SSH_TIMEOUT} s") from None
+        raise BoardDown(f"no answer from the board within {timeout:.0f} s") from None
     except OSError as exc:
-        raise BoardDown(f"board not contacted, ssh did not start ({type(exc).__name__})") from None
+        raise BoardDown(f"board not contacted, the board script did not start ({type(exc).__name__})") from None
+    if r.returncode == 255 and not local:  # ssh's own exit: the connection failed
+        raise BoardDown(f"board unreachable (ssh exit 255: {_last_line(r.stderr or r.stdout)})")
+    if r.returncode < 0:
+        raise BoardDown(f"no answer from the board, the call was stopped by signal {-r.returncode}")
+    return r
+
+
+def _answer(r: subprocess.CompletedProcess) -> tuple[bool, str]:
     if r.returncode == 0:
         return True, ""
-    why = f"ssh exit {r.returncode}: {_last_line(r.stderr or r.stdout)}"
-    if r.returncode == 255:  # ssh's own exit: the connection failed
-        raise BoardDown(f"board unreachable ({why})")
-    if r.returncode < 0:
-        raise BoardDown(f"no answer from the board, ssh was stopped by signal {-r.returncode}")
-    return False, why
+    return False, f"board exit {r.returncode}: {_last_line(r.stderr or r.stdout)}"
+
+
+def _push(card: dict) -> tuple[bool, str]:
+    """One write to the board. (True, '') taken; (False, why) the board answered but did not
+    take this card; raises BoardDown when there was no answer."""
+    return _answer(_board(CARD_SCRIPT, card))
+
+
+def read(timeout: float | None = None) -> dict:
+    """The PR cards, merge cards and watcher stamp. Counts only with exit 0, parsable JSON, the
+    expected schema and a total row count above zero; anything else raises BoardUnreadable."""
+    try:
+        r = _board(READ_SCRIPT, {}, timeout)
+    except BoardDown as exc:
+        raise BoardUnreadable(str(exc)) from None
+    if r.returncode:
+        raise BoardUnreadable(_answer(r)[1])
+    try:
+        data = json.loads(r.stdout)
+    except ValueError:
+        raise BoardUnreadable("the board answered with something that is not JSON") from None
+    if not (isinstance(data, dict) and data.get("schema") == 1 and type(data.get("total")) is int
+            and data["total"] > 0 and isinstance(data.get("cards"), dict) and "watch" in data):
+        raise BoardUnreadable("the board answer is not the expected shape, or holds no row")
+    return data
 
 
 class _Locked:
@@ -236,6 +592,10 @@ def pending() -> dict:
         return _read()
 
 
+def _is_ready(card) -> bool:
+    return bool(isinstance(card, dict) and card.get("status") == "todo" and card.get("needs_phill"))
+
+
 def _replay(cards: dict) -> tuple[dict, str]:
     """Push queued cards in order, removing each one the board takes. A card the board does not
     take is kept, reported on stderr and passed over. A board that does not answer ends the run,
@@ -244,6 +604,11 @@ def _replay(cards: dict) -> tuple[dict, str]:
     Returns ({card id: why it was not taken}, why the board did not answer or '')."""
     refused: dict = {}
     for cid in list(cards):
+        if _is_ready(cards[cid]):  # queued by older code: the head or a hold may have moved since
+            print(f"board_outbox: {cid} is a ready card found in the outbox; discarded, never sent late",
+                  file=sys.stderr)
+            del cards[cid]
+            continue
         try:
             ok, why = _push(cards[cid])
         except BoardDown as exc:
@@ -274,7 +639,8 @@ def send_ok(card: dict) -> tuple[bool, str]:
     that drops `held` exists. Returns (held, message). held is True when the board has the card or the outbox
     holds it durably; False means it is NOWHERE, and the caller must try again later
     rather than record it as raised (review of 86521d63: a recorded-but-lost card
-    suppressed every retry for that head).
+    suppressed every retry for that head). A ready card is the exception to queueing: held
+    is True only when the board took it.
 
     Write-ahead (review of c926dd9a): the card's newest status replaces any queued copy
     and is made durable in the outbox BEFORE the board is contacted. The outbox therefore
@@ -283,6 +649,8 @@ def send_ok(card: dict) -> tuple[bool, str]:
     latest status (CARD_SCRIPT leaves an already closed card alone on a repeated close),
     never an older todo that would reopen a finished card.
     """
+    if _is_ready(card):
+        return _send_ready(card)
     try:
         lock = _Locked().__enter__()
     except OSError as exc:
@@ -306,6 +674,33 @@ def send_ok(card: dict) -> tuple[bool, str]:
     return True, _outcome(card["id"], cards, refused, down)
 
 
+def _send_ready(card: dict) -> tuple[bool, str]:
+    """A ready card goes to the board now or not at all. One the board takes drops a queued
+    close of the same id; one refused or unsent leaves that close queued."""
+    try:
+        with _Locked():
+            waiting = _replay_holds()
+            if any(o["pr_card"] == card.get("pr_card") for o in waiting):
+                return False, "ready card not sent: a hold or step for this pull request has not reached the board"
+            cards = _read()
+            close = cards.pop(card["id"], None)
+            refused, why = _replay(cards)
+            taken = False
+            if not why:
+                try:
+                    taken, why = _push(card)
+                except BoardDown as exc:
+                    why = str(exc)
+            if not taken and close is not None and not _is_ready(close):
+                cards[card["id"]] = close
+            _write(cards)
+    except (OSError, ValueError) as exc:
+        return False, f"ready card not sent: the outbox could not be used ({type(exc).__name__})"
+    if taken:
+        return True, "board card updated"
+    return False, f"ready card not taken by the board, and not queued: {why}"
+
+
 def _outcome(cid: str, kept: dict, refused: dict, down: str) -> str:
     """What happened to this card, and how many others the board did not take."""
     if cid not in kept:
@@ -320,7 +715,211 @@ def _outcome(cid: str, kept: dict, refused: dict, down: str) -> str:
     return msg
 
 
-def main() -> int:
+# ------------------------------------------------------------------ holds and founder steps
+
+def _op_key(op: dict) -> tuple:
+    return (op["pr_card"], op["op"], op["hold"]["hold_id"] if op["op"] == "hold" else "")
+
+
+def pending_ops() -> list:
+    """Holds and steps not yet confirmed on the board. An unreadable queue raises: a lost
+    hold must never read as no hold."""
+    p = holds_outbox_path()
+    if not os.path.lexists(p):
+        return []
+    data = json.loads(p.read_text())
+    if not (isinstance(data, list) and all(
+            isinstance(o, dict) and o.get("op") in ("hold", "step") and isinstance(o.get("pr_card"), str)
+            and isinstance(o.get(o["op"]), dict) for o in data)):
+        raise ValueError(f"{p} is not a list of holds and steps; repair it by hand")
+    return data
+
+
+def _write_ops(ops: list) -> None:
+    p = holds_outbox_path()
+    if not ops:
+        p.unlink(missing_ok=True)
+        return
+    state_write.write_atomic(p, json.dumps(ops, indent=1).encode())
+
+
+def _send_op(op: dict) -> tuple[bool, str]:
+    """(True, '') only when the board shows the change. Raises BoardDown when it did not answer."""
+    return _answer(_board(HOLD_SCRIPT, dict(op, lock_wait=LOCK_WAIT)))
+
+
+def _replay_holds() -> list:
+    """Send every queued hold and step, oldest first; keep those the board does not confirm.
+    The caller holds the outbox lock. A board that does not answer ends the run. Returns the
+    ones still waiting."""
+    ops = pending_ops()
+    kept = []
+    for i, op in enumerate(ops):
+        try:
+            ok, why = _send_op(op)
+        except BoardDown as exc:
+            print(f"board_outbox: {exc}; {len(ops) - i} hold(s) or step(s) still waiting", file=sys.stderr)
+            kept += ops[i:]
+            break
+        if not ok:
+            kept.append(op)
+            print(f"board_outbox: {op['op']} for {op['pr_card']} not confirmed, kept: {why}", file=sys.stderr)
+    if kept != ops:
+        _write_ops(kept)
+    return kept
+
+
+def replay_holds() -> list:
+    with _Locked():
+        return _replay_holds()
+
+
+def _target(repo: str, number: int) -> dict:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+", repo) or int(number) <= 0:
+        raise ValueError(f"not a repository and pull request: {repo!r} #{number}")
+    return {"pr_card": pr_card_id(repo, number), "merge_card": merge_card_id(repo, number),
+            "title": f"{repo} #{int(number)}: pull-request owner record",
+            "url": f"https://github.com/{repo}/pull/{int(number)}", "now": now_text()}
+
+
+def _head(value: str) -> str:
+    value = (value or "").strip().lower()
+    if not is_head(value):
+        raise ValueError(f"a full 40 character commit id is needed, not {value!r}")
+    return value
+
+
+def _needed(value: str, what: str) -> str:
+    value = (value or "").strip()
+    if not value:
+        raise ValueError(f"{what} is needed")
+    return value
+
+
+def _queued_command(op: dict) -> tuple[bool, str]:
+    """Write-ahead: the hold or step is durable here before the board is contacted, so a run
+    that dies between the two still replays it."""
+    with _Locked():
+        older, queued = [], False
+        try:
+            older = [o for o in pending_ops() if _op_key(o) != _op_key(op)]
+            _write_ops(older + [op])
+            queued = True
+        except (OSError, ValueError) as exc:
+            print(f"board_outbox: the {op['op']} could not be queued: {exc}", file=sys.stderr)
+        if queued and older:
+            confirmed = _op_key(op) not in [_op_key(o) for o in _replay_holds()]  # oldest first
+            why = "see the reasons above"
+        else:
+            try:
+                confirmed, why = _send_op(op)
+            except BoardDown as exc:
+                confirmed, why = False, str(exc)
+            if confirmed and queued:
+                _write_ops([])
+    if confirmed:
+        return True, f"{op['op']} confirmed on the board ({op['pr_card']})"
+    kept = "queued here and replayed on every cycle" if queued else "NOT queued: it is nowhere"
+    return False, f"{op['op']} NOT confirmed on the board ({why}); {kept}"
+
+
+def hold(repo: str, number: int, head: str, kind: str, link: str, by: str,
+         report: str | None = None) -> tuple[bool, str]:
+    """Record a failed review (kind review) or a ruling the founder owes (kind ruling)."""
+    if kind not in HOLD_KINDS:
+        raise ValueError(f"kind is one of {HOLD_KINDS}")
+    head, link = _head(head), _needed(link, "a link")
+    seed = Path(report).read_bytes() if report else f"{link}\n{head}".encode()
+    op = _target(repo, number)
+    hold_id = hashlib.sha256(seed).hexdigest()[:16]
+    op.update(op="hold", link=link, marker=hold_id, hold={
+        "hold_id": hold_id, "head": head, "kind": kind, "link": link, "recorded_by": _needed(by, "who records it"),
+        "recorded_at": op["now"], "passed_head": None, "clear_link": None, "cleared_at": None})
+    return _queued_command(op)
+
+
+def step(repo: str, number: int, text: str, by: str) -> tuple[bool, str]:
+    """Record the one thing the founder must do before he merges."""
+    text = _needed(text, "the step")
+    if len(text) > STEP_LIMIT:
+        raise ValueError(f"a step is {STEP_LIMIT} characters at most, this one is {len(text)}")
+    op = _target(repo, number)
+    op.update(op="step", link="", marker="step", step={
+        "text": text, "recorded_by": _needed(by, "who records it"), "recorded_at": op["now"], "cleared_at": None})
+    return _queued_command(op)
+
+
+def _clear(op: dict, drops) -> tuple[bool, str]:
+    """A clear is never queued: applied late it could clear a hold on a head nobody re-read."""
+    with _Locked():
+        _replay_holds()
+        try:
+            confirmed, why = _send_op(op)
+        except BoardDown as exc:
+            confirmed, why = False, str(exc)
+        if confirmed:
+            ops = pending_ops()
+            kept = [o for o in ops if not drops(o)]
+            if kept != ops:
+                _write_ops(kept)  # a queued copy of what was just cleared must not come back
+    if confirmed:
+        return True, f"{op['op']} confirmed on the board ({op['pr_card']})"
+    return False, f"{op['op']} NOT confirmed on the board ({why}); nothing was queued, run it again"
+
+
+def clear_hold(repo: str, number: int, hold_id: str, passed_head: str, link: str) -> tuple[bool, str]:
+    op = _target(repo, number)
+    op.update(op="clear-hold", hold_id=_needed(hold_id, "the hold id"), passed_head=_head(passed_head),
+              link=_needed(link, "a link"))
+    return _clear(op, lambda o: o["pr_card"] == op["pr_card"] and o["op"] == "hold"
+                  and o["hold"]["hold_id"] == op["hold_id"])
+
+
+def clear_step(repo: str, number: int) -> tuple[bool, str]:
+    op = _target(repo, number)
+    op.update(op="clear-step", link="")
+    return _clear(op, lambda o: o["pr_card"] == op["pr_card"] and o["op"] == "step")
+
+
+# ------------------------------------------------------------------ heartbeat
+
+def revision() -> tuple[str, bool | None]:
+    """(commit of the running scripts, whether the owner's files have uncommitted edits).
+    ("unknown", None) when git cannot say: never reported as clean."""
+    here = str(Path(__file__).resolve().parent)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    try:
+        head = run_group(["git", "-C", here, "rev-parse", "HEAD"], 20, env=env)
+        edits = run_group(["git", "-C", here, "status", "--porcelain", "--", *OWNER_FILES], 20, env=env)
+    except (OSError, subprocess.TimeoutExpired):
+        return "unknown", None
+    if head.returncode or edits.returncode:
+        return "unknown", None
+    return head.stdout.strip(), bool(edits.stdout.strip())
+
+
+def where() -> dict:
+    rev, dirty = revision()
+    return {"revision": rev, "dirty": dirty, "host": socket.gethostname(),
+            "interpreter": f"{sys.executable} {platform.python_version()}"}
+
+
+def beat(exit_code: int, paused: bool = False, summary: dict | None = None) -> tuple[bool, str]:
+    """The shepherd's heartbeat on the board host. Never queued: a late one would read as fresh."""
+    summary = summary or {}
+    payload = dict(where(), ended_at=now_text(), exit=int(exit_code), paused=bool(paused),
+                   repos_read=summary.get("repos_read", []), repos_unknown=summary.get("repos_unknown", []),
+                   unknown_prs=summary.get("unknown_prs", []), lines=summary.get("lines", []))
+    try:
+        ok, why = _answer(_board(BEAT_SCRIPT, payload))
+    except BoardDown as exc:
+        return False, str(exc)
+    return ok, "heartbeat written" if ok else why
+
+
+# ------------------------------------------------------------------ command line
+
+def _parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("card")
@@ -329,13 +928,73 @@ def main() -> int:
     c.add_argument("--status", choices=["todo", "done"], required=True)
     c.add_argument("--note", required=True)
     sub.add_parser("flush")
-    a = ap.parse_args()
-    if a.cmd == "flush":
-        print(f"outbox remaining: {flush()}")
+    sub.add_parser("read")
+    sub.add_parser("replay")
+    for name, flags in (("hold", ("head", "link", "by")), ("clear-hold", ("hold-id", "passed-head", "link")),
+                        ("step", ("text", "by")), ("clear-step", ())):
+        p = sub.add_parser(name)
+        p.add_argument("--repo", required=True)
+        p.add_argument("--pr", required=True, type=int)
+        for flag in flags:
+            p.add_argument("--" + flag, required=True)
+        if name == "hold":
+            p.add_argument("--kind", required=True, choices=["review", "ruling"])
+            p.add_argument("--report", help="the failed review report; its hash names the hold")
+    b = sub.add_parser("beat")
+    b.add_argument("--exit", required=True, type=int)
+    b.add_argument("--paused", action="store_true")
+    b.add_argument("--summary", help="the cycle summary file, when one was written")
+    return ap
+
+
+def _change(a) -> tuple[bool, str]:
+    if a.cmd == "hold":
+        return hold(a.repo, a.pr, a.head, a.kind, a.link, a.by, a.report)
+    if a.cmd == "clear-hold":
+        return clear_hold(a.repo, a.pr, a.hold_id, a.passed_head, a.link)
+    if a.cmd == "step":
+        return step(a.repo, a.pr, a.text, a.by)
+    return clear_step(a.repo, a.pr)
+
+
+def main() -> int:
+    a = _parser().parse_args()
+    if a.cmd == "card":
+        held, msg = send_ok({"id": a.id, "title": a.title, "status": a.status, "note": a.note, "result": a.note})
+        print(msg)
+        return 0 if held else 1
+    if a.cmd == "read":
+        try:
+            print(json.dumps(read(), indent=1))
+        except BoardUnreadable as exc:
+            print(f"BOARD_UNREADABLE {exc}", file=sys.stderr)
+            return 2
         return 0
-    held, msg = send_ok({"id": a.id, "title": a.title, "status": a.status, "note": a.note, "result": a.note})
-    print(msg)
-    return 0 if held else 1
+    if a.cmd == "beat":
+        summary = None
+        if a.summary and os.path.isfile(a.summary):
+            try:
+                summary = json.loads(Path(a.summary).read_text())
+            except (OSError, ValueError) as exc:
+                print(f"board_outbox: the cycle summary could not be read: {exc}", file=sys.stderr)
+        ok, msg = beat(a.exit, a.paused, summary)
+        print(msg, file=sys.stdout if ok else sys.stderr)
+        return 0 if ok else 1
+    try:
+        if a.cmd == "flush":
+            print(f"outbox remaining: {flush()}")
+            print(f"holds and steps remaining: {len(replay_holds())}")
+            return 0
+        if a.cmd == "replay":
+            left = replay_holds()
+            print(f"holds and steps remaining: {len(left)}")
+            return 1 if left else 0
+        ok, msg = _change(a)
+    except (OSError, ValueError) as exc:
+        print(f"board_outbox: {a.cmd} refused: {exc}", file=sys.stderr)
+        return 1
+    print(msg, file=sys.stdout if ok else sys.stderr)
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

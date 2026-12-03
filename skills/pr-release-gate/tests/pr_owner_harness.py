@@ -237,6 +237,11 @@ def merge_row(card_id=MERGE_ID, number=2715, **kw):
                  "note": "READY", "url": "https://github.com/%s/pull/%d" % (RA, number)}, **kw)
 
 
+class PlantingFailed(Exception):
+    """A mutant whose text is not in the script. Deliberately not an AssertionError: a mutant is
+    counted as seen red by catching one, so a plant that missed would otherwise count as red."""
+
+
 class Sandbox:
     """One test's whole world. `case` is the TestCase, which cleans it up."""
 
@@ -320,7 +325,7 @@ class Sandbox:
         p = self.scripts / script
         text = p.read_text()
         if text.count(old) != count:
-            raise AssertionError("planting failed: %r appears %d times in %s, wanted %d"
+            raise PlantingFailed("planting failed: %r appears %d times in %s, wanted %d"
                                  % (old, text.count(old), script, count))
         p.write_text(text.replace(old, new))
 

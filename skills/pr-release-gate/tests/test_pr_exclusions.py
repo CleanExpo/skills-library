@@ -191,8 +191,14 @@ class RepositoryList(Case):
 
 class MutantsGoRed(Case):
     def red(self, case, *edits):
+        sb = self.build(*edits)
         with self.assertRaises(AssertionError):
-            case(self.build(*edits))
+            case(sb)
+
+    def test_a_mutant_that_cannot_be_planted_is_an_error_and_never_counts_as_seen_red(self):
+        with self.assertRaises(h.PlantingFailed):
+            with self.assertRaises(AssertionError):
+                self.build(("pr_shepherd.py", "no such line in the shepherd", ""))
 
     def test_without_the_name_floor_a_hands_off_repo_under_another_owner_is_asked_about(self):
         self.red(self.hands_off, ("receipt_autopublish.py", ' or c.lower().split("/")[1] in EXCLUDED_NAMES', ""))
@@ -212,8 +218,8 @@ class MutantsGoRed(Case):
                   "if why and NO_MAIN_RULES.search(why):"))
 
     def test_forgetting_last_cycles_gated_set_drops_a_vanished_repo_quietly(self):
-        self.red(self.gated_repo_goes, ("pr_shepherd.py", "listed, errors, gated = served(also, before)",
-                                        "listed, errors, gated = served(also, {})"))
+        self.red(self.gated_repo_goes, ("pr_shepherd.py", "listed, errors, gated, uncovered = served(also, before)",
+                                        "listed, errors, gated, uncovered = served(also, {})"))
 
     def test_a_wrapper_that_stops_naming_carsi_and_pi_dev_ops_drops_pi_dev_ops(self):
         self.red(self.gated_and_named, ("pr_shepherd_all.sh", '--repo-list --also "$ALSO_SERVED"',

@@ -6,17 +6,25 @@ one of these, or it fails here until someone decides about it:
 
 - it is started only by the events in COLLABORATOR_EVENTS; or
 - `pull_request` starts it too: the workflow and the job carry only the keys listed below,
-  `runs-on` is RUNS_ON exactly and the first step is REFUSAL exactly; or
+  `runs-on` is RUNS_ON exactly, the first step is REFUSAL exactly, and header() (all that can
+  decide whether, where or when that step runs, triggers and their filters included) is the one
+  listed in PULL_REQUEST_JOBS; or
 - it is listed in DEFAULT_BRANCH_ONLY: the workflow file and the files that call it are the
   reviewed ones, byte for byte.
 
+An entry that matches no job fails too, so a reviewed job cannot quietly disappear.
+
 That the two exact forms behave is proven once, below, with the CI mirror's own evaluator and
-with bash. This reads the workflows as written; repository and runner settings are separate
-controls.
+with bash.
+
+The scope is which runner these workflows choose, and whether a guarded job's first step runs
+and fails. Branch protection, what a maintainer merges or queues, and repository and runner
+settings are separate controls that this does not read.
 """
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import subprocess
 import sys
@@ -45,6 +53,12 @@ REFUSAL = {"name": "Refuse pull requests from forks", "if": FROM_ELSEWHERE,
 # what the first step does, so it is refused until someone adds it here after reading it.
 WORKFLOW_KEYS = {"name", "on", True, "permissions", "concurrency", "jobs"}  # YAML 1.1: `on` is True
 JOB_KEYS = {"name", "runs-on", "timeout-minutes", "steps"}
+# (workflow, job) -> sha256 of header() for each job on our runners that `pull_request` starts.
+# Change one only after reading what changed; the failure prints the new text and hash.
+PULL_REQUEST_JOBS = {
+    ("estate-checks.yml", "checks"): "5dad3f4b270f69ce0bbf574292084e0283a0df9eb20cac87cab5226d669b2dcb",
+    ("enforcement-loop.yml", "installer"): "500944f5a1e7640dc2771ad5336fc596f6bbba21ec63ca727882d8d0d36e3ac7",
+}
 # (workflow, job) -> the reviewed form of a job that other events start. The hashes are of the
 # whole files: change one only after reading the new file.
 DEFAULT_BRANCH_ONLY = {
@@ -83,8 +97,27 @@ def reaching_events(name: str, workflows: dict, seen: frozenset = frozenset()) -
     return events
 
 
-def pull_request_problems(where: str, wf: dict, job: dict) -> list[str]:
+def digest(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def header(wf: dict, job: dict) -> str:
+    """Everything that can decide whether, where or when a job's first step runs, as one text:
+    the workflow without its name and jobs, and the job without its later steps (they cannot
+    un-fail a failed job) and its time limit (which has its own suite)."""
+    kept = {str(key): value for key, value in wf.items() if key not in ("name", "jobs")}
+    kept["job"] = {key: value for key, value in job.items() if key not in ("steps", "timeout-minutes")}
+    kept["first step"] = (job.get("steps") or [None])[0]
+    return json.dumps(kept, sort_keys=True, default=str)
+
+
+def pull_request_problems(where: str, wf: dict, job: dict, reviewed: str | None) -> list[str]:
     problems = []
+    text = header(wf, job)
+    if reviewed is None:
+        problems.append(f"{where}: no reviewed entry for a job pull_request starts on our runners")
+    elif digest(text) != reviewed:
+        problems.append(f"{where}: header is not the reviewed one (sha256 {digest(text)}): {text}")
     if "pull_request" not in triggers(wf):
         problems.append(f"{where}: pull_request reaches it through a reusable call; no entry allows that")
     if extra := sorted(str(key) for key in set(wf) - WORKFLOW_KEYS):
@@ -98,9 +131,10 @@ def pull_request_problems(where: str, wf: dict, job: dict) -> list[str]:
     return problems
 
 
-def violations(texts: dict[str, str]) -> list[str]:
+def violations(texts: dict[str, str], pull_request_jobs: dict = PULL_REQUEST_JOBS,
+               default_branch: dict = DEFAULT_BRANCH_ONLY) -> list[str]:
     workflows = {name: yaml.safe_load(text) for name, text in texts.items()}
-    found = []
+    found, matched = [], set()
     for name, wf in sorted(workflows.items()):
         events = reaching_events(name, workflows)
         for job_id, job in (wf.get("jobs") or {}).items():
@@ -114,18 +148,22 @@ def violations(texts: dict[str, str]) -> list[str]:
             open_events = events - COLLABORATOR_EVENTS
             if not open_events:
                 continue
-            allowed = DEFAULT_BRANCH_ONLY.get((name, job_id))
+            allowed = default_branch.get((name, job_id))
             if allowed and open_events <= allowed["events"]:
+                matched.add((name, job_id))
                 for file in sorted({name} | local_callers(name, workflows)):
-                    digest = hashlib.sha256(texts[file].encode()).hexdigest()
-                    if allowed["files"].get(file) != digest:
-                        found.append(f"{where}: {file} is not the reviewed file (sha256 {digest})")
+                    got = digest(texts[file])
+                    if allowed["files"].get(file) != got:
+                        found.append(f"{where}: {file} is not the reviewed file (sha256 {got})")
                 continue
             if "pull_request" in open_events:
-                found += pull_request_problems(where, wf, job)
+                matched.add((name, job_id))
+                found += pull_request_problems(where, wf, job, pull_request_jobs.get((name, job_id)))
                 open_events -= {"pull_request"}
             if open_events:
                 found.append(f"{where}: {sorted(open_events)} can start it and no entry allows that")
+    for name, job_id in sorted((set(pull_request_jobs) | set(default_branch)) - matched):
+        found.append(f"{name}:{job_id}: its reviewed entry matches no job on our runners")
     return found
 
 
@@ -179,7 +217,9 @@ def guarded() -> dict:
 
 class TheRuleCanFail(unittest.TestCase):
     def found(self, **workflows: dict) -> str:
-        return "\n".join(violations({f"{k}.yml": yaml.safe_dump(v) for k, v in workflows.items()}))
+        texts = {f"{k}.yml": yaml.safe_dump(v) for k, v in workflows.items()}
+        reviewed = {("a.yml", "j"): digest(header(guarded(), guarded()["jobs"]["j"]))}
+        return "\n".join(violations(texts, reviewed, {}))
 
     def assert_job_flagged(self, change, words: str):
         wf = guarded()
@@ -231,6 +271,33 @@ class TheRuleCanFail(unittest.TestCase):
         caller = {True: "pull_request", "jobs": {"c": {"uses": "other/repo/.github/workflows/x.yml@main"}}}
         self.assertIn("a.yml:c: runs-on is not the reviewed expression: None", self.found(a=caller))
 
+    def changed(self, file: str, old: str, new: str) -> str:
+        texts = load()
+        self.assertIn(old, texts[file])
+        texts[file] = texts[file].replace(old, new, 1)
+        return "\n".join(violations(texts))
+
+    def test_any_change_to_when_the_required_check_runs_is_flagged(self):
+        types = "    types: [opened, reopened]\n"
+        for old, new in ((types, "    types: [closed]\n"),
+                         (types, types + "    paths: ['docs/**']\n"),
+                         (types, types + "    branches: [never]\n"),
+                         ("  cancel-in-progress: true", "  cancel-in-progress: false"),
+                         ("  contents: read", "  contents: write")):
+            self.assertIn("estate-checks.yml:checks: header is not the reviewed one",
+                          self.changed("estate-checks.yml", old, new), new)
+
+    def test_a_reviewed_job_that_disappears_is_flagged(self):
+        found = self.changed("estate-checks.yml", "\n  checks:\n", "\n  renamed:\n")
+        self.assertIn("estate-checks.yml:checks: its reviewed entry matches no job", found)
+        self.assertIn("estate-checks.yml:renamed: no reviewed entry", found)
+        moved = self.changed("estate-checks.yml", RUNS_ON, "ubuntu-latest")
+        self.assertIn("estate-checks.yml:checks: its reviewed entry matches no job", moved)
+
+    def test_later_steps_and_the_time_limit_may_change(self):
+        self.assertEqual(self.changed("estate-checks.yml", "timeout-minutes: 100", "timeout-minutes: 120"), "")
+        self.assertEqual(self.changed("estate-checks.yml", "fetch-depth: 0", "fetch-depth: 1"), "")
+
     def test_any_change_to_the_default_branch_job_or_its_caller_is_flagged(self):
         reusable, caller = "tier2-auto-merge-reusable.yml", "tier2-auto-merge.yml"
         for file, old, new in (
@@ -242,10 +309,7 @@ class TheRuleCanFail(unittest.TestCase):
              " && git checkout FETCH_HEAD\n"),
             (caller, "scripts-ref: main", "scripts-ref: ${{ github.head_ref }}"),
         ):
-            texts = load()
-            self.assertIn(old, texts[file])
-            texts[file] = texts[file].replace(old, new, 1)
-            self.assertIn(f"{reusable}:decide: {file} is not the reviewed file", "\n".join(violations(texts)))
+            self.assertIn(f"{reusable}:decide: {file} is not the reviewed file", self.changed(file, old, new))
 
 
 if __name__ == "__main__":

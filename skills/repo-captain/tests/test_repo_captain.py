@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -215,6 +216,42 @@ def test_catches_missing_routing_note(tree: Path):
     sk = tree / "skills/tao/SKILL.md"
     sk.write_text(sk.read_text(encoding="utf-8").replace(ROUTING_NOTE, "use something else"), encoding="utf-8")
     assert any("skills/tao/SKILL.md" in p for p in check_wiring(tree))
+
+
+# Appended to a copy of this file. The second ledger test replaces the real one in the copy,
+# so the one allowed skip can be produced on a machine that can read the ledger.
+PLANT = '''
+
+def test_zzpass() -> None:
+    assert True
+
+
+def test_zzskip() -> None:
+    pytest.skip("planted")
+
+
+def test_ledger_columns_match_real_ledger() -> None:
+    pytest.skip("planted: unreadable ledger")
+'''
+
+
+def test_run_as_a_script_fails_on_no_test_and_on_an_unexpected_skip(tmp_path: Path) -> None:
+    copy = tmp_path / "test_copy.py"
+    copy.write_text(Path(__file__).read_text(encoding="utf-8") + PLANT, encoding="utf-8")
+    # Its own settings file, so its folder is the root. Without one pytest roots at the folder
+    # shared with the caller and lists everything above the copy: minutes on a full temp drive.
+    (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+
+    def run(select: str) -> int:
+        return subprocess.run([sys.executable, str(copy), "-k", select], capture_output=True,
+                              timeout=120).returncode
+
+    assert run("zzpass") == 0  # control: the copy can pass
+    assert run("zzpass or ledger_columns_match") == 0  # the one allowed skip
+    assert run("ledger_columns_match") != 0  # that skip alone: nothing passed
+    assert run("zzmatchesnothing") != 0
+    assert run("zzpass or zzskip") != 0
+    assert run("zzskip") != 0
 
 
 # ---- run as a script (UNI-3748) ---------------------------------------------------------

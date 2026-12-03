@@ -86,10 +86,45 @@ class CleanEnvTests(unittest.TestCase):
             r = subprocess.run([sys.executable, str(SCRIPT), "--", bare, "-c", "print(42)"],
                                cwd=d, capture_output=True, text=True)
             self.assertNotEqual(r.returncode, 23, "the program planted in the working directory ran")
-            # Also at the function level: "." and empty PATH entries are never searched.
-            found = clean_env.find_on_path(bare, {"PATH": os.pathsep.join(["", ".", d.replace(d, ".")]),
-                                                  "PATHEXT": ".CMD;.EXE"})
-            self.assertIsNone(found)
+
+    def test_no_relative_path_entry_is_searched(self):
+        # Review of 9e33ee6e, P0: the old check probed "." from the repository folder, where
+        # nothing was planted, so it passed even with the skip removed. Now the probe runs
+        # FROM the planted folder, and a positive control proves the same probe finds the
+        # planted file through an absolute entry: a None below can only mean "skipped".
+        name = "python.cmd" if os.name == "nt" else "python3"
+        bare = "python" if os.name == "nt" else "python3"
+        env_ext = {"PATHEXT": ".CMD;.EXE"}
+        with tempfile.TemporaryDirectory() as d:
+            planted = Path(d) / name
+            planted.write_text("@exit /b 23\r\n" if os.name == "nt" else "#!/bin/sh\nexit 23\n",
+                               encoding="utf-8")
+            planted.chmod(0o755)
+            (Path(d) / "sub").mkdir()
+            (Path(d) / "sub" / name).write_bytes(planted.read_bytes())
+            (Path(d) / "sub" / name).chmod(0o755)
+            old_cwd = os.getcwd()
+            os.chdir(d)
+            try:
+                control = clean_env.find_on_path(bare, {"PATH": d, **env_ext})
+                self.assertIsNotNone(control, "positive control: an absolute entry must find the planted file")
+                for entry in ["", ".", "." + os.sep, "sub", "." + os.sep + "sub", '"."']:
+                    with self.subTest(entry=entry):
+                        self.assertIsNone(clean_env.find_on_path(bare, {"PATH": entry, **env_ext}),
+                                          f"PATH entry {entry!r} was searched from the working directory")
+            finally:
+                os.chdir(old_cwd)
+
+    def test_home_is_always_passed(self):
+        # Discovery sweep of 9e33ee6e, P2: with no HOME (and no USERPROFILE) the child got
+        # none, where `env -i HOME="$HOME"` passed an empty value.
+        for windows in (True, False):
+            with self.subTest(windows=windows):
+                self.assertEqual(clean_env.minimal_env({"PATH": "/bin"}, windows=windows)["HOME"], "")
+        both = clean_env.minimal_env({"PATH": "C:\\bin", "HOME": "C:\\h", "USERPROFILE": "C:\\u"}, windows=True)
+        self.assertEqual(both["HOME"], "C:\\h")
+        only_profile = clean_env.minimal_env({"PATH": "C:\\bin", "USERPROFILE": "C:\\u"}, windows=True)
+        self.assertEqual(only_profile["HOME"], "C:\\u")
 
     def test_child_exit_code_is_returned(self):
         r = subprocess.run([sys.executable, str(SCRIPT), "--", sys.executable, "-c", "raise SystemExit(7)"])

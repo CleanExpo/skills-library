@@ -49,6 +49,10 @@ def minimal_env(source: Mapping[str, str], windows: bool | None = None) -> dict:
     env = {k: upper[k] for k in keys if k in upper}
     if "HOME" not in env and windows and "USERPROFILE" in env:
         env["HOME"] = env["USERPROFILE"]
+    # HOME is always passed. `env -i HOME="$HOME"` set it even when the caller had none (as
+    # an empty value); dropping it instead left home-dependent suites failing for an
+    # environmental reason (P2, discovery sweep of 9e33ee6e). Same contract as before.
+    env.setdefault("HOME", "")
     if windows:
         # A fixed value, never the caller's. CI runs on Linux, where Python reads files as
         # UTF-8; on Windows it would read them as cp1252, so a clean run here failed a test

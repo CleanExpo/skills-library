@@ -100,6 +100,24 @@ class CleanEnvTests(unittest.TestCase):
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 127)
 
+    def test_every_gate_script_an_instruction_names_ships_in_this_skill(self):
+        # Review of 61d170cb, P1: the brief told reviewers to run
+        # ~/.claude/skills/pr-release-gate/scripts/clean_env.py, which an older installed copy
+        # lacked. An instruction and the script it names must ship in the same tree, so they
+        # can never be released or installed apart.
+        import re
+        sources = [ROOT / "references" / "reviewer-brief.md",
+                   ROOT / "references" / "reviewer-report-schema.md",
+                   ROOT / "scripts" / "bot_receipt.py",
+                   ROOT / "scripts" / "pr_release_gate.py"]
+        named = set()
+        for f in sources:
+            named |= set(re.findall(r"pr-release-gate/scripts/([A-Za-z0-9_]+\.py)",
+                                    f.read_text(encoding="utf-8")))
+        self.assertIn("clean_env.py", named, "the instructions no longer name clean_env.py")
+        missing = sorted(n for n in named if not (ROOT / "scripts" / n).is_file())
+        self.assertEqual(missing, [], f"instructions name scripts this skill does not ship: {missing}")
+
     def test_no_shell_is_used(self):
         src = SCRIPT.read_text(encoding="utf-8")
         self.assertNotIn("shell=True", src)

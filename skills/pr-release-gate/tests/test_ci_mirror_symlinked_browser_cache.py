@@ -5,10 +5,12 @@ symlink copies the link, so the "clone" pointed back at /Volumes and the guard r
 ("cloned browser path ... resolved under /Volumes"), which blocked every PR whose mirror
 ran a browser job. The clone must follow the source link once and copy the files.
 """
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -57,6 +59,32 @@ class SymlinkedBrowserCacheTests(unittest.TestCase):
                 env[mirror.EXEC_ROOT_ENV] = exec_root
             self.assertIsNone(
                 mirror.clone_browsers(str(link), job_home, sys.platform, environ=env))
+
+    def test_the_cache_measured_for_space_is_the_cache_copied(self):
+        with tempfile.TemporaryDirectory() as real_parent, \
+                tempfile.TemporaryDirectory(dir=INTERNAL_TMP) as cache_home, \
+                tempfile.TemporaryDirectory() as job_home, \
+                tempfile.TemporaryDirectory(dir=INTERNAL_TMP) as exec_root:
+            first, second = Path(real_parent) / "first", Path(real_parent) / "second"
+            for folder in (first, second):
+                folder.mkdir()
+                (folder / "which").write_text(folder.name)
+            link = Path(cache_home) / "ms-playwright"
+            link.symlink_to(first)
+            measured = []
+
+            def retarget_after_measuring(src, *_):
+                measured.append(src)
+                link.unlink()
+                link.symlink_to(second)
+
+            with mock.patch.object(mirror, "exec_space_problem", retarget_after_measuring):
+                copy = mirror.clone_browsers(str(link), job_home, sys.platform,
+                                             environ={mirror.EXEC_ROOT_ENV: exec_root})
+            self.assertIsNotNone(copy)
+            self.addCleanup(mirror.drop_copy, copy)
+            self.assertEqual((Path(copy) / "which").read_text(), "first")
+            self.assertEqual(measured, [os.path.realpath(first)])
 
 
 if __name__ == "__main__":

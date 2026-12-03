@@ -2479,6 +2479,11 @@ def clone_browsers(src: str, home: str, platform: str,
     50 GiB free, raises Unrunnable rather than falling back. Non-macOS without an
     override still copies into the job HOME, unless that HOME is itself under /Volumes."""
     environ = os.environ if environ is None else environ
+    # A cache that is a symlink (the Mac mini keeps ms-playwright on the SSD behind one) must
+    # be copied as files: `cp -R` of the link copies the link, which resolves back under
+    # /Volumes and is refused below. Followed once, here, so the folder measured for space is
+    # the folder copied even if the link is repointed in between.
+    src = os.path.realpath(src)
     root = executables_root(environ, platform)
     if root is not None:
         dest_home = _require_internal_exec_root(root)
@@ -2499,12 +2504,9 @@ def clone_browsers(src: str, home: str, platform: str,
             )
         dest_dir = home
     dest = Path(dest_dir) / "ms-playwright"
-    # A cache that is a symlink (the Mac mini keeps ms-playwright on the SSD behind one) must
-    # be copied as files: `cp -R` of the link copies the link, which resolves back under
-    # /Volumes and is refused below. "/." copies the directory's contents into `dest`.
-    real_src = os.path.realpath(src)
-    cmd = (["cp", "-cR", real_src + "/.", str(dest)] if platform == "darwin"
-           else ["cp", "-a", "--reflink=auto", real_src + "/.", str(dest)])
+    # "/." copies the directory's contents into `dest`.
+    cmd = (["cp", "-cR", src + "/.", str(dest)] if platform == "darwin"
+           else ["cp", "-a", "--reflink=auto", src + "/.", str(dest)])
     if subprocess.run(cmd, capture_output=True).returncode != 0 or links_escape(dest):
         shutil.rmtree(dest, ignore_errors=True)
         return None

@@ -56,6 +56,7 @@ The JSON result is what pr_release_gate binds to the head.
 from __future__ import annotations
 
 import argparse
+import datetime
 import glob
 import hashlib
 import json
@@ -133,7 +134,7 @@ SWEEP_EVERY_S = 3600
 # What this file names its scratch dirs, pid included since 12/10/2026 (group 1). The
 # legacy shapes carry no pid; tempfile's random tail is always 8 of [a-z0-9_].
 # exec- is the per-job Playwright copy on the internal disk (not the scratch volume).
-SCRATCH_NAME = re.compile(r"ci-mirror-(?:home-|job-|runner-temp-|rt-|timeout-|sudo-|artifacts-|venv-|exec-)?(?:(\d+)-)?[a-z0-9_]{8}")
+SCRATCH_NAME = re.compile(r"ci-mirror-(?:home-|job-|runner-temp-|rt-|timeout-|sudo-|artifacts-|venv-|exec-|origin-)?(?:(\d+)-)?[a-z0-9_]{8}")
 _scratch: list[str] = []
 # Isolated browser copies must not live under /Volumes: launching a Chromium binary from a
 # removable volume triggers TCC kTCCServiceSystemPolicyRemovableVolumes on every exec, and
@@ -1422,6 +1423,376 @@ def repo_slug(root: Path) -> str:
     return f"{m.group(1)}__{m.group(2)}" if m else ""
 
 
+# An origin that is reached over the network, so a job's empty HOME holds no sign-in for it.
+NETWORK_ORIGIN = re.compile(r"(?:https?|ssh|git)://|[\w.-]+@[\w.-]+:", re.IGNORECASE)
+ORIGIN_REDIRECT = ".ci-mirror-origin.gitconfig"
+# Whether GitHub's checkout leaves a working sign-in in the workspace root is read from the
+# workflow's own text against what is listed here, never from what this mirror's expression
+# evaluator makes of it. Anything not listed means no sign-in: a false red beats a false green.
+# Every actions/checkout release whose `persist-credentials` defaults to true (from v2.0.0;
+# v1 kept no sign-in), by tag and by the commit it names, read from
+# `git ls-remote --tags https://github.com/actions/checkout` on 03/12/2026, an annotated tag by
+# its `^{}` commit. Betas are left out. A commit pin of v1, a tag that does not exist and any
+# release after this list all get no sign-in; add a new release here from that same listing.
+CHECKOUT_RELEASES = {
+    "v2": "0717577d45739eb3c851188b29f50ed6c0b2194e",
+    "v2.0.0": "722adc63f1aa60a57ec37892e133b1d319cae598",
+    "v2.1.0": "01aecccf739ca6ff86c0539fbc67a7a5007bbc81",
+    "v2.1.1": "86f86b36ef15e6570752e7175f451a512eac206b",
+    "v2.2.0": "aabbfeb2ce60b5bd82389903509092c4648a9713",
+    "v2.3.0": "b4483adec309c0d01a5435c5e24eb40de5773ad9",
+    "v2.3.1": "28c7f3d2b5162b5ddd3dfd9a45aa55eaf396478b",
+    "v2.3.2": "2036a08e25fa78bbd946711a407b529a0a1204bf",
+    "v2.3.3": "a81bbbf8298c0fa03ea29cdc473d45769f953675",
+    "v2.3.4": "5a4ac9002d0be2fb38bd78e4b4dbde5606d7042f",
+    "v2.3.5": "1e204e9a9253d643386038d443f96446fa156a97",
+    "v2.4.0": "ec3a7ce113134d7a93b817d10a8272cb61118579",
+    "v2.4.1": "f25a3a9f25bd5f4c5d77189cab02ff357b5aedeb",
+    "v2.4.2": "7884fcad6b5d53d10323aee724dc68d8b9096a2e",
+    "v2.5.0": "e2f20e631ae6d7dd3b768f56a5d2af784dd54791",
+    "v2.6.0": "dc323e67f16fb5f7663d20ff7941f27f5809e9b6",
+    "v2.7.0": "ee0669bd1cc54295c223e0bb666b733df41de1c5",
+    "v2.8.0": "0717577d45739eb3c851188b29f50ed6c0b2194e",
+    "v3": "a37ce9120846195fa4ece8f58b268e6043cb2f26",
+    "v3.0.0": "a12a3943b4bdde767164f792f33f40b04645d846",
+    "v3.0.1": "dcd71f646680f2efd8db4afa5ad64fdcba30e748",
+    "v3.0.2": "2541b1294d2704b0964813337f33b291d3f8596b",
+    "v3.1.0": "93ea575cb5d8a053eaa0ac8fa3b40d7e05a33cc8",
+    "v3.2.0": "755da8c3cf115ac066823e79a1e1788f8940201b",
+    "v3.3.0": "ac593985615ec2ede58e132d2e21d2b1cbd6127c",
+    "v3.4.0": "24cb9080177205b6e8c946b17badbe402adc938f",
+    "v3.5.0": "8f4b7f84864484a7bf31766abe9204da3cbe65b3",
+    "v3.5.1": "83b7061638ee4956cf7545a6f7efe594e5ad0247",
+    "v3.5.2": "8e5e7e5ab8b370d6c329ec480221332ada57f0ab",
+    "v3.5.3": "c85c95e3d7251135ab7dc9ce3241c5835cc595a9",
+    "v3.6.0": "f43a0e5ff2bd294095638e18286ca9a3d1956744",
+    "v3.7.0": "a37ce9120846195fa4ece8f58b268e6043cb2f26",
+    "v4": "11d5960a326750d5838078e36cf38b85af677262",
+    "v4.0.0": "1e31de5234b9f8995739874a8ce0492dc87873e2",
+    "v4.1.0": "8ade135a41bc03ea155e62e844d188df1ea18608",
+    "v4.1.1": "b4ffde65f46336ab88eb53be808477a3936bae11",
+    "v4.1.2": "9bb56186c3b09b4f86b1c65136769dd318469633",
+    "v4.1.3": "1d96c772d19495a3b5c517cd2bc0cb401ea0529f",
+    "v4.1.4": "0ad4b8fadaa221de15dcec353f45205ec38ea70b",
+    "v4.1.5": "44c2b7a8a4ea60a981eaca3cf939b5f4305c123b",
+    "v4.1.6": "a5ac7e51b41094c92402da3b24376905380afc29",
+    "v4.1.7": "692973e3d937129bcbf40652eb9f2f61becf3332",
+    "v4.2.0": "d632683dd7b4114ad314bca15554477dd762a938",
+    "v4.2.1": "eef61447b9ff4aafe5dcd4e0bbf5d482be7e7871",
+    "v4.2.2": "11bd71901bbe5b1630ceea73d27597364c9af683",
+    "v4.3.0": "08eba0b27e820071cde6df949e0beb9ba4906955",
+    "v4.3.1": "34e114876b0b11c390a56381ad16ebd13914f8d5",
+    "v4.4.0": "11d5960a326750d5838078e36cf38b85af677262",
+    "v5": "fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
+    "v5.0.0": "08c6903cd8c0fde910a37f88322edcfb5dd907a8",
+    "v5.0.1": "93cb6efe18208431cddfb8368fd83d5badbf9bfd",
+    "v5.1.0": "fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
+    "v6": "d23441a48e516b6c34aea4fa41551a30e30af803",
+    "v6.0.0": "1af3b93b6815bc44a9784bd300feb67ff0d1eeb3",
+    "v6.0.1": "8e8c483db84b4bee98b60c0593521ed34d9990e8",
+    "v6.0.2": "de0fac2e4500dabe0009e67214ff5f5447ce83dd",
+    "v6.0.3": "df4cb1c069e1874edd31b4311f1884172cec0e10",
+    "v6.1.0": "d23441a48e516b6c34aea4fa41551a30e30af803",
+    "v7": "3d3c42e5aac5ba805825da76410c181273ba90b1",
+    "v7.0.0": "9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0",
+    "v7.0.1": "3d3c42e5aac5ba805825da76410c181273ba90b1",
+}
+CHECKOUT_REFS = frozenset(CHECKOUT_RELEASES) | frozenset(CHECKOUT_RELEASES.values())
+CHECKOUT_STEP_KEYS = frozenset({"name", "id", "uses", "with"})
+OWN_TOKEN = ("${{ github.token }}", "${{ secrets.GITHUB_TOKEN }}")
+COMMIT_UNDER_TEST = frozenset({"github.sha", "github.ref", "github.head_ref",
+                               "github.event.pull_request.head.sha",
+                               "github.event.pull_request.head.ref"})
+CHECKOUT_FLAGS = ("clean", "fetch-tags", "show-progress", "set-safe-directory",
+                  "sparse-checkout-cone-mode")
+# Branches, remote-tracking refs, tags and every other ref are shared by every session on this
+# machine, and the stand-in lets a step's fetch complete and write them. So a step may write
+# only what is already there, or create a name that nobody had when it began. One rule for
+# every namespace and for symbolic refs too. Git runs the hook with the ref locked, so a
+# concurrent writer cannot slip between the test and the write.
+REFS_AT_STEP_START = "refs-at-step-start"
+SHARED_REF_GUARD = """#!/bin/sh
+[ "$1" = prepared ] || exit 0
+list="${0%/*}/refs-at-step-start"
+while read -r old new ref; do
+  case $ref in
+    refs/bisect/*|refs/worktree/*|refs/rewritten/*) continue ;;  # this checkout's own names
+    refs/*|main-worktree/*|worktrees/*) ;;  # shared, or another checkout's
+    *) continue ;;  # HEAD and the other names of this checkout alone
+  esac
+  if now=$(git symbolic-ref -q "$ref"); then now="ref:$now"
+  # the exact name only: `rev-parse` would read a missing refs/x as the branch refs/heads/refs/x
+  else now=$(git show-ref --verify --hash "$ref" 2>/dev/null) || now=
+  fi
+  if [ -n "$now" ]; then
+    [ "$now" = "$new" ] && continue  # writes what is already there
+  else
+    case $new in *[!0]*) ;; *) continue ;; esac  # removes what is already gone
+    grep -qixF -- "$ref" "$list"  # any case: a Mac reads `casey` and `Casey` as one file
+    [ $? = 1 ] && continue  # a name nobody had when this step began; no list means refuse
+  fi
+  echo "ci-mirror: refused to change, delete or bring back $ref, which every session on" \\
+       "this machine shares; if another session moved it, run the gate again" >&2
+  exit 1
+done
+exit 0
+"""
+# The first Git that runs that hook for symbolic refs too.
+SYMBOLIC_GUARD_GIT = (2, 46)
+
+
+def checkout_input_keeps_sign_in(name: str, value, own: str) -> bool:
+    """True when this input, written like this, leaves the sign-in as checkout's default does."""
+    text = "" if value is None else str(value).strip()
+    text = EXPR.sub(lambda found: "${{ %s }}" % found.group(1), text)
+    if name == "persist-credentials":
+        # checkout wants the text TRUE. An unquoted value is refused, because the workflow
+        # loader reads `yes` and `on` as true too and checkout does not.
+        return isinstance(value, str) and text.upper() == "TRUE"
+    terms = re.fullmatch(r"\$\{\{(.*)\}\}", text)
+    allowed = {
+        "token": text in OWN_TOKEN,
+        "repository": text.lower() in ("", "${{ github.repository }}", own),
+        "ref": not text or bool(terms) and all(
+            term.strip() in COMMIT_UNDER_TEST for term in terms.group(1).split("||")),
+        "fetch-depth": bool(re.fullmatch(r"\d+", text)),
+        "submodules": text.lower() == "false",
+        "lfs": text.lower() == "false",
+        "sparse-checkout": True,
+        **dict.fromkeys(CHECKOUT_FLAGS, text.lower() in ("true", "false")),
+    }
+    return allowed.get(name, False)
+
+
+def job_token_reads_code(job: dict, wf: dict) -> bool:
+    """A `permissions` block replaces the default, which can read the repository's code."""
+    holder = job if "permissions" in job else wf
+    if "permissions" not in holder:
+        return True
+    given = holder["permissions"]
+    if isinstance(given, dict):
+        return given.get("contents") in ("read", "write")
+    return given in ("read-all", "write-all")
+
+
+def is_checkout(uses: str) -> bool:
+    """Whether GitHub runs actions/checkout for this `uses`. GitHub finds an action whatever
+    the case of its owner and name, so any spelling counts: a checkout it cannot vouch for
+    still replaces what the root held."""
+    return uses.split("@")[0].strip().lower() == "actions/checkout"
+
+
+def checkout_release_keeps_sign_in(uses: str) -> bool:
+    """The one place that decides whether the checkout release a `uses` names leaves a
+    sign-in: only `actions/checkout@<ref>`, written exactly so, with ref a tag or commit in
+    CHECKOUT_RELEASES. Every other pin (v1's commits, an unknown tag, another spelling) is no."""
+    action, at, ref = uses.partition("@")
+    return action == "actions/checkout" and at == "@" and ref in CHECKOUT_REFS
+
+
+CHECKOUT_ROOT, CHECKOUT_SUBFOLDER, CHECKOUT_ELSEWHERE = "root", "subfolder", "elsewhere"
+
+
+def checkout_folder(with_: dict, root: Path) -> str:
+    """The one place that decides which folder a checkout writes: the workspace root, a folder
+    under it, or elsewhere (outside it, or not known). Only an absent `path`, or text that
+    names the workspace, is the root. The workflow loader reads an unquoted `false`, `no`, `0`
+    or a date as a bool, number or date; GitHub gives checkout that value as non-empty text
+    with no `/`, a folder of that name under the workspace, so such a value is a subfolder and
+    never the root (its exact spelling is not needed and is not guessed). Null, a list, a
+    mapping, binary or an expression is elsewhere: not known, so never trusted as the root."""
+    if "path" not in with_:
+        return CHECKOUT_ROOT
+    path = with_["path"]
+    if isinstance(path, (bool, int, float, datetime.date)):
+        return CHECKOUT_SUBFOLDER
+    if not isinstance(path, str) or "${{" in path:
+        return CHECKOUT_ELSEWHERE
+    workspace = os.path.normpath(str(root))
+    target = os.path.normpath(os.path.join(workspace, path.strip()))
+    if target == workspace:
+        return CHECKOUT_ROOT
+    if target.startswith(workspace + os.sep):
+        return CHECKOUT_SUBFOLDER
+    return CHECKOUT_ELSEWHERE
+
+
+def root_sign_in_after(step: dict, job: dict, wf: dict, root: Path, ctx: "Ctx") -> bool | None:
+    """What this step leaves in the workspace root on GitHub. None: it is not a checkout of
+    the root, so the root keeps what it had. True: this repository with a sign-in for origin.
+    False: anything else, so an earlier sign-in is gone."""
+    uses = str(step.get("uses", ""))
+    if not is_checkout(uses):
+        return None
+    # Only a mapping holds inputs; `with:` left empty, `false`, `0` or a list is not one.
+    with_ = step.get("with", {})
+    if not isinstance(with_, dict):
+        return False
+    folder = checkout_folder(with_, root)
+    if folder == CHECKOUT_SUBFOLDER:
+        return None
+    own = str(ctx.values["github.repository"]).lower()
+    return (folder == CHECKOUT_ROOT
+            and checkout_release_keeps_sign_in(uses)
+            and set(step) <= CHECKOUT_STEP_KEYS
+            and job_token_reads_code(job, wf)
+            and all(checkout_input_keeps_sign_in(name, value, own)
+                    for name, value in with_.items() if name != "path"))
+
+
+def common_git_dir(root: Path) -> Path:
+    """The git folder every worktree of this repository shares (objects and shared refs)."""
+    common = Path(git(root, "rev-parse", "--git-common-dir"))
+    return (common if common.is_absolute() else Path(root) / common).resolve()
+
+
+def sync_stand_in(root: Path, stand_in: Path) -> None:
+    """Make the stand-in's branches and tags exactly this repository's remote-tracking refs and
+    tags, and give SHARED_REF_GUARD the names that exist now. Run before every step, so a step
+    reads current values. One listing feeds both, so nothing the stand-in offers is missing
+    from the guard's list."""
+    listing = "--format=%(objectname) %(refname) %(symref)"
+    present, wanted = set(), {}
+    for line in git(root, "for-each-ref", listing).splitlines():
+        sha, ref, *symbolic = line.split()
+        present.add(ref)
+        # a symbolic ref (origin/HEAD) only points at another ref in this list
+        if not symbolic and ref.startswith(("refs/remotes/origin/", "refs/tags/")):
+            wanted[re.sub(r"^refs/remotes/origin/", "refs/heads/", ref)] = sha
+    # Git leaves a dangling symbolic ref out of that listing, but its file is there.
+    refs = common_git_dir(root) / "refs"
+    present.update(path.relative_to(refs.parent).as_posix() for path in refs.rglob("*")
+                   if path.is_file() and path.suffix != ".lock")
+    have = {}
+    for line in git(stand_in, "for-each-ref", listing).splitlines():
+        sha, ref = line.split()[:2]
+        have[ref] = sha
+    # Deletions first and on their own: a branch `a` may have been replaced by `a/b`.
+    for commands in ([f"delete {ref}\n" for ref in have if ref not in wanted],
+                     [f"update {ref} {sha}\n" for ref, sha in wanted.items()
+                      if have.get(ref) != sha]):
+        if commands:
+            subprocess.run(["git", "-C", str(stand_in), "update-ref", "--stdin"],
+                           input="".join(commands), check=True, capture_output=True, text=True)
+    # For SHARED_REF_GUARD: a listed ref that is missing later was deleted after this point.
+    hooks = stand_in.parents[1] / "checkout-hooks"
+    hooks.mkdir(exist_ok=True)
+    (hooks / REFS_AT_STEP_START).write_bytes("".join(f"{ref}\n" for ref in sorted(present)).encode())
+
+
+def build_stand_in(root: Path, ctx: "Ctx", slug: str) -> Path:
+    """A bare repository that answers as origin: this repository's objects (borrowed), its
+    remote-tracking refs as origin's branches, its tags, and every push refused."""
+    stand_in = Path(scratch_dir("ci-mirror-origin-")) / f"{slug}.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(stand_in)], check=True, capture_output=True)
+    (stand_in / "objects" / "info").mkdir(parents=True, exist_ok=True)
+    (stand_in / "objects" / "info" / "alternates").write_bytes(
+        os.fsencode((common_git_dir(root) / "objects").as_posix()) + b"\n")
+    sync_stand_in(root, stand_in)
+    head = subprocess.run(["git", "-C", str(root), "symbolic-ref", "-q",
+                           "refs/remotes/origin/HEAD"], capture_output=True, text=True).stdout.strip()
+    default = head.replace("refs/remotes/origin/", "", 1) or ctx.values["github.base_ref"]
+    git(stand_in, "symbolic-ref", "HEAD", f"refs/heads/{default}")
+    hook = stand_in / "hooks" / "pre-receive"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_bytes(b"#!/bin/sh\necho 'ci-mirror: the local stand-in for origin refuses "
+                     b"every push' >&2\nexit 1\n")
+    hook.chmod(0o755)
+    git(stand_in, "config", "core.hooksPath", hook.parent.as_posix())
+    return stand_in
+
+
+def refresh_origin_stand_in(root: Path, ctx: "Ctx") -> None:
+    if getattr(ctx, "origin_stand_in", None):
+        try:
+            sync_stand_in(root, ctx.origin_stand_in)
+        except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+            raise Unrunnable(f"could not refresh the local stand-in for origin: {exc}") from exc
+
+
+def redirect_checkout(root: Path, stand_in: Path, url: str) -> tuple[str, str]:
+    """Write the settings that send this checkout's `url` to the stand-in and guard the shared
+    refs. Returns the one git setting that applies them to this git directory only."""
+    folder = stand_in.parents[1]  # the scratch folder the stand-in was built in
+    guard = folder / "checkout-hooks" / "reference-transaction"
+    guard.parent.mkdir(exist_ok=True)
+    guard.write_bytes(SHARED_REF_GUARD.encode())
+    guard.chmod(0o755)
+    redirect = folder / ORIGIN_REDIRECT
+    for key, value in ((f"url.{stand_in.as_posix()}.insteadOf", url),
+                       # No push, not even a dry run: a push by URL goes to a folder that is
+                       # not there, and one through `origin` runs a command that refuses.
+                       (f"url.{folder.as_posix()}/ci-mirror-refuses-every-push.pushInsteadOf",
+                        url),
+                       ("remote.origin.receivepack",
+                        "echo 'ci-mirror: every push is refused' >&2; false"),
+                       # A fetch must not add or move refs/remotes/origin/HEAD.
+                       ("remote.origin.followRemoteHEAD", "never"),
+                       ("core.hooksPath", guard.parent.as_posix()),
+                       # Housekeeping a fetch starts prunes loose refs, which the guard refuses.
+                       ("maintenance.auto", "false"), ("gc.auto", "0")):
+        git(root, "config", "--file", str(redirect), key, value)
+    git_dir = git(root, "rev-parse", "--absolute-git-dir")
+    pattern = re.sub(r"([\\*?\[])", r"\\\1", git_dir)  # a glob to git; match it literally
+    return f"includeIf.gitdir:{pattern}.path", redirect.as_posix()
+
+
+def answer_origin_reads(root: Path, ctx: "Ctx") -> str:
+    """Do for this job what actions/checkout's persisted sign-in does on GitHub, without a
+    credential: reads of origin from this checkout are answered by build_stand_in().
+
+    On a runner, checkout leaves a token in the checkout, so a later `git fetch origin` works.
+    Here each job has an empty HOME, so against a private repository those steps failed with
+    `could not read Username` (UNI-3697). The host's sign-in is never given to a step: steps
+    run the pull request's own code. Returns the note for the checkout step's row."""
+    if not getattr(ctx, "origin_include", None):
+        try:
+            found = subprocess.run(
+                ["git", "-C", str(root), "config", "--get", "remote.origin.url"],
+                capture_output=True, text=True)
+            url = found.stdout.strip()
+            # No origin, a local path, or a URL that carries its own user: left as it is.
+            if not NETWORK_ORIGIN.match(url) or re.match(r"https?://[^/]*@", url, re.IGNORECASE):
+                return ""
+            found = re.search(r"(\d+)\.(\d+)", git(root, "version"))
+            if not found or tuple(map(int, found.groups())) < SYMBOLIC_GUARD_GIT:
+                return ("origin is left unanswered: this Git is older than "
+                        f"{'.'.join(map(str, SYMBOLIC_GUARD_GIT))}, which cannot guard this "
+                        "repository's symbolic refs")
+            slug = str(ctx.values["github.repository"]) or "local/origin"
+            ctx.origin_stand_in = build_stand_in(root, ctx, slug)
+            ctx.origin_include = redirect_checkout(root, ctx.origin_stand_in, url)
+        except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+            raise Unrunnable("could not set up the local stand-in for origin that replaces "
+                             f"checkout's sign-in: {exc}") from exc
+    return ("origin reads in this job are answered from this repository's refs "
+            "(no sign-in is given to a step); pushes are refused")
+
+
+def follow_checkout(step: dict, job: dict, wf: dict, root: Path, ctx: "Ctx") -> str:
+    """Record what a checkout step leaves in the workspace root, replacing what was there."""
+    signed_in = root_sign_in_after(step, job, wf, root, ctx)
+    if signed_in is None:
+        return ""
+    ctx.origin_signed_in = signed_in
+    return answer_origin_reads(root, ctx) if signed_in else ""
+
+
+def origin_redirect_env(ctx: "Ctx", env: dict) -> dict:
+    """The GIT_CONFIG_* variables that give a step the redirect. Variables, not the job
+    HOME's .gitconfig: GitHub keeps checkout's sign-in in the checkout itself, so a step that
+    moves HOME or GIT_CONFIG_GLOBAL still has it."""
+    include = getattr(ctx, "origin_include", None)
+    if not (include and getattr(ctx, "origin_signed_in", False)):
+        return {}
+    try:
+        count = int(env.get("GIT_CONFIG_COUNT") or 0)
+    except ValueError as exc:
+        raise Unrunnable(f"GIT_CONFIG_COUNT is not a number: {exc}") from exc
+    return {"GIT_CONFIG_COUNT": str(count + 1), f"GIT_CONFIG_KEY_{count}": include[0],
+            f"GIT_CONFIG_VALUE_{count}": include[1]}
+
+
 def repo_variables(root: Path) -> dict[str, str]:
     """Repository Actions VARIABLES (vars.*), which are not secret. Workflows gate jobs on
     them (e.g. vars.E2E_ENABLED), so guessing them would run or skip the wrong jobs."""
@@ -2414,6 +2785,7 @@ def run_step(step: dict, job: dict, wf: dict, root: Path, ctx: Ctx, job_env: dic
              extra_env: dict | None = None) -> tuple[str, str]:
     step_env = {k: ctx.sub(v) for k, v in (step.get("env") or {}).items()}
     env = {**job_env, **(extra_env or {}), **step_env}
+    env.update(origin_redirect_env(ctx, env))
     wd = step.get("working-directory") or ((job.get("defaults") or {}).get("run") or {}).get(
         "working-directory") or ((wf.get("defaults") or {}).get("run") or {}).get("working-directory")
     cwd = root / ctx.sub(wd) if wd else root
@@ -3439,6 +3811,9 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
     (step_limit_s). A number is a fixed per-step limit chosen by the caller (tests)."""
     ctx.job_failed = False
     ctx.python_venv = None
+    # set by this job's checkout steps (follow_checkout)
+    ctx.origin_stand_in = ctx.origin_include = None
+    ctx.origin_signed_in = False
     def record_step(name, status, detail="", secs=0.0):
         if status == "FAIL":
             ctx.job_failed = True
@@ -3455,6 +3830,9 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
                         "so the result of this later step is unknown")
             continue
         try:
+            # First, for every checkout step whatever the mirror then does with it: one it
+            # cannot vouch for (an `if:`, say) removes an earlier sign-in.
+            note = follow_checkout(step, job, wf, root, ctx)
             # Evaluate GitHub's `if:` before any exemption. A step GitHub would
             # skip is SKIP-filter; never record it as exempt and never treat it
             # as a producer of anything downstream.
@@ -3481,7 +3859,7 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
                 warn = check_runtime(step, ctx, env)
                 if not is_setup(step):
                     raise Unrunnable(f"third-party action {step['uses']} cannot run locally")
-                record_step(name, "WARN-runtime" if warn else "SKIP-setup", warn or "")
+                record_step(name, "WARN-runtime" if warn else "SKIP-setup", warn or note)
             elif fetches_present_head(step, job, wf, root, ctx, env):
                 record_step(name, "SKIP-setup", "the PR head commit is already in this repository")
             elif is_setup(step) and not installs_browsers(step, ctx) \
@@ -3517,6 +3895,7 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
                 measured = measured_duration(durations_path(), key) if key else None
                 limit_s, declared = ((int(timeout_s), True) if timeout_s is not None
                                      else step_limit_s(job, measured))
+                refresh_origin_stand_in(root, ctx)
                 status, detail = run_step(step, job, wf, root, ctx, env, files, limit_s, shared)
                 if status == "FAIL" and detail == f"timed out after {limit_s}s":
                     detail = timeout_detail(limit_s, declared, measured)
@@ -3535,8 +3914,13 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
                 if status == "PASS" and key:
                     remember_duration(durations_path(), key, time.time() - start)
                 if git(root, "rev-parse", "--is-shallow-repository") == "true":
+                    # When the stand-in answered the step's fetch, it answers the repair too:
+                    # the host may have no sign-in for the real origin (UNI-3697, over SSH),
+                    # and a failed repair leaves every worktree of the repository shallow.
                     fetched = subprocess.run(["git", "fetch", "-q", "--unshallow", "origin"],
-                                             cwd=root, capture_output=True, text=True)
+                                             cwd=root, capture_output=True, text=True,
+                                             env={**os.environ,
+                                                  **origin_redirect_env(ctx, dict(os.environ))})
                     if git(root, "rev-parse", "--is-shallow-repository") == "true":
                         # git's own words are the only thing that says what to fix; a bare
                         # "--unshallow failed" sent reviewers back to rerun it blind.

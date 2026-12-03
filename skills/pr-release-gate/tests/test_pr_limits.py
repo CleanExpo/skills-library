@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import time
 import unittest
 
@@ -129,6 +130,178 @@ class LaneBookkeeping(Case):
         time.sleep(1)
         self.assertIn("would start the bot lane", r.stdout, r.stderr)
         self.assertFalse(mark.exists())
+
+
+READ_ONE = """import sys
+sys.path.insert(0, %r)
+import pr_merge_ready as m
+m.READ_TIMEOUT = 3
+try:
+    m.gh(["api", "user"])
+except m.ReadError as exc:
+    print("READ_ERROR", exc)
+"""
+DECIDE_ONE = """import sys
+sys.path.insert(0, %r)
+import pr_merge_ready as m
+m.READ_TIMEOUT = 3
+import auto_merge
+sys.exit(auto_merge.main(["pr", "--repo", %r, "--pr", "1", "--head", "a" * 40]))
+"""
+# Stands in for pr_release_gate.py attest. %(root)r is the sandbox, %(body)s what it does.
+FAKE_GATE = """import subprocess, sys, time
+def hang():
+    child = subprocess.Popen(["/bin/sleep", "600"])
+    open(%(root)r + "/hang.pids", "a").write("%%d\\n" %% child.pid)
+    time.sleep(600)
+%(body)s
+"""
+
+
+class Bounded(Case):
+    def bounded(self, sb, argv, limit, what, **env):
+        try:
+            return sb.run(argv, timeout=limit, **env)
+        except subprocess.TimeoutExpired:
+            self.fail("%s was still waiting after %d s" % (what, limit))
+
+
+class HungReads(Bounded):
+    def hung_gh(self, sb):
+        sb.world["hang"] = ["api"]
+        sb.save_world()
+
+    def read_ends(self, sb):
+        self.hung_gh(sb)
+        r = self.bounded(sb, [sys.executable, "-c", READ_ONE % str(sb.scripts)], 30, "the merge rule's gh read")
+        self.assertIn("READ_ERROR", r.stdout, r.stderr)
+        self.assertEqual(sb.hung_children(), [], "the read's grandchild was left running")
+
+    def test_a_merge_rule_read_that_never_answers_is_a_read_error_and_nothing_is_left_running(self):
+        self.read_ends(h.Sandbox(self))
+
+    def test_mutant_ending_only_the_direct_child_leaves_the_grandchild(self):
+        sb = h.Sandbox(self)
+        sb.edit("pr_merge_ready.py", "os.killpg(p.pid, signal.SIGKILL) if group else p.kill()", "p.kill()")
+        with self.assertRaisesRegex(AssertionError, "grandchild was left running"):
+            self.read_ends(sb)
+
+    def test_auto_merge_given_a_read_that_never_answers_decides_nothing(self):
+        sb = h.Sandbox(self)
+        self.hung_gh(sb)
+        r = self.bounded(sb, [sys.executable, "-c", DECIDE_ONE % (str(sb.scripts), h.RA)], 40, "auto_merge")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("could not decide: ReadError", r.stdout)
+        self.assertIn("nothing was enabled", r.stdout)
+
+
+class CycleEndsInsideItsDeadline(Bounded):
+    def cycle_ends(self, hang):
+        sb = h.Sandbox(self)
+        sb.prs(h.ready())
+        sb.world["hang"] = [hang]
+        sb.save_world()
+        r = self.bounded(sb, ["/bin/bash", sb.scripts / "pr_shepherd_all.sh"], 60, "the cycle",
+                         SHEPHERD_SCRIPTS=str(sb.scripts), SHEPHERD_PYTHON=str(sb.bin / "shepherd-python"),
+                         SHEPHERD_REPOS=h.RA + ":/nowhere", PR_OWNER_DEADLINE=str(time.time() + 12))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        report = (sb.state / "latest.txt").read_text()
+        self.assertNotIn("READY FOR PHILL", report)
+        self.assertEqual(sb.hung_children(), [])
+        return report
+
+    def test_a_pr_list_that_never_answers(self):
+        self.assertIn("did not answer in time", self.cycle_ends("pr list"))
+
+    def test_a_merge_read_that_never_answers_leaves_the_pr_unknown(self):
+        report = self.cycle_ends("api graphql")
+        self.assertIn("#2715 ", report)
+        self.assertIn("UNKNOWN", report)
+
+    # ---- attest ---------------------------------------------------------------------------
+
+    def signed_locally(self, sb, gate_body):
+        """A local clone whose worktree holds a receipt for a green, unpublished head."""
+        local = sb.root / "local"
+        git = ["git", "-C", local, "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        for argv in (["git", "init", "-q", local], git + ["commit", "-q", "--allow-empty", "-m", "one"]):
+            self.assertEqual(sb.run(argv).returncode, 0)
+        head = sb.run(git + ["rev-parse", "HEAD"]).stdout.strip()
+        (local / ".git/pr-release-gate.json").write_text("{}")
+        gate = sb.home / ".claude/skills/pr-release-gate/scripts/pr_release_gate.py"
+        gate.parent.mkdir(parents=True)
+        gate.write_text(FAKE_GATE % {"root": str(sb.root), "body": gate_body})
+        sb.prs(h.pr(head=head))
+        return local
+
+    def shepherd(self, sb, local, limit=60, **env):
+        return self.bounded(sb, [sys.executable, sb.scripts / "pr_shepherd.py", "--repo", h.RA,
+                                 "--local", local], limit, "the shepherd", **env)
+
+    def attest_is_stopped(self, sb, local, **env):
+        r = self.shepherd(sb, local, limit=40, **env)
+        self.assertIn("UNKNOWN: attest did not finish", r.stdout, r.stderr)
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertEqual(sb.hung_children(), [], "the attest's grandchild was left running")
+
+    def test_an_attest_that_never_ends_is_stopped_at_the_deadline(self):
+        sb = h.Sandbox(self)
+        local = self.signed_locally(sb, "hang()")
+        self.attest_is_stopped(sb, local, PR_OWNER_DEADLINE=str(time.time() + 12))
+
+    def test_an_attest_that_never_ends_is_stopped_at_its_own_limit(self):
+        sb = h.Sandbox(self)
+        local = self.signed_locally(sb, "hang()")
+        sb.edit("pr_shepherd.py", "ATTEST_FLOOR = 600", "ATTEST_FLOOR = 3")
+        self.attest_is_stopped(sb, local)
+
+    def test_mutant_without_the_deadline_cap_waits_out_the_attest(self):
+        sb = h.Sandbox(self)
+        local = self.signed_locally(sb, "hang()")
+        sb.edit("pr_shepherd.py", "own = min(READ_LIMIT if limit is None else limit, time_left())",
+                "own = READ_LIMIT if limit is None else limit")
+        sb.edit("pr_shepherd.py", "BACKSTOP = 60", "BACKSTOP = 600")
+        with self.assertRaisesRegex(AssertionError, "the shepherd was still waiting"):
+            self.attest_is_stopped(sb, local, PR_OWNER_DEADLINE=str(time.time() + 12))
+
+    def test_mutant_ending_only_the_attest_leaves_what_it_started_running(self):
+        sb = h.Sandbox(self)
+        local = self.signed_locally(sb, "hang()")
+        sb.edit("pr_shepherd.py", "return board_outbox.run_group(cmd, own, cwd=cwd, env=env)",
+                "return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=own)")
+        sb.edit("pr_shepherd.py", "ATTEST_FLOOR = 600", "ATTEST_FLOOR = 3")
+        with self.assertRaisesRegex(AssertionError, "grandchild was left running"):
+            self.attest_is_stopped(sb, local)
+
+    def slow_attest(self, sb):
+        local = self.signed_locally(sb, "time.sleep(4)\nprint('attested')")
+        sb.edit("pr_shepherd.py", "ATTEST_FLOOR = 600", "ATTEST_FLOOR = 1")
+        sb.state.mkdir(parents=True)
+        (sb.state / "attest-seconds.json").write_text('{"longest": 8}')
+        return local
+
+    def test_the_attest_limit_grows_with_the_longest_run_seen_and_each_run_is_timed(self):
+        sb = h.Sandbox(self)
+        r = self.shepherd(sb, self.slow_attest(sb))
+        self.assertRegex(r.stdout, r"attest exit 0 in \d+ s: attested", r.stderr)
+        self.assertEqual((sb.state / "attest-seconds.json").read_text(), '{"longest": 8}')
+
+    def test_mutant_with_a_fixed_attest_limit_stops_a_run_this_machine_needs(self):
+        sb = h.Sandbox(self)
+        local = self.slow_attest(sb)
+        sb.edit("pr_shepherd.py", "limit=max(ATTEST_FLOOR, 2 * longest)", "limit=ATTEST_FLOOR")
+        self.assertIn("UNKNOWN: attest did not finish", self.shepherd(sb, local).stdout)
+
+    # ---- the alarm backstop ---------------------------------------------------------------
+
+    def test_a_wait_no_limit_covers_is_ended_by_the_alarm(self):
+        sb = h.Sandbox(self)
+        sb.edit("pr_shepherd.py", "BACKSTOP = 60", "BACKSTOP = 2")
+        sb.edit("pr_shepherd.py", "def cycle(a):\n", "def cycle(a):\n    time.sleep(600)\n")
+        r = self.bounded(sb, [sys.executable, sb.scripts / "pr_shepherd.py", "--repo", h.RA, "--local",
+                              "/nowhere"], 40, "the shepherd", PR_OWNER_DEADLINE=str(time.time() + 3))
+        self.assertIn("passed its deadline and was stopped", r.stdout, r.stderr)
+        self.assertEqual(r.returncode, 2)
 
 
 if __name__ == "__main__":

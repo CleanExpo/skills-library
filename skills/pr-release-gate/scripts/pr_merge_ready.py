@@ -36,12 +36,15 @@ on 28/11/2026 the shepherd's own copy called two PRs with open threads merge-rea
 """
 import argparse
 import json
+import os
+import signal
 import subprocess
 import sys
 import time
 
 from receipt_autopublish import CONTEXT as RECEIPT_CONTEXT, RECEIPT_DESCRIPTION, publisher_id
 
+READ_TIMEOUT = 60  # seconds for one gh call; a call that never answers is a failed read
 GREEN = {"success", "skipped", "neutral"}
 IGNORED_STATUSES = {"CodeRabbit"}  # founder, 16/11/2026: stop using CodeRabbit
 IGNORED_CHECK_APPS = {"cursor"}  # founder, 18/11/2026: Cursor GitHub app is not a lane we use; its checks never finish.
@@ -64,8 +67,32 @@ class ReadError(Exception):
 UNREADABLE = (ReadError, RuntimeError, ValueError, KeyError, TypeError, AttributeError)
 
 
+def run_limited(argv, timeout):
+    """subprocess.run with a limit that also ends the child's own children: one of them still
+    holding the pipe would otherwise keep the read waiting for ever."""
+    group = hasattr(os, "killpg")
+    p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                         encoding="utf-8", start_new_session=group)
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except BaseException:  # the time limit, or the caller being stopped
+        try:
+            os.killpg(p.pid, signal.SIGKILL) if group else p.kill()
+        except OSError:
+            pass
+        try:
+            p.communicate(timeout=5)
+        except (subprocess.TimeoutExpired, ValueError, OSError):
+            pass
+        raise
+    return subprocess.CompletedProcess(argv, p.returncode, out, err)
+
+
 def gh(args):
-    p = subprocess.run(["gh", *args], capture_output=True, text=True, encoding="utf-8")
+    try:
+        p = run_limited(["gh", *args], READ_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise ReadError(f"gh {' '.join(args[:2])} did not answer in {READ_TIMEOUT:g} s and was stopped") from None
     if p.returncode != 0:
         raise ReadError(f"gh {' '.join(args[:2])} exit {p.returncode}: {p.stderr.strip()[:300]}")
     return json.loads(p.stdout)

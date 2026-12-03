@@ -42,8 +42,10 @@ import datetime
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -58,10 +60,75 @@ BOT = Path(__file__).resolve().parent / "bot_receipt.py"
 LANE_STARTS = 3  # starts on one head that may end with no result before it goes to the founder
 RECEIPT = "nexus/release-receipt"
 OK = {"SUCCESS", "NEUTRAL", "SKIPPED"}
+READ_LIMIT = 60  # seconds for one GitHub read, comment or local git call
+CYCLE_LIMIT = 20 * 60  # seconds for a whole cycle; PR_OWNER_DEADLINE (a time) overrides it
+ATTEST_FLOOR = 600  # seconds for attest, or twice the longest one seen on this machine
+BACKSTOP = 60  # seconds past the deadline before the alarm stops the run itself
+MERGE_READ_LIMIT = pr_merge_ready.READ_TIMEOUT
+DEADLINE = float("inf")
 
 
-def run(cmd, cwd=None, env=None):
-    return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True)
+class OutOfTime(BaseException):
+    """The alarm backstop. Not an Exception, so no read handler can swallow it."""
+
+
+def out_of_time(*_):
+    raise OutOfTime()
+
+
+def set_deadline():
+    global DEADLINE
+    try:
+        DEADLINE = float(os.environ["PR_OWNER_DEADLINE"])
+    except (KeyError, ValueError):
+        DEADLINE = time.time() + CYCLE_LIMIT
+
+
+def time_left():
+    return DEADLINE - time.time()
+
+
+def run(cmd, cwd=None, env=None, limit=None):
+    """One child, in its own process group, ended with everything it started when its limit or
+    the cycle's deadline passes. Raises subprocess.TimeoutExpired then."""
+    own = min(READ_LIMIT if limit is None else limit, time_left())
+    if own <= 0:
+        raise subprocess.TimeoutExpired(cmd, 0)
+    return board_outbox.run_group(cmd, own, cwd=cwd, env=env)
+
+
+def merge_verdict(repo, number, head):
+    """pr_merge_ready.verdict, with each of its reads held to the time the cycle has left."""
+    if time_left() <= 0:
+        return "unreadable", None, ["the cycle's deadline passed before this PR was read"]
+    pr_merge_ready.READ_TIMEOUT = min(MERGE_READ_LIMIT, time_left())
+    return pr_merge_ready.verdict(repo, number, head)
+
+
+def attest(worktree):
+    """Run `pr_release_gate.py attest` on one worktree; returns (said, finished).
+
+    The limit is ATTEST_FLOOR, or twice the longest run seen on this machine when that is
+    more, and never past the cycle's deadline. Each run's length is reported and the longest
+    kept. A run that is stopped may or may not have published: that is not known."""
+    path = STATE / "attest-seconds.json"
+    try:
+        longest = float(json.loads(path.read_text())["longest"])
+    except (OSError, ValueError, KeyError, TypeError):
+        longest = 0.0
+    env = {k: v for k, v in os.environ.items() if k != "GIT_ASKPASS"}
+    began = time.time()
+    try:
+        r = run([sys.executable, str(GATE), "attest", "--repo-path", worktree], env=env,
+                limit=max(ATTEST_FLOOR, 2 * longest))
+    except subprocess.TimeoutExpired:
+        return (f"UNKNOWN: attest did not finish in {time.time() - began:.0f} s and was stopped; "
+                "whether it published is not known"), False
+    took = time.time() - began
+    if took > longest:
+        state_write.write_atomic(path, json.dumps({"longest": round(took, 1)}).encode())
+    last = (r.stdout + r.stderr).strip().splitlines()[-1:] or [""]
+    return f"attest exit {r.returncode} in {took:.0f} s: {last[0][:200]}", True
 
 
 def behind_main(repo, head, main_sha):
@@ -74,7 +141,10 @@ def behind_main(repo, head, main_sha):
 
 
 def gh_json(*args):
-    r = run(["gh", *args])
+    try:
+        r = run(["gh", *args])
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"gh {' '.join(args[:3])} did not answer in time and was stopped") from None
     if r.returncode != 0:
         raise RuntimeError(f"gh {' '.join(args[:3])} failed: {r.stderr.strip()[:300]}")
     return json.loads(r.stdout or "null")
@@ -280,7 +350,22 @@ def main():
     ap.add_argument("--local", required=True, help="local clone whose worktrees hold receipts")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
+    set_deadline()
+    previous = signal.signal(signal.SIGALRM, out_of_time)
+    if DEADLINE != float("inf"):
+        signal.alarm(max(1, int(time_left()) + BACKSTOP))
+    try:
+        return cycle(a)
+    except OutOfTime:
+        print("SHEPHERD_READ_FAILED the run passed its deadline and was stopped: every PR not "
+              "reported above is UNKNOWN")
+        return 2
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
 
+
+def cycle(a):
     STATE.mkdir(parents=True, exist_ok=True)
     asked_file = STATE / f"{a.repo.replace('/', '__')}-rebase-asked.json"
     asked = json.loads(asked_file.read_text()) if asked_file.is_file() else {}
@@ -310,9 +395,9 @@ def main():
     rows, unreadable = [], []
     for p in sorted(prs, key=lambda p: p["number"]):
         n, head = p["number"], p["headRefOid"]
-        state, _, why = pr_merge_ready.verdict(a.repo, n, head)
+        state, _, why = merge_verdict(a.repo, n, head)
         if state == "unreadable":  # GitHub drops the odd call: read once more before saying unknown
-            state, _, why = pr_merge_ready.verdict(a.repo, n, head)
+            state, _, why = merge_verdict(a.repo, n, head)
         merge_action = sync_merge_card(a.repo, n, head, state, why, merge_cards, save_merge_cards, a.dry_run)
         if state == "unreadable":
             unreadable.append(n)
@@ -344,12 +429,16 @@ def main():
             need = f"red on {red}, {behind} behind a green main: Dependabot rebase"
             if asked.get(str(n)) != head:
                 if not a.dry_run:
-                    r = run(["gh", "pr", "comment", str(n), "-R", a.repo, "--body", "@dependabot rebase"])
-                    if r.returncode == 0:
+                    try:
+                        r = run(["gh", "pr", "comment", str(n), "-R", a.repo, "--body", "@dependabot rebase"])
+                        failed = "" if r.returncode == 0 else r.stderr.strip()[:160]
+                    except subprocess.TimeoutExpired:
+                        failed = "no answer in time"
+                    if not failed:
                         asked[str(n)] = head
                         action = "asked Dependabot to rebase"
                     else:
-                        action = f"rebase comment FAILED: {r.stderr.strip()[:160]}"
+                        action = f"rebase comment FAILED: {failed}"
                 else:
                     action = "(dry-run) would ask Dependabot to rebase"
             else:
@@ -360,14 +449,19 @@ def main():
         elif has_receipt:
             need = "NOT READY for merge: " + "; ".join(why)[:400]
         else:
-            wt = worktree_with_receipt(a.local, head)
-            if wt:
+            try:
+                wt, seen = worktree_with_receipt(a.local, head), True
+            except subprocess.TimeoutExpired:
+                wt, seen = None, False
+            if not seen:  # not knowing about a receipt is not the same as there being none
+                need = "UNKNOWN: the local worktrees could not be read in time; nothing was done"
+                unreadable.append(n)
+            elif wt:
                 need = "receipt exists locally: attest"
                 if not a.dry_run:
-                    env = {k: v for k, v in os.environ.items() if k != "GIT_ASKPASS"}
-                    r = run([sys.executable, str(GATE), "attest", "--repo-path", wt], env=env)
-                    last = (r.stdout + r.stderr).strip().splitlines()[-1:] or [""]
-                    action = f"attest exit {r.returncode}: {last[0][:200]}"
+                    action, finished = attest(wt)
+                    if not finished:
+                        unreadable.append(n)
                 else:
                     action = f"(dry-run) would attest from {wt}"
             elif bot:

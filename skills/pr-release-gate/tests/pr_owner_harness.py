@@ -56,7 +56,9 @@ def fail(why, code=1, body=""):
 for needle in world.get("hang", []):
     if needle in line:
         # a grandchild that keeps the pipes open, as a credential helper or proxy would
-        subprocess.Popen(["/bin/sleep", "600"])
+        child = subprocess.Popen(["/bin/sleep", "600"])
+        with open(os.path.join(ROOT, "hang.pids"), "a") as f:
+            f.write("%d\n" % child.pid)
         time.sleep(600)
 for needle, seconds in world.get("slow", []):
     if needle in line:
@@ -248,8 +250,22 @@ class Sandbox:
                 p.chmod(0o700)
         shutil.rmtree(self.root, True)
 
+    def hung_children(self):
+        """The grandchildren the hanging stand-ins started that are still running."""
+        alive = []
+        for line in self.log("hang.pids"):
+            r = subprocess.run(["/bin/ps", "-p", line, "-o", "command="], capture_output=True, text=True)
+            if "sleep 600" in r.stdout:
+                alive.append(int(line))
+        return alive
+
     def kill_strays(self):
         """Kill any process still running from this sandbox (a detached lane outlives its parent)."""
+        for pid in self.hung_children():
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
         ps = subprocess.run(["/bin/ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
         for line in ps.splitlines():
             pid, _, command = line.strip().partition(" ")

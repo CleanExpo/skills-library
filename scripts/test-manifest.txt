@@ -153,6 +153,7 @@ run  skills/pr-release-gate/tests/test_ci_mirror_pr_head_fetch.py
 run  skills/pr-release-gate/tests/test_ci_mirror_push_only.py
 run  skills/pr-release-gate/tests/test_codex_receives_contract.py
 run  skills/pr-release-gate/tests/test_pr_merge_ready.py
+run  skills/pr-release-gate/tests/test_pr_pause.py
 run  skills/pr-release-gate/tests/test_pr_rule_unchanged.py
 run  skills/pr-release-gate/tests/test_ci_wait.py
 run  skills/pr-release-gate/tests/test_visual_handoff_ignore.py

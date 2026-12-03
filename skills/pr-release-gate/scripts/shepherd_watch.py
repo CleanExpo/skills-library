@@ -3,6 +3,8 @@
 
   shepherd_watch.py                 on the board host, started by the 2-minute receipt_autopublish.py job
   shepherd_watch.py --mac-check     on the shepherd's machine, once a cycle: is this watcher itself alive?
+                                    A file send-test-once in the shepherd's state folder asks it for
+                                    one labelled test message; the file is removed before it is sent.
   shepherd_watch.py --test-message  send one labelled test message; exit 0 only if delivery was confirmed
 
 ALARMS, each held on its own, sent when it starts, repeated daily, and followed by an all clear:
@@ -45,6 +47,7 @@ CAPPED = "the daily limit of messages is reached"
 NO_SENDER = ("no sender", "no hermes env", "telegram not configured")
 DELIVERY_CARD = "MAC-PR-OWNER-ALERT-DELIVERY"
 STALE_CARD = "MAC-PR-OWNER-WATCHER-STALE"
+TEST_REQUEST = "send-test-once"  # in the shepherd's state folder
 CLEARED = {"heartbeat": "the shepherd is reporting again",
            "success": "the shepherd has had a clean run",
            "failures": "the shepherd has stopped failing in a row"}
@@ -332,8 +335,30 @@ def mac_check(now: datetime.datetime | None = None) -> int:
         state["failed_sends"] = 0
         if state.get("card") and close_card(STALE_CARD, title, "The watcher's stamp is fresh again."):
             state["card"] = False
+    save_state(path, state)  # the alarm's record is kept whatever a test request does next
+    test_once(state, path, now)
     save_state(path, state)
     return 0
+
+
+def test_once(state: dict, path: Path, now: datetime.datetime) -> None:
+    """One labelled test message from the scheduled shepherd job, asked for by a request file
+    (the founder's proof after merge, UNI-3768). The file is removed first and only a removal
+    that worked sends: a file that stayed would send on every cycle. A message that fails is
+    not retried; another try takes a new file. The alarm goes first, so it has the day's room."""
+    request = board_outbox.state_dir() / TEST_REQUEST
+    try:
+        request.unlink()
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        print(f"shepherd_watch: test request: NOT delivered: {request} could not be removed "
+              f"({type(exc).__name__}), so nothing was sent")
+        return
+    ok, detail = send(state, path, "Pull-request owner (shepherd machine)\n"
+                      f"TEST message from the scheduled pull-request shepherd job on {socket.gethostname()} "
+                      f"at {said(now)}. Phill, please say that it arrived. No other action is needed.", now)
+    print(f"shepherd_watch: test request: {'delivered' if ok else 'NOT delivered: ' + detail}")
 
 
 def test_message(now: datetime.datetime | None = None) -> int:

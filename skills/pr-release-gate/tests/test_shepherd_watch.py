@@ -7,11 +7,14 @@ interpreter the Mini's 2-minute job really uses; it reads that job's file and fa
 """
 from __future__ import annotations
 
+import contextlib
 import datetime
+import io
 import json
 import os
 import plistlib
 import pwd
+import socket
 import subprocess
 import sys
 import unittest
@@ -482,6 +485,116 @@ class MacbookAlarmMutantGoesRed(Case):
             no_stamp_alarms(self, sb)
 
 
+# ---- the founder's one-shot test request, fired after merge (UNI-3768) ---------------------
+
+def ask_for_a_test(sb):
+    sb.state.mkdir(parents=True, exist_ok=True)
+    (sb.state / "send-test-once").write_text("")
+    return sb.state / "send-test-once"
+
+
+def one_request_one_message(case, sb):
+    watch_stamp(sb, 0)
+    w = case.load(sb)
+    request = ask_for_a_test(sb)
+    case.assertEqual(w.mac_check(NOW), 0)
+    case.assertEqual(w.mac_check(case.later(30)), 0)
+    sent = case.texts(sb)
+    case.assertEqual(len(sent), 1, "one request did not send exactly once: %r" % sent)
+    case.assertIn("TEST message from the scheduled pull-request shepherd job on %s" % socket.gethostname(), sent[0])
+    case.assertIn(w.said(NOW), sent[0])
+    case.assertIn("Phill, please say that it arrived", sent[0])
+    case.assertFalse(request.exists())
+
+
+class TestRequest(Case):
+    def test_a_request_sends_exactly_one_labelled_message_across_two_checks(self):
+        one_request_one_message(self, self.sandbox())
+
+    def test_no_request_sends_nothing(self):
+        sb = self.sandbox()
+        watch_stamp(sb, 0)
+        w = self.load(sb)
+        w.mac_check(NOW)
+        w.mac_check(self.later(30))
+        self.assertEqual(sb.messages(), [])
+
+    def test_a_request_that_cannot_be_removed_sends_nothing(self):
+        sb = self.sandbox()
+        watch_stamp(sb, 0)
+        (sb.state / "send-test-once").mkdir(parents=True)  # no unlink removes a folder
+        r = sb.py("shepherd_watch.py", "--mac-check")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("test request: NOT delivered", r.stdout)
+        self.assertIn("could not be removed", r.stdout)
+        self.assertEqual(sb.messages(), [])
+
+    def test_a_failed_delivery_is_said_and_not_repeated(self):
+        sb = self.sandbox()
+        watch_stamp(sb, 0, datetime.datetime.now(UTC))
+        request = ask_for_a_test(sb)
+        self.telegram(sb, "fail")
+        r = sb.py("shepherd_watch.py", "--mac-check")
+        self.assertIn("test request: NOT delivered", r.stdout, r.stdout + r.stderr)
+        self.telegram(sb, "ok")
+        again = sb.py("shepherd_watch.py", "--mac-check")
+        self.assertNotIn("test request", again.stdout)
+        self.assertEqual([m["mode"] for m in sb.messages()], ["fail"])
+        self.assertFalse(request.exists())
+        self.assertNotIn("MAC-PR-OWNER-WATCHER-STALE", sb.rows())
+
+    def test_a_request_neither_hides_nor_changes_the_stale_watcher_alarm(self):
+        sb = self.sandbox()
+        watch_stamp(sb, 66)
+        w = self.load(sb)
+        ask_for_a_test(sb)
+        w.mac_check(NOW)
+        self.assertEqual([t.split("\n")[1].split(" ")[0] for t in self.texts(sb)], ["ALARM:", "TEST"])
+        w.mac_check(self.later(30))  # the alarm is still recorded as sent, so it is not repeated
+        self.assertEqual(len(self.texts(sb)), 2)
+        watch_stamp(sb, 0, self.later(60))
+        w.mac_check(self.later(60))
+        self.assertIn("ALL CLEAR", self.texts(sb)[2])
+
+    def test_the_last_message_of_the_day_goes_to_the_alarm_not_the_test(self):
+        sb = self.sandbox()
+        watch_stamp(sb, 66)
+        w = self.load(sb)
+        ask_for_a_test(sb)
+        (sb.state / "watch-alarm.json").write_text(
+            json.dumps({"day": NOW.astimezone().date().isoformat(), "count": 11}))
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            w.mac_check(NOW)
+        self.assertEqual(len(self.texts(sb)), 1)
+        self.assertIn("ALARM:", self.texts(sb)[0])
+        self.assertIn("test request: NOT delivered: the daily limit", said.getvalue())
+
+    def test_the_scheduled_wrapper_answers_a_request_once(self):
+        sb = self.sandbox()
+        sb.prs()
+        watch_stamp(sb, 0, datetime.datetime.now(UTC))
+        ask_for_a_test(sb)
+        r = sb.wrapper()
+        self.assertIn("shepherd_watch: test request: delivered", sb.report(), r.stdout + r.stderr)
+        watch_stamp(sb, 0, datetime.datetime.now(UTC))
+        sb.wrapper()
+        self.assertEqual(len([t for t in self.texts(sb) if "TEST message" in t]), 1, self.texts(sb))
+
+
+class TestRequestMutantsGoRed(Case):
+    def red(self, old, new, why):
+        sb = self.sandbox()
+        sb.edit("shepherd_watch.py", old, new)
+        with self.assertRaisesRegex(AssertionError, why):
+            one_request_one_message(self, sb)
+
+    def test_a_request_that_is_left_in_place_sends_every_cycle(self):
+        self.red("        request.unlink()\n", "        os.lstat(request)\n", "did not send exactly once")
+
+    def test_without_the_call_a_request_sends_nothing(self):
+        self.red("    test_once(state, path, now)\n", "", "did not send exactly once")
+
+
 class MiniInterpreter(unittest.TestCase):
     """The alarm path runs only when something is wrong, so a fault in it under the Mini's own
     interpreter would send nothing and show nothing."""
@@ -492,7 +605,7 @@ class MiniInterpreter(unittest.TestCase):
             interpreter = plistlib.loads(job.read_bytes())["ProgramArguments"][0]
         except Exception as exc:
             self.fail("the 2-minute job file could not be read, so its interpreter is untested: %s" % exc)
-        r = subprocess.run([interpreter, str(Path(__file__).resolve()), "Watcher", "MacbookAlarm"],
+        r = subprocess.run([interpreter, str(Path(__file__).resolve()), "Watcher", "MacbookAlarm", "TestRequest"],
                            capture_output=True, text=True, timeout=600)
         self.assertEqual(r.returncode, 0, interpreter + "\n" + r.stderr[-4000:])
 

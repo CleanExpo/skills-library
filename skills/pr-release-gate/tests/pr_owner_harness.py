@@ -110,6 +110,9 @@ def by_number(r, n):
             return p
     fail("gh: HTTP 404: no pull request " + str(n))
 
+if args[0] == "api" and any(a in ("-X", "--method") or a.startswith("--method=")
+                            or (a in ("-f", "-F") and args[1] != "graphql") for a in args):
+    fail("gh shim: refused, a write: " + line, code=97)
 if args[:2] == ["api", "user"]:
     out({"id": PUBLISHER})
 if args[:2] == ["api", "graphql"]:
@@ -121,7 +124,7 @@ if args[:2] == ["api", "graphql"]:
         "state": p.get("state", "OPEN"), "isDraft": p.get("draft", False),
         "mergeStateStatus": p.get("merge_state", "CLEAN"), "headRefOid": sha_of(p),
         "reviewThreads": {"pageInfo": {"hasNextPage": False}, "nodes": [thread] * p.get("threads", 0)}}}}})
-if args[0] == "api":
+if args[0] == "api" and args[1].startswith("repos/"):  # a write, as `api -X PUT`, is refused below
     url = args[1].split("?")[0].split("/")
     r = repo_of(url[1] + "/" + url[2])
     rest = url[3:]
@@ -165,7 +168,7 @@ if args[0] == "api":
     if rest[0] == "compare":
         p = by_sha(r, rest[1].split("...")[0])
         out({"n": p.get("behind", 0)})
-    if rest[0] == "pulls":
+    if rest[0] == "pulls" and len(rest) == 2:
         out({"association": by_number(r, rest[1]).get("assoc", "OWNER")})
 if args[:2] == ["pr", "list"]:
     r = repo_of(flag("--repo", "-R"))
@@ -275,7 +278,8 @@ class Sandbox:
         for name in ("launchctl", "claude", "codex"):
             self.put(self.bin / name, REFUSE, str(self.root), mode=0o755)
         self.put(self.bin / "git", '#!/bin/sh\nfor a in "$@"; do if [ "$a" = "push" ]; then\n'
-                 '  echo "git $*" >> "@ROOT@/refused.log"; exit 97; fi; done\nexec /usr/bin/git "$@"\n',
+                 '  echo "git $*" >> "@ROOT@/refused.log"; echo "shim: refused: git" >&2; exit 97; fi; done\n'
+                 'exec /usr/bin/git "$@"\n',
                  str(self.root), mode=0o755)
         self.put(self.bin / "python3", '#!/bin/sh\nexec "%s" "$@"\n' % sys.executable, "", mode=0o755)
         # The wrapper sets PATH itself, so the shims are put back by the interpreter it is given.

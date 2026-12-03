@@ -1,7 +1,7 @@
 ---
 name: repo-captain
 description: Run one CleanExpo repository's whole PR flow (CARSI, RestoreAssist, skills-library or Unite-Group) so the lead agent is not the bottleneck. Keeps crew workers busy, takes each PR to a draft with a published receipt, cleans bot review threads, logs stalls to the ledger, and sends the lead one exceptions digest with a ready-to-merge list. Use for "/repo-captain", "run the PR queue", or any build-to-PR work in a CleanExpo repo.
-updated: 2026-11-24
+updated: 2026-12-04
 ---
 
 # Repo captain: one repo's PR flow, end to end
@@ -95,6 +95,37 @@ it (new head, back through step 3) or reply with evidence and resolve it
 a token from a repo's `.env.local`; if the worktree root has one, do not run the CLI there.
 If the CLI is absent, write `agent-reviews: not installed` in the digest and work the open
 threads that `pr_merge_ready.py` lists.
+
+## Holds on the board (UNI-3748)
+
+The shepherd (`pr_shepherd.py`) classifies every open PR and reads the captain's holds from the
+board. A hold that is not recorded does not exist: an earlier published receipt puts the PR back
+on the ready list. From `~/.claude/skills/pr-release-gate/scripts/`:
+
+```
+python3 board_outbox.py hold --repo <owner/name> --pr <n> --head <40-character head> --kind review|ruling --link <url> --by <who> [--report <file>]
+python3 board_outbox.py clear-hold --repo <owner/name> --pr <n> --hold-id <id> --passed-head <head> --link <url>
+python3 board_outbox.py step --repo <owner/name> --pr <n> --text "<what Phill must do before merging>" --by <who>
+python3 board_outbox.py clear-step --repo <owner/name> --pr <n>
+```
+
+- On every review FAIL, record a `review` hold before any other step.
+- When the three-round rule is reached (count the failed rounds by hand), record a `ruling`
+  hold; clear it only with the founder's ruling as the link.
+- When merging needs a production, secret or setting action first, record a `step` (200
+  characters at most), and clear it when the action is done.
+- A `review` hold is cleared with the head that passed, never the head it failed. A cleared hold
+  reopens on every new head: re-confirm the cleared hold on the new head.
+- If `hold` or `step` exits non-zero, stop work on that PR and report it in the handover. It is
+  queued and replayed by a later cycle, but it is not on the board yet. A clear is never queued:
+  run it again.
+- Neither a hold nor the shepherd's pause file stops a bot lane that is already running.
+
+**Proof that the scheduled shepherd can reach Phill (UNI-3768).** After the merge, Phill, never
+an agent, creates the file `send-test-once` in `~/.local/state/pr-shepherd/` on the shepherd
+machine. The next scheduled cycle removes it and sends one message labelled TEST, and the run
+report (`latest.txt`) says `test request: delivered` or `NOT delivered`. There is no retry:
+another try needs a new file. A paused shepherd does not look.
 
 ## Stall ledger
 

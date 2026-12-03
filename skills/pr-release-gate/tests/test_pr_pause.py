@@ -8,7 +8,6 @@ Both are red on the code before this change:
 
 Faked: ssh (a stand-in that runs the remote command here, as the remote shell would).
 Not faked: the wrapper, board_outbox's CARD_SCRIPT, the repo's jobs_lock.py.
-The last class is the red proof for strict_main, the shared main of these suites.
 """
 from __future__ import annotations
 
@@ -19,7 +18,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import textwrap
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -219,63 +217,6 @@ class ClaimedRowTest(HomeCase):
         self.seed()
         row = self.write("todo")
         self.assertEqual((row["status"], row["claimed_by"]), ("todo", None))
-
-
-# ------------------------------------------------------------------ the shared strict main
-
-class StrictMainTest(HomeCase):
-    def run_suite(self, body, main="strict_main.main()"):
-        path = self.home / "test_planted.py"
-        path.write_text("import sys, unittest\nsys.path.insert(0, %r)\nimport strict_main\n\n%s\n"
-                        "if __name__ == '__main__':\n    %s\n" % (str(TESTS), textwrap.dedent(body), main))
-        return subprocess.run([sys.executable, str(path)], capture_output=True, text=True, timeout=60)
-
-    PASSING = """
-        class T(unittest.TestCase):
-            def test_a(self):
-                pass
-    """
-    SKIPPING = """
-        class T(unittest.TestCase):
-            def test_a(self):
-                pass
-            def test_b(self):
-                self.skipTest('planted')
-    """
-
-    def test_passing_suite_exits_0(self):
-        r = self.run_suite(self.PASSING)
-        self.assertEqual(r.returncode, 0, r.stderr)
-
-    def test_no_test_at_all_fails(self):
-        r = self.run_suite("x = 1")
-        self.assertNotEqual(r.returncode, 0, r.stderr)
-        self.assertIn("no test ran", r.stderr)
-
-    def test_one_skip_fails_where_plain_unittest_passes(self):
-        self.assertEqual(self.run_suite(self.SKIPPING, "unittest.main()").returncode, 0)
-        r = self.run_suite(self.SKIPPING)
-        self.assertNotEqual(r.returncode, 0, r.stderr)
-        self.assertIn("1 skipped", r.stderr)
-
-    def test_class_skipped_in_set_up_fails(self):
-        r = self.run_suite("""
-            class T(unittest.TestCase):
-                @classmethod
-                def setUpClass(cls):
-                    raise unittest.SkipTest('planted')
-                def test_a(self):
-                    pass
-        """)
-        self.assertNotEqual(r.returncode, 0, r.stderr)
-
-    def test_failing_suite_fails(self):
-        r = self.run_suite("""
-            class T(unittest.TestCase):
-                def test_a(self):
-                    self.fail('planted')
-        """)
-        self.assertNotEqual(r.returncode, 0, r.stderr)
 
 
 if __name__ == "__main__":

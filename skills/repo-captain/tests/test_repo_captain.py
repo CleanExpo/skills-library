@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -218,65 +217,40 @@ def test_catches_missing_routing_note(tree: Path):
     assert any("skills/tao/SKILL.md" in p for p in check_wiring(tree))
 
 
-# Appended to a copy of this file. The second ledger test replaces the real one in the copy,
-# so the one allowed skip can be produced on a machine that can read the ledger.
-PLANT = '''
-
-def test_zzpass() -> None:
-    assert True
-
-
-def test_zzskip() -> None:
-    pytest.skip("planted")
-
-
-def test_ledger_columns_match_real_ledger() -> None:
-    pytest.skip("planted: unreadable ledger")
-'''
-
-
-def test_run_as_a_script_fails_on_no_test_and_on_an_unexpected_skip(tmp_path: Path) -> None:
-    copy = tmp_path / "test_copy.py"
-    copy.write_text(Path(__file__).read_text(encoding="utf-8") + PLANT, encoding="utf-8")
-    # Its own settings file, so its folder is the root. Without one pytest roots at the folder
-    # shared with the caller and lists everything above the copy: minutes on a full temp drive.
-    (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
-
-    def run(select: str) -> int:
-        return subprocess.run([sys.executable, str(copy), "-k", select], capture_output=True,
-                              timeout=120).returncode
-
-    assert run("zzpass") == 0  # control: the copy can pass
-    assert run("zzpass or ledger_columns_match") == 0  # the one allowed skip
-    assert run("ledger_columns_match") != 0  # that skip alone: nothing passed
-    assert run("zzmatchesnothing") != 0
-    assert run("zzpass or zzskip") != 0
-    assert run("zzskip") != 0
-
-
 # ---- run as a script (UNI-3748) ---------------------------------------------------------
 # The estate runner starts every suite as `python <file>`. Without this block the file only
-# defined its tests, so CI ran none of them and read exit 0 as a pass.
+# defined its tests, so CI ran none of them and read exit 0 as a pass. The proof that this
+# main can fail lives outside it, in skills/pr-release-gate/tests/test_strict_main.py.
 
 # The one skip a run may keep: the live ledger is a file on the Mac Mini that a runner may
-# be unable to read. It is printed as UNPROVEN, and every other skip fails the run.
+# be unable to read. It is printed as UNPROVEN. Every other outcome that is not an outright
+# pass fails the run.
 MAY_SKIP = "::test_ledger_columns_match_real_ledger"
 
 
 class Tally:
+    """Counts what passed outright, so an outcome nobody listed cannot count as a pass."""
+
     def __init__(self) -> None:
-        self.passed = 0
-        self.skipped: list[str] = []
+        self.seen: set[str] = set()
+        self.passed: set[str] = set()
+        self.skipped: set[str] = set()
+        self.allowed: set[str] = set()
 
     def pytest_runtest_logreport(self, report) -> None:
-        if report.when == "call" and report.passed:
-            self.passed += 1
+        self.seen.add(report.nodeid)
+        marked = hasattr(report, "wasxfail")  # expected failure or unexpected pass
         if report.skipped:
-            self.skipped.append(report.nodeid)
+            self.skipped.add(report.nodeid)
+            if not marked and report.nodeid.endswith(MAY_SKIP):
+                self.allowed.add(report.nodeid)
+        elif report.when == "call" and report.passed and not marked:
+            self.passed.add(report.nodeid)
 
     def pytest_collectreport(self, report) -> None:
         if report.skipped:
-            self.skipped.append(report.nodeid)
+            self.seen.add(report.nodeid)
+            self.skipped.add(report.nodeid)
 
 
 def strict_main(argv: list[str]) -> int:
@@ -285,14 +259,14 @@ def strict_main(argv: list[str]) -> int:
     with tempfile.TemporaryDirectory(prefix="repo-captain-") as base:
         rc = int(pytest.main([__file__, "-q", "-p", "no:cacheprovider", "--basetemp", base, *argv],
                              plugins=[tally]))
-    unexpected = [n for n in tally.skipped if not n.endswith(MAY_SKIP)]
-    for name in tally.skipped:
+    for name in sorted(tally.skipped):
         print(f"UNPROVEN, not run: {name}")
+    short = sorted((tally.skipped | (tally.seen - tally.passed)) - tally.allowed)
     if not tally.passed:
         print("STRICT MAIN: FAIL: no test passed", file=sys.stderr)
         return rc or 1
-    if unexpected:
-        print(f"STRICT MAIN: FAIL: unexpected skip: {unexpected}", file=sys.stderr)
+    if short:
+        print(f"STRICT MAIN: FAIL: did not pass outright: {short}", file=sys.stderr)
         return rc or 1
     return rc
 

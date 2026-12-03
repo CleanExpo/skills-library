@@ -81,6 +81,8 @@ ATTEST_FLOOR = 600  # seconds for attest, or twice the longest one seen on this 
 BACKSTOP = 60  # seconds past the deadline before the alarm stops the run itself
 MERGE_READ_LIMIT = pr_merge_ready.READ_TIMEOUT
 FIRST_REPO = "cleanexpo/restoreassist"
+# GitHub's answer for a repository with no main branch, or whose rules this account may not see.
+NO_MAIN_RULES = re.compile(r"/branches/main/protection/required_status_checks: .*\(HTTP 404\)$")
 POLICY_LIMIT = 60  # seconds for one repository's publication policy, read in its own process
 POLICY_CHILD = ("import json, sys\n"
                 "from pathlib import Path\n"
@@ -1031,7 +1033,7 @@ def load_plans(folder):
     return sorted(plans, key=lambda p: (p["repo"] != "CleanExpo/RestoreAssist", p["repo"].lower()))
 
 
-def aged(plans, shared, now, dry_run):
+def aged(plans, shared, now, dry_run, errors=()):
     """Since when each stuck or unknown thing has been so, counted on this machine. Adds `since`
     to those entries and returns the whole record."""
     path = STATE / "ages.json"
@@ -1047,8 +1049,12 @@ def aged(plans, shared, now, dry_run):
     def carry(prefix):  # what could not be read this time keeps its age
         seen.update({k: v for k, v in old.items() if k.startswith(prefix)})
 
-    if shared["board_error"]:
-        since("board")
+    for what, wrong in (("board", shared["board_error"]), ("publisher", shared["publisher_error"])):
+        if wrong:
+            since(what)
+    for name in errors:
+        since("list:" + name)
+        carry(name + "#")
     for plan in plans:
         if plan["unreadable"]:
             since("repo:" + plan["repo"])
@@ -1134,7 +1140,7 @@ def lane_lines(plans, now):
     return decisions, lines, running
 
 
-def founder_view(plans, shared, errors, ages, unfinished, header, now):
+def founder_view(plans, shared, errors, ages, unfinished, header, now, uncovered=()):
     """(text of view.md, summary for the heartbeat)."""
     decisions, first, ready, routeless, unknown, lines, rest = [], [], [], [], [], [], {}
     watch_said, watch_decision = ("unknown (the board could not be read)", None) if shared["board_error"] \
@@ -1180,15 +1186,16 @@ def founder_view(plans, shared, errors, ages, unfinished, header, now):
         cannot.append(f"- Could not read the board since {at_time(seen.get('board', now))}: "
                       f"{shared['board_error'][:200]}. No card was changed; do not merge from an earlier card.")
     if shared["publisher_error"]:
-        cannot.append(f"- Could not read the receipt publisher account: {shared['publisher_error'][:200]}.")
+        cannot.append(f"- Could not read the receipt publisher account since "
+                      f"{at_time(seen.get('publisher', now))}: {shared['publisher_error'][:200]}.")
     for plan in plans:
         if plan["unreadable"]:
             cannot.append(f"- Could not read {plan['repo']} since {at_time(seen.get('repo:' + plan['repo'], now))}: "
                           f"{plan['unreadable'][:200]}. Do not merge from an earlier card.")
         for number in sorted(set(plan["failed"]) - {e["number"] for e in plan["entries"]}):
             cannot.append(f"- Could not confirm that {plan['repo']} #{number} is closed; its card is kept.")
-    cannot += [f"- Could not read {repo}: {why}. Do not merge from an earlier card."
-               for repo, why in sorted(errors.items())]
+    cannot += [f"- Could not read {name} since {at_time(seen.get('list:' + name, now))}: {why}. "
+               "Do not merge from an earlier card." for name, why in sorted(errors.items())]
     if unknown:
         oldest = min(e.get("since", now) for e in unknown)
         named = ", ".join(f"{e['repo']} #{e['number']}" for e in unknown[:60])
@@ -1217,6 +1224,9 @@ def founder_view(plans, shared, errors, ages, unfinished, header, now):
     if cannot:
         text += ["", "## Cannot confirm", *cannot]
     counts = ", ".join(f"{cls} {n}" for cls, n in sorted(rest.items())) or "none"
+    if uncovered:
+        running = running + ["- Not covered, GitHub answers 404 for the rules on main and they were never "
+                             "seen gated: " + ", ".join(uncovered)]
     text += ["", "## The rest", f"- {counts}", *running, ""]
 
     read_repos = [] if shared["board_error"] else [p["repo"] for p in plans if not p["unreadable"]]
@@ -1248,7 +1258,7 @@ def policy(repo, root):
     try:
         r = run([sys.executable, "-B", "-c", POLICY_CHILD, here, root, repo], limit=POLICY_LIMIT)
         if r.returncode:
-            return None, (r.stderr.strip().splitlines() or ["no error text"])[-1][:300]
+            return None, (r.stderr.strip().splitlines() or ["no error text"])[-1]
         answer = json.loads(r.stdout.strip().splitlines()[-1])
         return {"required": list(answer["required"]), "fingerprint": str(answer["fingerprint"])}, None
     except subprocess.TimeoutExpired:
@@ -1258,12 +1268,17 @@ def policy(repo, root):
 
 
 def served(also, before):
-    """(repositories as (repo, local), {name: why it could not be read}, gated set to keep).
+    """(repositories as (repo, local), {name: why it could not be read}, gated set to keep,
+    repositories not covered).
 
     The gated ones on this machine (main requires the receipt), then those the wrapper names
     itself. `before` is the gated set of the last cycle. It is only used to notice one that has
-    gone: no policy answer is ever served from it."""
-    named, found, errors, gated, open_main = {}, {}, {}, {}, set()
+    gone or can no longer be read: no policy answer is ever served from it.
+
+    A 404 for the rules on main, for a repository never seen gated, is "not covered" and not a
+    failed read: a checkout with no main branch, or of somebody else's repository, answers that
+    every time, and counting it as unknown would fail every cycle for good."""
+    named, found, errors, gated, open_main, uncovered = {}, {}, {}, {}, set(), []
     for pair in also.split():
         repo, _, local = pair.partition(":")
         if not receipt_autopublish.is_excluded(repo):
@@ -1281,8 +1296,10 @@ def served(also, before):
         if not root:
             continue
         answer, why = policy(repo, root)
-        if why:
-            errors[repo] = f"its publication policy could not be read: {why}"
+        if why and NO_MAIN_RULES.search(why) and key not in before:
+            uncovered.append(repo)
+        elif why:
+            errors[repo] = f"its publication policy could not be read: {why[:300]}"
         elif RECEIPT in answer["required"]:
             found[key] = (repo, root)
             gated[key] = {"repo": repo, "fingerprint": answer["fingerprint"], "read_at": time.time()}
@@ -1297,7 +1314,7 @@ def served(also, before):
         gated[key] = row
         errors.setdefault(repo, "it was gated in an earlier cycle and its checkout is no longer found "
                                 "(gated.json in the state folder holds that set)")
-    return list(found.values()) + list(named.values()), errors, gated
+    return list(found.values()) + list(named.values()), errors, gated, sorted(uncovered, key=str.lower)
 
 
 def in_turn(listed, turn):
@@ -1325,11 +1342,12 @@ def repo_list(also, dry_run):
     except (OSError, ValueError, KeyError, TypeError):
         turn, before = 0, {}
         unread = {"the repositories gated last cycle": f"{path.name} could not be read"}
-    listed, errors, gated = served(also, before)
+    listed, errors, gated, uncovered = served(also, before)
     errors.update(unread)
     listed = in_turn(listed, turn)
     if folder:
         keep(folder / "repo-errors.json", errors)
+        keep(folder / "not-covered.json", uncovered)
         for repo, local in listed:
             keep(plan_path(folder, repo), unread_plan(repo, local, "the run ended before its report"))
     if not dry_run and not unread:  # a set that could not be read is kept for a person to look at
@@ -1338,6 +1356,8 @@ def repo_list(also, dry_run):
         print(f"REPO\t{repo}\t{local}")
     for repo, why in sorted(errors.items()):
         print(f"UNKNOWN {repo}: {why}")
+    for repo in uncovered:
+        print(f"NOT COVERED {repo}: GitHub answers 404 for the rules on its main branch; never seen gated")
     return 2 if errors else 0
 
 
@@ -1358,12 +1378,13 @@ def finish(dry_run):
     shared = load_json(folder / "shared.json", None) or shared_reads(dry_run)
     plans = load_plans(folder)
     errors = load_json(folder / "repo-errors.json", {})
+    uncovered = load_json(folder / "not-covered.json", [])
     now = time.time()
-    ages = aged(plans, shared, now, dry_run)
+    ages = aged(plans, shared, now, dry_run, errors)
     header = view_header(now)
 
     def write(unfinished):
-        text, summary = founder_view(plans, shared, errors, ages, unfinished, header, now)
+        text, summary = founder_view(plans, shared, errors, ages, unfinished, header, now, uncovered)
         STATE.mkdir(parents=True, exist_ok=True)
         state_write.write_atomic(STATE / "view.md", text.encode())
         keep(folder / "summary.json", summary)

@@ -126,6 +126,8 @@ if args[0] == "api":
     r = repo_of(url[1] + "/" + url[2])
     rest = url[3:]
     if rest[:2] == ["branches", "main"] and rest[2:] == ["protection", "required_status_checks"]:
+        if r.get("answers_404"):
+            fail("gh: %s (HTTP 404)" % r["answers_404"], body=json.dumps({"message": r["answers_404"]}))
         if r.get("required") is None:
             fail("gh: Branch not protected (HTTP 404)", body=json.dumps({"message": "Branch not protected"}))
         out({"contexts": r["required"], "checks": []})

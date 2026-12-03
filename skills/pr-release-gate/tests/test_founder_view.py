@@ -169,6 +169,17 @@ class Sections(Case):
         self.assertIn("Covered repos: none", text)
         self.assertEqual(self.summary["repos_read"], [])
 
+    def test_a_repo_list_failure_and_the_publisher_say_since_when_over_cycles(self):
+        errors = {"CleanExpo/Y": "its publication policy could not be read"}
+        board = shared(publisher_error="no answer")
+        for hours in (0, 5):
+            ages = self.sh.aged([], board, NOW + hours * HOUR, False, errors)
+            text = self.view([], board=board, errors=errors, ages=ages, now=NOW + hours * HOUR)
+        since = self.sh.at_time(NOW)
+        self.assertIn("- Could not read CleanExpo/Y since %s: its publication policy could not be read. Do not "
+                      "merge from an earlier card." % since, text)
+        self.assertIn("- Could not read the receipt publisher account since %s: no answer." % since, text)
+
     def test_the_rest_is_counted_and_no_title_is_printed_anywhere(self):
         text = self.view(self.everything())
         self.assertEqual(sections(text)["The rest"], ["- NEEDS WORK 2, REVIEW HELD 1, WAITING 1"])
@@ -213,6 +224,11 @@ class Ages(Case):
         self.cycle(0, entry("NEEDS WORK"))
         self.cycle(10, entry("UNKNOWN", read_failed=True))
         self.view([plan(unreadable="no answer")], now=NOW + 20 * HOUR, dry=False)
+        self.assertIn("for 25 h", self.cycle(25, entry("NEEDS WORK")))
+
+    def test_a_repo_missing_from_the_list_keeps_the_ages_of_its_pull_requests(self):
+        self.cycle(0, entry("NEEDS WORK"))
+        self.sh.aged([], shared(), NOW + 10 * HOUR, False, {h.RA: "its publication policy could not be read"})
         self.assertIn("for 25 h", self.cycle(25, entry("NEEDS WORK")))
 
     def test_the_view_says_since_when_ages_are_counted(self):

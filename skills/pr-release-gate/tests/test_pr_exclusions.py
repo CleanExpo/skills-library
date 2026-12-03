@@ -74,7 +74,7 @@ class Case(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr + sb.report())
         self.assertNotIn(OTHER, walked)
         self.assertIn("UNKNOWN %s: its publication policy could not be read" % OTHER, sb.report())
-        self.assertIn("Could not read %s:" % OTHER, sb.view())
+        self.assertIn("Could not read %s since " % OTHER, sb.view())
         self.assertNotIn("Nothing needs you", sb.view())
         self.assertIn(OTHER, sb.heartbeat()["repos_unknown"])
         self.assertNotIn(OTHER, sb.heartbeat()["repos_read"])
@@ -89,7 +89,32 @@ class Case(unittest.TestCase):
             self.assertEqual(r.returncode, 1, r.stdout + r.stderr + sb.report())
             self.assertNotIn(OTHER, walked)
             self.assertIn("UNKNOWN %s: it was gated in an earlier cycle" % OTHER, sb.report())
-            self.assertIn("Could not read %s:" % OTHER, sb.view())
+            self.assertIn("Could not read %s since " % OTHER, sb.view())
+
+    def never_readable_repos_do_not_fail_the_cycle(self, sb):
+        """What GitHub really answers on this estate (measured live, 04/12/2026): somebody
+        else's repository answers 404 Not Found, one with no main branch 404 Branch not found."""
+        sb.checkout("theirs", "SomebodyElse/tool")
+        sb.checkout("no-main", "CleanExpo/old-master")
+        sb.prs(repo="SomebodyElse/tool", answers_404="Not Found")
+        sb.prs(repo="CleanExpo/old-master", answers_404="Branch not found")
+        r, walked = self.walk(sb)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr + sb.report())
+        for repo in ("SomebodyElse/tool", "CleanExpo/old-master"):
+            self.assertNotIn(repo, walked)
+            self.assertIn("NOT COVERED %s: " % repo, sb.report())
+        self.assertIn("- Not covered, GitHub answers 404 for the rules on main and they were never seen "
+                      "gated: CleanExpo/old-master, SomebodyElse/tool", sb.view())
+        self.assertEqual(sb.heartbeat()["exit"], 0)
+
+    def a_gated_repo_that_starts_answering_404_is_unknown(self, sb):
+        self.assertIn(OTHER, self.walk(sb)[1])
+        sb.prs(repo=OTHER, answers_404="Not Found")
+        r, walked = self.walk(sb)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr + sb.report())
+        self.assertNotIn(OTHER, walked)
+        self.assertIn("UNKNOWN %s: its publication policy could not be read" % OTHER, sb.report())
+        self.assertNotIn("NOT COVERED %s" % OTHER, sb.report())
 
 
 class RepositoryList(Case):
@@ -128,6 +153,12 @@ class RepositoryList(Case):
 
     def test_a_gated_repo_whose_checkout_has_gone_is_unknown(self):
         self.gated_repo_goes(self.build())
+
+    def test_repos_whose_rules_have_never_been_readable_are_not_covered_and_do_not_fail_the_cycle(self):
+        self.never_readable_repos_do_not_fail_the_cycle(self.build())
+
+    def test_a_gated_repo_that_starts_answering_404_is_unknown(self):
+        self.a_gated_repo_that_starts_answering_404_is_unknown(self.build())
 
     def test_a_repo_that_stops_requiring_the_receipt_is_dropped_without_alarm(self):
         sb = self.build()
@@ -168,8 +199,17 @@ class MutantsGoRed(Case):
 
     def test_a_failed_policy_read_taken_as_not_gated_drops_the_repo_quietly(self):
         self.red(self.policy_fails, ("pr_shepherd.py",
-                                     'errors[repo] = f"its publication policy could not be read: {why}"',
+                                     'errors[repo] = f"its publication policy could not be read: {why[:300]}"',
                                      "open_main.add(key)"))
+
+    def test_without_the_404_rule_a_repo_that_never_reads_fails_every_cycle(self):
+        self.red(self.never_readable_repos_do_not_fail_the_cycle,
+                 ("pr_shepherd.py", "if why and NO_MAIN_RULES.search(why) and key not in before:", "if False:"))
+
+    def test_a_404_rule_that_forgets_the_gated_set_drops_a_gated_repo_quietly(self):
+        self.red(self.a_gated_repo_that_starts_answering_404_is_unknown,
+                 ("pr_shepherd.py", "if why and NO_MAIN_RULES.search(why) and key not in before:",
+                  "if why and NO_MAIN_RULES.search(why):"))
 
     def test_forgetting_last_cycles_gated_set_drops_a_vanished_repo_quietly(self):
         self.red(self.gated_repo_goes, ("pr_shepherd.py", "listed, errors, gated = served(also, before)",

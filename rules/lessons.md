@@ -15,10 +15,10 @@ Never reword a refused command and retry; never route around a safeguard. Detail
 - test: skills/pr-release-gate/tests/test_pr_release_gate.py
 - status: fixed
 - matches: pr_release_gate::--repo|target.{0,12}(repo|<c>)|explicit<c>|explicit repository|literal|ogni
-### K-B3 git merge is L3, refused even with a relayed yes
-- fix: no local merge; two PRs, or one checked command for Phill (K-A)
-- test: hooks/phone/test_tier_classifier.py
-- status: fixed
+### K-B3 Local merge reserved
+- fix: no git merge; to take main use take-main (update-branch.md), else K-A; card refusals
+- test: skills/pr-release-gate/tests/test_behind_main_receipt.py
+- status: partial
 - matches: phone_pretooluse_gate::
 ### K-B4 Secrets gate: transcript reads, vendor names in typed text
 - fix: list the session tasks/ folder for ids; carry vendor-name text in a file

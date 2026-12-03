@@ -1,0 +1,116 @@
+"""Part of the open list is never read as all of it (UNI-3748, spec 9.3, AC-3).
+
+The shepherd lists through receipt_autopublish.open_prs: 205 open pull requests are all
+classified; an answer at its 500 limit, or a failed list, makes the repo UNKNOWN and closes
+no card. The shepherd runs in this process against stand-in GitHub reads; a mutant that
+lists with the old 100 limit is named below.
+"""
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import re
+import sys
+import unittest
+from unittest import mock
+
+import pr_owner_harness as h
+import strict_main
+from test_pr_classify import read, run
+
+MEMORY = "CleanExpo__RestoreAssist-merge-cards.json"
+OLD_LIST = ("listed = autopublish().open_prs(repo, FIELDS)",
+            'listed = gh_json("pr", "list", "-R", repo, "--state", "open", "--limit", "100", "--json", FIELDS)')
+
+
+def head_of(n):
+    return "%040x" % n
+
+
+class Case(unittest.TestCase):
+    def shepherd(self, count, list_fails=False, edits=()):
+        """One run over `count` open pull requests whose checks are still running, with a card
+        remembered for #9999, which GitHub says is merged. Returns (exit, output, cards sent)."""
+        sb = h.Sandbox(self)
+        for old, new in edits:
+            sb.edit("pr_shepherd.py", old, new)
+        sh = sb.load(self, "pr_shepherd")
+        sb.state.mkdir(parents=True)
+        (sb.state / MEMORY).write_text(json.dumps({"9999": {"head": "a" * 40, "kind": "ready"}}))
+        numbers = range(1, count + 1)
+
+        def gh_json(*args):
+            if args[:2] == ("pr", "list"):
+                if list_fails:
+                    raise RuntimeError("gh pr list failed: HTTP 502")
+                limit = int(args[args.index("--limit") + 1])
+                return [{"number": n, "title": "A change", "author": {"login": "CleanExpo"}, "headRefName": "x",
+                         "headRefOid": head_of(n), "isDraft": False, "statusCheckRollup": []}
+                        for n in numbers][:limit]
+            if args[:2] == ("pr", "view"):
+                return {"state": "MERGED"}
+            if args[1].endswith("/commits/main"):
+                return {"sha": "f" * 40}
+            if "check-runs" in args[1]:
+                return []
+            raise AssertionError(args)
+
+        def fetch(repo, n, publisher=None):
+            return read(head=head_of(n), runs=[run(status="in_progress")], merge="BLOCKED")
+        sent = []
+        out = io.StringIO()
+        with mock.patch.object(sh, "gh_json", side_effect=gh_json), \
+                mock.patch.object(sh.pr_merge_ready, "fetch", side_effect=fetch), \
+                mock.patch.object(sh, "publisher", return_value=h.PUBLISHER), \
+                mock.patch.object(sh.board_outbox, "read",
+                                  return_value={"schema": 1, "total": 1, "cards": {}, "watch": None}), \
+                mock.patch.object(sh.board_outbox, "send_ok",
+                                  side_effect=lambda card: (sent.append(card) or (True, "taken"))), \
+                mock.patch.object(sys, "argv", ["pr_shepherd.py", "--repo", h.RA, "--local", "/nowhere"]), \
+                contextlib.redirect_stdout(out):
+            code = sh.main()
+        return code, out.getvalue(), sent
+
+    def all_classified(self, count, edits=()):
+        code, out, _ = self.shepherd(count, edits=edits)
+        listed = re.findall(r"^#(\d+) [0-9a-f]{8} ", out, re.M)
+        self.assertEqual(len(listed), count, "not every open pull request was classified\n" + out[-600:])
+        self.assertEqual(sorted(map(int, listed)), list(range(1, count + 1)))
+        self.assertEqual(out.count("NOT READY for merge: WAITING"), count)
+        self.assertEqual(code, 0, out[-600:])
+
+    def repo_unknown(self, said, **kw):
+        code, out, sent = self.shepherd(**kw)
+        self.assertEqual(code, 2, out)
+        self.assertIn("SHEPHERD_READ_FAILED", out)
+        self.assertIn(said, out)
+        self.assertEqual(re.findall(r"^#\d+ ", out, re.M), [], out)
+        self.assertEqual(sent, [], "a card was changed from a list that was not read in full")
+
+
+class OpenList(Case):
+    def test_205_open_pull_requests_are_all_classified(self):
+        self.all_classified(205)
+
+    def test_a_remembered_card_is_closed_when_the_whole_list_was_read(self):
+        # the positive control for the two cases below
+        _, _, sent = self.shepherd(3)
+        self.assertEqual([(c["id"], c["status"]) for c in sent],
+                         [("MAC-MERGE-READY-RESTOREASSIST-9999", "done")])
+
+    def test_500_returned_makes_the_repo_unknown_and_closes_no_card(self):
+        self.repo_unknown("reaches the scan limit 500", count=500)
+
+    def test_a_failed_list_makes_the_repo_unknown_and_closes_no_card(self):
+        self.repo_unknown("HTTP 502", count=3, list_fails=True)
+
+
+class MutantsGoRed(Case):
+    def test_the_old_100_limit_leaves_pull_requests_out(self):
+        with self.assertRaisesRegex(AssertionError, "not every open pull request was classified"):
+            self.all_classified(205, edits=(OLD_LIST,))
+
+
+if __name__ == "__main__":
+    strict_main.main()

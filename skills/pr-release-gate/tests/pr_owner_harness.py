@@ -206,6 +206,35 @@ def telegram(text):
 REFUSE = '#!/bin/sh\necho "$0 $*" >> "@ROOT@/refused.log"\necho "shim: refused: $0" >&2\nexit 97\n'
 
 
+PR_ID = "PR-OWNER-CLEANEXPO-RESTOREASSIST-2715"
+MERGE_ID = "MAC-MERGE-READY-RESTOREASSIST-2715"
+RECEIPT_ID = "MAC-RECEIPT-RESTOREASSIST-2715"
+GATE_MARK = '''import sys
+with open(%r, "a") as f:
+    f.write(" ".join(sys.argv[1:]) + "\\n")
+print("attested")
+'''
+
+
+def hold(kind="review", head="a" * 40, ident="h1"):
+    return {"hold_id": ident, "head": head, "kind": kind, "link": "https://example.test/review/" + ident,
+            "recorded_by": "captain", "recorded_at": OLD, "passed_head": None, "clear_link": None,
+            "cleared_at": None}
+
+
+def pr_card(*holds, step=None, card_id=PR_ID):
+    founder = None if step is None else {"text": step, "recorded_by": "captain", "recorded_at": OLD,
+                                         "cleared_at": None}
+    return {"id": card_id, "title": "owner record", "status": "todo", "schema": 1, "holds": list(holds),
+            "founder_step": founder}
+
+
+def merge_row(card_id=MERGE_ID, number=2715, **kw):
+    """A plain ready card already standing on the board."""
+    return dict({"id": card_id, "title": "ready", "status": "todo", "needs_phill": True, "head": "a" * 40,
+                 "note": "READY", "url": "https://github.com/%s/pull/%d" % (RA, number)}, **kw)
+
+
 class Sandbox:
     """One test's whole world. `case` is the TestCase, which cleans it up."""
 
@@ -322,6 +351,27 @@ class Sandbox:
         extra = dict({"SHEPHERD_SCRIPTS": str(self.scripts), "SHEPHERD_PYTHON": str(self.bin / "shepherd-python"),
                       "SHEPHERD_REPOS": repos}, **extra)
         return self.run(["/bin/bash", self.scripts / "pr_shepherd_all.sh"], timeout=timeout, **extra)
+
+    def local_receipt(self):
+        """A local clone whose worktree holds a receipt, and a stand-in gate that records each
+        attest. Returns (clone, head, attest log)."""
+        local = self.root / "local"
+        git = ["git", "-C", local, "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        for argv in (["git", "init", "-q", local], git + ["commit", "-q", "--allow-empty", "-m", "one"]):
+            r = self.run(argv)
+            if r.returncode:
+                raise AssertionError("could not make the local clone: " + r.stderr)
+        head = self.run(git + ["rev-parse", "HEAD"]).stdout.strip()
+        (local / ".git/pr-release-gate.json").write_text("{}")
+        gate = self.home / ".claude/skills/pr-release-gate/scripts/pr_release_gate.py"
+        gate.parent.mkdir(parents=True)
+        log = self.root / "attest.log"
+        gate.write_text(GATE_MARK % str(log))
+        return local, head, log
+
+    def shepherd(self, local="/nowhere", *args, repo=RA, **env):
+        """pr_shepherd.py for one repo."""
+        return self.py("pr_shepherd.py", "--repo", repo, "--local", local, *args, **env)
 
     # ---- the board and the world ---------------------------------------------------------
 

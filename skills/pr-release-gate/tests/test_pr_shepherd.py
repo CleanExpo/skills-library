@@ -31,7 +31,7 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = ROOT / "scripts"
+SCRIPTS = Path(os.environ.get("PR_OWNER_SCRIPTS") or ROOT / "scripts")
 WRAPPER = SCRIPTS / "pr_shepherd_all.sh"
 
 
@@ -53,9 +53,14 @@ class HomeCase(unittest.TestCase):
     def setUp(self):
         self.home = Path(tempfile.mkdtemp(prefix="shepherd-home-"))
         self.addCleanup(shutil.rmtree, self.home, True)
-        self.env = mock.patch.dict(os.environ, {"HOME": str(self.home)})
+        # Never the live board or a real message: on the board host the board is a local file, so
+        # a test must name an ssh host that cannot exist.
+        self.env = mock.patch.dict(os.environ, {"HOME": str(self.home), "BOARD_SSH_HOST": "shepherd-test.invalid",
+                                                "JEV_WATCH_DRY": "1"})
         self.env.start()
         self.addCleanup(self.env.stop)
+        for name in ("PR_OWNER_STATE", "PR_OWNER_CYCLE", "PR_OWNER_DEADLINE"):
+            os.environ.pop(name, None)
         self.state = self.home / ".local/state/pr-shepherd"
 
 
@@ -413,12 +418,21 @@ class ShepherdCase(HomeCase):
         self.deliver = True
         self.rows, self.rule, self.compare_fail, self.out = {}, {}, set(), ""
         self.pr_state = {}  # number -> what GitHub says about a PR the open list left out; "FAIL" = read fails
+        self.board = {}  # the PR and merge cards the fake board holds
         for target, name, fake in ((self.sh.board_outbox, "send_ok", self.send_ok),
+                                   (self.sh.board_outbox, "_board", self.no_board),
+                                   (self.sh.board_outbox, "read", self.read_board),
                                    (self.rm, "gh", self.rule_gh),
                                    (self.rm, "publisher_id", lambda: PUBLISHER)):
             p = mock.patch.object(target, name, side_effect=fake)
             p.start()
             self.addCleanup(p.stop)
+
+    def no_board(self, *args, **kw):
+        raise AssertionError("a shepherd test reached the real board route")
+
+    def read_board(self, timeout=None):
+        return {"schema": 1, "total": 1, "cards": dict(self.board), "watch": None}
 
     def send_ok(self, card):
         self.sent.append(dict(card))
@@ -486,6 +500,10 @@ class ShepherdCase(HomeCase):
                 if any(head in args[1] for head in self.compare_fail):
                     raise RuntimeError("gh api repos/CleanExpo/RestoreAssist/compare failed: HTTP 502")
                 return {"n": 0}
+            if "/pulls/" in args[1]:
+                return {"association": "MEMBER"}
+            if "/commits/" in args[1]:
+                return {"date": "2000-01-01T00:00:00Z"}
             raise AssertionError(args)
         argv = ["pr_shepherd.py", "--repo", "CleanExpo/RestoreAssist", "--local", str(self.home)] + (["--dry-run"] if dry else [])
         out = io.StringIO()
@@ -608,7 +626,7 @@ class MergeReadyRuleTest(ShepherdCase):
         answer = ("not_ready", "a" * 40, ["blocker only the rule knows about"])
         with mock.patch.object(self.rm, "verdict", create=True, return_value=answer) as asked:
             self.assertEqual(self.run_shepherd([self.ready_pr()]), 0)
-        asked.assert_called_once_with("CleanExpo/RestoreAssist", 2715, "a" * 40)
+        asked.assert_called_once_with("CleanExpo/RestoreAssist", 2715, "a" * 40, read=mock.ANY)
         self.assert_not_called_ready()
         self.assertIn("blocker only the rule knows about", self.need())
 
@@ -793,14 +811,9 @@ class MergeReadyCardTest(ShepherdCase):
 
     def test_merge_card_is_remembered_even_when_a_later_pr_crashes_the_run(self):
         prs = [self.ready_pr(n=7), self.pr(n=9, head="c" * 40)]
-        real_checks = self.sh.checks
-
-        def checks(rollup):  # PR 9 has no receipt on its row; PR 7 has one
-            if not any(c.get("context") == RECEIPT for c in rollup):
-                raise RuntimeError("an unexpected fault while reporting a later PR")
-            return real_checks(rollup)
-        with mock.patch.object(self.sh, "checks", side_effect=checks), self.assertRaises(RuntimeError):
-            self.run_shepherd(prs)
+        fault = RuntimeError("an unexpected fault while acting on a later PR")
+        with mock.patch.object(self.sh, "receipt_card", side_effect=fault), self.assertRaises(RuntimeError):
+            self.run_shepherd(prs)  # PR 9 is green without a receipt, so it asks for a receipt card
         self.run_shepherd(prs)
         self.assertEqual([c["status"] for c in self.merge_cards()], ["todo"])
 
@@ -850,7 +863,7 @@ class WrapperTest(HomeCase):
         self.tmp.mkdir(exist_ok=True)
         env = {"HOME": str(self.home), "PATH": "/usr/bin:/bin", "TMPDIR": str(self.tmp),
                "SHEPHERD_SCRIPTS": str(self.scripts), "SHEPHERD_REPOS": repos,
-               "BOARD_SSH_HOST": "shepherd-test.invalid"}
+               "BOARD_SSH_HOST": "shepherd-test.invalid", "JEV_WATCH_DRY": "1"}
         return subprocess.run(["/bin/bash", str(self.scripts / "pr_shepherd_all.sh")],
                               env=env, capture_output=True, text=True, timeout=120)
 
@@ -1047,7 +1060,8 @@ class WrapperTest(HomeCase):
         tmp = self.home / "tmp"
         tmp.mkdir(exist_ok=True)
         env = {"HOME": str(self.home), "PATH": "/usr/bin:/bin", "TMPDIR": str(tmp),
-               "SHEPHERD_SCRIPTS": str(self.scripts), "BOARD_SSH_HOST": "shepherd-test.invalid"}
+               "SHEPHERD_SCRIPTS": str(self.scripts), "BOARD_SSH_HOST": "shepherd-test.invalid",
+               "JEV_WATCH_DRY": "1"}
         r = subprocess.run(["/bin/bash", str(self.scripts / "pr_shepherd_all.sh")],
                            env=env, capture_output=True, text=True, timeout=120)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

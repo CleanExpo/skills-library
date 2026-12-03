@@ -62,7 +62,7 @@ class PauseTest(HomeCase):
         env = {"HOME": str(self.home), "PATH": "/usr/bin:/bin", "TMPDIR": str(tmp),
                "SHEPHERD_SCRIPTS": str(self.scripts),
                "SHEPHERD_REPOS": "CleanExpo/A:/nowhere CleanExpo/B:/nowhere",
-               "BOARD_SSH_HOST": "shepherd-test.invalid"}
+               "BOARD_SSH_HOST": "shepherd-test.invalid", "JEV_WATCH_DRY": "1"}
         return subprocess.run(["/bin/bash", str(self.scripts / "pr_shepherd_all.sh")],
                               env=env, capture_output=True, text=True, timeout=120)
 

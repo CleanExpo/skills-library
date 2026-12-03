@@ -27,8 +27,12 @@ Pass --dry-run to do none of them.
 "Ready" is never worked out here. Every open PR is put to pr_merge_ready.verdict, the one
 owner of the merge rule, and the report and the card repeat its answer. On 28/11/2026 this
 script's own copy of the rule (receipt present and its check summary green) called a draft
-with four open review threads "MERGE-READY" while the rule said NOT_READY. The check triage
-below only chooses the next mechanical step for a PR the rule does not call ready.
+with four open review threads "MERGE-READY" while the rule said NOT_READY.
+
+Every open PR gets one class (classify, UNI-3748). The class only chooses the next step and
+only narrows: a hold recorded on the board (board_outbox hold), an unreadable read or a step
+the founder must do first stops the attest, the bot lane and the rebase request, and every
+class but READY withdraws a plain merge card (UNKNOWN touches no card).
 
 Usage: pr_shepherd.py --repo CleanExpo/Unite-Group --local /Users/phillmcgurk/Unite-Group [--dry-run]
 Exit 0 when it could read GitHub; 2 when it could not: the first read failed (a failed read
@@ -49,9 +53,12 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+if "--dry-run" in sys.argv[1:]:  # a dry run writes nothing, not even compiled modules
+    sys.dont_write_bytecode = True
 import board_outbox  # noqa: E402
 import bot_receipt  # noqa: E402
 import pr_merge_ready  # noqa: E402
+import receipt_autopublish  # noqa: E402
 import state_write  # noqa: E402
 
 GATE = Path.home() / ".claude/skills/pr-release-gate/scripts/pr_release_gate.py"
@@ -60,6 +67,12 @@ BOT = Path(__file__).resolve().parent / "bot_receipt.py"
 LANE_STARTS = 3  # starts on one head that may end with no result before it goes to the founder
 RECEIPT = "nexus/release-receipt"
 OK = {"SUCCESS", "NEUTRAL", "SKIPPED"}
+FIELDS = "number,title,author,headRefName,headRefOid,isDraft,statusCheckRollup"
+CLOSED = ("done", "superseded", "cancelled")  # board statuses of a card nobody is waiting on
+STUCK = 24 * 3600  # the same head this long in rows 8 to 10 becomes the founder's decision
+LANE_LONG = 6 * 3600  # a bot lane running this long is the founder's decision
+WATCH_STALE = 65 * 60  # the Mini watcher stamps every 2 minutes
+LIST_LIMIT = 120  # seconds for the open pull request list
 READ_LIMIT = 60  # seconds for one GitHub read, comment or local git call
 CYCLE_LIMIT = 20 * 60  # seconds for a whole cycle; PR_OWNER_DEADLINE (a time) overrides it
 ATTEST_FLOOR = 600  # seconds for attest, or twice the longest one seen on this machine
@@ -97,12 +110,31 @@ def run(cmd, cwd=None, env=None, limit=None):
     return board_outbox.run_group(cmd, own, cwd=cwd, env=env)
 
 
-def merge_verdict(repo, number, head):
-    """pr_merge_ready.verdict, with each of its reads held to the time the cycle has left."""
-    if time_left() <= 0:
-        return "unreadable", None, ["the cycle's deadline passed before this PR was read"]
-    pr_merge_ready.READ_TIMEOUT = min(MERGE_READ_LIMIT, time_left())
-    return pr_merge_ready.verdict(repo, number, head)
+def autopublish():
+    """receipt_autopublish's readers, sent through this script's own limited gh runner."""
+    receipt_autopublish.gh_json = lambda *args: gh_json(*args)
+    return receipt_autopublish
+
+
+def publisher():
+    """The account the receipt is posted as, read once per cycle."""
+    autopublish()
+    return pr_merge_ready.publisher_id()
+
+
+def fetch_pr(repo, number, publisher_account):
+    """(read, why): one pr_merge_ready.fetch of a PR, tried twice because GitHub drops the odd
+    call, each of its reads held to the time the cycle has left."""
+    why = "the cycle's deadline passed before this PR was read"
+    for _ in range(2):
+        if time_left() <= 0:
+            break
+        pr_merge_ready.READ_TIMEOUT = min(MERGE_READ_LIMIT, time_left())
+        try:
+            return pr_merge_ready.fetch(repo, number, publisher=publisher_account), None
+        except pr_merge_ready.UNREADABLE as exc:
+            why = f"{type(exc).__name__}: {exc}"
+    return None, why
 
 
 def attest(worktree):
@@ -142,7 +174,7 @@ def behind_main(repo, head, main_sha):
 
 def gh_json(*args):
     try:
-        r = run(["gh", *args])
+        r = run(["gh", *args], limit=LIST_LIMIT if args[:2] == ("pr", "list") else None)
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"gh {' '.join(args[:3])} did not answer in time and was stopped") from None
     if r.returncode != 0:
@@ -159,17 +191,6 @@ def pr_gone(repo, number):
     except (RuntimeError, KeyError, TypeError):
         return None
     return {"MERGED": True, "CLOSED": True, "OPEN": False}.get(state)
-
-
-def checks(rollup):
-    """name -> state for every check except the receipt status itself."""
-    out = {}
-    for c in rollup or []:
-        name = c.get("name") or c.get("context")
-        if name == RECEIPT:
-            continue
-        out[name] = c.get("conclusion") or c.get("state") or c.get("status") or "UNKNOWN"
-    return out
 
 
 def worktree_with_receipt(local, head):
@@ -194,13 +215,14 @@ def receipt_card(repo, number, status, note):
                               "status": status, "note": note, "result": note})
 
 
-def merge_card(repo, number, head, kind, status, note=None):
+def merge_card(repo, number, head, kind, status, note=None, step=None):
     """(held, message) for the one card that tells Phill a PR is waiting on his click.
 
     `kind` is the word pr_merge_ready.verdict gave ("ready" or "draft_only"); nothing here
-    decides readiness. The id is per PR, so a new head, or a draft he has marked ready,
-    updates the same card instead of adding one. needs_phill puts it under "Needs Phill" on
-    the Mini's morning page."""
+    decides readiness. `step` is what he has to do before he merges. The id is per PR, so a new
+    head, or a draft he has marked ready, updates the same card instead of adding one.
+    needs_phill puts it under "Needs Phill" on the Mini's morning page. The card names its PR
+    card and head: the board refuses a ready card over a hold, and never queues one."""
     url = f"https://github.com/{repo}/pull/{number}"
     if kind == "ready":
         title = f"Phill: {repo} #{number} is ready for you to merge"
@@ -214,10 +236,18 @@ def merge_card(repo, number, head, kind, status, note=None):
                 'Your step: open the link and press "Ready for review", then press Merge when GitHub shows '
                 "the green Merge button. If the button is not green, leave it: the shepherd checks again "
                 "within 30 minutes and this card will say when it is ready.")
-    note = todo if status == "todo" else note
-    return board_outbox.send_ok({"id": f"MAC-MERGE-READY-{repo.split('/')[-1].upper()}-{number}",
-                                 "title": title, "status": status, "note": note, "result": note,
-                                 "needs_phill": status == "todo", "url": url})
+    if step:
+        title = f"Phill: {repo} #{number}: do one step first, then merge"
+        todo = f"Do this first: {step}\nThen merge. " + todo.replace(
+            "Your step: open the link and press Merge.", "After that step, open the link and press Merge.")
+    card = {"id": board_outbox.merge_card_id(repo, number), "title": title, "status": status,
+            "needs_phill": status == "todo", "url": url}
+    if status == "todo":
+        note = todo
+        card.update(head=head, pr_card=board_outbox.pr_card_id(repo, number), do_first=bool(step),
+                    withdrawn_by=None)
+    card.update(note=note, result=note)
+    return board_outbox.send_ok(card)
 
 
 # ---------------------------------------------------------------- the classifier (spec 9.2)
@@ -575,40 +605,366 @@ def bot_lane(repo, local, number, head, branch, title, dry_run):
     return said
 
 
-def sync_merge_card(repo, number, head, state, why, cards, save, dry_run):
-    """Raise, keep or close this PR's merge card to match the rule's verdict; returns what was done.
+# ---------------------------------------------------------------- one cycle
 
-    `cards` maps PR number -> {"head", "kind"} for each card raised and not yet closed. An
-    entry changes only once the card is held (on the board or in the durable outbox) and is
-    saved at once, so a run that dies later does not raise the same card again and a card
-    that was not held is sent again next run. "unreadable" changes nothing: not knowing is
-    neither a reason to tell Phill to merge nor a reason to withdraw the card."""
-    key = str(number)
-    have = cards.get(key)
-    if state == "unreadable":
+
+def read_board(replay):
+    """(cards, watch, error). Queued holds and steps are replayed first, then the board is read,
+    and what is still queued is laid over the cards: a hold that has not arrived still holds."""
+    cards, watch, errors = {}, None, []
+    if replay:
+        try:
+            board_outbox.replay_holds()
+        except (OSError, ValueError) as exc:
+            errors.append(f"queued holds and steps could not be replayed ({type(exc).__name__}: {exc})")
+    left = min(board_outbox.SSH_TIMEOUT, time_left())
+    if left <= 0:
+        errors.append("the cycle's deadline passed before the board was read")
+    else:
+        try:
+            data = board_outbox.read(timeout=left)
+            cards, watch = data["cards"], data["watch"]
+        except board_outbox.BoardUnreadable as exc:
+            errors.append(str(exc))
+    try:
+        queued = board_outbox.pending_ops()
+    except (OSError, ValueError) as exc:
+        queued = []
+        errors.append(f"the queue of unsent holds cannot be read ({exc})")
+    for op in queued:
+        row = cards.get(op["pr_card"]) or {"id": op["pr_card"], "schema": 1, "holds": [], "founder_step": None}
+        if board_outbox.record_problem(row):
+            continue  # an unreadable record already holds the pull request
+        if op["op"] == "step":
+            row = dict(row, founder_step=op["step"])
+        elif all(h["hold_id"] != op["hold"].get("hold_id") for h in row["holds"]):
+            row = dict(row, holds=row["holds"] + [op["hold"]])
+        cards[op["pr_card"]] = row
+    return cards, watch, "; ".join(errors) or None
+
+
+def shared_reads(dry_run):
+    """What every repo in a cycle shares: the board and the receipt publisher's account."""
+    cards, watch, error = read_board(replay=not dry_run)
+    try:
+        account, account_error = publisher(), None
+    except pr_merge_ready.UNREADABLE as exc:
+        account, account_error = None, f"{type(exc).__name__}: {exc}"
+    return {"cards": cards, "watch": watch, "board_error": error,
+            "publisher": account, "publisher_error": account_error}
+
+
+def look(repo, listed, shared, main_sha, main_green):
+    """Read one listed pull request and give it its class."""
+    n, head = listed["number"], listed["headRefOid"]
+    author = (listed.get("author") or {}).get("login") or ""
+    if shared["publisher_error"]:
+        read, error = None, f"the receipt publisher account could not be read: {shared['publisher_error']}"
+    else:
+        read, error = fetch_pr(repo, n, shared["publisher"])
+
+    def association():
+        return gh_json("api", f"repos/{repo}/pulls/{n}", "--jq", "{association:.author_association}")["association"]
+
+    def behind():
+        count = behind_main(repo, head, main_sha)
+        if count is None:
+            raise pr_merge_ready.ReadError("the compare with main failed")
+        return count
+
+    def jobs(run_id):
+        return pr_merge_ready.page(gh_json("api", f"repos/{repo}/actions/runs/{int(run_id)}/jobs?per_page=100"),
+                                   "jobs", head)
+
+    def committed():
+        return gh_json("api", f"repos/{repo}/commits/{head}", "--jq", "{date:.commit.committer.date}")["date"]
+
+    entry = classify({"repo": repo, "number": n, "head": head, "author": author, "main_green": main_green,
+                      "card": shared["cards"].get(board_outbox.pr_card_id(repo, n)),
+                      "board_error": shared["board_error"], "read": read, "read_error": error,
+                      "association": association, "behind": behind, "jobs": jobs, "committed": committed},
+                     time.time())
+    entry.update(title=listed["title"], branch=listed["headRefName"], bot=author in BOTS, main_green=main_green)
+    return entry
+
+
+class Memory:
+    """One of a repo's records of what was already raised or asked. Saved as soon as it changes,
+    so a run that dies later does not raise the same thing again; never saved in a dry run."""
+
+    def __init__(self, repo, name, dry_run):
+        self.path = STATE / f"{repo.replace('/', '__')}-{name}.json"
+        self.dry_run = dry_run
+        self.data = json.loads(self.path.read_text()) if self.path.is_file() else {}
+
+    def save(self):
+        if not self.dry_run:
+            state_write.write_atomic(self.path, json.dumps(self.data, indent=1).encode())
+
+
+def memories(repo, dry_run):
+    return [Memory(repo, name, dry_run) for name in ("receipt-cards", "merge-cards", "rebase-asked")]
+
+
+def known_numbers(repo, cards, carded, merge_cards):
+    """Every PR of this repo that a card here or on the board is still waiting on."""
+    known = set(carded.data) | set(merge_cards.data)
+    mine = f"https://github.com/{repo}/pull/".lower()
+    for cid, row in cards.items():
+        for prefix in (board_outbox.merge_card_id(repo, 0)[:-1], board_outbox.pr_card_id(repo, 0)[:-1]):
+            number = cid[len(prefix):]
+            if not (cid.startswith(prefix) and number.isdigit()) or row.get("status") in CLOSED:
+                continue
+            if cid.startswith(board_outbox.PR_PREFIX) or str(row.get("url", "")).lower().startswith(mine):
+                known.add(number)
+    return known
+
+
+def survey(repo, local, shared, dry_run):
+    """Classify every open PR of one repo and print its line as soon as it has a class. A list
+    that could not be read in full makes the whole repo UNKNOWN: it is never an empty list."""
+    plan = {"repo": repo, "local": local, "unreadable": None, "entries": [], "gone": [], "failed": []}
+    try:
+        main_sha = gh_json("api", f"repos/{repo}/commits/main", "--jq", "{sha:.sha}")["sha"]
+        runs = gh_json("api", f"repos/{repo}/commits/{main_sha}/check-runs?per_page=100",
+                       "--jq", "[.check_runs[]|{name,conclusion,status}]")
+        main_red = sorted(r["name"] for r in runs if r["status"] == "completed"
+                          and (r["conclusion"] or "").upper() not in OK)
+        main_pending = [r["name"] for r in runs if r["status"] != "completed"]
+        listed = autopublish().open_prs(repo, FIELDS)
+    except (RuntimeError, ValueError, KeyError, TypeError) as exc:
+        print(f"SHEPHERD_READ_FAILED {exc}", flush=True)
+        plan["unreadable"] = str(exc)[:300]
+        return plan
+    print(f"main {main_sha[:8]}: " + (f"RED on {main_red}" if main_red else
+          "pending" if main_pending else "green"), flush=True)
+    green = not main_red and not main_pending
+    for pr in sorted(listed, key=lambda p: p["number"]):
+        try:
+            entry = look(repo, pr, shared, main_sha, green)
+        except OutOfTime:  # the alarm: no read can start now, but recorded holds still apply
+            entry = look(repo, pr, shared, main_sha, green)
+        plan["entries"].append(entry)
+        if entry["read_failed"]:
+            plan["failed"].append(pr["number"])
+        print(f"#{pr['number']} {pr['headRefOid'][:8]} {pr['title'][:60]}\n    -> {need_line(entry)}", flush=True)
+    carded, merge_cards, _ = memories(repo, dry_run)
+    open_numbers = {str(p["number"]) for p in listed}
+    for number in sorted(known_numbers(repo, shared["cards"], carded, merge_cards) - open_numbers, key=int):
+        gone = pr_gone(repo, int(number))
+        if gone is True:
+            plan["gone"].append(int(number))
+        else:
+            plan["failed"].append(int(number))
+            print(f"#{number} has a card and is not in the open-PR list, but GitHub " +
+                  ("says it is still open" if gone is False else "could not be read") + ": card kept", flush=True)
+    return plan
+
+
+def sync_merge_card(entry, row, memory, dry_run):
+    """Raise, keep or withdraw this PR's merge card to match its class; returns what was done.
+
+    `row` is the merge card as the board holds it, or None. `memory` maps PR number to what was
+    raised and not yet withdrawn; an entry changes only once the card is held (on the board or,
+    for a close, in the durable outbox). A card a hold withdrew, or that was superseded, is not
+    remembered as raised. UNKNOWN changes nothing: not knowing is neither a reason to tell
+    Phill to merge nor a reason to withdraw the card."""
+    if entry["class"] == "UNKNOWN":
         return ""
-    if state in ("ready", "draft_only"):
-        want = {"head": head, "kind": state}
+    repo, number, head, key = entry["repo"], entry["number"], entry["head"], str(entry["number"])
+    if row is not None and (row.get("withdrawn_by") or row.get("status") == "superseded"):
+        if memory.data.pop(key, None) is not None:
+            memory.save()
+    have = memory.data.get(key)
+    if entry["class"] in ("READY", "READY, DO FIRST"):
+        step = entry["step"] if entry["class"] == "READY, DO FIRST" else None
+        want = {"head": head, "kind": entry["state"]}
+        if step:
+            want["step"] = step
         if have == want:
             return "merge card already raised for this head"
         if dry_run:
             return "(dry-run) would raise a merge card for Phill"
-        held, action = merge_card(repo, number, head, state, "todo")
+        held, action = merge_card(repo, number, head, entry["state"], "todo", step=step)
         if held:
-            cards[key] = want
-            save()
+            memory.data[key] = want
+            memory.save()
         return action
-    if not have:
+    standing = bool(row and row.get("needs_phill") and row.get("status") not in CLOSED)
+    if not have and not standing:
         return ""
     if dry_run:
         return "(dry-run) would close the merge card"
-    held, action = merge_card(repo, number, have["head"], have["kind"], "done",
+    because = "; ".join(entry["why"]) or f"{entry['class']}: {entry['next']}"
+    held, action = merge_card(repo, number, head, (have or {}).get("kind", "ready"), "done",
                               f"No longer waiting on Phill. On commit {head[:12]} the merge rule says: "
-                              + "; ".join(why)[:400])
-    if held:
-        cards.pop(key)
-        save()
+                              f"{because[:400]}")
+    if held and memory.data.pop(key, None) is not None:
+        memory.save()
     return action
+
+
+def still_clear(repo, number, head):
+    """Why work that publishes or pushes must not start now, or None. The board is read again
+    just before it: a hold may have been recorded since this cycle's first read."""
+    cards, _, error = read_board(replay=False)
+    if error:
+        return f"not started: the board could not be read again ({error[:160]})"
+    row = cards.get(board_outbox.pr_card_id(repo, number))
+    if row is None:
+        return None
+    if board_outbox.record_problem(row):
+        return "not started: the PR card is unreadable"
+    if board_outbox.open_holds(row, head) or board_outbox.open_step(row):
+        return "not started: a hold or founder step was recorded during this run"
+    return None
+
+
+def ask_rebase(entry, asked, dry_run):
+    """One `@dependabot rebase` comment per head."""
+    repo, number, head = entry["repo"], entry["number"], entry["head"]
+    if asked.data.get(str(number)) == head:
+        return "rebase already asked for this head"
+    if dry_run:
+        return "(dry-run) would ask Dependabot to rebase"
+    skip = still_clear(repo, number, head)
+    if skip:
+        return skip
+    try:
+        r = run(["gh", "pr", "comment", str(number), "-R", repo, "--body", "@dependabot rebase"])
+        failed = "" if r.returncode == 0 else r.stderr.strip()[:160]
+    except subprocess.TimeoutExpired:
+        failed = "no answer in time"
+    if failed:
+        return f"rebase comment FAILED: {failed}"
+    asked.data[str(number)] = head
+    asked.save()
+    return "asked Dependabot to rebase"
+
+
+def attest_one(waiting, dry_run):
+    """At most one attest per cycle, the pull request tried longest ago first, so one that keeps
+    failing cannot starve the others. Returns the PR numbers left UNKNOWN."""
+    path = STATE / "attest-tried.json"
+    try:
+        tried = json.loads(path.read_text())
+        tried = tried if isinstance(tried, dict) else {}
+    except (OSError, ValueError):
+        tried = {}
+    waiting.sort(key=lambda w: tried.get(f"{w[0]['repo']}#{w[0]['number']}", 0))
+    unfinished, used = [], False
+    for entry, worktree, said in waiting:
+        number = entry["number"]
+        if dry_run:
+            said.append(f"(dry-run) would attest from {worktree}")
+        elif used:
+            said.append("attest waits: one runs per cycle")
+        else:
+            skip = still_clear(entry["repo"], number, entry["head"])
+            if skip:
+                said.append(skip)
+                continue
+            used = True
+            tried[f"{entry['repo']}#{number}"] = time.time()
+            state_write.write_atomic(path, json.dumps(tried, indent=1).encode())
+            result, finished = attest(worktree)
+            said.append(result)
+            if not finished:
+                unfinished.append(number)
+    return unfinished
+
+
+def sign(entry, local, carded, waiting, said, dry_run):
+    """The next step for green checks without a receipt. Returns True when it stays UNKNOWN."""
+    repo, number, head = entry["repo"], entry["number"], entry["head"]
+    try:
+        worktree = worktree_with_receipt(local, head)
+    except subprocess.TimeoutExpired:  # not knowing about a receipt is not the same as there being none
+        said.append("UNKNOWN: the local worktrees could not be read in time; nothing was done")
+        return True
+    if worktree:
+        waiting.append((entry, worktree, said))
+    elif entry["bot"]:
+        # Dependabot cannot run the gate, and a report line alone left #1361 waiting six hours
+        # (04/11/2026). bot_receipt runs it for pin-only bumps and raises a card for the rest.
+        skip = None if dry_run else still_clear(repo, number, head)
+        said.append(skip or bot_lane(repo, local, number, head, entry["branch"], entry["title"], dry_run))
+    elif carded.data.get(str(number)) == head:
+        said.append("card already raised for this head")
+    elif dry_run:
+        said.append("(dry-run) would raise a receipt card")
+    else:
+        held, action = receipt_card(repo, number, "todo",
+                                    f"Head {head[:12]} is green without {RECEIPT}. Owner: the "
+                                    f"{repo.split('/')[-1]} repo-captain lane runs the release gate on this "
+                                    f"exact head (independent review, issue, publish); Tier 1 diffs go to Phill.")
+        said.append(action)
+        if held:
+            carded.data[str(number)] = head
+            carded.save()
+    return False
+
+
+def close_gone(repo, number, cards, carded, merge_cards):
+    """GitHub says this PR is merged or closed: close every card still waiting on it."""
+    key = str(number)
+    url = f"https://github.com/{repo}/pull/{number}"
+    row = cards.get(board_outbox.merge_card_id(repo, number))
+    have = merge_cards.data.get(key)
+    if have or (row and row.get("status") not in CLOSED):
+        held, _ = merge_card(repo, number, (have or {}).get("head", ""), (have or {}).get("kind", "ready"),
+                             "done", "No longer waiting on Phill: the PR is merged or closed.")
+        if held and merge_cards.data.pop(key, None) is not None:
+            merge_cards.save()
+    if key in carded.data:
+        held, _ = receipt_card(repo, number, "done", "PR is no longer open.")
+        if held:
+            carded.data.pop(key)
+            carded.save()
+    row = cards.get(board_outbox.pr_card_id(repo, number))
+    if row and row.get("status") not in CLOSED:
+        note = f"{url} is merged or closed. Holds are kept and apply again if it reopens."
+        board_outbox.send_ok({"id": row["id"], "title": row.get("title") or f"{repo} #{number}",
+                              "status": "done", "note": note, "result": note})
+
+
+def act(plans, shared, dry_run):
+    """The mechanical steps, once every PR has its class. The class only narrows them: nothing
+    is attested, started or asked for a PR under a ruling hold, a review hold, an unknown or a
+    founder step. Returns the PR numbers that became UNKNOWN while acting."""
+    unfinished, waiting, done = [], [], []
+    for plan in plans:
+        if plan["unreadable"] or shared["board_error"]:
+            continue  # an unreadable board cannot be written, and nothing is started without it
+        repo = plan["repo"]
+        carded, merge_cards, asked = memories(repo, dry_run)
+        for entry in plan["entries"]:
+            number, cls, said = entry["number"], entry["class"], []
+            done.append((repo, number, said))
+            if cls == "UNKNOWN":
+                continue
+            said.append(sync_merge_card(entry, shared["cards"].get(board_outbox.merge_card_id(repo, number)),
+                                        merge_cards, dry_run))
+            if entry["signed"] and str(number) in carded.data and not dry_run:
+                held, action = receipt_card(repo, number, "done", f"Receipt present on head {entry['head'][:12]}.")
+                said.append(action)
+                if held:
+                    carded.data.pop(str(number))
+                    carded.save()
+            if cls == "OUT OF DATE" and entry["bot"] and entry["main_green"] and entry["behind"]:
+                said.append(ask_rebase(entry, asked, dry_run))
+            elif cls == "NEEDS WORK" and not entry["failing"] and not entry["signed"]:
+                if sign(entry, plan["local"], carded, waiting, said, dry_run):
+                    unfinished.append(number)
+        if not dry_run:
+            for number in plan["gone"]:
+                close_gone(repo, number, shared["cards"], carded, merge_cards)
+    unfinished += attest_one(waiting, dry_run)
+    for repo, number, said in done:
+        text = "; ".join(x for x in said if x)
+        if text:
+            print(f"    done {repo} #{number}: {text}", flush=True)
+    return unfinished
 
 
 def main():
@@ -633,156 +989,24 @@ def main():
 
 
 def cycle(a):
-    STATE.mkdir(parents=True, exist_ok=True)
-    asked_file = STATE / f"{a.repo.replace('/', '__')}-rebase-asked.json"
-    asked = json.loads(asked_file.read_text()) if asked_file.is_file() else {}
-    cards_file = STATE / f"{a.repo.replace('/', '__')}-receipt-cards.json"
-    carded = json.loads(cards_file.read_text()) if cards_file.is_file() else {}
-    merge_file = STATE / f"{a.repo.replace('/', '__')}-merge-cards.json"
-    merge_cards = json.loads(merge_file.read_text()) if merge_file.is_file() else {}
-
-    def save_merge_cards():
-        state_write.write_atomic(merge_file, json.dumps(merge_cards, indent=1).encode())
-
-    try:
-        main_sha = gh_json("api", f"repos/{a.repo}/commits/main", "--jq", "{sha:.sha}")["sha"]
-        runs = gh_json("api", f"repos/{a.repo}/commits/{main_sha}/check-runs?per_page=100",
-                       "--jq", "[.check_runs[]|{name,conclusion,status}]")
-        prs = gh_json("pr", "list", "-R", a.repo, "--state", "open", "--limit", "100", "--json",
-                      "number,title,author,headRefName,headRefOid,isDraft,statusCheckRollup")
-    except RuntimeError as exc:
-        print(f"SHEPHERD_READ_FAILED {exc}")
-        return 2
-    main_red = sorted(r["name"] for r in runs
-                      if r["status"] == "completed" and (r["conclusion"] or "").upper() not in {"SUCCESS", "NEUTRAL", "SKIPPED"})
-    main_pending = [r["name"] for r in runs if r["status"] != "completed"]
-    print(f"main {main_sha[:8]}: " + (f"RED on {main_red}" if main_red else
-          "pending" if main_pending else "green"))
-
-    rows, unreadable = [], []
-    for p in sorted(prs, key=lambda p: p["number"]):
-        n, head = p["number"], p["headRefOid"]
-        state, _, why = merge_verdict(a.repo, n, head)
-        if state == "unreadable":  # GitHub drops the odd call: read once more before saying unknown
-            state, _, why = merge_verdict(a.repo, n, head)
-        merge_action = sync_merge_card(a.repo, n, head, state, why, merge_cards, save_merge_cards, a.dry_run)
-        if state == "unreadable":
-            unreadable.append(n)
-            rows.append((n, head[:8], p["title"][:60], "UNKNOWN: the merge rule could not read GitHub for this PR "
-                         f"({why[0][:200]}); nothing was done for it this run", ""))
-            continue
-        st = checks(p["statusCheckRollup"])
-        has_receipt = any((c.get("context") == RECEIPT and (c.get("state") or "").upper() == "SUCCESS")
-                          for c in p["statusCheckRollup"] or [])
-        red = sorted(k for k, v in st.items() if v.upper() in {"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"})
-        pending = sorted(k for k, v in st.items() if v.upper() not in OK and k not in red)
-        bot = p["author"]["login"] in ("app/dependabot", "dependabot[bot]", "dependabot")
-        # Only a red PR's line depends on it, so only a red PR pays for the read or can lose it.
-        behind = behind_main(a.repo, head, main_sha) if red and state not in ("ready", "draft_only") else 0
-        if behind is None:
-            unreadable.append(n)
-        action = ""
-        if has_receipt and str(n) in carded and not a.dry_run:
-            held, action = receipt_card(a.repo, n, "done", f"Receipt present on head {head[:12]}.")
-            if held:
-                carded.pop(str(n))
-        if state == "ready":
-            need = "READY FOR PHILL'S MERGE (the pr_merge_ready rule passed on this head)"
-        elif state == "draft_only":
-            need = 'DRAFT, everything else passed: Phill presses "Ready for review", then Merge'
-        elif pending:
-            need = f"WAITING on GitHub checks: {pending}"
-        elif red and bot and behind and not main_red:
-            need = f"red on {red}, {behind} behind a green main: Dependabot rebase"
-            if asked.get(str(n)) != head:
-                if not a.dry_run:
-                    try:
-                        r = run(["gh", "pr", "comment", str(n), "-R", a.repo, "--body", "@dependabot rebase"])
-                        failed = "" if r.returncode == 0 else r.stderr.strip()[:160]
-                    except subprocess.TimeoutExpired:
-                        failed = "no answer in time"
-                    if not failed:
-                        asked[str(n)] = head
-                        action = "asked Dependabot to rebase"
-                    else:
-                        action = f"rebase comment FAILED: {failed}"
-                else:
-                    action = "(dry-run) would ask Dependabot to rebase"
-            else:
-                action = "rebase already asked for this head"
-        elif red:
-            need = f"RED on {red}" + (" (UNKNOWN how far behind main: GitHub could not be read)" if behind is None
-                                      else f" ({behind} behind main)" if behind else "") + ": needs a fix"
-        elif has_receipt:
-            need = "NOT READY for merge: " + "; ".join(why)[:400]
-        else:
-            try:
-                wt, seen = worktree_with_receipt(a.local, head), True
-            except subprocess.TimeoutExpired:
-                wt, seen = None, False
-            if not seen:  # not knowing about a receipt is not the same as there being none
-                need = "UNKNOWN: the local worktrees could not be read in time; nothing was done"
-                unreadable.append(n)
-            elif wt:
-                need = "receipt exists locally: attest"
-                if not a.dry_run:
-                    action, finished = attest(wt)
-                    if not finished:
-                        unreadable.append(n)
-                else:
-                    action = f"(dry-run) would attest from {wt}"
-            elif bot:
-                # Dependabot cannot run the gate, and a report line alone left #1361 waiting
-                # six hours (04/11/2026). bot_receipt runs it for pin-only bumps and raises a
-                # board card for everything else.
-                need = "checks green, NO receipt: bot receipt lane"
-                action = bot_lane(a.repo, a.local, n, head, p["headRefName"], p["title"], a.dry_run)
-            else:
-                need = "checks green, NO receipt: needs independent review + receipt"
-                if carded.get(str(n)) == head:
-                    action = "card already raised for this head"
-                elif not a.dry_run:
-                    held, action = receipt_card(a.repo, n, "todo",
-                                          f"Head {head[:12]} is green without {RECEIPT}. Owner: the "
-                                          f"{a.repo.split('/')[-1]} repo-captain lane runs the release gate on this "
-                                          f"exact head (independent review, issue, publish); Tier 1 diffs go to Phill.")
-                    if held:
-                        carded[str(n)] = head
-                else:
-                    action = "(dry-run) would raise a receipt card"
-        rows.append((n, head[:8], p["title"][:60], need, "; ".join(x for x in (merge_action, action) if x)))
-
-    open_numbers = {str(p["number"]) for p in prs}
-    missing = sorted({k for k in list(merge_cards) + list(carded) if k not in open_numbers}, key=int)
-    gone = {n: pr_gone(a.repo, int(n)) for n in missing}
-    for n in missing:
-        if gone[n] is not True:
-            unreadable.append(int(n))
-            print(f"#{n} has a card and is not in the open-PR list, but GitHub " +
-                  ("says it is still open" if gone[n] is False else "could not be read") + ": card kept")
-    for n in [k for k in merge_cards if gone.get(k) is True]:
-        if not a.dry_run:
-            held, _ = merge_card(a.repo, int(n), merge_cards[n]["head"], merge_cards[n]["kind"], "done",
-                                 "No longer waiting on Phill: the PR is merged or closed.")
-            if held:
-                merge_cards.pop(n)
-                save_merge_cards()
-    for n in [k for k in carded if gone.get(k) is True]:
-        if not a.dry_run:
-            held, _ = receipt_card(a.repo, int(n), "done", "PR is no longer open.")
-            if held:
-                carded.pop(n)
-
-    asked_file.write_text(json.dumps(asked, indent=1))
+    if receipt_autopublish.is_excluded(a.repo):
+        print(f"SHEPHERD_EXCLUDED {a.repo} is hands-off: nothing was read or done")
+        return 0
     if not a.dry_run:
-        cards_file.write_text(json.dumps(carded, indent=1))
-    for n, h, t, need, action in rows:
-        print(f"#{n} {h} {t}\n    -> {need}" + (f"\n    done: {action}" if action else ""))
-    if unreadable:
-        print(f"SHEPHERD_READ_FAILED GitHub could not be read for PR(s) {unreadable}: "
-              "reported UNKNOWN, never ready")
+        STATE.mkdir(parents=True, exist_ok=True)
+    shared = shared_reads(a.dry_run)
+    if shared["board_error"]:
+        print(f"SHEPHERD_READ_FAILED the board could not be read: {shared['board_error'][:300]}. No card is "
+              "changed and nothing is started; a PR without a recorded hold is UNKNOWN", flush=True)
+    plan = survey(a.repo, a.local, shared, a.dry_run)
+    if plan["unreadable"]:
         return 2
-    return 0
+    failed = plan["failed"] + act([plan], shared, a.dry_run)
+    if failed:
+        print(f"SHEPHERD_READ_FAILED GitHub could not be read for PR(s) {sorted(set(failed))}: "
+              "reported UNKNOWN or held, never ready")
+        return 2
+    return 2 if shared["board_error"] else 0
 
 
 if __name__ == "__main__":

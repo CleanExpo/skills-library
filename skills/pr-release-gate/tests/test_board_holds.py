@@ -241,6 +241,63 @@ class FailedHoldReplayed(Case):
         self.assertTrue((sb.state / "board-holds-outbox.json").read_text().startswith('[{"op"'))
 
 
+class NextCycle(Case):
+    """The wiring: the shepherd itself replays the queued hold before it reads the board."""
+
+    def scenario(self, sb):
+        sb.seed()
+        sb.flag("ssh.down")
+        self.hold(sb, ok=False)
+        sb.flag("ssh.down", False)
+        sb.prs(h.ready())  # signed: without the hold it would be offered for merge
+        r = sb.shepherd()
+        self.assertIn("REVIEW HELD", r.stdout, r.stderr)
+        self.assertNotIn("READY FOR PHILL", r.stdout)
+        self.assertEqual([x["head"] for x in self.holds(sb)], [HEAD_A],
+                         "the queued hold did not reach the board in the cycle\n" + r.stdout + r.stderr)
+
+    def test_the_next_cycle_sends_the_queued_hold_and_reads_the_pr_as_held(self):
+        self.scenario(self.sandbox())
+
+    def test_a_hold_that_still_cannot_be_sent_holds_the_pr_all_the_same(self):
+        sb = self.sandbox()
+        sb.seed()
+        sb.flag("ssh.down")
+        self.hold(sb, ok=False)
+        sb.prs(h.ready())
+        r = sb.shepherd()
+        self.assertIn("REVIEW HELD", r.stdout, r.stderr)
+        self.assertNotIn("READY FOR PHILL", r.stdout)
+
+    def test_a_merged_pull_request_has_its_cards_closed_and_its_holds_kept(self):
+        sb = self.sandbox()
+        sb.seed(h.pr_card(h.hold()), h.merge_row())
+        sb.prs(h.ready(state="MERGED", unlisted=True))
+        r = sb.shepherd()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        rows = sb.rows()
+        self.assertIn(rows[PR_ID]["status"], ("done", "superseded"), r.stdout + r.stderr)
+        self.assertIn("https://github.com/CleanExpo/RestoreAssist/pull/2715", rows[PR_ID]["note"])
+        self.assertEqual(len(rows[PR_ID]["holds"]), 1)
+        self.assertEqual(rows[h.MERGE_ID]["status"], "superseded")
+
+    def test_a_pull_request_card_is_not_closed_when_github_says_it_is_still_open(self):
+        sb = self.sandbox()
+        sb.seed(h.pr_card(h.hold()))
+        sb.prs(h.ready(unlisted=True))
+        r = sb.shepherd()
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertEqual(sb.rows()[PR_ID]["status"], "todo")
+
+
+class CycleReplayMutantGoesRed(Case):
+    def test_a_cycle_that_never_replays_leaves_the_hold_off_the_board(self):
+        sb = self.sandbox()
+        sb.edit("pr_shepherd.py", "            board_outbox.replay_holds()\n", "            pass\n")
+        with self.assertRaisesRegex(AssertionError, "did not reach the board in the cycle"):
+            NextCycle.scenario(self, sb)
+
+
 class ReplayMutantGoesRed(Case):
     def test_without_the_replay_the_scenario_fails(self):
         sb = self.sandbox()

@@ -196,8 +196,10 @@ class HungReads(Bounded):
 
 
 class CycleEndsInsideItsDeadline(Bounded):
-    def cycle_ends(self, hang):
+    def cycle_ends(self, hang, edit=None):
         sb = h.Sandbox(self)
+        if edit:
+            sb.edit("pr_shepherd.py", *edit)
         sb.prs(h.ready())
         sb.world["hang"] = [hang]
         sb.save_world()
@@ -217,6 +219,23 @@ class CycleEndsInsideItsDeadline(Bounded):
         report = self.cycle_ends("api graphql")
         self.assertIn("#2715 ", report)
         self.assertIn("UNKNOWN", report)
+
+    def test_a_publisher_read_that_never_answers_leaves_every_pr_unknown(self):
+        report = self.cycle_ends("api user", ("READ_LIMIT = 60  #", "READ_LIMIT = 3  #"))
+        self.assertIn("#2715 ", report)
+        self.assertIn("the receipt publisher account could not be read", report)
+
+    def test_mutant_reading_the_publisher_outside_the_limited_runner_waits(self):
+        sb = h.Sandbox(self)
+        sb.prs(h.ready())
+        sb.world["hang"] = ["api user"]
+        sb.save_world()
+        sb.edit("pr_shepherd.py", "    autopublish()\n    return pr_merge_ready.publisher_id()",
+                "    return pr_merge_ready.publisher_id()")
+        sb.edit("pr_shepherd.py", "BACKSTOP = 60", "BACKSTOP = 600")
+        with self.assertRaisesRegex(AssertionError, "the shepherd was still waiting"):
+            self.bounded(sb, [sys.executable, sb.scripts / "pr_shepherd.py", "--repo", h.RA, "--local", "/nowhere"],
+                         30, "the shepherd", PR_OWNER_DEADLINE=str(time.time() + 8))
 
     # ---- attest ---------------------------------------------------------------------------
 

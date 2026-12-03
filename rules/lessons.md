@@ -15,8 +15,8 @@ Never reword a refused command and retry; never route around a safeguard. Detail
 - test: skills/pr-release-gate/tests/test_pr_release_gate.py
 - status: fixed
 - matches: pr_release_gate::--repo|target.{0,12}(repo|<c>)|explicit<c>|explicit repository|literal|ogni
-### K-B3 A typed local merge is not an agent's to run
-- fix: no `git merge`; an open PR with no receipt that needs main uses pr_release_gate.py take-main (update-branch.md), else two PRs or one checked command for Phill (K-A); put any refusal on the card
+### K-B3 Local merge reserved
+- fix: no git merge; to take main use take-main (update-branch.md), else K-A; card refusals
 - test: skills/pr-release-gate/tests/test_behind_main_receipt.py
 - status: partial
 - matches: phone_pretooluse_gate::

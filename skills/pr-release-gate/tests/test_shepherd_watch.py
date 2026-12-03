@@ -595,6 +595,128 @@ class TestRequestMutantsGoRed(Case):
         self.red("    test_once(state, path, now)\n", "", "did not send exactly once")
 
 
+# ---- the Mini's 2-minute publisher job starts the watcher ----------------------------------
+
+# a stand-in watcher in the sandbox's copy: it notes how much GitHub had been asked when it ran
+STAND_IN_WATCHER = '''import os, subprocess, sys, time
+ROOT = %r
+with open(ROOT + "/watcher.ran", "a") as f:
+    asked = len(open(ROOT + "/gh.log").readlines()) if os.path.exists(ROOT + "/gh.log") else 0
+    f.write("%%d\\n" %% asked)
+'''
+HANGS = '''child = subprocess.Popen(["/bin/sleep", "600"])
+with open(ROOT + "/hang.pids", "a") as f:
+    f.write("%d\\n" % child.pid)
+time.sleep(600)
+'''
+CALL = "    start_watcher()\n    try:\n        sys.exit(main())\n"
+
+
+class Publisher(Case):
+    def publisher(self, behaviour="", edits=()):
+        sb = self.sandbox()
+        for repo in (h.RA, "CleanExpo/Unite-Group", "CleanExpo/skills-library", "CleanExpo/Synthex"):
+            sb.prs(repo=repo)
+        (sb.scripts / "shepherd_watch.py").write_text(STAND_IN_WATCHER % str(sb.root) + behaviour)
+        for old, new in edits:
+            sb.edit("receipt_autopublish.py", old, new)
+        return sb
+
+    def publish(self, sb):
+        try:
+            return sb.py("receipt_autopublish.py", timeout=40)
+        except subprocess.TimeoutExpired:
+            self.fail("the publisher was still waiting for the watcher after 40 s")
+
+    def ran_first(self, sb):
+        self.assertEqual(sb.log("watcher.ran"), ["0"], "the watcher did not run once, before publishing")
+
+    def runs_when_the_pass_raises(self, sb):
+        sb.world["fail"] = ["api user"]
+        sb.save_world()
+        r = self.publish(sb)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("ERROR", r.stdout)
+        self.ran_first(sb)
+
+    def a_module_caller_starts_nothing(self, sb):
+        publisher = sb.load(self, "receipt_autopublish")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(publisher.main(), 0)
+        self.assertEqual(sb.log("watcher.ran"), [], "main() called as a module started the watcher")
+
+    def a_hung_watcher_is_stopped(self, sb):
+        r = self.publish(sb)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("WATCHER stopped after 3 s", r.stdout)
+        self.assertEqual(sb.hung_children(), [])
+        self.assertTrue(sb.log("gh.log"), "nothing was published after the watcher was stopped")
+
+
+class PublisherStartsWatcher(Publisher):
+    def test_the_watcher_runs_once_before_publishing(self):
+        sb = self.publisher()
+        r = self.publish(sb)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.ran_first(sb)
+
+    def test_the_watcher_runs_when_the_publish_pass_raises(self):
+        self.runs_when_the_pass_raises(self.publisher())
+
+    def test_a_watcher_that_fails_or_is_missing_changes_nothing_about_publishing(self):
+        quiet = self.publisher()
+        base = self.publish(quiet)
+        self.assertEqual(base.returncode, 0, base.stdout + base.stderr)
+        for how in ("fails", "missing"):
+            with self.subTest(how):
+                sb = self.publisher("sys.exit(3)\n")
+                if how == "missing":
+                    (sb.scripts / "shepherd_watch.py").unlink()
+                r = self.publish(sb)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn("WATCHER exit %d" % (3 if how == "fails" else 2), r.stdout)
+                self.assertEqual(sorted(sb.log("gh.log")), sorted(quiet.log("gh.log")))
+
+    def test_a_watcher_that_hangs_is_stopped_with_what_it_started(self):
+        self.a_hung_watcher_is_stopped(self.publisher(HANGS, [("WATCHER_LIMIT = 60", "WATCHER_LIMIT = 3")]))
+
+    def test_main_called_as_a_module_starts_no_watcher(self):
+        self.a_module_caller_starts_nothing(self.publisher())
+
+    def test_the_real_watcher_leaves_its_stamp_when_the_publisher_job_runs(self):
+        sb = self.sandbox()
+        for repo in (h.RA, "CleanExpo/Unite-Group", "CleanExpo/skills-library", "CleanExpo/Synthex"):
+            sb.prs(repo=repo)
+        r = self.publish(sb)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue((sb.ops / "pr-owner/watch.json").is_file(), r.stdout + r.stderr)
+
+
+class PublisherStartsWatcherMutantsGoRed(Publisher):
+    def test_without_the_call_the_watcher_never_runs(self):
+        sb = self.publisher(edits=[(CALL, "    try:\n        sys.exit(main())\n")])
+        self.publish(sb)
+        with self.assertRaisesRegex(AssertionError, "did not run once"):
+            self.ran_first(sb)
+
+    def test_a_watcher_started_after_publishing_is_lost_when_the_pass_raises(self):
+        sb = self.publisher(edits=[(CALL, "    try:\n        code = main()\n        start_watcher()\n"
+                                    "        sys.exit(code)\n")])
+        with self.assertRaisesRegex(AssertionError, "did not run once"):
+            self.runs_when_the_pass_raises(sb)
+
+    def test_a_watcher_started_inside_main_runs_for_every_module_caller(self):
+        sb = self.publisher(edits=[("    STATE_DIR.mkdir(parents=True, exist_ok=True)\n    actor",
+                                    "    STATE_DIR.mkdir(parents=True, exist_ok=True)\n    start_watcher()\n    actor")])
+        with self.assertRaisesRegex(AssertionError, "as a module started the watcher"):
+            self.a_module_caller_starts_nothing(sb)
+
+    def test_without_the_limit_a_hung_watcher_holds_publishing(self):
+        sb = self.publisher(HANGS, [("p.wait(WATCHER_LIMIT)", "p.wait()")])
+        with self.assertRaisesRegex(AssertionError, "still waiting for the watcher"):
+            self.a_hung_watcher_is_stopped(sb)
+
+
 class MiniInterpreter(unittest.TestCase):
     """The alarm path runs only when something is wrong, so a fault in it under the Mini's own
     interpreter would send nothing and show nothing."""
@@ -605,7 +727,8 @@ class MiniInterpreter(unittest.TestCase):
             interpreter = plistlib.loads(job.read_bytes())["ProgramArguments"][0]
         except Exception as exc:
             self.fail("the 2-minute job file could not be read, so its interpreter is untested: %s" % exc)
-        r = subprocess.run([interpreter, str(Path(__file__).resolve()), "Watcher", "MacbookAlarm", "TestRequest"],
+        r = subprocess.run([interpreter, str(Path(__file__).resolve()), "Watcher", "MacbookAlarm", "TestRequest",
+                            "PublisherStartsWatcher"],
                            capture_output=True, text=True, timeout=600)
         self.assertEqual(r.returncode, 0, interpreter + "\n" + r.stderr[-4000:])
 

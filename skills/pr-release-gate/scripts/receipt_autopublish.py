@@ -29,6 +29,7 @@ import glob
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -73,6 +74,9 @@ STALL_FILE = Path(os.environ.get(
     "RECEIPT_AUTOPUBLISH_STALL_FILE",
     "/Volumes/Mini Mini 2T Storage/session-handoffs/RECEIPT-STALLS.md"))
 STALL_MINUTES = 5
+# The pull-request owner's watcher (UNI-3748) rides on this 2-minute job.
+WATCHER = Path(__file__).with_name("shepherd_watch.py")
+WATCHER_LIMIT = 60
 
 
 def now() -> datetime:
@@ -499,7 +503,26 @@ def write_stalls(stalls: list) -> None:
         log(f"STALL {pr.get('repo', REPO)} #{pr['number']} {pr['headRefOid'][:8]} green, no local receipt (waited {waited} min)")
 
 
-if __name__ == "__main__":
+def start_watcher() -> None:
+    """Run the watcher once, before publishing. A child in its own group with its own limit, and
+    nothing that happens to it reaches the publishing pass: it is logged and that is all."""
+    try:
+        p = subprocess.Popen([sys.executable, str(WATCHER)], stdin=subprocess.DEVNULL, start_new_session=True)
+        try:
+            code = p.wait(WATCHER_LIMIT)
+        except subprocess.TimeoutExpired:
+            os.killpg(p.pid, signal.SIGKILL)
+            p.wait(10)
+            log(f"WATCHER stopped after {WATCHER_LIMIT} s")
+            return
+        if code:
+            log(f"WATCHER exit {code}")
+    except Exception as exc:
+        log(f"WATCHER not run: {type(exc).__name__}: {exc}")
+
+
+if __name__ == "__main__":  # only the job itself: a caller of main() starts no watcher
+    start_watcher()
     try:
         sys.exit(main())
     except Exception as exc:  # launchd keeps running us; a failed pass must be loud, not silent

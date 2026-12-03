@@ -207,6 +207,7 @@ run  skills/pr-release-gate/tests/test_receipt_autopublish.py
 run  skills/pr-release-gate/tests/test_verify_reviewer_citations.py
 run  skills/pr-release-gate/tests/test_ci_mirror_timeout_probe.py
 run  skills/pr-release-gate/tests/test_ci_mirror_job_timeout.py
+run  skills/pr-release-gate/tests/test_fork_runner_guard.py
 run  skills/pr-release-gate/tests/test_ci_mirror_unproven_host.py
 run  skills/pr-release-gate/tests/test_ci_mirror_host_fault.py
 run  skills/pr-release-gate/tests/test_ci_mirror_mini_scratch_root.py

@@ -71,13 +71,22 @@ concurrency:
 
 jobs:
   checks:
-    runs-on: [self-hosted, mini]
+    # Our own runners take this repository's commits only. A pull request from a fork gets a
+    # GitHub-hosted runner, where the first step fails it, so the required check reads red
+    # rather than skipped. skills/pr-release-gate/tests/test_fork_runner_guard.py holds this.
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'mini' }}
     # At least twice the slowest recent passing run (founder rule 8). The measurement and the
     # check on this number are in skills/pr-release-gate/tests/test_ci_mirror_job_timeout.py.
     # The receipt mirror reads the limit from this line, so there is one value to change.
     # Raise it with new measurements rather than letting a slow run be reported as a fail.
     timeout-minutes: 100
     steps:
+      - name: Refuse pull requests from forks
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+        run: |
+          echo "::error::Pull requests from forks are not run on this repository."
+          exit 1
+
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           # gitignore-coverage compares the working tree against git's index and

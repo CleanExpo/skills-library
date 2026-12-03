@@ -18,6 +18,7 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -310,6 +311,114 @@ class VerdictNeedsDiscoveryTests(_RepoCase):
         with self.assertRaises(ValueError) as caught:
             gate.load_review(self.out, "claude", self.base, self.head, self.repo)
         self.assertIn("never release evidence", str(caught.exception))
+
+
+class DiscoveryExistenceChecksStayLocalTests(unittest.TestCase):
+    """UNI-3751 (3/12/2026). The record walk asks git about commits named by every record on
+    the machine. In a partial (blob:none) clone, asking about a commit that is not local made
+    git fetch it from GitHub: about a minute per failure, once per record naming it, 45 to 60
+    minutes before a verdict review read any code.
+
+    The fixture is a real partial clone whose remote logs every upload-pack call, so a lazy
+    fetch is observed rather than inferred; each test ends by making one on purpose, to show
+    the log can see it."""
+
+    ABSENT = "d" * 40  # no repository holds it
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.origin, self.base, self.head = _git_repo(self.root)
+        self._git(self.origin, "config", "uploadpack.allowFilter", "true")
+        self._git(self.origin, "config", "uploadpack.allowAnySHA1InWant", "true")
+        self.clone = self.root / "partial"
+        self._git(self.root, "clone", "-q", "--filter=blob:none", self.origin.as_uri(),
+                  str(self.clone))
+        self._git(self.clone, "config", "user.email", "t@example.invalid")
+        self._git(self.clone, "config", "user.name", "t")
+        self.fetches = self.root / "fetches.log"
+        upload_pack = self.root / "upload-pack.sh"
+        upload_pack.write_text(f"#!/bin/sh\necho fetch >> {shlex.quote(self.fetches.as_posix())}\n"
+                               'exec git upload-pack "$@"\n')
+        upload_pack.chmod(0o755)
+        self._git(self.clone, "config", "remote.origin.uploadpack",
+                  shlex.quote(upload_pack.as_posix()))
+        env = patch.dict(os.environ, {"PR_GATE_DISCOVERY_DIR": str(self.root / "state")})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("GIT_NO_LAZY_FETCH", None)  # the code under test must set it itself
+
+    def _git(self, cwd, *args) -> str:
+        return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True,
+                              text=True).stdout.strip()
+
+    def _record(self, merge_base: str, branch: str, head_sha: str) -> Path:
+        path = runner.discovery_record_path(merge_base, branch)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"mode": "discover", "lanes_with_report": ["codex"],
+                                    "merge_base": merge_base, "branch": branch,
+                                    "head_sha": head_sha}))
+        return path
+
+    def _fetch_count(self) -> int:
+        return len(self.fetches.read_text().splitlines()) if self.fetches.exists() else 0
+
+    def _assert_the_log_sees_a_lazy_fetch(self):
+        before = self._fetch_count()
+        subprocess.run(["git", "-C", str(self.clone), "cat-file", "-e", f"{'c' * 40}^{{commit}}"],
+                       capture_output=True)
+        self.assertGreater(self._fetch_count(), before,
+                           "control: this clone never lazy-fetches, so the test proves nothing")
+
+    def _moved_main_with_the_same_change(self) -> tuple[str, str]:
+        self._git(self.clone, "checkout", "-q", "-b", "main-moved", self.base)
+        (self.clone / "other.py").write_text("z = 1\n")
+        self._git(self.clone, "add", "other.py")
+        self._git(self.clone, "commit", "-qm", "main moved on")
+        moved = self._git(self.clone, "rev-parse", "HEAD")
+        self._git(self.clone, "cherry-pick", self.head)
+        return moved, self._git(self.clone, "rev-parse", "HEAD")
+
+    def test_records_naming_an_absent_commit_never_fetch_and_it_is_asked_once(self):
+        moved, head = self._moved_main_with_the_same_change()
+        self._record(moved, "same-base", self.ABSENT)  # this merge-base: the ancestry walk
+        for branch in ("a", "b", "c"):
+            self._record(self.base, branch, self.ABSENT)  # another merge-base: patch-id walk
+        asked, real_run = [], subprocess.run
+
+        def spy(argv, *a, **kw):
+            if any(self.ABSENT in str(part) for part in argv):
+                asked.append(argv)
+            return real_run(argv, *a, **kw)
+
+        before = self._fetch_count()  # the setup's own checkout downloads a blob
+        with patch.object(runner.subprocess, "run", spy):
+            self.assertIsNone(runner.find_discovery_record(self.clone, moved, head))
+        self.assertEqual(self._fetch_count(), before, "an existence check fetched from the remote")
+        self.assertEqual(len(asked), 1, f"one absent commit was asked about again: {asked}")
+        self._assert_the_log_sees_a_lazy_fetch()
+
+    def test_a_record_on_this_merge_base_with_an_absent_head_never_fetches(self):
+        self._record(self.base, "a", self.ABSENT)  # same merge-base: the ancestry walk
+        self.assertIsNone(runner.find_discovery_record(self.clone, self.base, self.head))
+        self.assertEqual(self._fetch_count(), 0, "the ancestry check fetched from the remote")
+        self._assert_the_log_sees_a_lazy_fetch()
+
+    def test_a_commit_only_a_fetch_could_bring_is_refused_until_it_is_fetched(self):
+        # The one answer that changes: this record used to match because git downloaded the
+        # swept commit mid-check. It is now refused (fail closed) until somebody fetches it.
+        self._git(self.origin, "checkout", "-q", "-b", "elsewhere", self.base)
+        (self.origin / "one.py").write_text("x = 2\n")
+        self._git(self.origin, "commit", "-qam", "the same change, swept in another clone")
+        swept = self._git(self.origin, "rev-parse", "HEAD")
+        moved, head = self._moved_main_with_the_same_change()
+        record = self._record(self.base, "elsewhere", swept)
+        before = self._fetch_count()
+        self.assertIsNone(runner.find_discovery_record(self.clone, moved, head))
+        self.assertEqual(self._fetch_count(), before, "an existence check fetched from the remote")
+        self._git(self.clone, "fetch", "-q", "origin", "elsewhere")
+        self.assertEqual(runner.find_discovery_record(self.clone, moved, head), record)
 
 
 def _finding(title, file, cls, severity="P1"):

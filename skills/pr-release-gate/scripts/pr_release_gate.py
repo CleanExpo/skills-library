@@ -5013,6 +5013,223 @@ def resign_after_update(args) -> int:
         return 2
 
 
+# --- take-main (UNI-3749, founder ruling 3/12/2026) -------------------------------------
+#
+# RestoreAssist#2758: review passed, and `issue` refused because one mirrored step failed on
+# the branch alone while main already held the repair. `gh pr update-branch` needs a receipt on
+# the PR head, a push needs a receipt, and a local merge was reserved to the founder. take-main
+# is the one agent route: git's own clean merge of main, nothing pushed, nothing carried. The
+# new head gets no receipt or review, so the whole of `issue` has to pass on it.
+
+TAKE_MAIN_NEVER_MOVES = ("main", "master", "sandbox")
+
+
+def take_main_checked_out(root: Path) -> str | None:
+    """The branch checked out in `root`, or None when HEAD is detached."""
+    proc = subprocess.run(["git", "symbolic-ref", "--quiet", "--short", "HEAD"],
+                          cwd=root, capture_output=True, text=True)
+    return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def take_main_worktree(repo_path: str) -> tuple[Path, str]:
+    """(root, head) of the named worktree, which must be the one this process stands in.
+
+    Every lane shares one GitHub login, so owning the pull request grants nothing by itself:
+    the boundary is the worktree the command is run from."""
+    root, head, _ = repo_state(Path(repo_path).expanduser().resolve())
+    try:
+        here = Path(run_git("rev-parse", "--show-toplevel", cwd=Path.cwd())).resolve()
+    except RuntimeError:
+        here = None
+    if here != root:
+        raise ValueError(f"run take-main from inside the worktree it names ({root})")
+    if declares_exemption(root):
+        raise ValueError("this repository declares itself exempt, so a merged head here would "
+                         "carry no review; take-main is not available")
+    return root, head
+
+
+def take_main_branch(root: Path) -> tuple[str, str]:
+    """(local branch, pull-request head branch), neither of them one take-main may move."""
+    branch = take_main_checked_out(root)
+    if branch is None:
+        raise ValueError("HEAD is detached; check out the pull request's branch first")
+    pr_branch = origin_upstream_branch(root, branch)
+    for name in (branch, pr_branch):
+        if name in TAKE_MAIN_NEVER_MOVES:
+            raise ValueError(f"take-main never moves {name}; it brings main into a pull "
+                             "request's own branch")
+    return branch, pr_branch
+
+
+def take_main_refuse_receipted(root: Path, head: str) -> None:
+    """Refuse a HEAD a receipt names: GitHub brings that one up to date and the receipt can
+    follow it. A receipt for another head is left where it is and covers nothing new."""
+    path = receipt_path(root)
+    if not path.exists():
+        return
+    try:
+        named = json.loads(path.read_text())["head_sha"]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ValueError(f"cannot read this worktree's receipt {path} ({exc}); take-main will "
+                         "not guess whether it names HEAD") from None
+    if named == head:
+        raise ValueError("HEAD holds a release receipt: push it, run `gh pr update-branch <n>`, "
+                         "then `resign-after-update`")
+
+
+def take_main_pull_request(root: Path, repo: str, pr_branch: str, head: str) -> int:
+    """The number of the one open pull request this branch may take main for, or refuse."""
+    owner = repo.split("/", 1)[0]
+    pulls = _publication_api(f"repos/{repo}/pulls?state=open&head={owner}:"
+                             f"{quote(pr_branch, safe='/')}&per_page=100", root)
+    if not isinstance(pulls, list) or len(pulls) != 1:
+        found = len(pulls) if isinstance(pulls, list) else "no readable list"
+        raise ValueError(f"take-main needs exactly one open pull request for {repo} branch "
+                         f"{pr_branch}; GitHub reports {found}")
+    try:
+        pull = pulls[0]
+        number, state, author = pull["number"], pull["state"], pull["user"]["login"]
+        base_ref, base_repo = pull["base"]["ref"], pull["base"]["repo"]["full_name"]
+        ref, sha = pull["head"]["ref"], pull["head"]["sha"]
+        head_repo = pull["head"]["repo"]["full_name"]
+    except (KeyError, TypeError):
+        raise ValueError("could not read the pull request record GitHub returned") from None
+    if state != "open" or ref != pr_branch:
+        raise ValueError(f"GitHub returned a pull request that is not the open one for head "
+                         f"branch {pr_branch}")
+    if base_ref != "main":
+        raise ValueError(f"pull request #{number} has base branch {base_ref}, not main")
+    if {str(base_repo).casefold(), str(head_repo).casefold()} != {repo.casefold()}:
+        raise ValueError(f"pull request #{number} must have {repo} as both its base repository "
+                         f"and its head repository; it has {base_repo} and {head_repo}")
+    me = _publication_api("user", root)
+    login = me.get("login") if isinstance(me, dict) else None
+    if not login or author != login:
+        raise ValueError(f"pull request #{number} has author {author}, not the logged-in "
+                         f"GitHub user {login}")
+    if not isinstance(sha, str) or not SHA40.fullmatch(sha) or subprocess.run(
+            ["git", "merge-base", "--is-ancestor", sha, head], cwd=root,
+            capture_output=True).returncode:
+        raise ValueError(f"the PR head {str(sha)[:12]} is not in this branch; fetch it and "
+                         "reconcile before taking main")
+    return number
+
+
+def take_main_merge(root: Path, repo: str, head: str) -> tuple[str, str]:
+    """(GitHub's main, the tree of git's clean merge of it with head). Resolves nothing."""
+    try:
+        merged = merge_with_main(root, head)
+    except ValueError as exc:
+        raise ValueError(f"take-main cannot merge main into this branch: {exc}. take-main never "
+                         "resolves a conflict; that stays with the founder (lesson K-B3)") from None
+    main = merged["main_sha"]
+    reported = remote_branch_head(root, repo, "main")
+    if reported != main:
+        raise ValueError(f"GitHub reports main at {reported[:12]} but fetching origin gave "
+                         f"{main[:12]}; run it again")
+    if subprocess.run(["git", "merge-base", "--is-ancestor", main, head], cwd=root).returncode == 0:
+        raise ValueError(f"main ({main[:12]}) is already in this branch; there is nothing to take")
+    return main, merged["merged_tree"]
+
+
+def take_main_observe(root: Path) -> dict:
+    """What is checked out now, at what commit, and every uncommitted entry."""
+    return {"branch": take_main_checked_out(root),
+            "head": run_git("rev-parse", "HEAD", cwd=root),
+            "dirty": run_git("status", "--porcelain", cwd=root).splitlines()}
+
+
+def take_main_fast_forward(root: Path, new: str) -> subprocess.CompletedProcess:
+    """Move the checked-out branch to `new` with nothing else joining in: no hooks, no
+    autostash onto the stash stack every worktree shares, no ignored file overwritten."""
+    return subprocess.run(
+        ["git", "-c", "core.hooksPath=/dev/null", "merge", "--ff-only", "--no-autostash",
+         "--no-overwrite-ignore", "--quiet", new], cwd=root, capture_output=True, text=True)
+
+
+def take_main_report_incomplete(root: Path, branch: str, head: str, new: str,
+                                problem: str) -> None:
+    """Say what is there after a move that did not end as intended. Resets nothing: a reset
+    here would be a second check-then-act on a worktree that has just surprised us."""
+    lines = [f"PR release gate TAKE-MAIN INCOMPLETE: {problem}",
+             f"intended: {branch} from {head} to {new}", "ledger line written: no"]
+    try:
+        state = take_main_observe(root)
+        lines += [f"checked-out branch is {state['branch'] or '(detached)'}",
+                  f"HEAD is {state['head']}"]
+        if state["dirty"]:
+            lines.append("worktree is not clean; do not commit these, they may be main's files:")
+            lines += [f"  {entry}" for entry in state["dirty"][:40]]
+        else:
+            lines.append("worktree is clean")
+        moved = state["branch"]
+        if moved and moved != branch and state["head"] == new:
+            before = run_git("rev-parse", "--verify", "ORIG_HEAD", cwd=root)
+            lines.append(f"{moved} moved instead; restore it with: "
+                         f"git update-ref refs/heads/{moved} {before} {new}")
+    except Exception as exc:
+        lines.append(f"state UNKNOWN: {exc}")
+    lines.append(f"if {branch} is at {new} and unpushed, undo with: git reset --keep {head}")
+    sys.stderr.write("\n".join(lines) + "\n")
+
+
+def take_main(args) -> int:
+    """Bring GitHub's current main into the branch of this worktree's own open pull request,
+    as one clean merge commit, so that the whole of `issue` can then run on it.
+
+    Exit 0: the branch moved and the ledger says so. Exit 2: refused, no branch or file
+    changed. Exit 3: the move started and did not end as intended; the report says what is
+    there. Nothing is ever pushed, and no receipt or review follows the new head."""
+    try:
+        publication_environment()
+        root, head = take_main_worktree(args.repo_path)
+        os.chdir(root)
+        branch, pr_branch = take_main_branch(root)
+        if not clean(root):
+            raise ValueError("the worktree is not clean; commit or remove every "
+                             "`git status --porcelain` entry first")
+        take_main_refuse_receipted(root, head)
+        ensure_branch_not_reused(root, [pr_branch])
+        repo = origin_github_repo(run_git("config", "--local", "--get", "remote.origin.url", cwd=root))
+        number = take_main_pull_request(root, repo, pr_branch, head)
+        main_sha, tree = take_main_merge(root, repo, head)
+        # The worktree's own git identity, as a typed merge would use: this commit is pushed.
+        new = run_git("commit-tree", tree, "-p", head, "-p", main_sha,
+                      "-m", f"Merge branch 'main' into {pr_branch}", cwd=root)
+        main_merge_chain(root, head, new, main_ref=main_sha)
+        print(f"PR release gate take-main: moving {branch} from {head} to {new} (main "
+              f"{main_sha}). Undo while unpushed: git reset --keep {head}", flush=True)
+        if take_main_observe(root) != {"branch": branch, "head": head, "dirty": []}:
+            raise ValueError("the branch, HEAD or worktree changed while take-main was checking; "
+                             "take-main moved nothing")
+    except Exception as exc:
+        sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
+        return 2
+    try:
+        proc = take_main_fast_forward(root, new)
+        problem = None
+        if proc.returncode:
+            problem = f"git merge --ff-only exited {proc.returncode}: {proc.stderr.strip()[-300:]}"
+        elif take_main_observe(root) != {"branch": branch, "head": new, "dirty": []}:
+            problem = "the move did not leave the intended branch, clean, at the merge commit"
+        else:
+            append_ledger({
+                "schema": 1, "event": "take-main", "root": str(root), "repo": repo,
+                "branch": branch, "pr": number, "previous_head": head, "head_sha": new,
+                "main_sha": main_sha, "issued_at": datetime.now(timezone.utc).isoformat()})
+    except Exception as exc:  # the branch may have moved: report it, never "BLOCKED"
+        problem = f"{type(exc).__name__}: {exc}"
+    if problem is not None:
+        take_main_report_incomplete(root, branch, head, new, problem)
+        return 3
+    print(f"PR_RELEASE_GATE_TOOK_MAIN branch={branch} previous={head} head={new} main={main_sha}")
+    print(f"Nothing was pushed, and no receipt or review covers {new}. Next: note this "
+          "unreceipted head on the card; run `issue` with a fresh independent review; push; "
+          f"publish. Undo while unpushed: git reset --keep {head}")
+    return 0
+
+
 def pr_create(args) -> int:
     """RA-7106: the explicit-path release lane for PR creation (parity with the hook's
     `git -C` handling for pushes). A session whose cwd cannot be the target repo (pinned
@@ -5511,7 +5728,12 @@ def main() -> int:
     publish_parser.add_argument("--full-suite-wait", type=float, default=FULL_SUITE_WAIT)
     resign_parser = sub.add_parser("resign-after-update")
     resign_parser.add_argument("--repo-path", required=True)
+    take_main_parser = sub.add_parser(
+        "take-main", help="merge GitHub's main into this worktree's open-PR branch; no push")
+    take_main_parser.add_argument("--repo-path", required=True)
     args = parser.parse_args()
+    if args.action == "take-main":
+        return take_main(args)
     if args.action == "resign-after-update":
         return resign_after_update(args)
     if args.action == "issue":

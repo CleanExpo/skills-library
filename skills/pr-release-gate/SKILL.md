@@ -224,7 +224,8 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    local branch name. Publication refuses any `GIT_*` variable other
    than `GIT_EDITOR`/`GIT_PAGER`/`GIT_ASKPASS`, or `GH_HOST`/`GH_REPO`, set.
    BEHIND main: `gh pr update-branch <n>`, then `resign-after-update`, never a local merge
-   ([update-branch.md](references/update-branch.md)). Do not add commits after opening. Keep it draft until fresh remote checks
+   ([update-branch.md](references/update-branch.md)). No receipt and behind a repair on main:
+   `take-main` (same page). Do not add commits after opening. Keep it draft until fresh remote checks
    for that exact SHA are green; `gh pr ready --undo` (back to draft) is always allowed.
    **No agent merges or readies a PR** (R2): who merges is in
    [merge-lanes.md](references/merge-lanes.md) and [auto-merge.md](references/auto-merge.md).

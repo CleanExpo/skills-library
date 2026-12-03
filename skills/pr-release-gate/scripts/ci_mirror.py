@@ -1778,19 +1778,52 @@ def follow_checkout(step: dict, job: dict, wf: dict, root: Path, ctx: "Ctx") -> 
     return answer_origin_reads(root, ctx) if signed_in else ""
 
 
-def origin_redirect_env(ctx: "Ctx", env: dict) -> dict:
-    """The GIT_CONFIG_* variables that give a step the redirect. Variables, not the job
-    HOME's .gitconfig: GitHub keeps checkout's sign-in in the checkout itself, so a step that
-    moves HOME or GIT_CONFIG_GLOBAL still has it."""
+JOB_HOME_PREFIX = "ci-mirror-home-"  # base_env's scratch HOME for each job
+
+
+def place_checkout_sign_in(ctx: "Ctx") -> None:
+    """The one place that decides where a checkout's sign-in lives for the job's steps: the
+    job HOME's .gitconfig, which git reads by default, holding the includeIf that
+    redirect_checkout() returned (scoped to this checkout's git directory). Written while
+    the root is signed in, removed when a later checkout took the sign-in away. Run before
+    every step, so the file says what the root holds now.
+
+    Not the process environment (UNI-3742, 03/12/2026): a runner sets no GIT_CONFIG_*
+    variable, and a step that refuses to run under one (Unite-Group's evidence collector)
+    failed only here. Not the checkout's own .git/config either, where actions/checkout
+    puts it on GitHub: the mirror runs in the real worktree, whose local config is the
+    repository's shared .git/config, and nothing here may write that. The cost, named: a
+    step that moves HOME or sets GIT_CONFIG_GLOBAL loses the redirect, so its origin read
+    fails here though it passes on GitHub. A false red, never a false green."""
+    include = getattr(ctx, "origin_include", None)
+    if not include:
+        return  # nothing was ever written, so nothing to add or take away
+    home = getattr(ctx, "job_home", None)
+    if not (home and os.path.basename(os.path.normpath(home)).startswith(JOB_HOME_PREFIX)
+            and os.path.isdir(home)):
+        raise Unrunnable(f"no job HOME of the mirror's own to hold the checkout's sign-in "
+                         f"(found {home!r}); the host's HOME is never written")
+    config = os.path.join(home, ".gitconfig")
+    if getattr(ctx, "origin_signed_in", False):
+        command = ["git", "config", "--file", config, "--replace-all", include[0], include[1]]
+    else:
+        command = ["git", "config", "--file", config, "--unset-all", include[0]]
+    done = subprocess.run(command, capture_output=True, text=True)
+    # --unset-all exits 5 when the key is not there: already as wanted.
+    if done.returncode and not (done.returncode == 5 and "--unset-all" in command):
+        raise Unrunnable("could not record the checkout's sign-in in the job HOME: "
+                         + (done.stderr or done.stdout or f"exit {done.returncode}").strip())
+
+
+def own_git_sign_in(ctx: "Ctx") -> tuple[list[str], dict]:
+    """For the mirror's OWN git calls on the root (not a step's): the same includeIf as a
+    --config-env argument, since such a call runs with the host's HOME. --config-env, not
+    -c: git splits -c at the first `=`, and the checkout's path may hold one."""
     include = getattr(ctx, "origin_include", None)
     if not (include and getattr(ctx, "origin_signed_in", False)):
-        return {}
-    try:
-        count = int(env.get("GIT_CONFIG_COUNT") or 0)
-    except ValueError as exc:
-        raise Unrunnable(f"GIT_CONFIG_COUNT is not a number: {exc}") from exc
-    return {"GIT_CONFIG_COUNT": str(count + 1), f"GIT_CONFIG_KEY_{count}": include[0],
-            f"GIT_CONFIG_VALUE_{count}": include[1]}
+        return [], {}
+    return ([f"--config-env={include[0]}=CI_MIRROR_ORIGIN_INCLUDE"],
+            {"CI_MIRROR_ORIGIN_INCLUDE": include[1]})
 
 
 def repo_variables(root: Path) -> dict[str, str]:
@@ -2636,7 +2669,7 @@ def base_env(root: Path, ctx: Ctx, files: dict[str, Path]) -> dict:
     # ~/.claude passed here because this Mac's ~/.claude IS the repo, then failed on the
     # Mini runner (25/09/2026: test_find_cred, test_check_memory_index).
     # A scratch dir, so it goes when the job does (12/10/2026: 444 had not).
-    home = scratch_dir("ci-mirror-home-")
+    home = scratch_dir(JOB_HOME_PREFIX)
     env = {"HOME": home, "PATH": path, "TERM": "dumb", "CI": "true",
            "GITHUB_ACTIONS": "true", "GITHUB_WORKSPACE": str(root),
            "GITHUB_EVENT_NAME": "pull_request", "GITHUB_SHA": ctx.values["github.sha"],
@@ -2785,7 +2818,6 @@ def run_step(step: dict, job: dict, wf: dict, root: Path, ctx: Ctx, job_env: dic
              extra_env: dict | None = None) -> tuple[str, str]:
     step_env = {k: ctx.sub(v) for k, v in (step.get("env") or {}).items()}
     env = {**job_env, **(extra_env or {}), **step_env}
-    env.update(origin_redirect_env(ctx, env))
     wd = step.get("working-directory") or ((job.get("defaults") or {}).get("run") or {}).get(
         "working-directory") or ((wf.get("defaults") or {}).get("run") or {}).get("working-directory")
     cwd = root / ctx.sub(wd) if wd else root
@@ -3896,6 +3928,7 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
                 limit_s, declared = ((int(timeout_s), True) if timeout_s is not None
                                      else step_limit_s(job, measured))
                 refresh_origin_stand_in(root, ctx)
+                place_checkout_sign_in(ctx)
                 status, detail = run_step(step, job, wf, root, ctx, env, files, limit_s, shared)
                 if status == "FAIL" and detail == f"timed out after {limit_s}s":
                     detail = timeout_detail(limit_s, declared, measured)
@@ -3917,10 +3950,10 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
                     # When the stand-in answered the step's fetch, it answers the repair too:
                     # the host may have no sign-in for the real origin (UNI-3697, over SSH),
                     # and a failed repair leaves every worktree of the repository shallow.
-                    fetched = subprocess.run(["git", "fetch", "-q", "--unshallow", "origin"],
-                                             cwd=root, capture_output=True, text=True,
-                                             env={**os.environ,
-                                                  **origin_redirect_env(ctx, dict(os.environ))})
+                    args, extra = own_git_sign_in(ctx)
+                    fetched = subprocess.run(["git", *args, "fetch", "-q", "--unshallow",
+                                              "origin"], cwd=root, capture_output=True,
+                                             text=True, env={**os.environ, **extra})
                     if git(root, "rev-parse", "--is-shallow-repository") == "true":
                         # git's own words are the only thing that says what to fix; a bare
                         # "--unshallow failed" sent reviewers back to rerun it blind.

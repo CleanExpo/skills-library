@@ -4,6 +4,10 @@ The shepherd lists through receipt_autopublish.open_prs: 205 open pull requests 
 classified; an answer at its 500 limit, or a failed list, makes the repo UNKNOWN and closes
 no card. The shepherd runs in this process against stand-in GitHub reads; a mutant that
 lists with the old 100 limit is named below.
+
+More pull requests than one cycle can read: the wrapper runs against a stand-in GitHub that is
+slow for one repository. What was reached is classified, the rest is UNKNOWN and said, and the
+view and the heartbeat are still written.
 """
 from __future__ import annotations
 
@@ -12,6 +16,7 @@ import io
 import json
 import re
 import sys
+import time
 import unittest
 from unittest import mock
 
@@ -20,6 +25,7 @@ import strict_main
 from test_pr_classify import read, run
 
 MEMORY = "CleanExpo__RestoreAssist-merge-cards.json"
+OTHER = "CleanExpo/Synthex"
 OLD_LIST = ("listed = autopublish().open_prs(repo, FIELDS)",
             'listed = gh_json("pr", "list", "-R", repo, "--state", "open", "--limit", "100", "--json", FIELDS)')
 
@@ -110,6 +116,41 @@ class MutantsGoRed(Case):
     def test_the_old_100_limit_leaves_pull_requests_out(self):
         with self.assertRaisesRegex(AssertionError, "not every open pull request was classified"):
             self.all_classified(205, edits=(OLD_LIST,))
+
+
+class OverCapacity(unittest.TestCase):
+    def cycle(self, edits=()):
+        """RestoreAssist with one ready pull request, then eight whose merge reads take 6 s each,
+        in a cycle of 25 s."""
+        sb = h.Sandbox(self)
+        for edit in edits:
+            sb.edit(*edit)
+        sb.prs(h.ready())
+        sb.prs(*[h.ready(number=n, head=head_of(n)) for n in range(1, 9)], repo=OTHER)
+        sb.world["slow"] = [["name=Synthex", 6]]
+        sb.save_world()
+        r = sb.wrapper(repos="%s:/nowhere %s:/nowhere" % (h.RA, OTHER), PR_OWNER_DEADLINE=str(time.time() + 25))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr + sb.report())
+        return sb
+
+    def says_it_is_over_capacity(self, sb):
+        view, beat, report = sb.view(), sb.heartbeat(), sb.report()
+        self.assertRegex(view, r"- \d of 9 pull requests were not read before the deadline: this cycle is over capacity\.")
+        self.assertIn("%s/pull/2715" % h.RA, view.split("## Ready")[1].split("##")[0], view)
+        listed = re.findall(r"^#(\d+) [0-9a-f]{8} ", report, re.M)
+        self.assertEqual(sorted(map(int, listed)), [1, 2, 3, 4, 5, 6, 7, 8, 2715], report[-1500:])
+        self.assertIsNotNone(beat)
+        self.assertEqual(beat["exit"], 1)
+        self.assertIn([OTHER, 8], beat["unknown_prs"], beat)
+        self.assertNotIn([h.RA, 2715], beat["unknown_prs"], beat)
+
+    def test_what_was_not_reached_is_unknown_and_restoreassist_is_still_classified(self):
+        self.says_it_is_over_capacity(self.cycle())
+
+    def test_mutant_that_does_not_count_the_late_ones_says_nothing_of_capacity(self):
+        sb = self.cycle([("pr_shepherd.py", 'late = sum(bool(e.get("late")) for e in entries)', "late = 0")])
+        with self.assertRaisesRegex(AssertionError, "over capacity"):
+            self.says_it_is_over_capacity(sb)
 
 
 if __name__ == "__main__":

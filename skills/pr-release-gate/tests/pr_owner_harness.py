@@ -256,6 +256,9 @@ class Sandbox:
         shutil.copy2(lock, self.skills / "guardian/scripts/jobs_lock.py")
         self.put(self.skills / "guardian/scripts/jev-cap-watcher.py", FAKE_TELEGRAM, repr(str(self.root)))
         self.edit("board_outbox.py", BOARD_LINE, "BOARD = %r" % str(self.board))
+        # repository discovery globs volumes of this machine by name: send those here too
+        found = self.scripts / "receipt_autopublish.py"
+        found.write_text(found.read_text().replace('"/Volumes/', '"%s/Volumes/' % self.root))
         self.seed()
         self.world = {"repos": {RA: {"prs": [], "required": [RECEIPT]}}}
         self.save_world()
@@ -351,6 +354,28 @@ class Sandbox:
         extra = dict({"SHEPHERD_SCRIPTS": str(self.scripts), "SHEPHERD_PYTHON": str(self.bin / "shepherd-python"),
                       "SHEPHERD_REPOS": repos}, **extra)
         return self.run(["/bin/bash", self.scripts / "pr_shepherd_all.sh"], timeout=timeout, **extra)
+
+    def checkout(self, folder, origin):
+        """A checkout under the temporary HOME whose origin is github.com/<origin>."""
+        path = self.home / folder
+        for argv in (["git", "init", "-q", path],
+                     ["git", "-C", path, "remote", "add", "origin", "https://github.com/%s.git" % origin]):
+            r = self.run(argv)
+            if r.returncode:
+                raise AssertionError("could not make the checkout: " + r.stderr)
+        return path
+
+    def report(self):
+        p = self.state / "latest.txt"
+        return p.read_text() if p.is_file() else ""
+
+    def view(self):
+        p = self.state / "view.md"
+        return p.read_text() if p.is_file() else ""
+
+    def heartbeat(self):
+        p = self.ops / "pr-owner" / "heartbeat.json"
+        return json.loads(p.read_text()) if p.is_file() else None
 
     def local_receipt(self):
         """A local clone whose worktree holds a receipt, and a stand-in gate that records each

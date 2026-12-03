@@ -43,9 +43,11 @@ and no rebase is asked for it this run). One failed read for one PR never ends t
 """
 import argparse
 import datetime
+import glob
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -78,6 +80,15 @@ CYCLE_LIMIT = 20 * 60  # seconds for a whole cycle; PR_OWNER_DEADLINE (a time) o
 ATTEST_FLOOR = 600  # seconds for attest, or twice the longest one seen on this machine
 BACKSTOP = 60  # seconds past the deadline before the alarm stops the run itself
 MERGE_READ_LIMIT = pr_merge_ready.READ_TIMEOUT
+FIRST_REPO = "cleanexpo/restoreassist"
+POLICY_LIMIT = 60  # seconds for one repository's publication policy, read in its own process
+POLICY_CHILD = ("import json, sys\n"
+                "from pathlib import Path\n"
+                "sys.path.insert(0, sys.argv[1])\n"
+                "import receipt_autopublish\n"
+                "checks, mark = receipt_autopublish.gate().publication_policy(Path(sys.argv[2]), sys.argv[3])\n"
+                "print(json.dumps({'required': [c for c, _ in checks], 'fingerprint': mark}))\n")
+DEADLINE_PASSED = "the cycle's deadline passed before this PR was read"
 DEADLINE = float("inf")
 
 
@@ -125,7 +136,7 @@ def publisher():
 def fetch_pr(repo, number, publisher_account):
     """(read, why): one pr_merge_ready.fetch of a PR, tried twice because GitHub drops the odd
     call, each of its reads held to the time the cycle has left."""
-    why = "the cycle's deadline passed before this PR was read"
+    why = DEADLINE_PASSED
     for _ in range(2):
         if time_left() <= 0:
             break
@@ -684,7 +695,8 @@ def look(repo, listed, shared, main_sha, main_green):
                       "board_error": shared["board_error"], "read": read, "read_error": error,
                       "association": association, "behind": behind, "jobs": jobs, "committed": committed},
                      time.time())
-    entry.update(title=listed["title"], branch=listed["headRefName"], bot=author in BOTS, main_green=main_green)
+    entry.update(title=listed["title"], branch=listed["headRefName"], bot=author in BOTS, main_green=main_green,
+                 late=bool(error and DEADLINE_PASSED in error))
     return entry
 
 
@@ -967,18 +979,425 @@ def act(plans, shared, dry_run):
     return unfinished
 
 
+# ---------------------------------------------------------------- the cycle folder and the view
+
+# What each class the founder must decide says about itself, and what is recommended.
+ASK = {"RULING NEEDED": ("a ruling from you is recorded as needed: {next}", "give it from the linked record"),
+       "FOUNDER DECISION": ("this one is yours to decide: {next}", "leave it unmerged until its captain has read it"),
+       "UNCLASSIFIED": ("no rule fits its state ({why})", "leave it unmerged and have its captain look")}
+
+
+def cycle_folder():
+    """Where the repos of one wrapper run leave their findings, or None for a run on its own."""
+    name = os.environ.get("PR_OWNER_CYCLE", "")
+    return STATE / "cycle" / name if re.fullmatch(r"[A-Za-z0-9_-]{1,40}", name) else None
+
+
+def keep(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    state_write.write_atomic(path, json.dumps(data, indent=1).encode())
+
+
+def load_json(path, fallback):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return fallback
+
+
+def cycle_shared(folder, dry_run):
+    """The reads every repo of a cycle shares, made once by whichever repo runs first."""
+    found = load_json(folder / "shared.json", None)
+    if found is None:
+        keep(folder / "started", time.time())
+        found = shared_reads(dry_run)
+        keep(folder / "shared.json", found)
+    return found
+
+
+def plan_path(folder, repo):
+    return folder / f"plan-{repo.replace('/', '__')}.json"
+
+
+def unread_plan(repo, local, why):
+    return {"repo": repo, "local": local, "unreadable": why, "entries": [], "gone": [], "failed": []}
+
+
+def load_plans(folder):
+    plans = []
+    for path in sorted(folder.glob("plan-*.json")):
+        repo = path.stem[len("plan-"):].replace("__", "/")
+        plans.append(load_json(path, None) or unread_plan(repo, "", "its report could not be read"))
+    return sorted(plans, key=lambda p: (p["repo"] != "CleanExpo/RestoreAssist", p["repo"].lower()))
+
+
+def aged(plans, shared, now, dry_run):
+    """Since when each stuck or unknown thing has been so, counted on this machine. Adds `since`
+    to those entries and returns the whole record."""
+    path = STATE / "ages.json"
+    kept = load_json(path, None)
+    if not (isinstance(kept, dict) and isinstance(kept.get("seen"), dict)):
+        kept = {"counted_since": now, "seen": {}}
+    old, seen = kept["seen"], {}
+
+    def since(key):
+        seen[key] = old.get(key, now)
+        return seen[key]
+
+    def carry(prefix):  # what could not be read this time keeps its age
+        seen.update({k: v for k, v in old.items() if k.startswith(prefix)})
+
+    if shared["board_error"]:
+        since("board")
+    for plan in plans:
+        if plan["unreadable"]:
+            since("repo:" + plan["repo"])
+            carry(plan["repo"] + "#")
+        for e in plan["entries"]:
+            mine = f"{e['repo']}#{e['number']}:"
+            if e["class"] in AGEING:
+                e["since"] = since(mine + e["head"])
+            elif e["class"] == "UNKNOWN":
+                carry(mine)
+                e["since"] = since(mine + "unknown")
+    kept = {"counted_since": kept["counted_since"], "seen": seen}
+    if not dry_run:
+        keep(path, kept)
+    return kept
+
+
+def at_time(stamp):
+    return datetime.datetime.fromtimestamp(stamp, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+
+
+def hours(since, now):
+    return f"{max(0, now - since) / 3600:.0f} h"
+
+
+def link(repo, number):
+    return f"https://github.com/{repo}/pull/{number}"
+
+
+def decision(url, sentence, recommendation):
+    return f"- {url} - {sentence}. Recommendation: {recommendation}. Yes or no?"
+
+
+def watcher_line(watch, now):
+    """(header text, decision line or None) for the watcher on the board host."""
+    stamp = shepherd_time(watch)
+    if stamp is None:
+        said = "missing or unreadable"
+        wrong = "has left no readable stamp"
+    else:
+        extra = {True: "yes", False: "no"}.get(watch.get("dirty"), "unknown")
+        said = f"{at_time(stamp)} (revision {watch.get('revision', 'unknown')}, dirty {extra})"
+        wrong = f"has not run since {at_time(stamp)}" if now - stamp > WATCH_STALE else None
+    if not wrong:
+        return said, None
+    return said, decision("The watcher on the Mini", f"it {wrong}, so no message can be sent from it",
+                          "check the 2-minute job on the Mini")
+
+
+def shepherd_time(watch):
+    try:
+        return when(watch["at"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def lane_lines(plans, now):
+    """(decisions, message lines, running notes) from the bot lane record, read only."""
+    lanes = load_json(STATE / "bot-lanes.json", {})
+    decisions, lines, running = [], [], []
+    heads = {f"{e['repo']}#{e['number']}": e["head"] for p in plans for e in p["entries"]}
+    try:
+        settle_lanes(lanes)
+        for key, lane in sorted(lanes.items()):
+            repo, number = key.rsplit("#", 1)
+            found = None
+            if lane.get("running"):
+                began = when(lane.get("started_at"))
+                if now - began > LANE_LONG:
+                    found = (f"its Dependabot gate run has been running for {hours(began, now)}",
+                             "stop it on the shepherd machine")
+                else:
+                    running.append(f"- A Dependabot gate run for {key} has been running {hours(began, now)}.")
+            elif lane.get("failed", 0) >= LANE_STARTS and heads.get(key) == lane.get("head"):
+                found = (f"its gate run could not finish {LANE_STARTS} starts on this commit "
+                         f"(log {lane.get('log')})", "leave it unmerged and have its captain read the log")
+            if found:
+                decisions.append(decision(link(repo, number), *found))
+                lines.append({"repo": repo, "number": int(number), "class": "BOT LANE",
+                              "head": str(lane.get("head"))})
+    except (ValueError, AttributeError, TypeError) as exc:
+        running.append(f"- The bot lane record could not be read ({type(exc).__name__}).")
+    return decisions, lines, running
+
+
+def founder_view(plans, shared, errors, ages, unfinished, header, now):
+    """(text of view.md, summary for the heartbeat)."""
+    decisions, first, ready, routeless, unknown, lines, rest = [], [], [], [], [], [], {}
+    watch_said, watch_decision = ("unknown (the board could not be read)", None) if shared["board_error"] \
+        else watcher_line(shared["watch"], now)
+    entries = [e for p in plans for e in p["entries"]]
+
+    def say(entry, cls):
+        lines.append({k: v for k, v in (("repo", entry["repo"]), ("number", entry["number"]), ("class", cls),
+                                        ("head", entry["head"]),
+                                        ("step", entry["step"] if cls == "READY, DO FIRST" else None)) if v})
+
+    for e in entries:
+        cls, url = e["class"], link(e["repo"], e["number"])
+        no_route = cls == "OUT OF DATE" and "no allowed route" in e["next"]
+        if cls in ASK:
+            sentence, advice = ASK[cls]
+            decisions.append(decision(url, sentence.format(next=e["next"], why="; ".join(e["why"])[:200]), advice))
+            say(e, cls)
+        elif cls == "READY, DO FIRST":
+            then = "then Ready for review, then merge" if e["state"] == "draft_only" else "then merge"
+            first.append(f"- {url} - {e['step']} ({then}; holds seen: board only)")
+            say(e, cls)
+        elif cls == "READY":
+            ready.append(f"- {url} - {e['next']} (holds seen: board only)")
+            say(e, cls)
+        elif cls == "UNKNOWN":
+            unknown.append(e)
+        elif no_route:
+            routeless.append(e)
+        elif cls in AGEING and now - e.get("since", now) >= STUCK:
+            decisions.append(decision(url, f"it has been {cls} on the same commit for {hours(e['since'], now)}: "
+                                      f"{e['next']}", "have its captain fix it or close it"))
+            say(e, "STUCK 24 H")
+        else:
+            rest[cls] = rest.get(cls, 0) + 1
+    lane_decisions, lane_messages, running = lane_lines(plans, now)
+    decisions += lane_decisions + ([watch_decision] if watch_decision else [])
+    lines += lane_messages
+
+    cannot = [] if plans else ["- Could not read any repository in this cycle. Do not merge from an earlier card."]
+    seen = ages["seen"]
+    if shared["board_error"]:
+        cannot.append(f"- Could not read the board since {at_time(seen.get('board', now))}: "
+                      f"{shared['board_error'][:200]}. No card was changed; do not merge from an earlier card.")
+    if shared["publisher_error"]:
+        cannot.append(f"- Could not read the receipt publisher account: {shared['publisher_error'][:200]}.")
+    for plan in plans:
+        if plan["unreadable"]:
+            cannot.append(f"- Could not read {plan['repo']} since {at_time(seen.get('repo:' + plan['repo'], now))}: "
+                          f"{plan['unreadable'][:200]}. Do not merge from an earlier card.")
+        for number in sorted(set(plan["failed"]) - {e["number"] for e in plan["entries"]}):
+            cannot.append(f"- Could not confirm that {plan['repo']} #{number} is closed; its card is kept.")
+    cannot += [f"- Could not read {repo}: {why}. Do not merge from an earlier card."
+               for repo, why in sorted(errors.items())]
+    if unknown:
+        oldest = min(e.get("since", now) for e in unknown)
+        named = ", ".join(f"{e['repo']} #{e['number']}" for e in unknown[:60])
+        cannot.append(f"- Could not read {len(unknown)} pull request(s) since {at_time(oldest)}: {named}"
+                      + (" and more" if len(unknown) > 60 else "") + ". Do not merge from an earlier card.")
+    late = sum(bool(e.get("late")) for e in entries)
+    if late:
+        cannot.append(f"- {late} of {len(entries)} pull requests were not read before the deadline: "
+                      "this cycle is over capacity.")
+    cannot += [f"- A step for #{number} did not finish; whether it took effect is not known." for number in unfinished]
+    complete = not (cannot or any(p["failed"] for p in plans) or any(e["read_failed"] for e in entries))
+
+    covered = ", ".join(p["repo"] for p in plans if not p["unreadable"]) or "none"
+    text = [header[0], f"Covered repos: {covered}", header[1], f"{header[2]}",
+            f"Mini watcher stamp: {watch_said}", f"Ages counted since: {at_time(ages['counted_since'])}"]
+    for title, found in (("Decisions", decisions), ("Do this first, then merge", first), ("Ready", ready)):
+        if found:
+            text += ["", f"## {title}", *found]
+    if complete and not (decisions or first or ready):
+        text += ["", "Nothing needs you."]
+    if routeless:
+        oldest = min(e.get("since", now) for e in routeless)
+        text += ["", "## No allowed route",
+                 f"- {len(routeless)} pull request(s) have no allowed route until Phase 2, the oldest for "
+                 f"{hours(oldest, now)}: " + " ".join(link(e["repo"], e["number"]) for e in routeless)]
+    if cannot:
+        text += ["", "## Cannot confirm", *cannot]
+    counts = ", ".join(f"{cls} {n}" for cls, n in sorted(rest.items())) or "none"
+    text += ["", "## The rest", f"- {counts}", *running, ""]
+
+    read_repos = [] if shared["board_error"] else [p["repo"] for p in plans if not p["unreadable"]]
+    summary = {"repos_read": read_repos,
+               "repos_unknown": sorted({p["repo"] for p in plans if p["repo"] not in read_repos} | set(errors)),
+               "unknown_prs": [[e["repo"], e["number"]] for e in unknown], "lines": lines}
+    return "\n".join(text), summary
+
+
+# ---------------------------------------------------------------- which repositories
+
+def checkout(repo, patterns):
+    """A checkout of `repo` on this machine: $HOME/<name> when that is one, else the first that
+    the discovery patterns match. None when there is none."""
+    roots = [str(Path.home() / repo.split("/")[1])]
+    for pattern in patterns:
+        roots += sorted(glob.glob(pattern))
+    for root in roots:
+        if os.path.exists(os.path.join(root, ".git")):
+            origin = run(["git", "-C", root, "config", "--get", "remote.origin.url"]).stdout.strip()
+            if receipt_autopublish.same_repo(origin, repo):
+                return root
+    return None
+
+
+def policy(repo, root):
+    """(answer, why): the gate's own publication policy, read in a child that can be killed."""
+    here = str(Path(__file__).resolve().parent)
+    try:
+        r = run([sys.executable, "-B", "-c", POLICY_CHILD, here, root, repo], limit=POLICY_LIMIT)
+        if r.returncode:
+            return None, (r.stderr.strip().splitlines() or ["no error text"])[-1][:300]
+        answer = json.loads(r.stdout.strip().splitlines()[-1])
+        return {"required": list(answer["required"]), "fingerprint": str(answer["fingerprint"])}, None
+    except subprocess.TimeoutExpired:
+        return None, "it did not answer in time and was stopped"
+    except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
+        return None, f"{type(exc).__name__}: {exc}"
+
+
+def served(also, before):
+    """(repositories as (repo, local), {name: why it could not be read}, gated set to keep).
+
+    The gated ones on this machine (main requires the receipt), then those the wrapper names
+    itself. `before` is the gated set of the last cycle. It is only used to notice one that has
+    gone: no policy answer is ever served from it."""
+    named, found, errors, gated, open_main = {}, {}, {}, {}, set()
+    for pair in also.split():
+        repo, _, local = pair.partition(":")
+        if not receipt_autopublish.is_excluded(repo):
+            named[repo.lower()] = (repo, local)
+    broken = []
+    for repo, patterns in receipt_autopublish.repos(broken):  # hands-off ones are already gone
+        key = repo.lower()
+        if key in named:
+            continue
+        try:
+            root = checkout(repo, patterns)
+        except (subprocess.TimeoutExpired, OSError):
+            errors[repo] = "its checkout could not be read in time"
+            continue
+        if not root:
+            continue
+        answer, why = policy(repo, root)
+        if why:
+            errors[repo] = f"its publication policy could not be read: {why}"
+        elif RECEIPT in answer["required"]:
+            found[key] = (repo, root)
+            gated[key] = {"repo": repo, "fingerprint": answer["fingerprint"], "read_at": time.time()}
+        else:
+            open_main.add(key)
+    for item in broken:
+        errors[str(item)] = "it could not be read while looking for repositories"
+    for key, row in before.items():
+        repo = row["repo"]
+        if key in gated or key in named or key in open_main or receipt_autopublish.is_excluded(repo):
+            continue
+        gated[key] = row
+        errors.setdefault(repo, "it was gated in an earlier cycle and its checkout is no longer found "
+                                "(gated.json in the state folder holds that set)")
+    return list(found.values()) + list(named.values()), errors, gated
+
+
+def in_turn(listed, turn):
+    """RestoreAssist first, the rest starting one further along each cycle, so a cycle that runs
+    out of time does not leave the same repositories unread every time."""
+    first = [p for p in listed if p[0].lower() == FIRST_REPO]
+    rest = sorted((p for p in listed if p[0].lower() != FIRST_REPO), key=lambda p: p[0].lower())
+    n = turn % len(rest) if rest else 0
+    return first + rest[n:] + rest[:n]
+
+
+def repo_list(also, dry_run):
+    """Print one `REPO<tab>name<tab>checkout` line per repository to walk, and one UNKNOWN line
+    for each that could not be read."""
+    folder = cycle_folder()
+    if folder:  # said before any read: a list that dies half way is not an empty list
+        keep(folder / "started", time.time())
+        keep(folder / "repo-errors.json", {"the repository list": "it did not finish being read"})
+    path = STATE / "gated.json"
+    unread = {}
+    try:
+        kept = json.loads(path.read_text()) if os.path.lexists(path) else {"turn": 0, "repos": {}}
+        turn, before = int(kept["turn"]), dict(kept["repos"])
+        before = {key: dict(row, repo=str(row["repo"])) for key, row in before.items()}
+    except (OSError, ValueError, KeyError, TypeError):
+        turn, before = 0, {}
+        unread = {"the repositories gated last cycle": f"{path.name} could not be read"}
+    listed, errors, gated = served(also, before)
+    errors.update(unread)
+    listed = in_turn(listed, turn)
+    if folder:
+        keep(folder / "repo-errors.json", errors)
+        for repo, local in listed:
+            keep(plan_path(folder, repo), unread_plan(repo, local, "the run ended before its report"))
+    if not dry_run and not unread:  # a set that could not be read is kept for a person to look at
+        keep(path, {"turn": turn + 1, "repos": gated})
+    for repo, local in listed:
+        print(f"REPO\t{repo}\t{local}")
+    for repo, why in sorted(errors.items()):
+        print(f"UNKNOWN {repo}: {why}")
+    return 2 if errors else 0
+
+
+def view_header(now):
+    here = board_outbox.where()
+    dirty = {True: "yes", False: "no"}.get(here["dirty"], "unknown")
+    return (f"# Pull requests, {at_time(now)}", f"Code revision: {here['revision']}, dirty: {dirty}",
+            f"Host: {here['host']}, interpreter: {here['interpreter']}")
+
+
+def finish(dry_run):
+    """After every repo of a cycle has been surveyed: write the view, act, write it again with
+    what the actions found, and leave the summary the heartbeat carries."""
+    folder = cycle_folder()
+    if folder is None:
+        print("SHEPHERD_READ_FAILED --finish needs PR_OWNER_CYCLE")
+        return 2
+    shared = load_json(folder / "shared.json", None) or shared_reads(dry_run)
+    plans = load_plans(folder)
+    errors = load_json(folder / "repo-errors.json", {})
+    now = time.time()
+    ages = aged(plans, shared, now, dry_run)
+    header = view_header(now)
+
+    def write(unfinished):
+        text, summary = founder_view(plans, shared, errors, ages, unfinished, header, now)
+        STATE.mkdir(parents=True, exist_ok=True)
+        state_write.write_atomic(STATE / "view.md", text.encode())
+        keep(folder / "summary.json", summary)
+        return text
+
+    text = write([])  # first, so a run that dies while acting has still said what it saw
+    print("\n".join(text.splitlines()[:6]), flush=True)  # the run report carries the same header
+    unfinished = act(plans, shared, dry_run)
+    write(unfinished)
+    for other in folder.parent.iterdir():
+        if other != folder and not dry_run:
+            shutil.rmtree(other, ignore_errors=True)
+    return 2 if shared["board_error"] or unfinished or errors else 0
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--repo", required=True)
-    ap.add_argument("--local", required=True, help="local clone whose worktrees hold receipts")
+    ap.add_argument("--repo")
+    ap.add_argument("--local", help="local clone whose worktrees hold receipts")
+    ap.add_argument("--finish", action="store_true", help="write the view and act, after the repos of a cycle")
+    ap.add_argument("--repo-list", action="store_true", help="say which repositories a cycle walks")
+    ap.add_argument("--also", default="", help="repo:checkout pairs served whatever their policy")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
+    if not (a.finish or a.repo_list) and not (a.repo and a.local):
+        ap.error("--repo and --local are required")
     set_deadline()
     previous = signal.signal(signal.SIGALRM, out_of_time)
-    if DEADLINE != float("inf"):
-        signal.alarm(max(1, int(time_left()) + BACKSTOP))
+    if DEADLINE != float("inf"):  # --finish always gets time to write the view
+        signal.alarm(max(BACKSTOP if a.finish else 1, int(time_left()) + BACKSTOP))
     try:
-        return cycle(a)
+        if a.repo_list:
+            return repo_list(a.also, a.dry_run)
+        return finish(a.dry_run) if a.finish else cycle(a)
     except OutOfTime:
         print("SHEPHERD_READ_FAILED the run passed its deadline and was stopped: every PR not "
               "reported above is UNKNOWN")
@@ -994,14 +1413,19 @@ def cycle(a):
         return 0
     if not a.dry_run:
         STATE.mkdir(parents=True, exist_ok=True)
-    shared = shared_reads(a.dry_run)
+    folder = cycle_folder()
+    if folder:  # said before any read: a repo whose run dies is unknown, never absent
+        keep(plan_path(folder, a.repo), unread_plan(a.repo, a.local, "the run ended before its report"))
+    shared = cycle_shared(folder, a.dry_run) if folder else shared_reads(a.dry_run)
     if shared["board_error"]:
         print(f"SHEPHERD_READ_FAILED the board could not be read: {shared['board_error'][:300]}. No card is "
               "changed and nothing is started; a PR without a recorded hold is UNKNOWN", flush=True)
     plan = survey(a.repo, a.local, shared, a.dry_run)
+    if folder:
+        keep(plan_path(folder, a.repo), plan)
     if plan["unreadable"]:
         return 2
-    failed = plan["failed"] + act([plan], shared, a.dry_run)
+    failed = plan["failed"] + ([] if folder else act([plan], shared, a.dry_run))  # --finish acts for a cycle
     if failed:
         print(f"SHEPHERD_READ_FAILED GitHub could not be read for PR(s) {sorted(set(failed))}: "
               "reported UNKNOWN or held, never ready")

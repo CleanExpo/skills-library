@@ -1048,27 +1048,8 @@ class WrapperTest(HomeCase):
         self.assertIn("(exit 2)", (self.state / "latest.txt").read_text())
         self.assertEqual(self.failed()["failures"], ["CleanExpo/B"])
 
-    def test_wrapper_default_repo_list_covers_skills_library(self):
-        # UNI-3620: skills-library's own PRs were never walked, so nothing said when one was
-        # ready. This runs the wrapper with its DEFAULT list (no SHEPHERD_REPOS) against a
-        # stand-in shepherd that only records which repos it was asked to walk.
-        (self.scripts / "pr_shepherd.py").write_text(
-            "import os, sys\nsys.path.insert(0, os.path.dirname(__file__))\nimport bot_receipt\n"
-            "if __name__ == '__main__':\n"
-            "    with open(os.path.expanduser('~/walked.txt'), 'a') as f:\n"
-            "        f.write(' '.join(sys.argv[1:]) + '\\n')\n")
-        tmp = self.home / "tmp"
-        tmp.mkdir(exist_ok=True)
-        env = {"HOME": str(self.home), "PATH": "/usr/bin:/bin", "TMPDIR": str(tmp),
-               "SHEPHERD_SCRIPTS": str(self.scripts), "BOARD_SSH_HOST": "shepherd-test.invalid",
-               "JEV_WATCH_DRY": "1"}
-        r = subprocess.run(["/bin/bash", str(self.scripts / "pr_shepherd_all.sh")],
-                           env=env, capture_output=True, text=True, timeout=120)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        walked = (self.home / "walked.txt").read_text().splitlines()
-        self.assertEqual(walked, [f"--repo CleanExpo/{repo} --local {self.home}/{folder}" for repo, folder in (
-            ("Unite-Group", "Unite-Group"), ("RestoreAssist", "RestoreAssist"), ("CARSI", "CARSI"),
-            ("Pi-Dev-Ops", "Pi-Dev-Ops"), ("skills-library", ".claude"))])
+    # The wrapper's default repository list is derived since UNI-3748: test_pr_exclusions.py
+    # runs it, skills-library from ~/.claude (UNI-3620) and CARSI and Pi-Dev-Ops included.
 
 
 if __name__ == "__main__":

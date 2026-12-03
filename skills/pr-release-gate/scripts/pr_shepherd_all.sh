@@ -22,12 +22,29 @@
 #     append to a scratch report file let a run publish a truncated report and exit 0.) The
 #     exit status is computed explicitly (RC), never left to a last command.
 # To stop it (UNI-3748): create ~/.local/state/pr-shepherd/PAUSE; remove the file to resume.
+# One cycle (UNI-3748): the repository list, each repository surveyed, then `--finish` writes
+# view.md and does the mechanical steps; every exit leaves a heartbeat on the board host.
 # Test hooks (tests/test_pr_shepherd.py): SHEPHERD_SCRIPTS, SHEPHERD_REPOS, SHEPHERD_PYTHON.
 export PATH="/Users/phillmcgurk/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 unset GIT_ASKPASS
-STATE="$HOME/.local/state/pr-shepherd"
+STATE="${PR_OWNER_STATE:-$HOME/.local/state/pr-shepherd}"
 SCRIPTS="${SHEPHERD_SCRIPTS:-$HOME/.claude/skills/pr-release-gate/scripts}"
 PY="${SHEPHERD_PYTHON:-/usr/bin/python3}"
+# Served whatever their publication policy says: walked before the list was derived.
+ALSO_SERVED="CleanExpo/CARSI:$HOME/CARSI CleanExpo/Pi-Dev-Ops:$HOME/Pi-Dev-Ops"
+CYCLE=""
+PAUSED=""
+heartbeat() {
+  code=$?
+  trap - EXIT
+  set -- --exit "$code"
+  [ -n "$PAUSED" ] && set -- "$@" --paused
+  [ -n "$CYCLE" ] && [ -f "$STATE/cycle/$CYCLE/summary.json" ] && set -- "$@" --summary "$STATE/cycle/$CYCLE/summary.json"
+  "$PY" "$SCRIPTS/board_outbox.py" beat "$@" > /dev/null || echo "pr_shepherd_all.sh: the heartbeat was not written" >&2
+  exit "$code"
+}
+trap heartbeat EXIT
+trap 'exit 143' HUP INT TERM
 SW() { "$PY" "$SCRIPTS/state_write.py" "$@"; }
 die() { echo "pr_shepherd_all.sh: $*" >&2; exit 1; }
 RC=0
@@ -40,13 +57,16 @@ if [ -e "$PAUSE" ] || [ -L "$PAUSE" ]; then
   since="an unknown time"
   [ -e "$PAUSE" ] && since="$(date -u -r "$PAUSE" +%Y-%m-%dT%H:%M:%SZ)"
   echo "pr_shepherd_all.sh: paused since $since; nothing was run or written. Remove $PAUSE to resume."
+  PAUSED=1
   exit 0
 fi
 
 SW probe "$STATE" || die "state folder $STATE is not writable; no repo was run and no report can be kept"
 STAMP="$(date -u +%Y%m%dT%H%MZ)"
 OUT="$STATE/report-$STAMP.txt"
-REPOS="${SHEPHERD_REPOS:-CleanExpo/Unite-Group:$HOME/Unite-Group CleanExpo/RestoreAssist:$HOME/RestoreAssist CleanExpo/CARSI:$HOME/CARSI CleanExpo/Pi-Dev-Ops:$HOME/Pi-Dev-Ops CleanExpo/skills-library:$HOME/.claude}"
+CYCLE="$(date -u +%Y%m%dT%H%M%S)-$$"
+export PR_OWNER_CYCLE="$CYCLE"
+export PR_OWNER_DEADLINE="${PR_OWNER_DEADLINE:-$(($(date +%s) + 1200))}"
 FAILED_FILE="$STATE/FAILED.list"
 SW replace "$FAILED_FILE" < /dev/null || die "cannot write $FAILED_FILE; no repo was run"
 
@@ -65,15 +85,31 @@ publish_report() {
 }
 
 say "PR shepherd run $STAMP"
-canary="$("$PY" -c "import sys; sys.path.insert(0, sys.argv[1]); import bot_receipt, pr_shepherd" "$SCRIPTS" 2>&1)"
+canary="$("$PY" -c "import sys; sys.path.insert(0, sys.argv[1]); import bot_receipt, pr_shepherd, board_outbox, shepherd_watch" "$SCRIPTS" 2>&1)"
 crc=$?
 say_out "$canary"
 if [ "$crc" -ne 0 ]; then
-  say "SHEPHERD_CANARY_FAILED: pr_shepherd or bot_receipt does not import from $SCRIPTS"
+  say "SHEPHERD_CANARY_FAILED: pr_shepherd, bot_receipt, board_outbox or shepherd_watch does not import from $SCRIPTS"
   note_failure "canary"
 else
-  for pair in $REPOS; do
-    repo="${pair%%:*}"; local_path="${pair#*:}"
+  # LIST: one "REPO<tab>name<tab>checkout" line per repo; any other line is for the report.
+  LIST=""
+  if [ -n "${SHEPHERD_REPOS:-}" ]; then
+    for pair in $SHEPHERD_REPOS; do LIST="${LIST}REPO"$'\t'"${pair%%:*}"$'\t'"${pair#*:}"$'\n'; done
+  else
+    LIST="$("$PY" "$SCRIPTS/pr_shepherd.py" --repo-list --also "$ALSO_SERVED" 2>&1)"
+    [ "$?" -eq 0 ] || note_failure "repository list"
+  fi
+  # split in memory: a here-document would need a scratch file and could drop the whole list
+  oldifs="$IFS"; IFS=$'\n'; set -f
+  lines=($LIST)
+  set +f; IFS="$oldifs"
+  for line in "${lines[@]}"; do
+    case "$line" in
+      REPO$'\t'*) ;;
+      *) say "$line"; continue ;;
+    esac
+    pair="${line#*$'\t'}"; repo="${pair%%$'\t'*}"; local_path="${pair#*$'\t'}"
     say ""
     say "=== $repo"
     out="$("$PY" "$SCRIPTS/pr_shepherd.py" --repo "$repo" --local "$local_path" 2>&1)"
@@ -84,7 +120,18 @@ else
       note_failure "$repo"
     fi
   done
+  if [ -f "$STATE/cycle/$CYCLE/started" ]; then
+    out="$("$PY" "$SCRIPTS/pr_shepherd.py" --finish 2>&1)"
+    rc=$?
+    # the view's header, then what was done, goes at the top of the run report
+    REPORT="PR shepherd run $STAMP"$'\n'"$out"$'\n'"(view: $STATE/view.md, exit $rc)"$'\n'"${REPORT#*$'\n'}"
+    [ "$rc" -eq 0 ] || note_failure "view"
+  fi
 fi
+out="$("$PY" "$SCRIPTS/shepherd_watch.py" --mac-check 2>&1)"
+rc=$?
+say_out "$out"
+[ "$rc" -eq 0 ] || note_failure "watcher check"
 publish_report
 
 if [ -n "$FAILURES" ]; then

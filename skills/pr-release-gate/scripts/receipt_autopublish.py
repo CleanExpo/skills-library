@@ -66,6 +66,8 @@ DISCOVERY_ROOTS = [
 # /Volumes/Mini Mini 2T Storage/.migration/estate/manifests/CCW-CRM.tsv (prose header only, no
 # machine-readable list, so it is not parsed). An excluded repo gets no gh call and no publish.
 EXCLUDED_REPOS = frozenset({"cleanexpo/ccw-crm"})
+# Repository names refused under any owner (UNI-3748): a moved or forked copy is as hands-off.
+EXCLUDED_NAMES = frozenset({"ccw-crm", "ccw-warehouse"})
 STATE_DIR = HOME / ".claude/state/receipt-autopublish"
 STALL_FILE = Path(os.environ.get(
     "RECEIPT_AUTOPUBLISH_STALL_FILE",
@@ -169,7 +171,7 @@ def excluded_repos() -> set[str]:
 def is_excluded(repo: str) -> bool:
     """Canonical forms only. A name that cannot be parsed is treated as excluded (fail closed)."""
     c = canonical_repo(repo)
-    return c is None or c.lower() in excluded_repos()
+    return c is None or c.lower() in excluded_repos() or c.lower().split("/")[1] in EXCLUDED_NAMES
 
 
 def discover_repos(errors: list[str] | None = None) -> dict[str, list[str]]:

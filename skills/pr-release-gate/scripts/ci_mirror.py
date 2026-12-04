@@ -88,6 +88,11 @@ from typing import NamedTuple
 
 import yaml
 
+# The one owner of feeding a child's stdin (bytes, never text mode). Its folder is put on
+# sys.path here, not left to sys.path[0], because tests and the gate import this file by path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import stdin_bytes  # noqa: E402
+
 STATE = Path.home() / ".local" / "state" / "pr-release-gate" / "ci-mirror"
 EXEMPT_FILE = ".github/ci-mirror.exempt.json"
 # Exemptions for repos whose tree we should not edit just to run a local mirror, keyed by
@@ -1673,8 +1678,10 @@ def sync_stand_in(root: Path, stand_in: Path) -> None:
                      [f"update {ref} {sha}\n" for ref, sha in wanted.items()
                       if have.get(ref) != sha]):
         if commands:
-            subprocess.run(["git", "-C", str(stand_in), "update-ref", "--stdin"],
-                           input="".join(commands), check=True, capture_output=True, text=True)
+            # Bytes, not text mode: on Windows text mode turned each line end into CR LF and
+            # git refused the first line (expected SP but got: ?).
+            stdin_bytes.run(["git", "-C", str(stand_in), "update-ref", "--stdin"],
+                            "".join(commands), check=True, capture_output=True)
     # For SHARED_REF_GUARD: a listed ref that is missing later was deleted after this point.
     hooks = stand_in.parents[1] / "checkout-hooks"
     hooks.mkdir(exist_ok=True)

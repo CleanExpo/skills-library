@@ -63,6 +63,7 @@ from pathlib import Path
 # imports it as a module.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lane_registry  # noqa: E402 - path must be set before this import
+import stdin_bytes  # noqa: E402 - the one owner of feeding a child's stdin (bytes)
 
 HOME = Path.home()
 
@@ -1135,11 +1136,11 @@ def lane_codex(brief: str, workdir: Path, out: Path, base: str, head: str) -> tu
                 with lane_environment(workdir, out) as (env, tmp):
                     env.update(deps.env)
                     cmd, last_msg = _codex_cmd(exe, out, tmp, protect=workdir)
-                    proc = subprocess.run(
+                    proc = stdin_bytes.run(
                         cmd,
-                        input=brief + _shell_run_facts(base, head, "codex", temp_folder=tmp,
-                                                       deps=deps),
-                        cwd=str(copy), text=True, env=env,
+                        brief + _shell_run_facts(base, head, "codex", temp_folder=tmp,
+                                                 deps=deps),
+                        cwd=str(copy), env=env,
                         capture_output=True, timeout=3600,
                     )
             except subprocess.TimeoutExpired:
@@ -1267,8 +1268,8 @@ def _codex_tmp_preflight(workdir: Path, out: Path) -> str | None:
             cmd, last_msg = _codex_cmd(exe, out.parent / f"preflight-{nonce}.json", tmp,
                                        protect=workdir)
             try:
-                proc = subprocess.run(cmd, input=prompt, cwd=str(copy), text=True, env=env,
-                                      capture_output=True, timeout=CODEX_PREFLIGHT_TIMEOUT_S)
+                proc = stdin_bytes.run(cmd, prompt, cwd=str(copy), env=env,
+                                       capture_output=True, timeout=CODEX_PREFLIGHT_TIMEOUT_S)
             except subprocess.TimeoutExpired:
                 return f"the temp-folder preflight run timed out after {CODEX_PREFLIGHT_TIMEOUT_S}s"
             finally:
@@ -1425,10 +1426,10 @@ def lane_minimax(brief: str, workdir: Path, out: Path, base: str, head: str) -> 
         for round_no in range(MINIMAX_REPAIR_ROUNDS + 1):
             timeout = MINIMAX_TIMEOUT_S if round_no == 0 else MINIMAX_REPAIR_TIMEOUT_S
             try:
-                proc = subprocess.run(
+                proc = stdin_bytes.run(
                     [exe, "-p", "--output-format", "json",
                      "--allowedTools", "Bash,Read,Write,Edit,Glob,Grep", *session_args],
-                    input=prompt, cwd=str(workdir), text=True,
+                    prompt, cwd=str(workdir),
                     capture_output=True, timeout=timeout, env=env,
                 )
             except subprocess.TimeoutExpired:
@@ -2215,8 +2216,8 @@ def _patch_ids(workdir: Path, rev_range: str) -> list[str] | None:
                           "--format=commit %H", rev_range], capture_output=True)
     if log.returncode != 0:
         return None
-    ids = subprocess.run(["git", "-C", str(workdir), "patch-id", "--stable"],
-                         input=log.stdout, capture_output=True)
+    ids = stdin_bytes.run(["git", "-C", str(workdir), "patch-id", "--stable"],
+                          log.stdout, decode=False, capture_output=True)
     if ids.returncode != 0:
         return None
     return [line.split()[0] for line in ids.stdout.decode("utf-8", "replace").splitlines()

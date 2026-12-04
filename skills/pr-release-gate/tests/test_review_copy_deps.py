@@ -32,6 +32,7 @@ from unittest import mock
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import independent_review as review  # noqa: E402
+import stdin_bytes  # noqa: E402
 
 BASE = "a" * 40
 REAL_RUN = subprocess.run
@@ -154,7 +155,7 @@ class ReviewCopyDepsTests(unittest.TestCase):
 
         def reviewer(argv, kw):
             seen["rc"] = REAL_RUN([NODE, "test.js"], cwd=kw["cwd"], capture_output=True).returncode
-            seen["brief"] = kw.get("input", "")
+            seen["brief"] = stdin_bytes.fed_text(kw)
 
         self.run_lane(reviewer)
         self.assertEqual(seen.get("rc"), 0, "the reviewer's copy could not run `node test.js`")
@@ -323,7 +324,7 @@ class ReviewCopyDepsTests(unittest.TestCase):
         seen = {}
 
         def reviewer(argv, kw):
-            seen["brief"] = kw.get("input", "")
+            seen["brief"] = stdin_bytes.fed_text(kw)
             Path(kw["cwd"], "reviewer-report.json").write_text(json.dumps(self.pass_report()))
 
         with mock.patch.dict(os.environ, {"FAKE_NPM_EXIT": "1"}):

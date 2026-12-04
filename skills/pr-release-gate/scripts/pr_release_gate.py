@@ -89,8 +89,8 @@ REVIEW_CHECKLIST = {
         "For each guard or allow-list, the bad input was PLANTED AND RUN. Reading "
         "the regex does not discharge this.",
     "clean-environment-suite":
-        "Suites run once, exactly as CI invokes them, under "
-        "`env -i HOME=... PATH=... TERM=dumb`. Record the counts.",
+        "Suites run once, exactly as CI invokes them, through "
+        "`scripts/clean_env.py -- <cmd>` (no shell; UNI-3754). Record the counts.",
     "blast-radius":
         "Direct callers of every changed function or contract were examined.",
     "outbound-actions":

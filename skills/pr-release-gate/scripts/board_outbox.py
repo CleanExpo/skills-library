@@ -39,6 +39,11 @@ change. A hold or step that cannot be confirmed is kept in a second outbox and r
 (a failed review that was never written would let the pull request return to the ready list);
 a clear is never queued.
 
+WHOSE A CARD IS. Two pull requests can share a PR card or merge card id. The url the card stores
+says which one it is about: a write, a queued copy, a hold or a step for the other pull request
+changes nothing and is said (other_pr). A queued step takes the place of the board's only when
+it is newer than all that record knows (step_newer), at replay and in the shepherd's view alike.
+
 A READY CARD (needs_phill true) is never queued: it goes to the board now or not at all.
 Inside the same locked write the board refuses a merge card while any hold on the PR card is
 uncleared for that head, or while a founder step is open and the card does not put it first.
@@ -189,6 +194,54 @@ HOLD_KEYS = ("hold_id", "head", "kind", "link", "recorded_by", "recorded_at",
 STEP_KEYS = ("text", "recorded_by", "recorded_at", "cleared_at")
 HOLD_KINDS = ("review", "ruling")
 STEP_LIMIT = 200
+PR_URL = re.compile(r"https://github\.com/([A-Za-z0-9-]+/[A-Za-z0-9._-]+)/pull/([0-9]+)")
+
+def pr_card_id(repo, number):
+    owner, name = repo.split("/", 1)
+    return ("PR-OWNER-%s-%s-%d" % (owner, name, int(number))).upper()
+
+def merge_card_id(repo, number):
+    return "MAC-MERGE-READY-%s-%d" % (repo.split("/")[-1].upper(), int(number))
+
+# Whose a card is. Two pull requests can share an id: the merge card's leaves the owner out, and
+# the PR card's joins owner and name with a dash that a name may hold. The url a card stores says
+# which pull request it is about, and it is judged here and nowhere else.
+def pr_named(row):
+    """(owner/repo in lower case, number) a card or queued record says it is about, or None."""
+    found = PR_URL.fullmatch(str(row.get("url"))) if isinstance(row, dict) else None
+    return (found.group(1).lower(), int(found.group(2))) if found else None
+
+def same_pr(a, b):
+    return pr_named(a) == pr_named(b)
+
+def other_pr(row, url):
+    """Why a standing card is not the card of the pull request at url, or None. A card that names
+    no pull request is nobody's."""
+    stored = pr_named(row)
+    if stored is not None and stored == pr_named({"url": url}):
+        return None
+    return "card %s belongs to %s, not to %s" % (row.get("id"), row.get("url") or "no pull request", url)
+
+def _step_times(s):
+    """The times a step record knows, or None when one of them cannot be read."""
+    times = [instant(s.get(k)) for k in ("recorded_at", "cleared_at") if s.get(k) is not None]
+    return times if times and None not in times else None
+
+def step_covers(old, new):
+    """Whether the step a record holds is known to be at least as new as one recorded elsewhere."""
+    times, at = _step_times(old) if old else None, instant(new.get("recorded_at"))
+    return bool(times) and at is not None and max(times) >= at
+
+def step_newer(old, new):
+    """Whether a step recorded elsewhere may take the place of the one a record holds: only one
+    recorded after everything the record knows, its recording and its clearing. When that cannot
+    be told it may only add caution: it applies where no step is open."""
+    if old is None:
+        return True
+    times, at = _step_times(old), instant(new.get("recorded_at"))
+    if times is None or at is None:
+        return old.get("cleared_at") is not None
+    return at > max(times)
 
 def is_head(v):
     return isinstance(v, str) and len(v) == 40 and all(c in "0123456789abcdef" for c in v)
@@ -245,6 +298,9 @@ def ready_refusal(card, pr_row):
     why = record_problem(pr_row)
     if why:
         return "the PR card is unreadable (%s)" % why
+    why = other_pr(pr_row, card.get("url"))
+    if why:
+        return why
     if open_holds(pr_row, card.get("head")):
         return "an uncleared hold is recorded on this pull request"
     step = open_step(pr_row)
@@ -272,13 +328,23 @@ FIELDS = ("title", "status", "note", "result", "needs_phill", "url", "owner", "h
           "withdrawn_by", "do_first")
 card = json.loads(sys.argv[1])
 now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+ID_OF = {"PR-OWNER-": pr_card_id, "MAC-MERGE-READY-": merge_card_id}
 def m(d):
     jobs = rows_of(d)
+    named = None
+    for prefix, make in ID_OF.items():
+        if not card["id"].startswith(prefix):
+            continue
+        named = pr_named(card)
+        if named is None or make(*named) != card["id"]:
+            raise ValueError("card refused: it must carry the url of the pull request its id names")
+        standing = find(jobs, card["id"])
+        why = standing is not None and other_pr(standing, card["url"])
+        if why:
+            raise ValueError("card refused, nothing was written: " + why)
     if card["status"] == "todo" and card.get("needs_phill"):
         if card["id"].startswith("MAC-MERGE-READY-"):
-            pr_id = str(card.get("pr_card"))
-            if not (is_head(card.get("head")) and pr_id.startswith("PR-OWNER-")
-                    and pr_id.endswith(card["id"][len("MAC-MERGE-READY"):])):
+            if not (is_head(card.get("head")) and card.get("pr_card") == pr_card_id(*named)):
                 raise ValueError("ready card refused: a merge card must name its PR card and head")
         if card.get("pr_card"):
             why = ready_refusal(card, find(jobs, card["pr_card"]))
@@ -321,14 +387,16 @@ def mutate(d):
     why = record_problem(row)
     if why:
         raise ValueError("PR card %s is unreadable (%s); it must be repaired by hand" % (row.get("id"), why))
+    why = other_pr(row, op["url"])
+    if why:
+        raise ValueError(why + "; nothing was written")
     if kind == "hold":
         if any(h["hold_id"] == op["hold"]["hold_id"] for h in row["holds"]):
             return False
         row["holds"].append(op["hold"])
     elif kind == "step":
-        old = row["founder_step"]
-        if old is not None and max(old["recorded_at"], old["cleared_at"] or "") >= op["step"]["recorded_at"]:
-            return False  # the board already holds something newer: a late replay changes nothing
+        if not step_newer(row["founder_step"], op["step"]):
+            return False  # the board holds something as new: a late replay changes nothing
         row["founder_step"] = op["step"]
     elif kind == "clear-hold":
         h = next((h for h in row["holds"] if h["hold_id"] == op["hold_id"]), None)
@@ -353,7 +421,7 @@ def mutate(d):
         if row.get("status") in CLOSED:
             row["status"] = "todo"
         merge = find(jobs, op["merge_card"])
-        if merge is not None and merge.get("status") not in CLOSED:
+        if merge is not None and merge.get("status") not in CLOSED and not other_pr(merge, op["url"]):
             note = "Withdrawn: a %s was recorded on this pull request (%s)." % (kind, op["link"] or op["pr_card"])
             merge.update(status="superseded", needs_phill=False, withdrawn_by=op["marker"], note=note,
                          result=note, updated=op["now"])
@@ -361,13 +429,13 @@ def mutate(d):
 jobs_lock.update_jobs(path, mutate, timeout=op["lock_wait"])
 with open(path) as f:  # confirmed by what the board now holds, never by what was meant
     row = find(rows_of(json.load(f)), op["pr_card"])
-if row is None or record_problem(row):
+if row is None or record_problem(row) or other_pr(row, op["url"]):
     sys.exit("not confirmed: the board does not show a readable PR card after the write")
 if kind == "hold":
     ok = any(h["hold_id"] == op["hold"]["hold_id"] for h in row["holds"])
 elif kind == "step":
     s = row["founder_step"]
-    ok = s is not None and max(s["recorded_at"], s["cleared_at"] or "") >= op["step"]["recorded_at"]
+    ok = s == op["step"] or step_covers(s, op["step"])
 elif kind == "clear-hold":
     ok = any(h["hold_id"] == op["hold_id"] and h["passed_head"] == op["passed_head"] for h in row["holds"])
 else:
@@ -432,15 +500,6 @@ os.chmod(tmp, 0o644)
 os.replace(tmp, path)
 print("board ok")
 '''
-
-
-def pr_card_id(repo: str, number) -> str:
-    owner, name = repo.split("/", 1)
-    return f"{PR_PREFIX}{owner}-{name}-{int(number)}".upper()
-
-
-def merge_card_id(repo: str, number) -> str:
-    return f"{MERGE_PREFIX}{repo.split('/')[-1].upper()}-{int(number)}"
 
 
 def state_dir() -> Path:
@@ -597,6 +656,23 @@ def _is_card(c) -> bool:
             and isinstance(c.get("title"), str) and c.get("status") in ("todo", "done"))
 
 
+def _same_card(a, b: dict) -> bool:
+    """Whether two queued cards are one card: the same id and, for a pull request's card, the
+    same pull request."""
+    if not isinstance(a, dict) or a.get("id") != b.get("id"):
+        return False
+    return not str(b.get("id")).startswith((PR_PREFIX, MERGE_PREFIX)) or same_pr(a, b)
+
+
+def _take(cards: dict, card: dict) -> tuple[str, dict | None]:
+    """Take this card's queued copy out: (the key it goes back under, the copy or None). Two pull
+    requests can share an id, and neither replaces or drops the other's."""
+    copy = None
+    for key in [k for k, held in cards.items() if _same_card(held, card)]:
+        copy = cards.pop(key)
+    return (card["id"] if card["id"] not in cards else f"{card['id']} {card.get('url')}"), copy
+
+
 def _salvage(raw: bytes) -> tuple[dict, int]:
     """Every parseable card object in an unusable outbox, keyed by card id (a later copy of
     an id wins, as in a normal send), and how many cards were lost. The file's bytes are
@@ -625,7 +701,11 @@ def _salvage(raw: bytes) -> tuple[dict, int]:
             else:
                 i += 1
         lost = max(0, text.count('"id"') - len(found))
-    return {c["id"]: c for c in found}, lost
+    kept: dict = {}
+    for card in found:
+        key, _ = _take(kept, card)
+        kept[key] = card
+    return kept, lost
 
 
 def _set_aside(p: Path) -> dict:
@@ -753,8 +833,8 @@ def send_ok(card: dict) -> tuple[bool, str]:
     try:
         try:
             cards = _read()
-            cards.pop(card["id"], None)  # this send supersedes any queued copy ...
-            cards[card["id"]] = card     # ... and goes last, after what was queued before it
+            key, _ = _take(cards, card)  # this send supersedes its queued copy ...
+            cards[key] = card            # ... and goes last, after what was queued before it
             _write(cards)                # durable first: from here the card is held
         except OSError as exc:
             return False, f"board card NOT updated and NOT queued: {type(exc).__name__}"
@@ -766,7 +846,7 @@ def send_ok(card: dict) -> tuple[bool, str]:
             return True, f"board card held in outbox; clearing it failed ({type(exc).__name__}), replayed next run"
     finally:
         lock.__exit__(None, None, None)
-    return True, _outcome(card["id"], cards, refused, down)
+    return True, _outcome(key, cards, refused, down)
 
 
 def _send_ready(card: dict) -> tuple[bool, str]:
@@ -775,10 +855,11 @@ def _send_ready(card: dict) -> tuple[bool, str]:
     try:
         with _Locked():
             waiting = _replay_holds()
-            if any(o["pr_card"] == card.get("pr_card") for o in waiting):
+            if any(o["pr_card"] == card.get("pr_card") and (pr_named(card) is None or same_pr(o, card))
+                   for o in waiting):
                 return False, "ready card not sent: a hold or step for this pull request has not reached the board"
             cards = _read()
-            close = cards.pop(card["id"], None)
+            key, close = _take(cards, card)
             refused, why = _replay(cards)
             taken = False
             if not why:
@@ -787,7 +868,7 @@ def _send_ready(card: dict) -> tuple[bool, str]:
                 except BoardDown as exc:
                     why = str(exc)
             if not taken and close is not None and not _is_ready(close):
-                cards[card["id"]] = close
+                cards[key] = close
             _write(cards)
     except (OSError, ValueError) as exc:
         return False, f"ready card not sent: the outbox could not be used ({type(exc).__name__})"
@@ -813,7 +894,7 @@ def _outcome(cid: str, kept: dict, refused: dict, down: str) -> str:
 # ------------------------------------------------------------------ holds and founder steps
 
 def _op_key(op: dict) -> tuple:
-    return (op["pr_card"], op["op"], op["hold"]["hold_id"] if op["op"] == "hold" else "")
+    return (op["pr_card"], pr_named(op), op["op"], op["hold"]["hold_id"] if op["op"] == "hold" else "")
 
 
 def pending_ops() -> list:
@@ -825,7 +906,7 @@ def pending_ops() -> list:
     data = json.loads(p.read_text())
     if not (isinstance(data, list) and all(
             isinstance(o, dict) and o.get("op") in ("hold", "step") and isinstance(o.get("pr_card"), str)
-            and isinstance(o.get(o["op"]), dict) for o in data)):
+            and isinstance(o.get(o["op"]), dict) and pr_named(o) is not None for o in data)):
         raise ValueError(f"{p} is not a list of holds and steps; repair it by hand")
     return data
 
@@ -966,14 +1047,14 @@ def clear_hold(repo: str, number: int, hold_id: str, passed_head: str, link: str
     op = _target(repo, number)
     op.update(op="clear-hold", hold_id=_needed(hold_id, "the hold id"), passed_head=_head(passed_head),
               link=_needed(link, "a link"))
-    return _clear(op, lambda o: o["pr_card"] == op["pr_card"] and o["op"] == "hold"
+    return _clear(op, lambda o: o["pr_card"] == op["pr_card"] and same_pr(o, op) and o["op"] == "hold"
                   and o["hold"]["hold_id"] == op["hold_id"])
 
 
 def clear_step(repo: str, number: int) -> tuple[bool, str]:
     op = _target(repo, number)
     op.update(op="clear-step", link="")
-    return _clear(op, lambda o: o["pr_card"] == op["pr_card"] and o["op"] == "step")
+    return _clear(op, lambda o: o["pr_card"] == op["pr_card"] and same_pr(o, op) and o["op"] == "step")
 
 
 # ------------------------------------------------------------------ heartbeat

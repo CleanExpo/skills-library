@@ -53,7 +53,8 @@ def ready_card(head, note="READY FOR PHILL'S MERGE", do_first=False, **extra):
 
 
 def close_card():
-    return {"id": MERGE_ID, "title": "merge me", "status": "done", "note": "closed", "result": "closed"}
+    return {"id": MERGE_ID, "title": "merge me", "status": "done", "note": "closed", "result": "closed",
+            "url": "https://github.com/CleanExpo/RestoreAssist/pull/2715"}
 
 
 class Case(unittest.TestCase):
@@ -151,8 +152,7 @@ class HoldCommands(Case):
 
     def test_a_hold_withdraws_the_standing_merge_card_and_reopens_a_closed_pr_card(self):
         sb = self.sandbox()
-        sb.seed({"id": MERGE_ID, "title": "m", "status": "todo", "needs_phill": True},
-                {"id": PR_ID, "title": "p", "status": "superseded", "schema": 1, "holds": [], "founder_step": None})
+        sb.seed(h.merge_row(), dict(h.pr_card(), status="superseded"))
         self.hold(sb)
         merge, row = sb.rows()[MERGE_ID], sb.rows()[PR_ID]
         self.assertEqual((merge["status"], merge["needs_phill"]), ("superseded", False))
@@ -402,6 +402,7 @@ class CardWritesStayInTheirFields(Case):
         before = sb.rows()[PR_ID]
         ob = sb.load(self, "board_outbox")
         held, msg = ob.send_ok({"id": PR_ID, "title": "new title", "status": "todo", "note": "n", "holds": [],
+                                "url": url_of(h.RA, 2715),
                                 "founder_step": {"text": "x"}, "claimed_by": "someone", "schema": 2})
         self.assertTrue(held, msg)
         row = sb.rows()[PR_ID]
@@ -567,6 +568,362 @@ class Heartbeat(Case):
         sb.flag("ssh.down")
         self.cli(sb, "beat", "--exit", "0", ok=False)
         self.assertEqual([p.name for p in sb.state.glob("*.json")], [])
+
+
+# ---- two pull requests can share a card id: the stored url says whose a card is (UNI-3748 1b) ----
+
+HYPHEN_OWNER, HYPHEN_NAME = "Ab-Cd/Ef", "Ab/Cd-Ef"  # both own PR-OWNER-AB-CD-EF-7
+SHARED_ID = "PR-OWNER-AB-CD-EF-7"
+OTHER = "Other/RestoreAssist"  # its merge card id is the one CleanExpo/RestoreAssist #2715 has
+OTHER_PR_ID = "PR-OWNER-OTHER-RESTOREASSIST-2715"
+
+
+def url_of(repo, number):
+    return "https://github.com/%s/pull/%d" % (repo, number)
+
+
+def theirs(*holds, step=None):
+    """The owner card of HYPHEN_OWNER #7, standing under the id HYPHEN_NAME #7 also has."""
+    return h.pr_card(*holds, step=step, card_id=SHARED_ID, url=url_of(HYPHEN_OWNER, 7))
+
+
+def on(repo, number):
+    return ("--repo", repo, "--pr", str(number))
+
+
+def their_ready(repo, merge_id):
+    return ready_card(HEAD_A, id=merge_id, pr_card=SHARED_ID, url=url_of(repo, 7))
+
+
+def queued_urls(sb):
+    p = sb.state / "board-holds-outbox.json"
+    return sorted(o["url"] for o in json.loads(p.read_text())) if p.is_file() else []
+
+
+def no_record_lands_on_their_card(case, sb):
+    sb.seed(theirs(h.hold(), step="their step"))
+    before = sb.rows()[SHARED_ID]
+    said = ("--link", LINK)
+    for args in (("hold", *on(HYPHEN_NAME, 7), "--head", HEAD_C, "--kind", "review", *said, "--by", "captain"),
+                 ("step", *on(HYPHEN_NAME, 7), "--text", "not theirs", "--by", "captain"),
+                 ("clear-hold", *on(HYPHEN_NAME, 7), "--hold-id", "h1", "--passed-head", HEAD_B, *said),
+                 ("clear-step", *on(HYPHEN_NAME, 7))):
+        r = sb.py("board_outbox.py", *args)
+        case.assertEqual(sb.rows()[SHARED_ID], before, args[0] + " was written on another pull request's card")
+        case.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        case.assertIn("belongs to " + url_of(HYPHEN_OWNER, 7), r.stdout + r.stderr)
+
+
+def another_owners_merge_card_is_not_withdrawn(case, sb):
+    sb.seed(h.merge_row())
+    r = sb.py("board_outbox.py", "hold", *on(OTHER, 2715), "--head", HEAD_A, "--kind", "review",
+              "--link", LINK, "--by", "captain")
+    case.assertEqual(sb.rows()[MERGE_ID]["status"], "todo", "another owner's merge card was withdrawn")
+    case.assertEqual((r.returncode, len(sb.rows()[OTHER_PR_ID]["holds"])), (0, 1), r.stdout + r.stderr)
+
+
+def no_card_write_takes_over(case, sb):
+    sb.seed(h.merge_row())
+    before = sb.rows()[MERGE_ID]
+    ob = sb.load(case, "board_outbox")
+    held, msg = ob.send_ok(ready_card(HEAD_A, url=url_of(OTHER, 2715), pr_card=OTHER_PR_ID))
+    case.assertEqual(sb.rows()[MERGE_ID], before, "a ready card was written over another owner's")
+    case.assertFalse(held, msg)
+    case.assertIn("belongs to " + url_of(h.RA, 2715), msg)
+    ob.send_ok(dict(close_card(), url=url_of(OTHER, 2715)))
+    case.assertEqual(sb.rows()[MERGE_ID], before, "another owner's merge card was closed")
+
+
+def their_pr_card_refuses_a_ready_card(case, sb):
+    sb.seed(theirs())
+    ob = sb.load(case, "board_outbox")
+    held, msg = ob.send_ok(their_ready(HYPHEN_NAME, "MAC-MERGE-READY-CD-EF-7"))
+    case.assertNotIn("MAC-MERGE-READY-CD-EF-7", sb.rows(), "a ready card was passed on another's PR card")
+    case.assertFalse(held, msg)
+    case.assertIn("belongs to " + url_of(HYPHEN_OWNER, 7), msg)
+
+
+def queued_cards_do_not_replace_each_other(case, sb):
+    ob = sb.load(case, "board_outbox")
+    sb.flag("ssh.down")
+    ob.send_ok(close_card())
+    ob.send_ok(dict(close_card(), url=url_of(OTHER, 2715)))
+    ob.send_ok(dict(close_card(), note="closed again"))  # replaces its own queued copy only
+    case.assertEqual(sorted((c["url"], c["note"]) for c in ob.pending().values()),
+                     [(url_of(h.RA, 2715), "closed again"), (url_of(OTHER, 2715), "closed")],
+                     "a queued card of one pull request replaced another's")
+
+
+class CardIdentity(Case):
+    def test_no_hold_step_or_clear_lands_on_another_pull_requests_card(self):
+        no_record_lands_on_their_card(self, self.sandbox())
+
+    def test_the_owner_of_the_card_writes_it_whatever_the_case_of_its_name(self):
+        sb = self.sandbox()
+        sb.seed(theirs())
+        self.cli(sb, "step", *on(HYPHEN_OWNER.lower(), 7), "--text", "mine", "--by", "captain")
+        self.assertEqual(sb.rows()[SHARED_ID]["founder_step"]["text"], "mine")
+
+    def test_a_hold_does_not_withdraw_another_owners_merge_card(self):
+        another_owners_merge_card_is_not_withdrawn(self, self.sandbox())
+
+    def test_a_card_write_never_takes_over_another_pull_requests_card(self):
+        no_card_write_takes_over(self, self.sandbox())
+
+    def test_a_ready_card_is_refused_on_another_pull_requests_record(self):
+        their_pr_card_refuses_a_ready_card(self, self.sandbox())
+
+    def test_a_card_that_does_not_say_whose_it_is_writes_nothing(self):
+        sb = self.sandbox()
+        sb.seed(h.merge_row())
+        before = sb.rows()[MERGE_ID]
+        ob = sb.load(self, "board_outbox")
+        nameless = {k: v for k, v in close_card().items() if k != "url"}
+        for card in (nameless, dict(close_card(), url=url_of(h.RA, 9)), dict(close_card(), url="soon")):
+            ob.send_ok(card)
+            self.assertEqual(sb.rows()[MERGE_ID], before, "written by a card naming %r" % card.get("url"))
+
+    def test_a_standing_card_that_names_no_pull_request_is_never_written_over(self):
+        sb = self.sandbox()
+        sb.seed({k: v for k, v in h.merge_row().items() if k != "url"})
+        before = sb.rows()[MERGE_ID]
+        sb.load(self, "board_outbox").send_ok(close_card())
+        self.assertEqual(sb.rows()[MERGE_ID], before)
+
+    def test_queued_cards_of_two_pull_requests_do_not_replace_each_other(self):
+        queued_cards_do_not_replace_each_other(self, self.sandbox())
+
+    def test_a_ready_card_does_not_drop_another_pull_requests_queued_close(self):
+        sb = self.sandbox()
+        sb.seed(h.merge_row(url=url_of(OTHER, 2715)))
+        ob = sb.load(self, "board_outbox")
+        sb.flag("ssh.down")
+        ob.send_ok(close_card())  # CleanExpo's, which the board will refuse
+        sb.flag("ssh.down", False)
+        held, msg = ob.send_ok(ready_card(HEAD_A, url=url_of(OTHER, 2715), pr_card=OTHER_PR_ID))
+        self.assertTrue(held, msg)
+        self.assertEqual([c["url"] for c in ob.pending().values()], [url_of(h.RA, 2715)])
+
+    def test_both_cards_survive_an_outbox_that_was_cut_off(self):
+        sb = self.sandbox()
+        sb.state.mkdir(parents=True, exist_ok=True)
+        both = [close_card(), dict(close_card(), url=url_of(OTHER, 2715))]
+        (sb.state / "board-outbox.json").write_text(json.dumps(both)[:-1])
+        ob = sb.load(self, "board_outbox")
+        self.assertEqual(sorted(c["url"] for c in ob.pending().values() if c["id"] == MERGE_ID),
+                         [url_of(h.RA, 2715), url_of(OTHER, 2715)])
+
+    def test_queued_steps_of_two_pull_requests_are_both_kept(self):
+        sb = self.sandbox()
+        sb.flag("ssh.down")
+        for repo in (HYPHEN_OWNER, HYPHEN_NAME):
+            self.cli(sb, "step", *on(repo, 7), "--text", "for " + repo, "--by", "captain", ok=False)
+        self.assertEqual(queued_urls(sb), [url_of(HYPHEN_OWNER, 7), url_of(HYPHEN_NAME, 7)])
+
+    def waiting_step_of_the_other(self, sb, step=None):
+        """The board holds HYPHEN_OWNER's card; a step for HYPHEN_NAME could not land and waits."""
+        sb.seed(theirs(step=step))
+        sb.flag("ssh.down")
+        self.cli(sb, "step", *on(HYPHEN_NAME, 7), "--text", "not theirs", "--by", "captain", ok=False)
+        sb.flag("ssh.down", False)
+
+    def test_a_clear_drops_only_its_own_pull_requests_queued_copy(self):
+        sb = self.sandbox()
+        self.waiting_step_of_the_other(sb, step="their step")
+        self.cli(sb, "clear-step", *on(HYPHEN_OWNER, 7))
+        self.assertEqual(queued_urls(sb), [url_of(HYPHEN_NAME, 7)])
+
+    def test_another_pull_requests_waiting_step_does_not_block_a_ready_card(self):
+        sb = self.sandbox()
+        self.waiting_step_of_the_other(sb)
+        held, msg = sb.load(self, "board_outbox").send_ok(their_ready(HYPHEN_OWNER, "MAC-MERGE-READY-EF-7"))
+        self.assertTrue(held, msg)
+
+    def test_a_queued_record_that_names_no_pull_request_is_not_read_as_nothing(self):
+        sb = self.sandbox()
+        sb.state.mkdir(parents=True, exist_ok=True)
+        op = {k: v for k, v in queued_step(T2).items() if k != "url"}
+        (sb.state / "board-holds-outbox.json").write_text(json.dumps([op]))
+        ob = sb.load(self, "board_outbox")
+        with self.assertRaises(ValueError):
+            ob.pending_ops()
+
+
+def a_clash_is_said_and_never_ready(case, sb, board, repo, number, owner):
+    """`board` stands under an id of `repo` #`number` and is the card of `owner`'s pull request."""
+    sb.seed(board)
+    before = sb.rows()[board["id"]]
+    sb.prs(h.ready(number), repo=repo)
+    r = sb.shepherd(repo=repo)
+    case.assertIn("REVIEW HELD", r.stdout, r.stdout + r.stderr)
+    case.assertNotIn("RULING NEEDED", r.stdout)
+    case.assertNotIn("READY FOR PHILL", r.stdout)
+    whole = sb.wrapper(repos="%s:/nowhere" % repo)  # a whole cycle, which writes the view
+    view = sb.view()
+    case.assertNotIn("READY FOR PHILL", whole.stdout + sb.report())
+    case.assertEqual(sb.rows()[board["id"]], before, "another pull request's card was written")
+    case.assertEqual([j["id"] for j in sb.rows().values() if j.get("needs_phill") and j["id"] != board["id"]], [])
+    cannot = view.split("## Cannot confirm", 1)
+    case.assertEqual(len(cannot), 2, "the clash is not in the view:\n" + view + whole.stdout + whole.stderr)
+    case.assertIn("belongs to " + owner, cannot[1])
+    case.assertIn(url_of(repo, number), cannot[1])
+    queue = sb.state / "board-outbox.json"
+    case.assertNotIn(board["id"], queue.read_text() if queue.is_file() else "")
+
+
+def pr_card_clash(case, sb):
+    a_clash_is_said_and_never_ready(case, sb, theirs(h.hold("ruling")), HYPHEN_NAME, 7, url_of(HYPHEN_OWNER, 7))
+
+
+class CardIdentityInTheCycle(Case):
+    def test_another_owners_pr_card_is_said_and_its_holds_are_not_applied(self):
+        pr_card_clash(self, self.sandbox())
+
+    def test_another_owners_merge_card_is_said_and_never_written(self):
+        a_clash_is_said_and_never_ready(self, self.sandbox(), h.merge_row(), OTHER, 2715, url_of(h.RA, 2715))
+
+    def test_a_card_raised_here_before_the_clash_is_not_closed_over_theirs(self):
+        for state in ("OPEN", "MERGED"):
+            with self.subTest(state):
+                sb = self.sandbox()
+                sb.seed(h.merge_row())
+                before = sb.rows()[MERGE_ID]
+                sb.state.mkdir(parents=True, exist_ok=True)
+                (sb.state / "Other__RestoreAssist-merge-cards.json").write_text(
+                    json.dumps({"2715": {"head": HEAD_A, "kind": "ready"}}))
+                sb.prs(h.red() if state == "OPEN" else h.ready(state="MERGED", unlisted=True), repo=OTHER)
+                r = sb.shepherd(repo=OTHER)
+                self.assertEqual(sb.rows()[MERGE_ID], before, r.stdout + r.stderr)
+                self.assertIn("belongs to " + url_of(h.RA, 2715), r.stdout)
+
+    def test_a_cycle_does_not_take_another_repositorys_card_for_its_own(self):
+        sb = self.sandbox()
+        sb.seed(theirs())
+        sb.prs(h.ready(7, state="MERGED", unlisted=True), repo=HYPHEN_NAME)
+        r = sb.shepherd(repo=HYPHEN_NAME)
+        self.assertEqual(sb.rows()[SHARED_ID]["status"], "todo", "another repository's card was closed\n" + r.stdout)
+
+    def test_nothing_is_started_under_a_card_that_is_anothers(self):
+        for board, repo, number in ((theirs(), HYPHEN_NAME, 7), (h.merge_row(), OTHER, 2715)):
+            with self.subTest(repo):
+                sb = self.sandbox()
+                sb.seed(board)
+                ps = sb.load(self, "board_outbox", "pr_shepherd")[1]
+                self.assertIn("not started", ps.still_clear(repo, number, HEAD_A) or "")
+
+
+class CardIdentityMutantsGoRed(Case):
+    def red(self, scenario, script, old, new, why):
+        sb = self.sandbox()
+        sb.edit(script, old, new)
+        with self.assertRaisesRegex(AssertionError, why):
+            scenario(self, sb)
+
+    def test_a_card_taken_as_ones_own_by_its_id_alone(self):
+        check = 'if stored is not None and stored == pr_named({"url": url}):'
+        for scenario, why in ((no_record_lands_on_their_card, "written on another pull request's card"),
+                              (another_owners_merge_card_is_not_withdrawn, "was withdrawn"),
+                              (no_card_write_takes_over, "written over another owner's"),
+                              (their_pr_card_refuses_a_ready_card, "passed on another's PR card")):
+            self.red(scenario, "board_outbox.py", check, "if True:", why)
+
+    def test_queued_cards_told_apart_by_their_id_alone(self):
+        self.red(queued_cards_do_not_replace_each_other, "board_outbox.py",
+                 "return pr_named(a) == pr_named(b)", "return True", "replaced another's")
+
+    def test_a_clash_that_does_not_hold_the_pull_request(self):
+        self.red(pr_card_clash, "pr_shepherd.py", 'if c.f.get("card_clash"):', "if False:", "REVIEW HELD")
+
+    def test_a_clash_that_is_not_said_in_the_view(self):
+        self.red(pr_card_clash, "pr_shepherd.py", 'for e in entries if e.get("clash")]',
+                 'for e in entries if e.get("clash") and False]', "the clash is not in the view")
+
+
+# ---- a queued step takes the place of the board's only when it is newer (UNI-3748 1b) -------------
+
+T1, T2, T3 = ("2026-12-01T00:00:00+00:00", "2026-12-02T00:00:00+00:00", "2026-12-03T00:00:00+00:00")
+# name: (board step recorded, board step cleared, queued step recorded, queued applies, queue kept)
+ORDER = {
+    "older than the board's step": (T2, None, T1, False, False),
+    "older than the board's clear": (T1, T3, T2, False, False),
+    "the same instant": (T1, None, T1, False, False),
+    "newer than the board's step": (T1, None, T2, True, False),
+    "newer than the board's clear": (T1, T2, T3, True, False),
+    "newer, though its text sorts first": ("2026-12-04T10:00:00+10:00", None, "2026-12-04T05:00:00+00:00",
+                                           True, False),
+    "newer than a time written with a Z": ("2026-12-04T00:00:00Z", None, "2026-12-04T00:00:00.000001+00:00",
+                                           True, False),
+    "the board's time cannot be read, its step open": ("yesterday", None, T2, False, True),
+    "the board's time cannot be read, its step cleared": ("yesterday", "later", T2, True, False),
+}
+
+
+def queued_step(recorded):
+    return {"pr_card": PR_ID, "merge_card": MERGE_ID, "title": "t", "url": url_of(h.RA, 2715), "now": recorded,
+            "op": "step", "link": "", "marker": "step",
+            "step": {"text": "queued step", "recorded_by": "captain", "recorded_at": recorded, "cleared_at": None}}
+
+
+def board_and_queue(sb, recorded, cleared, queued):
+    card = h.pr_card()
+    card["founder_step"] = {"text": "board step", "recorded_by": "captain", "recorded_at": recorded,
+                            "cleared_at": cleared}
+    sb.seed(card)
+    sb.state.mkdir(parents=True, exist_ok=True)
+    (sb.state / "board-holds-outbox.json").write_text(json.dumps([queued_step(queued)]))
+
+
+def open_text(ob, row):
+    step = ob.open_step(row)
+    return step["text"] if step else None
+
+
+def the_view_keeps_the_order(case, sb, name):
+    recorded, cleared, queued, applies, _ = ORDER[name]
+    board_and_queue(sb, recorded, cleared, queued)
+    ob, ps = sb.load(case, "board_outbox", "pr_shepherd")
+    cards = ps.read_board(replay=False)[0]
+    expected = "queued step" if applies else None if cleared else "board step"
+    case.assertEqual(open_text(ob, cards[PR_ID]), expected, name + ": the view shows the wrong step")
+
+
+def the_replay_keeps_the_order(case, sb, name):
+    recorded, cleared, queued, applies, kept = ORDER[name]
+    board_and_queue(sb, recorded, cleared, queued)
+    r = sb.py("board_outbox.py", "replay")
+    step = sb.rows()[PR_ID]["founder_step"]
+    case.assertEqual(step["text"], "queued step" if applies else "board step",
+                     name + ": the replay left the wrong step\n" + r.stdout + r.stderr)
+    case.assertEqual(bool(queued_urls(sb)), kept, name + ": the queue after the replay\n" + r.stdout + r.stderr)
+
+
+class QueuedStepOrder(Case):
+    def test_the_view_shows_a_queued_step_only_when_it_is_newer(self):
+        for name in ORDER:
+            with self.subTest(name):
+                the_view_keeps_the_order(self, self.sandbox(), name)
+
+    def test_the_replay_writes_a_queued_step_only_when_it_is_newer(self):
+        for name in ORDER:
+            with self.subTest(name):
+                the_replay_keeps_the_order(self, self.sandbox(), name)
+
+    def test_a_dry_cycle_does_not_bring_back_a_cleared_step(self):
+        sb = self.sandbox()
+        board_and_queue(sb, T1, T3, T2)
+        sb.prs(h.ready())
+        r = sb.shepherd("/nowhere", "--dry-run")
+        self.assertNotIn("DO FIRST", r.stdout, r.stderr)
+        self.assertIn("READY", r.stdout, r.stderr)
+
+
+class QueuedStepMutantGoesRed(Case):
+    def test_every_queued_step_taken_as_the_newer(self):
+        for scenario in (the_view_keeps_the_order, the_replay_keeps_the_order):
+            sb = self.sandbox()
+            sb.edit("board_outbox.py", "return at > max(times)", "return True")
+            with self.assertRaisesRegex(AssertionError, "older than the board's clear"):
+                scenario(self, sb, "older than the board's clear")
 
 
 if __name__ == "__main__":

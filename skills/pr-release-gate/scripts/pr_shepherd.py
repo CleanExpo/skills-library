@@ -365,6 +365,8 @@ def ruling_needed(c):
 
 
 def review_held(c):
+    if c.f.get("card_clash"):
+        return "REVIEW HELD", f"{c.f['card_clash']}; repair the board card by hand"
     if c.problem:
         return "REVIEW HELD", f"hold record unreadable ({c.problem}); repair the PR card"
     holds = c.holds("review")
@@ -509,7 +511,7 @@ def classify(f, now):
             "class": got[0], "next": got[1], "why": list(c.why), "state": c.state, "step": c.step,
             "failing": c.failing, "behind": c.asked.get(("behind",)), "moved": c.moved,
             "signed": latest.get("state") == "success",
-            "read_failed": bool(c.read is None or f.get("board_error") or missing)}
+            "clash": f.get("card_clash"), "read_failed": bool(c.read is None or f.get("board_error") or missing)}
 
 
 def need_line(got):
@@ -645,10 +647,13 @@ def read_board(replay):
         queued = []
         errors.append(f"the queue of unsent holds cannot be read ({exc})")
     for op in queued:
-        row = cards.get(op["pr_card"]) or {"id": op["pr_card"], "schema": 1, "holds": [], "founder_step": None}
-        if board_outbox.record_problem(row):
-            continue  # an unreadable record already holds the pull request
+        row = cards.get(op["pr_card"]) or {"id": op["pr_card"], "url": op["url"], "schema": 1, "holds": [],
+                                           "founder_step": None}
+        if board_outbox.record_problem(row) or board_outbox.other_pr(row, op["url"]):
+            continue  # an unreadable record, or another pull request's: either already holds this one
         if op["op"] == "step":
+            if not board_outbox.step_newer(row["founder_step"], op["step"]):
+                continue
             row = dict(row, founder_step=op["step"])
         elif all(h["hold_id"] != op["hold"].get("hold_id") for h in row["holds"]):
             row = dict(row, holds=row["holds"] + [op["hold"]])
@@ -665,6 +670,21 @@ def shared_reads(dry_run):
         account, account_error = None, f"{type(exc).__name__}: {exc}"
     return {"cards": cards, "watch": watch, "board_error": error,
             "publisher": account, "publisher_error": account_error}
+
+
+def own_card(cards, card_id, repo, number):
+    """(the row under card_id when it is this pull request's, else None; why a row that stands
+    there is not, else None)."""
+    row = cards.get(card_id)
+    why = None if row is None else board_outbox.other_pr(row, link(repo, number))
+    return (None, why) if why else (row, None)
+
+
+def card_clash(cards, repo, number):
+    """Why the board cannot hold this pull request's cards: another's stands under one of its ids."""
+    found = (own_card(cards, make(repo, number), repo, number)[1]
+             for make in (board_outbox.pr_card_id, board_outbox.merge_card_id))
+    return "; ".join(why for why in found if why) or None
 
 
 def look(repo, listed, shared, main_sha, main_green):
@@ -693,7 +713,8 @@ def look(repo, listed, shared, main_sha, main_green):
         return gh_json("api", f"repos/{repo}/commits/{head}", "--jq", "{date:.commit.committer.date}")["date"]
 
     entry = classify({"repo": repo, "number": n, "head": head, "author": author, "main_green": main_green,
-                      "card": shared["cards"].get(board_outbox.pr_card_id(repo, n)),
+                      "card": own_card(shared["cards"], board_outbox.pr_card_id(repo, n), repo, n)[0],
+                      "card_clash": card_clash(shared["cards"], repo, n),
                       "board_error": shared["board_error"], "read": read, "read_error": error,
                       "association": association, "behind": behind, "jobs": jobs, "committed": committed},
                      time.time())
@@ -721,16 +742,14 @@ def memories(repo, dry_run):
 
 
 def known_numbers(repo, cards, carded, merge_cards):
-    """Every PR of this repo that a card here or on the board is still waiting on."""
+    """Every PR of this repo that a card here or on the board is still waiting on. A board card is
+    this repo's when the url it stores says so and its id is one that url gives."""
     known = set(carded.data) | set(merge_cards.data)
-    mine = f"https://github.com/{repo}/pull/".lower()
     for cid, row in cards.items():
-        for prefix in (board_outbox.merge_card_id(repo, 0)[:-1], board_outbox.pr_card_id(repo, 0)[:-1]):
-            number = cid[len(prefix):]
-            if not (cid.startswith(prefix) and number.isdigit()) or row.get("status") in CLOSED:
-                continue
-            if cid.startswith(board_outbox.PR_PREFIX) or str(row.get("url", "")).lower().startswith(mine):
-                known.add(number)
+        named = board_outbox.pr_named(row)
+        if (named and named[0] == repo.lower() and row.get("status") not in CLOSED
+                and cid in (board_outbox.pr_card_id(*named), board_outbox.merge_card_id(*named))):
+            known.add(str(named[1]))
     return known
 
 
@@ -786,6 +805,11 @@ def sync_merge_card(entry, row, memory, dry_run):
     if entry["class"] == "UNKNOWN":
         return ""
     repo, number, head, key = entry["repo"], entry["number"], entry["head"], str(entry["number"])
+    theirs = None if row is None else board_outbox.other_pr(row, link(repo, number))
+    if theirs:  # never written over and never closed: it is another pull request's card
+        if memory.data.pop(key, None) is not None:
+            memory.save()
+        return f"the merge card was not written: {theirs}"
     if row is not None and (row.get("withdrawn_by") or row.get("status") == "superseded"):
         if memory.data.pop(key, None) is not None:
             memory.save()
@@ -824,6 +848,9 @@ def still_clear(repo, number, head):
     cards, _, error = read_board(replay=False)
     if error:
         return f"not started: the board could not be read again ({error[:160]})"
+    clash = card_clash(cards, repo, number)
+    if clash:
+        return f"not started: {clash}"
     row = cards.get(board_outbox.pr_card_id(repo, number))
     if row is None:
         return None
@@ -923,9 +950,13 @@ def close_gone(repo, number, cards, carded, merge_cards):
     """GitHub says this PR is merged or closed: close every card still waiting on it."""
     key = str(number)
     url = f"https://github.com/{repo}/pull/{number}"
-    row = cards.get(board_outbox.merge_card_id(repo, number))
+    row, theirs = own_card(cards, board_outbox.merge_card_id(repo, number), repo, number)
     have = merge_cards.data.get(key)
-    if have or (row and row.get("status") not in CLOSED):
+    if theirs:
+        print(f"#{number}: the merge card was not closed: {theirs}", flush=True)
+        if merge_cards.data.pop(key, None) is not None:
+            merge_cards.save()
+    elif have or (row and row.get("status") not in CLOSED):
         held, _ = merge_card(repo, number, (have or {}).get("head", ""), (have or {}).get("kind", "ready"),
                              "done", "No longer waiting on Phill: the PR is merged or closed.")
         if held and merge_cards.data.pop(key, None) is not None:
@@ -935,10 +966,12 @@ def close_gone(repo, number, cards, carded, merge_cards):
         if held:
             carded.data.pop(key)
             carded.save()
-    row = cards.get(board_outbox.pr_card_id(repo, number))
-    if row and row.get("status") not in CLOSED:
+    row, theirs = own_card(cards, board_outbox.pr_card_id(repo, number), repo, number)
+    if theirs:
+        print(f"#{number}: the PR card was not closed: {theirs}", flush=True)
+    elif row and row.get("status") not in CLOSED:
         note = f"{url} is merged or closed. Holds are kept and apply again if it reopens."
-        board_outbox.send_ok({"id": row["id"], "title": row.get("title") or f"{repo} #{number}",
+        board_outbox.send_ok({"id": row["id"], "title": row.get("title") or f"{repo} #{number}", "url": url,
                               "status": "done", "note": note, "result": note})
 
 
@@ -1195,6 +1228,8 @@ def founder_view(plans, shared, errors, ages, unfinished, header, now, uncovered
         named = ", ".join(f"{e['repo']} #{e['number']}" for e in unknown[:60])
         cannot.append(f"- Could not read {len(unknown)} pull request(s) since {at_time(oldest)}: {named}"
                       + (" and more" if len(unknown) > 60 else "") + ". Do not merge from an earlier card.")
+    cannot += [f"- Cannot confirm {link(e['repo'], e['number'])}: {e['clash']}. Do not merge from that card."
+               for e in entries if e.get("clash")]
     late = sum(bool(e.get("late")) for e in entries)
     if late:
         cannot.append(f"- {late} of {len(entries)} pull requests were not read before the deadline: "

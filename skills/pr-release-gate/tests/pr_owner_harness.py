@@ -227,10 +227,11 @@ def hold(kind="review", head="a" * 40, ident="h1"):
             "cleared_at": None}
 
 
-def pr_card(*holds, step=None, card_id=PR_ID):
+def pr_card(*holds, step=None, card_id=PR_ID, url="https://github.com/%s/pull/2715" % RA):
     founder = None if step is None else {"text": step, "recorded_by": "captain", "recorded_at": OLD,
                                          "cleared_at": None}
-    return {"id": card_id, "title": "owner record", "status": "todo", "schema": 1, "holds": list(holds),
+    return {"id": card_id, "title": "owner record", "status": "todo", "url": url, "schema": 1,
+            "holds": list(holds),
             "founder_step": founder}
 
 

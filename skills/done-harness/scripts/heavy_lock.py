@@ -40,20 +40,26 @@ itself blocked by an ancestor, and only on proof that the ancestor HOLDS the loc
 
   * holder.json names it and is still flocked. A holder keeps that flock on its record for
     as long as it holds the lock, so a record left by a crash proves nothing.
-  * it is a bare `lockf` whose file operand is this lock file (read with ps) and which has
-    that file open (lsof). lockf starts its command only once it holds the file.
+  * it is /usr/bin/lockf started on this lock file, and it has that file open (lsof). lockf
+    starts its command only once it holds the file. It writes no record, so the proof is the
+    kernel's own copy of its executable path and argument vector (macOS KERN_PROCARGS2),
+    parsed with getopt as lockf parses it.
 
-An ancestor that merely has the file open proves nothing: someone else may hold the lock.
+Nothing about another process is guessed from printed text or from which files it has open.
+Both were tried and both refused unrelated waiters (reviews of 949eae44 and 4678e66a).
 
   * It refuses; it does not run on the ancestor's lock. Running through would let two
     children of one holder run at once, would let a child carry on unlocked after its holder
     was killed, and would turn a wrong ancestry reading into two jobs running together. A
     wrong refusal costs a rerun.
+  * Any descendant of a holder counts. A job a holder backgrounds, meaning to use the lock
+    after the holder ends, is refused too: start it outside the lock.
   * Limits, where the wait runs as before: a lock held any other way (a shell on its own
-    descriptor, `lockf <fd>`, flock(1), another program); a lockf given a relative path;
-    without ps or lsof, any bare lockf; without ps, a holder that is not the parent. A bare
-    `lockf` started under a holder is not this code and still waits. A process that detached
-    from its holder is no longer its descendant and waits normally.
+    descriptor, `lockf <fd>`, flock(1), another program); a lockf given a relative or
+    /dev/fd path, run by another user, or not on macOS; without ps or lsof, any bare lockf;
+    without ps, a holder that is not the parent. A bare `lockf` started under a holder is not
+    this code and still waits. A process that detached from its holder is no longer its
+    descendant and waits normally.
 
 Visibility:
 
@@ -69,6 +75,8 @@ In a donectl criterion, set `"lock": "FILE"` and leave lockf out of the recipe. 
 takes the lock through this module, starts the criterion timer only once it is held, and
 runs the recipe as written (see the done-harness SKILL.md).
 """
+import ctypes
+import getopt
 import json
 import os
 import re
@@ -88,7 +96,9 @@ POLL_S = 0.5
 EXIT_LOCK_WAIT = 75  # EX_TEMPFAIL, the same code lockf -t uses when its wait expires
 EXIT_TIMEOUT = 124   # the same code timeout(1) uses
 _TICKET = re.compile(r"^(\d{12})-(\d+)\.ticket$")
-_LOCKF = re.compile(r"^(?:\S*/)?lockf(?: +-[knsw]*t *\d+| +-[knsw]+)* +")
+LOCKF_EXE = "/usr/bin/lockf"
+LOCKF_OPTS = "knst:w"  # as its manual lists them
+_CTL_KERN, _KERN_PROCARGS2, _ARG_MAX = 1, 49, 1 << 20  # macOS <sys/sysctl.h>
 PS = "/bin/ps"
 LSOF = ("/usr/sbin/lsof", "/usr/bin/lsof")  # absolute: a recipe's PATH may not carry it
 PROBE_TIMEOUT_S = 30
@@ -257,22 +267,45 @@ def _openers(pids, path):
     return [pid for pid in pids if str(pid) in out.split()]
 
 
+def _exec_args(pid):
+    """(executable path, argument vector) of a process exactly as the macOS kernel records
+    them, or None where they cannot be read (another system, another user's process)."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        libc = ctypes.CDLL(None)
+        mib = (ctypes.c_int * 3)(_CTL_KERN, _KERN_PROCARGS2, pid)
+        buf = ctypes.create_string_buffer(_ARG_MAX)
+        size = ctypes.c_size_t(_ARG_MAX)
+        if libc.sysctl(mib, 3, buf, ctypes.byref(size), None, ctypes.c_size_t(0)):
+            return None
+    except (OSError, AttributeError):
+        return None
+    raw = buf.raw[:size.value]  # argc, the executable path, padding, then NUL-ended strings
+    exe, _, rest = raw[4:].partition(b"\0")
+    argv = rest.lstrip(b"\0").split(b"\0")[:int.from_bytes(raw[:4], sys.byteorder)]
+    return os.fsdecode(exe), [os.fsdecode(a) for a in argv]
+
+
 def _is_lockf_on(pid, lock_path):
-    """True when pid is a bare lockf whose file operand is lock_path. ps joins arguments with
-    spaces and lock paths contain them, so each leading run of words is tried as the file."""
-    command = _probe([PS, "-ww", "-o", "command=", "-p", str(pid)]).rstrip("\n")
-    m = _LOCKF.match(command)
-    if m is None:
+    """True when pid is /usr/bin/lockf started on lock_path. lockf starts its command only once
+    it holds the file and writes no record, so its own arguments are the proof. They are read
+    as a vector and parsed as lockf parses them: nothing is guessed from printed text."""
+    found = _exec_args(pid)
+    if found is None or found[0] != LOCKF_EXE:
         return False
-    words = command[m.end():].split(" ")
-    for i in range(1, len(words)):  # at least one word is left over for lockf's command
-        path = " ".join(words[:i])
-        try:
-            if os.path.isabs(path) and os.path.samefile(path, lock_path):
-                return True
-        except (OSError, ValueError):
-            pass
-    return False
+    try:
+        operands = getopt.getopt(found[1][1:], LOCKF_OPTS)[1]
+    except getopt.GetoptError:
+        return False
+    # A relative path depends on lockf's directory, which is not read here, so it waits. A
+    # /dev/fd operand never matches: macOS gives that filesystem a device number of its own.
+    if not operands or not os.path.isabs(operands[0]):
+        return False
+    try:
+        return os.path.samefile(operands[0], lock_path)
+    except (OSError, ValueError):
+        return False
 
 
 def _ancestor_holding(lock_path):

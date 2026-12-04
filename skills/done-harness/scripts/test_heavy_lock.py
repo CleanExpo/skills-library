@@ -376,6 +376,53 @@ def test_a_lockf_whose_lock_file_was_replaced_does_not_hold_the_new_one(tmp):
         before=lambda _go: wait_for(lambda: os.path.exists(removed), "the file to be removed"))
 
 
+def test_a_lockf_on_a_longer_name_with_spaces_is_not_a_lockf_on_this_file(tmp):
+    """`ps` prints arguments joined with spaces, so this file name reads as a prefix of the
+    other (review P1 at 4678e66a)."""
+    lock = os.path.join(tmp, "shared.lock")
+    shell = ["/bin/sh", "-c", 'exec 9>>"$1"; shift; exec "$@"', "sh", lock]
+    _waits_for_an_unrelated_holder(tmp, lock, shell + [LOCKF, "-k", lock + " other.lock"])
+
+
+def test_only_lockf_started_on_the_file_itself_counts(tmp):
+    lock = os.path.join(tmp, "operand.lock")
+    fd = os.open(lock, os.O_RDONLY | os.O_CREAT, 0o666)
+    exe = "/usr/bin/lockf"
+    table = [
+        (True, exe, ["lockf", lock, "cmd"]),
+        (True, exe, ["lockf", "-k", "-t", "5", lock, "cmd"]),
+        (True, exe, ["lockf", "-skt5", "--", lock, "cmd"]),
+        (False, os.path.join(tmp, "lockf"), ["lockf", lock, "cmd"]),  # some other program
+        (False, exe, ["lockf", "-k", lock + " other.lock", "cmd"]),
+        (False, exe, ["lockf", "-k", os.path.join(tmp, "elsewhere.lock"), lock]),
+        (False, exe, ["lockf", "-Z", lock, "cmd"]),  # an option this does not know
+        (False, exe, ["lockf", "/dev/fd/%d" % fd, "cmd"]),  # a descriptor of lockf's, not ours
+        (False, exe, ["lockf", os.path.relpath(lock), "cmd"]),  # depends on lockf's directory
+        (False, exe, ["lockf", "-k"]),
+    ]
+    real = heavy_lock._exec_args
+    try:
+        for want, path, argv in table:
+            heavy_lock._exec_args = lambda pid, found=(path, argv): found
+            assert heavy_lock._is_lockf_on(1, lock) is want, (want, path, argv)
+        heavy_lock._exec_args = lambda pid: None  # unreadable
+        assert heavy_lock._is_lockf_on(1, lock) is False
+    finally:
+        heavy_lock._exec_args = real
+        os.close(fd)
+
+
+def test_the_arguments_of_a_running_process_are_read_exactly(tmp):
+    gate = os.path.join(tmp, "args gate")
+    argv = [LOCKF, "-k", os.path.join(tmp, "a  b.lock c.lock")] + gate_cmd(gate)
+    p = spawn(argv)
+    try:
+        wait_for(lambda: heavy_lock._exec_args(p.pid) == (LOCKF, argv), "the argument vector")
+    finally:
+        open(gate, "w").close()
+        p.wait(timeout=30)
+
+
 def test_a_holder_record_nobody_holds_is_not_evidence(tmp):
     """A crashed holder leaves holder.json behind, and its pid can be reused."""
     lock = os.path.join(tmp, "stale-record.lock")

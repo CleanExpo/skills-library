@@ -71,11 +71,12 @@ Contracts live under `.claude/done/` in the worktree. A missing interpreter or s
   `UNPROVEN` with "nested lock" in its reason (a rerun does not help until the outer
   wrapper is removed), and a nested `heavy_lock.py run` exits 75 with "did not run: nested
   lock". It never runs on the ancestor's lock. It refuses only on proof that the ancestor
-  holds the lock: a holder record it still keeps flocked, or a bare `lockf <full path>` on
-  that file (read with `ps` and `lsof`). Merely having the file open proves nothing. A lock
-  held any other way, a `lockf` given a relative path, or a machine without `ps` and `lsof`
-  is not recognised there and the wait runs as before. Unrelated holders are waited for as
-  usual.
+  holds the lock: a holder record it still keeps flocked, or `/usr/bin/lockf <full path>`
+  on that file (its exact arguments read from the macOS kernel, and `lsof`). Merely having
+  the file open proves nothing. A lock held any other way, a `lockf` given a relative or
+  `/dev/fd` path, another system, or a machine without `ps` and `lsof` is not recognised
+  there and the wait runs as before. Any descendant of a holder is refused, so start a job
+  meant to use the lock later outside it. Unrelated holders are waited for as usual.
   Do not also put `lockf` or `heavy_lock.py run` on the same file inside the recipe: the
   recipe would want the lock verify already holds (`heavy_lock.py run` is refused; bare
   `lockf` waits until the criterion times out). A recipe written the old way,

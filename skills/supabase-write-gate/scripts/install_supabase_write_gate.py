@@ -21,7 +21,7 @@ from pathlib import Path
 # The shared rule for which hook entry is ours. No fallback: an installer that cannot
 # load the rule must stop, not guess.
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "hooks" / "lib"))
-from hook_entry import home, register_fitting, serves_every_tool  # noqa: E402
+from hook_entry import home, probe_hook, register_fitting  # noqa: E402
 from tool_call import MATCHER, RETIRED_SHELLS, RETIRED_SUPABASE  # noqa: E402
 
 SETTINGS = home() / ".claude" / "settings.json"     # HOME first on every OS (hook_entry.home)
@@ -29,7 +29,7 @@ HOOK = home() / ".claude" / "hooks" / "PreToolUse" / "supabase_write_gate.py"
 MATCHERS = (MATCHER,)
 RETIRED = (RETIRED_SUPABASE, *RETIRED_SHELLS)
 # Asks the installed hook whether it passes a call with no command (hooks/lib/hook_entry.py).
-PROBE = serves_every_tool
+PROBE = probe_hook
 
 
 def hook_command() -> str:

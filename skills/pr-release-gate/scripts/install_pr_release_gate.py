@@ -13,7 +13,7 @@ from pathlib import Path
 # The shared rule for which hook entry is ours. No fallback: an installer that cannot
 # load the rule must stop, not guess.
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "hooks" / "lib"))
-from hook_entry import home, register_fitting, serves_every_tool  # noqa: E402
+from hook_entry import home, probe_hook, register_fitting  # noqa: E402
 from tool_call import MATCHER, RETIRED_SHELLS  # noqa: E402
 
 HOME = home()     # HOME first on every OS: a test that sets HOME must never reach the real file
@@ -61,7 +61,7 @@ MATCHERS = (MATCHER,)
 # runs twice on a Bash call (UNI-3522).
 SHELL_MATCHER = "|".join(RETIRED_SHELLS)
 # Asks the installed gate whether it passes a call with no shell command (hooks/lib/hook_entry.py).
-PROBE = serves_every_tool
+PROBE = probe_hook
 
 
 def install_claude_hook() -> None:

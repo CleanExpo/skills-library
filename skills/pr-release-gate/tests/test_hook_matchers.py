@@ -67,6 +67,9 @@ json.load(sys.stdin)
 print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
       "permissionDecision": "deny", "permissionDecisionReason": "no command"}}))
 """
+# Cannot answer: a crash (exit 1) and output that is not a hook answer.
+CRASHING_GATE = "raise RuntimeError('broken install')\n"
+NOISY_GATE = "import json, sys\njson.load(sys.stdin)\nprint('debug: hello')\n"
 JSON_ALLOW_GATE = """import json, sys
 json.load(sys.stdin)
 print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
@@ -124,9 +127,22 @@ class MatcherFitsTheInstalledGate(unittest.TestCase):
     def test_a_json_allow_is_a_pass(self):
         self.assertEqual(self.install(JSON_ALLOW_GATE), [self.installer.MATCHER])
 
-    def test_missing_gate_gets_the_shells_only(self):
-        self.installer.install_claude_hook()
-        self.assertEqual(self.matchers(), ["Bash|PowerShell"])
+    def test_a_gate_that_cannot_answer_changes_nothing(self):
+        # Review of UNI-3774 round 2, P1: a probe that timed out was taken for a refusal, and a
+        # working every-tool gate was moved back to the shells, leaving MCP merges unguarded.
+        self.assertEqual(self.install(NEW_GATE), [self.installer.MATCHER])
+        before = self.installer.SETTINGS.read_bytes()
+        for broken in (CRASHING_GATE, NOISY_GATE):
+            with self.subTest(broken=broken[:30]):
+                with self.assertRaises(SystemExit):
+                    self.install(broken)
+                self.assertEqual(self.installer.SETTINGS.read_bytes(), before)
+
+    def test_missing_gate_changes_nothing(self):
+        self.installer.SETTINGS.write_text('{"hooks": {}}', encoding="utf-8")
+        with self.assertRaises(SystemExit):
+            self.installer.install_claude_hook()
+        self.assertEqual(self.installer.SETTINGS.read_text(encoding="utf-8"), '{"hooks": {}}')
 
 
 class InstallerHomeIsHome(unittest.TestCase):

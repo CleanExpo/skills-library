@@ -573,7 +573,7 @@ def local_route() -> bool:
     return not os.environ.get("BOARD_SSH_HOST") and on_board_host()
 
 
-def kill_group(p: subprocess.Popen) -> None:
+def kill_group(p) -> None:
     try:
         os.killpg(p.pid, signal.SIGKILL)
     except OSError:
@@ -1124,8 +1124,9 @@ def beat(exit_code: int, paused: bool = False, summary: dict | None = None) -> t
     sent for what it lacks are never read as an answer."""
     whole = is_complete("cycle", summary)
     summary = summary if isinstance(summary, dict) else {}
-    payload = dict(where(), ended_at=now_text(), exit=int(exit_code), paused=bool(paused), complete=whole,
-                   **{name: summary.get(name, []) for name in CYCLE})
+    payload = dict(where(), ended_at=now_text(), exit=int(exit_code), paused=bool(paused),
+                   complete=whole)
+    payload.update({name: summary.get(name, []) for name in CYCLE})
     try:
         ok, why = _answer(_board(BEAT_SCRIPT, payload))
     except BoardDown as exc:

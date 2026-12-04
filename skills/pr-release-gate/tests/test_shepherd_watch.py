@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import fcntl
 import io
 import json
 import os
@@ -17,6 +18,7 @@ import pwd
 import socket
 import subprocess
 import sys
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -521,7 +523,7 @@ class TestRequest(Case):
 
     def test_a_request_that_cannot_be_removed_sends_nothing(self):
         sb = self.sandbox()
-        watch_stamp(sb, 0)
+        watch_stamp(sb, 0, datetime.datetime.now(UTC))  # the script reads the real clock
         (sb.state / "send-test-once").mkdir(parents=True)  # no unlink removes a folder
         r = sb.py("shepherd_watch.py", "--mac-check")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -717,6 +719,415 @@ class PublisherStartsWatcherMutantsGoRed(Publisher):
             self.a_hung_watcher_is_stopped(sb)
 
 
+# ---- the second review's findings, each by kind (UNI-3748 1b) ------------------------------
+
+
+def today(now=NOW):
+    return now.astimezone().date().isoformat()
+
+
+def counted(count, **kw):
+    return dict({"day": today(), "count": count}, **kw)
+
+
+def state_file(sb, name, body):
+    sb.state.mkdir(parents=True, exist_ok=True)
+    (sb.state / name).write_text(body if isinstance(body, str) else json.dumps(body))
+
+
+def unbroken(case, call, *args):
+    """What the call answers. A watcher that crashes has failed the case, whatever it raised."""
+    try:
+        return call(*args)
+    except Exception as exc:
+        case.fail("the watcher crashed: %r" % exc)
+
+
+# a message is the line as it is written: any change to that text is a new message
+
+def changed_step_is_sent(case, sb):
+    w = case.load(sb)
+    for step in ("rotate key A", "rotate key B"):
+        beat(sb, lines=[line(cls="READY, DO FIRST", step=step)])
+        case.run_watch(w)
+        case.run_watch(w)
+    case.assertEqual(len(case.texts(sb)), 2, "a changed step was not sent")
+    case.assertIn("(first: rotate key B)", case.texts(sb)[1])
+
+
+def every_line_leaves(case, sb):
+    """25 lines, 20 to a message: a line is held as sent only when it has been written out."""
+    w = case.load(sb)
+    lines = [line(n, "READY, DO FIRST", step="step %d" % n) for n in range(100, 125)]
+    beat(sb, lines=lines)
+    for _ in range(4):
+        case.run_watch(w)
+    sent = "".join(case.texts(sb))
+    case.assertEqual([n for n in range(100, 125) if "(first: step %d)" % n not in sent], [],
+                     "a line was held as sent without being written in any message")
+    case.assertEqual(len(case.texts(sb)), 2)
+    lines[-1] = line(124, "READY, DO FIRST", step="a new ruling")
+    beat(sb, lines=lines)
+    case.run_watch(w)
+    case.run_watch(w)
+    case.assertEqual(len(case.texts(sb)), 3)
+    case.assertIn("a new ruling", case.texts(sb)[2], "a changed line past the twentieth did not leave")
+
+
+class MessageIdentity(Case):
+    def test_a_changed_founder_step_on_the_same_head_is_sent_again(self):
+        changed_step_is_sent(self, self.sandbox())
+
+    def test_a_line_past_the_twentieth_is_not_held_as_sent_until_it_has_left(self):
+        every_line_leaves(self, self.sandbox())
+
+
+# one lock for each state file, from the read to the last save
+
+def together(case, w, *calls):
+    """Run the calls at once, holding each just after it has read its record until the others
+    have read theirs, or for 2 s when they cannot (which is what a lock does)."""
+    meet = threading.Barrier(len(calls))
+    real = w.load_state
+
+    def read_then_meet(*args):
+        state = real(*args)
+        try:
+            meet.wait(2)
+        except threading.BrokenBarrierError:
+            pass
+        return state
+    failures = []
+
+    def run(call):
+        try:
+            call()
+        except BaseException as exc:  # shown by the assertion below
+            failures.append(exc)
+    with mock.patch.object(w, "load_state", read_then_meet), contextlib.redirect_stdout(io.StringIO()):
+        threads = [threading.Thread(target=run, args=(c,), daemon=True) for c in calls]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(60)
+    case.assertEqual((failures, [t.is_alive() for t in threads]), ([], [False] * len(calls)))
+
+
+def two_watches_at_the_cap(case, sb):
+    w = case.load(sb)
+    state_file(sb, "watch-state.json", counted(11))
+    beat(sb, failed=3)
+    together(case, w, lambda: w.watch(NOW), lambda: w.watch(NOW))
+    case.assertEqual(len(case.texts(sb)), 1, "two runs at once passed the daily cap")
+
+
+def a_watch_and_a_test_message(case, sb):
+    w = case.load(sb)
+    beat(sb, failed=3)
+    together(case, w, lambda: w.watch(NOW), lambda: w.test_message(NOW))
+    state = json.loads((sb.state / "watch-state.json").read_text())
+    case.assertEqual((len(case.texts(sb)), state["count"]), (2, 2), "a message was sent and its count lost")
+    case.assertIn("failures", state["conditions"], "the alarm's record was lost")
+
+
+def two_mac_checks_at_the_cap(case, sb, request=False):
+    w = case.load(sb)
+    state_file(sb, "watch-alarm.json", counted(11))
+    if request:
+        watch_stamp(sb, 0)
+        ask_for_a_test(sb)
+    together(case, w, lambda: w.mac_check(NOW), lambda: w.mac_check(NOW))
+    case.assertEqual(len(case.texts(sb)), 1, "two checks at once passed the daily cap")
+
+
+class OneLockForEachRecord(Case):
+    def test_two_watch_runs_at_once_cannot_pass_the_daily_cap(self):
+        two_watches_at_the_cap(self, self.sandbox())
+
+    def test_a_watch_run_and_a_test_message_lose_no_write(self):
+        a_watch_and_a_test_message(self, self.sandbox())
+
+    def test_two_checks_of_the_watcher_at_once_cannot_pass_the_daily_cap(self):
+        two_mac_checks_at_the_cap(self, self.sandbox())
+
+    def test_a_check_with_a_test_request_beside_another_cannot_pass_the_daily_cap(self):
+        two_mac_checks_at_the_cap(self, self.sandbox(), request=True)
+
+    def test_a_record_another_run_holds_sends_nothing_and_says_so(self):
+        sb = self.sandbox()
+        w = self.load(sb)
+        sb.state.mkdir(parents=True)
+        with open(sb.state / "watch-state.json.lock", "a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            err = io.StringIO()
+            with mock.patch.object(w, "LOCK_WAIT", 0.3, create=True), contextlib.redirect_stderr(err), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                code = unbroken(self, w.main, ["--test-message"])
+        self.assertEqual((code, self.texts(sb)), (1, []))
+        self.assertIn("another run still holds", err.getvalue())
+
+
+# nothing read from disk is believed until it has been judged
+
+FUTURE = -48 * 60  # minutes ago, so 48 hours ahead
+
+BAD_BEATS = {
+    "an unread pull request that is not [repository, number]": {"unknown_prs": [[["nested"], 1]]},
+    "an unread pull request number as text": {"unknown_prs": [[h.RA, "1"]]},
+    "unread pull requests that are no list": {"unknown_prs": 5},
+    "unread repositories that are no list": {"repos_unknown": h.RA},
+    "lines that are no list": {"lines": 5},
+    "a line of the wrong shape": {"lines": [{"repo": 5}]},
+    "a step that is not text": {"lines": [line(step=["x"])]},
+    "a negative count of failures": {"consecutive_nonzero": -1},
+    "a last clean run that is no time": {"last_ok_at": "yesterday"},
+}
+
+
+def alarms_as_unreadable(case, sb, w):
+    code = unbroken(case, w.watch, NOW)
+    case.assertEqual(code, 0)
+    case.assertEqual(len(case.texts(sb)), 1, "a heartbeat that cannot be believed raised no alarm")
+    case.assertIn("heartbeat cannot be read", case.texts(sb)[0])
+    case.assertNotIn("ALL CLEAR", case.texts(sb)[0])
+    case.assertTrue((sb.ops / "pr-owner/watch.json").is_file())
+
+
+def future_heartbeat(case, sb):
+    w = case.load(sb)
+    beat(sb, ended=FUTURE, good=FUTURE)
+    alarms_as_unreadable(case, sb, w)
+
+
+def future_clean_run(case, sb):
+    w = case.load(sb)
+    beat(sb, good=FUTURE)
+    alarms_as_unreadable(case, sb, w)
+
+
+def nested_unknown_pr(case, sb):
+    w = case.load(sb)
+    beat(sb, unknown_prs=[[["nested"], 1]])
+    alarms_as_unreadable(case, sb, w)
+
+
+def future_watch_stamp(case, sb):
+    w = case.load(sb)
+    watch_stamp(sb, FUTURE)
+    case.assertEqual(w.mac_check(NOW), 0)
+    case.assertEqual(len(case.texts(sb)), 1, "a watcher stamp from the future raised no alarm")
+    case.assertIn("no readable stamp", case.texts(sb)[0])
+    case.assertNotIn("last_seen", json.loads((sb.state / "watch-alarm.json").read_text()))
+
+
+class StoredDataIsJudged(Case):
+    def test_a_heartbeat_from_the_future_alarms(self):
+        future_heartbeat(self, self.sandbox())
+
+    def test_a_clean_run_from_the_future_alarms(self):
+        future_clean_run(self, self.sandbox())
+
+    def test_a_watcher_stamp_from_the_future_alarms_and_is_not_kept_as_seen(self):
+        future_watch_stamp(self, self.sandbox())
+
+    def test_a_clock_four_minutes_ahead_is_believed(self):
+        sb = self.sandbox()
+        w = self.load(sb)
+        beat(sb, ended=-4, good=-4)
+        self.run_watch(w)
+        watch_stamp(sb, -4)
+        w.mac_check(NOW)
+        self.assertEqual(self.texts(sb), [])
+
+    def test_a_malformed_heartbeat_alarms_and_never_ends_the_run(self):
+        for name, extra in BAD_BEATS.items():
+            with self.subTest(name):
+                sb = self.sandbox()
+                w = self.load(sb)
+                beat(sb, **extra)
+                alarms_as_unreadable(self, sb, w)
+        sb = self.sandbox()
+        w = self.load(sb)
+        (sb.ops / "pr-owner").mkdir()
+        (sb.ops / "pr-owner/heartbeat.json").write_text("[" * 100000)
+        alarms_as_unreadable(self, sb, w)
+
+    def test_a_malformed_watcher_stamp_alarms_and_never_ends_the_check(self):
+        for body in ("[]", "5", '{"at": 5}', '{"at": "2026-12-04T00:00:00"}', "[" * 100000):
+            with self.subTest(body[:30]):
+                sb = self.sandbox()
+                w = self.load(sb)
+                (sb.ops / "pr-owner").mkdir()
+                (sb.ops / "pr-owner/watch.json").write_text(body)
+                self.assertEqual(unbroken(self, w.mac_check, NOW), 0)
+                self.assertEqual(len(self.texts(sb)), 1)
+
+    def test_the_heartbeat_the_shepherd_really_writes_is_believed(self):
+        sb = self.sandbox()
+        sb.state.mkdir(parents=True)
+        summary = sb.state / "summary.json"
+        summary.write_text(json.dumps({"repos_read": [h.RA], "repos_unknown": ["the repository list"],
+                                       "unknown_prs": [[h.RA, 9]],
+                                       "lines": [line(), line(2713, "READY, DO FIRST", step="x")]}))
+        r = sb.py("board_outbox.py", "beat", "--exit", "0", "--summary", str(summary))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        w = self.load(sb)
+        w.watch()
+        w.watch()
+        self.assertEqual(len(self.texts(sb)), 1, self.texts(sb))
+        self.assertNotIn("ALARM", self.texts(sb)[0])
+        self.assertNotIn("unreadable", self.texts(sb)[0])
+
+
+# a record that cannot be read never starts the day's count again
+
+def bad_records():
+    long_ago = ago(0)
+    return {
+        "cut off": '{"day": "%s", "cou' % today(),
+        "empty": "",
+        "a list": "[]",
+        "a number": "5",
+        "a count that is text": counted("12"),
+        "a count below zero": counted(-50),
+        "a count with no day": {"count": 12},
+        "a day from the future": {"day": "2999-01-01", "count": 12},
+        "conditions that are a list": counted(12, conditions=[]),
+        "an alarm recorded as sent in the future": counted(
+            12, conditions={"failures": {"since": long_ago, "sent_at": ago(FUTURE)}}),
+        "sent in the future": counted(12, sent_at=ago(FUTURE)),
+        "seen in the future": counted(12, last_seen=ago(FUTURE)),
+        "unread since the future": counted(12, unread_since=ago(FUTURE)),
+        "no success since the future": counted(12, no_success_since=ago(FUTURE)),
+        "a line of the wrong shape": counted(12, lines=[{"repo": 1}]),
+    }
+
+
+def one_message_and_it_says_so(case, sb, body, name="watch-state.json"):
+    original = body if isinstance(body, str) else json.dumps(body)
+    sb.state.mkdir(parents=True, exist_ok=True)
+    (sb.state / name).write_text(original)
+    w = case.load(sb)
+    for n in range(6):
+        if name == "watch-state.json":
+            beat(sb, failed=3, lines=[line(head="%040x" % n)], now=case.later(n))
+            unbroken(case, w.watch, case.later(n))
+        else:
+            ask_for_a_test(sb)
+            unbroken(case, w.mac_check, case.later(n))
+    case.assertEqual(len(case.texts(sb)), 1, "an unreadable record let %d messages leave" % len(case.texts(sb)))
+    case.assertIn("was unreadable", case.texts(sb)[0])
+    kept = [p for p in sb.state.iterdir() if ".unreadable-" in p.name]
+    case.assertEqual([p.read_text() for p in kept], [original], "the unreadable record was not kept")
+    return w
+
+
+def cut_off_record(case, sb):
+    one_message_and_it_says_so(case, sb, bad_records()["cut off"])
+
+
+class UnreadableRecord(Case):
+    def test_an_unreadable_watch_record_lets_one_message_leave_that_day_and_says_why(self):
+        for name, body in bad_records().items():
+            with self.subTest(name):
+                one_message_and_it_says_so(self, self.sandbox(), body)
+
+    def test_an_unreadable_alarm_record_lets_one_message_leave_that_day_and_says_why(self):
+        for name in ("cut off", "a list", "conditions that are a list", "sent in the future"):
+            with self.subTest(name):
+                one_message_and_it_says_so(self, self.sandbox(), bad_records()[name], "watch-alarm.json")
+
+    def test_the_next_day_is_counted_from_nothing_again(self):
+        sb = self.sandbox()
+        w = one_message_and_it_says_so(self, sb, "[]")
+        tomorrow = NOW + datetime.timedelta(days=1)
+        beat(sb, now=tomorrow, failed=3, lines=[line(head="f" * 40)])
+        w.watch(tomorrow)
+        self.assertEqual(len(self.texts(sb)), 2)
+        self.assertNotIn("was unreadable", self.texts(sb)[1])
+
+    def test_it_is_said_even_when_there_is_nothing_else_to_say(self):
+        for name, run in (("watch-state.json", "watch"), ("watch-alarm.json", "mac_check")):
+            with self.subTest(run):
+                sb = self.sandbox()
+                state_file(sb, name, "{cut")
+                beat(sb)
+                watch_stamp(sb, 0)
+                w = self.load(sb)
+                getattr(w, run)(NOW)
+                getattr(w, run)(NOW)
+                self.assertEqual(len(self.texts(sb)), 1, "the unreadable record was not said, once")
+                self.assertIn("was unreadable", self.texts(sb)[0])
+
+    def test_the_one_message_is_tried_again_until_it_is_delivered(self):
+        sb = self.sandbox()
+        state_file(sb, "watch-state.json", "{cut")
+        beat(sb)
+        w = self.load(sb)
+        self.telegram(sb, "fail")
+        w.watch(NOW)
+        w.watch(NOW)
+        self.telegram(sb, "ok")
+        for _ in range(3):
+            w.watch(NOW)
+        self.assertEqual([m["mode"] for m in sb.messages()], ["fail", "fail", "ok"])
+
+    def test_a_test_message_over_an_unreadable_record_says_so_and_is_the_only_one(self):
+        sb = self.sandbox()
+        state_file(sb, "watch-state.json", "{cut")
+        w = self.load(sb)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual((w.test_message(NOW), w.test_message(NOW)), (0, 1))
+        self.assertEqual(len(self.texts(sb)), 1)
+        self.assertIn("was unreadable", self.texts(sb)[0])
+
+    def test_a_record_that_cannot_be_set_aside_sends_nothing_and_ends_loudly(self):
+        sb = self.sandbox()
+        (sb.state / "watch-state.json").mkdir(parents=True)
+        beat(sb, failed=3)
+        w = self.load(sb)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(unbroken(self, w.main, []), 1)
+        self.assertEqual(self.texts(sb), [])
+        self.assertIn("stopped", err.getvalue())
+
+
+class FindingMutantsGoRed(Case):
+    def red(self, scenario, script, old, new, why):
+        sb = self.sandbox()
+        sb.edit(script, old, new)
+        with self.assertRaisesRegex(AssertionError, why):
+            scenario(self, sb)
+
+    def test_a_message_keyed_without_its_text(self):
+        self.red(changed_step_is_sent, "shepherd_watch.py",
+                 'return (line["repo"], line["number"], line["head"], render(line))',
+                 'return (line["repo"], line["number"], line["head"], line["class"])', "changed step was not sent")
+
+    def test_every_line_held_as_sent_whether_written_or_not(self):
+        self.red(every_line_leaves, "shepherd_watch.py", "told = ordered[:MAX_LINES] + ", "told = ordered + ",
+                 "without being written")
+
+    def test_without_the_lock_on_the_record(self):
+        self.red(two_watches_at_the_cap, "shepherd_watch.py",
+                 "                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)\n", "                pass\n",
+                 "passed the daily cap")
+
+    def test_without_the_limit_on_times_ahead(self):
+        for scenario, why in ((future_heartbeat, "raised no alarm"), (future_watch_stamp, "raised no alarm")):
+            self.red(scenario, "board_outbox.py", "return at is not None and at - now <= SKEW",
+                     "return at is not None", why)
+
+    def test_without_the_check_on_unread_pull_requests(self):
+        self.red(nested_unknown_pr, "board_outbox.py", "isinstance(p[0], str) and type(p[1]) is int", "True",
+                 "the watcher crashed")
+
+    def test_an_unreadable_record_that_starts_the_count_again(self):
+        self.red(cut_off_record, "shepherd_watch.py", '"count": DAY_CAP - 1', '"count": 0',
+                 "let 6 messages leave|let \\d+ messages leave")
+
+
 class MiniInterpreter(unittest.TestCase):
     """The alarm path runs only when something is wrong, so a fault in it under the Mini's own
     interpreter would send nothing and show nothing."""
@@ -728,7 +1139,8 @@ class MiniInterpreter(unittest.TestCase):
         except Exception as exc:
             self.fail("the 2-minute job file could not be read, so its interpreter is untested: %s" % exc)
         r = subprocess.run([interpreter, str(Path(__file__).resolve()), "Watcher", "MacbookAlarm", "TestRequest",
-                            "PublisherStartsWatcher"],
+                            "PublisherStartsWatcher", "MessageIdentity", "OneLockForEachRecord",
+                            "StoredDataIsJudged", "UnreadableRecord"],
                            capture_output=True, text=True, timeout=600)
         self.assertEqual(r.returncode, 0, interpreter + "\n" + r.stderr[-4000:])
 

@@ -90,10 +90,100 @@ MERGE_PREFIX = "MAC-MERGE-READY-"
 OWNER_FILES = ("pr_shepherd.py", "pr_shepherd_all.sh", "board_outbox.py", "shepherd_watch.py",
                "pr_merge_ready.py", "receipt_autopublish.py")
 
+# What may be believed of a record that was read from disk. Every record a later run decides by
+# is judged here and nowhere else: its shape, and no time more than SKEW ahead of the clock.
+# One text, run in two places, like the rules below.
+STORED_RULES = r'''
+import datetime, re
+SKEW = datetime.timedelta(minutes=5)  # how far another machine's clock may be ahead
+
+def instant(v):
+    """An ISO time that names its zone, or None."""
+    if not isinstance(v, str):
+        return None
+    try:
+        at = datetime.datetime.fromisoformat(v.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return at if at.tzinfo and at.year >= 2000 else None
+
+def _past(v, now):
+    at = instant(v)
+    return at is not None and at - now <= SKEW
+
+def _day(v, now):
+    try:
+        day = datetime.date.fromisoformat(v)
+    except (TypeError, ValueError):
+        return False
+    return day <= (now + SKEW).astimezone().date()
+
+def _count(v, now):
+    return type(v) is int and v >= 0
+
+def _flag(v, now):
+    return type(v) is bool
+
+def _string(v, now):
+    return isinstance(v, str)
+
+def _or_none(check):
+    return lambda v, now: v is None or check(v, now)
+
+def is_line(v):
+    """One line of the founder's list, as the heartbeat carries it."""
+    return (isinstance(v, dict) and isinstance(v.get("repo"), str)
+            and bool(re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+", v["repo"]))
+            and type(v.get("number")) is int and isinstance(v.get("class"), str)
+            and isinstance(v.get("head"), str) and isinstance(v.get("step", ""), str))
+
+def _lines(v, now):
+    return isinstance(v, list) and all(is_line(x) for x in v)
+
+def _names(v, now):
+    return isinstance(v, list) and all(isinstance(x, str) for x in v)
+
+def _prs(v, now):
+    return isinstance(v, list) and all(
+        isinstance(p, list) and len(p) == 2 and isinstance(p[0], str) and type(p[1]) is int for p in v)
+
+def _conditions(v, now):
+    return isinstance(v, dict) and all(
+        isinstance(r, dict) and _past(r.get("since"), now) and _or_none(_past)(r.get("sent_at"), now)
+        for r in v.values())
+
+# kind of record -> (fields it must have, fields it may have)
+SHAPES = {
+    "heartbeat": ({"ended_at": _past, "consecutive_nonzero": _count, "paused": _flag, "lines": _lines},
+                  {"last_ok_at": _or_none(_past), "repos_read": _names, "repos_unknown": _names,
+                   "unknown_prs": _prs}),
+    "stamp": ({"at": _past}, {"paused": _flag}),
+    "state": ({}, {"day": _day, "count": _count, "lines": _lines, "conditions": _conditions,
+                   "no_success_since": _past, "delivery_card": _flag, "failed_sends": _count,
+                   "last_seen": _past, "unread_since": _past, "sent_at": _or_none(_past), "card": _flag,
+                   "unreadable": _string}),
+}
+
+def stored_problem(kind, data, now):
+    """Why a record of this kind is not to be believed, or None."""
+    if not isinstance(data, dict):
+        return "it is not a record"
+    required, optional = SHAPES[kind]
+    for name in required:
+        if name not in data:
+            return "%s is missing" % name
+    for name, check in list(required.items()) + list(optional.items()):
+        if name in data and not check(data[name], now):
+            return "%s has the wrong shape, or is ahead of the clock" % name
+    if kind == "state" and ("day" in data) != ("count" in data):
+        return "the day and its count are not both there"
+    return None
+'''
+
 # The shape of a PR card, and when a ready card may be written over one. One text, run in two
 # places: here (the classifier reads cards with it) and inside the board scripts below, which
 # travel to the board host.
-RECORD_RULES = r'''
+RECORD_RULES = STORED_RULES + r'''
 HOLD_KEYS = ("hold_id", "head", "kind", "link", "recorded_by", "recorded_at",
              "passed_head", "clear_link", "cleared_at")
 STEP_KEYS = ("text", "recorded_by", "recorded_at", "cleared_at")
@@ -161,7 +251,7 @@ def ready_refusal(card, pr_row):
     if step and not (card.get("do_first") is True and step["text"] in str(card.get("note"))):
         return "a founder step is open and this card does not put it first"
 '''
-exec(RECORD_RULES)  # defines is_head, record_problem, open_holds, open_step, ready_refusal
+exec(RECORD_RULES)  # defines stored_problem, is_head, record_problem, open_holds, ready_refusal
 
 _BOARD_PRELUDE = r'''
 import datetime, json, os, sys, tempfile
@@ -304,7 +394,7 @@ if os.path.lexists(stamp):
 print(json.dumps({"schema": 1, "total": len(jobs), "cards": cards, "watch": watch}))
 '''
 
-BEAT_SCRIPT = r'''
+BEAT_SCRIPT = STORED_RULES + r'''
 import json, os, sys, tempfile
 beat = json.loads(sys.argv[1])
 ops = os.path.dirname(sys.argv[2])
@@ -319,10 +409,15 @@ try:
         old = json.load(f)
     if not isinstance(old, dict):
         old = {}
-except (OSError, ValueError):
+except (OSError, ValueError, RecursionError):
     old = {}
-count = old.get("consecutive_nonzero") if isinstance(old.get("consecutive_nonzero"), int) else 0
-ok_at = old.get("last_ok_at")
+now = datetime.datetime.now(datetime.timezone.utc)
+def carried(name, other):
+    """A value of the old heartbeat that a reader would believe, or the other."""
+    required, optional = SHAPES["heartbeat"]
+    return old[name] if name in old and dict(required, **optional)[name](old[name], now) else other
+count = carried("consecutive_nonzero", 0)
+ok_at = carried("last_ok_at", None)
 if not beat["paused"]:  # a paused run is neither a success nor a failure
     count = 0 if beat["exit"] == 0 else count + 1
     if beat["exit"] == 0:

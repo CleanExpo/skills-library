@@ -1090,11 +1090,12 @@ def decision(url, sentence, recommendation):
 
 def watcher_line(watch, now):
     """(header text, decision line or None) for the watcher on the board host."""
-    stamp = shepherd_time(watch)
-    if stamp is None:
+    clock = datetime.datetime.fromtimestamp(now, datetime.timezone.utc)
+    if board_outbox.stored_problem("stamp", watch, clock):
         said = "missing or unreadable"
         wrong = "has left no readable stamp"
     else:
+        stamp = board_outbox.instant(watch["at"]).timestamp()
         extra = {True: "yes", False: "no"}.get(watch.get("dirty"), "unknown")
         said = f"{at_time(stamp)} (revision {watch.get('revision', 'unknown')}, dirty {extra})"
         wrong = f"has not run since {at_time(stamp)}" if now - stamp > WATCH_STALE else None
@@ -1102,13 +1103,6 @@ def watcher_line(watch, now):
         return said, None
     return said, decision("The watcher on the Mini", f"it {wrong}, so no message can be sent from it",
                           "check the 2-minute job on the Mini")
-
-
-def shepherd_time(watch):
-    try:
-        return when(watch["at"])
-    except (KeyError, TypeError, ValueError):
-        return None
 
 
 def lane_lines(plans, now):

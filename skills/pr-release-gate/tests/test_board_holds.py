@@ -551,6 +551,17 @@ class Heartbeat(Case):
                          (2, good["ended_at"], True))
         self.assertEqual(self.beat(sb, "--exit", "0")["consecutive_nonzero"], 0)
 
+    def test_nothing_unbelievable_in_the_old_heartbeat_is_carried_on(self):
+        ahead = "2999-01-01T00:00:00+00:00"
+        for old in ({"last_ok_at": ahead, "consecutive_nonzero": 0}, {"last_ok_at": "soon", "consecutive_nonzero": -7},
+                    {"last_ok_at": 5, "consecutive_nonzero": True}, "[" * 100000):
+            with self.subTest(str(old)[:60]):
+                sb = self.sandbox()
+                (sb.ops / "pr-owner").mkdir()
+                (sb.ops / "pr-owner/heartbeat.json").write_text(old if isinstance(old, str) else json.dumps(old))
+                new = self.beat(sb, "--exit", "1")
+                self.assertEqual((new["last_ok_at"], new["consecutive_nonzero"]), (None, 1))
+
     def test_a_beat_the_board_did_not_take_is_not_queued(self):
         sb = self.sandbox()
         sb.flag("ssh.down")

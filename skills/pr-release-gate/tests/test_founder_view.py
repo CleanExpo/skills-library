@@ -255,6 +255,12 @@ class WatcherAndLanes(Case):
                 self.assertEqual(len(found), 1, found)
                 self.assertIn(expected, found[0])
 
+    def test_a_watcher_stamp_from_the_future_is_a_decision_and_a_small_lead_is_not(self):
+        found = self.decisions(self.view([plan(entry("WAITING"))], board=shared(watch={"at": stamp(NOW + 48 * HOUR)})))
+        self.assertEqual(len(found), 1, "a watcher stamp from the future was believed: %s" % found)
+        self.assertIn("has left no readable stamp", found[0])
+        self.assertEqual(self.decisions(self.view([plan(entry("WAITING"))], board=shared(watch={"at": stamp(NOW + 240)}))), [])
+
     def test_a_fresh_stamp_is_in_the_header_and_not_a_decision(self):
         text = self.view([plan(entry("WAITING"))])
         self.assertEqual(self.decisions(text), [])

@@ -3,7 +3,9 @@
 
 Run: python3 skills/skill-selector/install/test_install_skill_usage.py
 """
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -12,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 INSTALLER = os.path.join(HERE, "install_skill_usage.py")
@@ -344,6 +347,107 @@ class TestRed(Fixture):
         self.mod.owns = lambda h: True
         self.mod.cmd_remove()
         self.assertNotIn(THIRD_PARTY, (self.data().get("hooks") or {}).get("PostToolUse", []))
+
+
+class TestSlowProbe(Fixture):
+    """UNI-3769: a probe that does not finish ends in a clear refusal or failure, never a traceback.
+
+    `node` is a stub that never ends on one chosen event, so any limit stops that call. Only that call
+    gets a short limit; every other call keeps HANG, so no verdict depends on this machine's speed.
+    """
+
+    def setUp(self):
+        super().setUp()
+        node = shutil.which("node")
+        stubs = os.path.join(self.home, "stub-bin")
+        os.makedirs(stubs)
+        self.slow_file = os.path.join(self.home, "slow-event")
+        self.slow("none")
+        with open(os.path.join(stubs, "node"), "w") as f:
+            f.write("#!/bin/sh\n"
+                    "payload=$(cat)\n"
+                    f'slow=$(cat "{self.slow_file}")\n'
+                    'case "$payload" in\n'
+                    """  *'"hook_event_name": "'"$slow"'"'*) exec sleep 86400 ;;\n"""
+                    "esac\n"
+                    f"""printf '%s' "$payload" | "{node}" "$@"\n""")
+        os.chmod(os.path.join(stubs, "node"), 0o755)
+        path = os.environ.get("PATH", "")
+        self.addCleanup(os.environ.__setitem__, "PATH", path)
+        os.environ["PATH"] = stubs + os.pathsep + path
+        real = self.mod.run_hook
+
+        def run_hook(hook, event, session_id):
+            self.mod.PROBE_LIMIT_S = 1 if event == self.slow_event else HANG
+            return real(hook, event, session_id)
+
+        self.mod.run_hook = run_hook
+
+    def slow(self, event):
+        self.slow_event = event
+        with open(self.slow_file, "w") as f:
+            f.write(event)
+
+    def call(self, fn):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            rc = fn(self.mod.resolve_hook(None))
+        return rc, err.getvalue()
+
+    def settings_bytes(self):
+        with open(self.settings, "rb") as f:
+            return f.read()
+
+    def test_slow_dry_probe_before_the_write_refuses_and_writes_nothing(self):
+        original = self.settings_bytes()
+        self.slow("InstallProbe")
+        rc, err = self.call(self.mod.cmd_apply)
+        self.assertEqual(rc, 2, err)
+        self.assertIn("refused: dry probe did not finish", err)
+        self.assertIn("nothing written", err)
+        self.assertEqual(self.settings_bytes(), original)
+        self.assertEqual(sorted(os.listdir(os.path.dirname(self.settings))), ["settings.json", "skills"])
+
+    def test_slow_record_after_the_write_fails_clearly_and_a_rerun_recovers(self):
+        self.slow("Installed")
+        rc, err = self.call(self.mod.cmd_apply)
+        self.assertEqual(rc, 2, err)
+        self.assertIn("failed: hook entries are in settings.json", err)
+        self.assertIn("did not finish", err)
+        self.assertIn("run --apply again", err)
+        self.assertTrue(all(len(v) == 1 for v in self.marked(self.data()).values()))
+        self.assertFalse(self.mod.install_recorded(self.mod.resolve_hook(None))[1])
+        self.slow("none")
+        rc, err = self.call(self.mod.cmd_apply)
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(self.mod.install_recorded(self.mod.resolve_hook(None))[1])
+
+    def test_slow_probe_in_the_live_check_cannot_run(self):
+        rc, err = self.call(self.mod.cmd_apply)
+        self.assertEqual(rc, 0, err)
+        claude = os.path.join(self.home, "claude-stub")
+        with open(claude, "w") as f:
+            f.write("#!/bin/sh\necho '{\"session_id\": \"live-1\"}'\n")
+        os.chmod(claude, 0o755)
+        self.slow("InstallProbe")
+        with mock.patch.dict(os.environ, {"SKILL_USAGE_CLAUDE": claude}):
+            rc, err = self.call(self.mod.cmd_check_live)
+        self.assertEqual(rc, 2, err)
+        self.assertIn("cannot run: hook probe did not finish", err)
+
+    def test_probe_limit_has_room_for_a_loaded_machine(self):
+        limits = []
+        real_run = subprocess.run
+
+        def spy(*args, **kwargs):
+            limits.append(kwargs.get("timeout"))
+            return real_run(*args, **{**kwargs, "timeout": HANG})
+
+        fresh = load(self.home)  # without the per-event limits above
+        with mock.patch.object(subprocess, "run", spy):
+            self.assertTrue(fresh.run_hook(fresh.resolve_hook(None), "InstallProbe", "limit-1"))
+        self.assertGreaterEqual(limits[0], 60, "a loaded runner has taken over 10 s to run the probe")
+        self.assertLess(2 * limits[0], HANG, "both probes of one --apply stay inside the harness limit")
 
 
 if __name__ == "__main__":

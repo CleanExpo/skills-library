@@ -36,18 +36,24 @@ Nested locks (UNI-3782). A process whose ancestor already holds the wanted lock 
 get it: the ancestor keeps it until this process ends. `donectl verify` wrapped in
 `heavy_lock.py run` on a criterion's own lock sat that way for 25 minutes, with 4 h allowed,
 blocking every other session. `acquire` now raises NestedLockError the first time it finds
-itself blocked by an ancestor: holder.json names one (a ticket holder), or one has the lock
-file open (bare lockf, which writes no record; needs lsof) while the lock is held.
+itself blocked by an ancestor, and only on proof that the ancestor HOLDS the lock:
+
+  * holder.json names it and is still flocked. A holder keeps that flock on its record for
+    as long as it holds the lock, so a record left by a crash proves nothing.
+  * it is a bare `lockf` whose file operand is this lock file (read with ps) and which has
+    that file open (lsof). lockf starts its command only once it holds the file.
+
+An ancestor that merely has the file open proves nothing: someone else may hold the lock.
 
   * It refuses; it does not run on the ancestor's lock. Running through would let two
     children of one holder run at once, would let a child carry on unlocked after its holder
     was killed, and would turn a wrong ancestry reading into two jobs running together. A
     wrong refusal costs a rerun.
-  * Limits: an ancestor that merely has the lock file open while someone else holds it is
-    refused too. Without lsof, or when ps or lsof fail, a lockf or deeper ancestor is not
-    recognised and the wait runs as before. A bare `lockf` started under a holder is not
-    this code and still waits. A process that detached from its holder is no longer its
-    descendant and waits normally.
+  * Limits, where the wait runs as before: a lock held any other way (a shell on its own
+    descriptor, `lockf <fd>`, flock(1), another program); a lockf given a relative path;
+    without ps or lsof, any bare lockf; without ps, a holder that is not the parent. A bare
+    `lockf` started under a holder is not this code and still waits. A process that detached
+    from its holder is no longer its descendant and waits normally.
 
 Visibility:
 
@@ -82,6 +88,7 @@ POLL_S = 0.5
 EXIT_LOCK_WAIT = 75  # EX_TEMPFAIL, the same code lockf -t uses when its wait expires
 EXIT_TIMEOUT = 124   # the same code timeout(1) uses
 _TICKET = re.compile(r"^(\d{12})-(\d+)\.ticket$")
+_LOCKF = re.compile(r"^(?:\S*/)?lockf(?: +-[knsw]*t *\d+| +-[knsw]+)* +")
 PS = "/bin/ps"
 LSOF = ("/usr/sbin/lsof", "/usr/bin/lsof")  # absolute: a recipe's PATH may not carry it
 PROBE_TIMEOUT_S = 30
@@ -153,7 +160,7 @@ def _tickets(qdir):
 
 
 def _owner_alive(path):
-    """True while the ticket's owner holds its flock. False = owner is gone."""
+    """True while the writer of this ticket or holder record keeps its flock on it."""
     try:
         fh = open(path, "r")
     except FileNotFoundError:
@@ -250,31 +257,49 @@ def _openers(pids, path):
     return [pid for pid in pids if str(pid) in out.split()]
 
 
+def _is_lockf_on(pid, lock_path):
+    """True when pid is a bare lockf whose file operand is lock_path. ps joins arguments with
+    spaces and lock paths contain them, so each leading run of words is tried as the file."""
+    command = _probe([PS, "-ww", "-o", "command=", "-p", str(pid)]).rstrip("\n")
+    m = _LOCKF.match(command)
+    if m is None:
+        return False
+    words = command[m.end():].split(" ")
+    for i in range(1, len(words)):  # at least one word is left over for lockf's command
+        path = " ".join(words[:i])
+        try:
+            if os.path.isabs(path) and os.path.samefile(path, lock_path):
+                return True
+        except (OSError, ValueError):
+            pass
+    return False
+
+
 def _ancestor_holding(lock_path):
     """(pid, evidence) for an ancestor of this process that holds lock_path, else None.
 
-    Ancestry plus either piece of evidence, and only while the lock really is held."""
+    Only proof that it HOLDS the lock counts. That an ancestor has the file open proves
+    nothing, since someone else may hold the flock (review P1 at 949eae44)."""
     pids = _ancestor_pids()
-    rec = _read_json(os.path.join(queue_dir(lock_path), "holder.json")) or {}
-    if rec.get("pid") in pids:
-        found = (rec["pid"], "holder.json names it")
-    else:
-        opened = _openers(pids, lock_path)
-        if not opened:
-            return None
-        found = (opened[0], "it has the lock file open")
-    fd = _try_real_lock(lock_path)
-    if fd is None:
-        return found
-    os.close(fd)  # free after all: nobody holds it, so nothing is nested
+    qdir = queue_dir(lock_path)
+    holder = os.path.join(qdir, "holder.json")
+    with _Mutex(qdir):
+        rec = _read_json(holder) or {}
+        if rec.get("pid") in pids and _owner_alive(holder):
+            return rec["pid"], "holder.json names it"
+    # lsof as well as the operand: a lockf whose file was since replaced holds the old one.
+    for pid in _openers(pids, lock_path):
+        if _is_lockf_on(pid, lock_path):
+            return pid, "it is lockf on that file"
     return None
 
 
 class Held:
     """The lock, held. release() is idempotent; also a context manager."""
 
-    def __init__(self, fd, lock_path, waited_s, entry_position):
+    def __init__(self, fd, record, lock_path, waited_s, entry_position):
         self.fd = fd
+        self.record = record  # holder.json, flocked: proof that this process still holds
         self.lock_path = lock_path
         self.waited_s = waited_s
         self.entry_position = entry_position
@@ -296,6 +321,7 @@ class Held:
             pass
         finally:
             fd, self.fd = self.fd, None
+            self.record.close()
             os.close(fd)  # closing drops the flock
 
     def __enter__(self):
@@ -359,19 +385,24 @@ def acquire(lock_path, wait_s=None, label="", on_position=None, poll_s=POLL_S):
                     fd = _try_real_lock(lock_path)
                     if fd is not None:
                         waited = round(time.monotonic() - started, 1)
+                        proof = None
                         try:
                             rec = {"pid": os.getpid(), "host": socket.gethostname(),
                                    "label": label, "seq": seq, "acquired_utc": _utc(),
                                    "waited_s": waited}
                             tmp = os.path.join(qdir, "holder.json.tmp")
-                            with open(tmp, "w") as fh:
-                                fh.write(json.dumps(rec))
+                            proof = open(tmp, "w")
+                            fcntl.flock(proof, fcntl.LOCK_EX)  # kept until release
+                            proof.write(json.dumps(rec))
+                            proof.flush()
                             os.replace(tmp, os.path.join(qdir, "holder.json"))
                             os.unlink(path)
                         except BaseException:
+                            if proof is not None:
+                                proof.close()
                             os.close(fd)  # never leak a held lock past a failed acquire
                             raise
-                        got = Held(fd, lock_path, waited, entry_position)
+                        got = Held(fd, proof, lock_path, waited, entry_position)
                         return got
             # Blocked. Once is enough: an ancestor that holds the lock held it before we
             # started. Outside the mutex, so a slow ps or lsof stalls nobody else.

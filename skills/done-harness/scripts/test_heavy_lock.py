@@ -206,6 +206,255 @@ def test_the_run_timeout_starts_after_the_lock_is_acquired(tmp):
         rc, p.stderr.read())
 
 
+# --- UNI-3782: a waiter whose own ancestor holds the lock can never get it ---
+
+def gate_then(gate, cmd):
+    """Wait for the gate file, then run cmd as a CHILD of this process and exit with its status."""
+    return [PY, "-c", "import os,subprocess,sys,time\nt=time.time()\n"
+            "while not os.path.exists(sys.argv[1]) and time.time()-t<60: time.sleep(0.05)\n"
+            "raise SystemExit(subprocess.call(sys.argv[2:]))", gate] + cmd
+
+
+def inner_run(lock, log):
+    """argv of a `heavy_lock.py run` to be started by whatever already holds `lock`. Without the
+    refusal it sits out the whole 20 s wait and says "lock wait": the message, not a stopwatch,
+    is what tells the two apart."""
+    return [PY, HL, "run", "--lock", lock, "--wait", "20", "--"] + record_cmd(log, "INNER")
+
+
+def assert_refused_as_nested(p, lock, log):
+    _, err = p.communicate(timeout=120)
+    assert p.returncode == heavy_lock.EXIT_LOCK_WAIT, (p.returncode, err)
+    assert "did not run: nested lock" in err and lock in err, err
+    assert "did not run: lock wait" not in err, "it waited out its cap: " + err
+    assert "INNER" not in [r[0] for r in read_log(log)], "the nested command ran"
+
+
+def test_a_run_nested_inside_its_own_lock_is_refused_at_once(tmp):
+    lock = os.path.join(tmp, "nested.lock")
+    log = os.path.join(tmp, "nested.log")
+    assert_refused_as_nested(hl_run(lock, inner_run(lock, log)), lock, log)
+    assert waiters(lock) == [], "the refused run left a ticket in the queue"
+
+
+def test_a_run_nested_below_an_intermediate_process_is_refused(tmp):
+    lock = os.path.join(tmp, "deep.lock")
+    log = os.path.join(tmp, "deep.log")
+    shell = ["/bin/sh", "-c", '"$@"; exit $?', "sh"]  # `exit` after it: the shell cannot exec
+    assert_refused_as_nested(hl_run(lock, shell + inner_run(lock, log)), lock, log)
+
+
+def _nested_under_bare_lockf(tmp, flags, alias=False):
+    # Spaces, as in the estate's own lock paths: lockf's file operand is read from ps.
+    real = os.path.join(tmp, "mini  2T storage")
+    os.makedirs(real, exist_ok=True)
+    lock = os.path.join(real, "under-lockf%s.lock" % "".join(flags))
+    outer_path = lock
+    if alias:  # lockf given the file through a symlinked directory
+        os.symlink(real, os.path.join(tmp, "alias"))
+        outer_path = os.path.join(tmp, "alias", os.path.basename(lock))
+    log = os.path.join(tmp, "under-lockf.log")
+    p = spawn([LOCKF] + flags + [outer_path] + inner_run(lock, log),
+              stderr=subprocess.PIPE, text=True)
+    assert_refused_as_nested(p, lock, log)
+
+
+def test_a_run_nested_under_a_bare_lockf_is_refused(tmp):
+    _nested_under_bare_lockf(tmp, ["-k"])
+
+
+def test_a_run_nested_under_a_bare_lockf_without_k_is_refused(tmp):
+    _nested_under_bare_lockf(tmp, [])
+
+
+def test_a_run_nested_under_a_lockf_with_a_time_limit_is_refused(tmp):
+    _nested_under_bare_lockf(tmp, ["-k", "-t", "5"])
+
+
+def test_a_run_nested_under_a_lockf_with_joined_flags_is_refused(tmp):
+    _nested_under_bare_lockf(tmp, ["-skt5"])
+
+
+def test_a_run_nested_under_a_lockf_on_a_symlinked_path_is_refused(tmp):
+    _nested_under_bare_lockf(tmp, ["-k"], alias=True)
+
+
+def test_a_nested_run_behind_another_waiter_is_still_refused(tmp):
+    # Not at the head of the queue it never even tries the real lock, and the head never gets it.
+    lock = os.path.join(tmp, "behind.lock")
+    log = os.path.join(tmp, "behind.log")
+    gate = os.path.join(tmp, "behind-gate")
+    outer = hl_run(lock, gate_then(gate, inner_run(lock, log)))
+    wait_for(lambda: heavy_lock.status(lock)["holder"] is not None, "outer holder")
+    sibling = hl_run(lock, record_cmd(log, "SIBLING"), wait=60)
+    wait_for(lambda: len(waiters(lock)) == 1, "the unrelated waiter's ticket")
+    open(gate, "w").close()
+    assert_refused_as_nested(outer, lock, log)
+    assert sibling.wait(timeout=60) == 0, sibling.stderr.read()
+    assert [r[0] for r in read_log(log)] == ["SIBLING"]
+
+
+def test_unrelated_runs_still_exclude_each_other(tmp):
+    """Positive control: no ancestry between the two, so the second waits its turn."""
+    lock = os.path.join(tmp, "siblings.lock")
+    log = os.path.join(tmp, "siblings.log")
+    gate = os.path.join(tmp, "siblings-gate")
+    first = hl_run(lock, gate_then(gate, record_cmd(log, "FIRST", 0.3)))
+    wait_for(lambda: heavy_lock.status(lock)["holder"] is not None, "first holder")
+    second = hl_run(lock, record_cmd(log, "SECOND"))
+    wait_for(lambda: len(waiters(lock)) == 1 or second.poll() is not None, "second ticket")
+    time.sleep(1)  # a second run that is refused or ignores the lock ends inside this window
+    assert second.poll() is None, (second.returncode, second.stderr.read())
+    open(gate, "w").close()
+    assert first.wait(timeout=60) == 0, first.stderr.read()
+    err = second.communicate(timeout=60)[1]
+    assert second.returncode == 0 and "nested" not in err, (second.returncode, err)
+    rows = dict((r[0], r[1:]) for r in read_log(log))
+    assert set(rows) == {"FIRST", "SECOND"} and rows["SECOND"][0] >= rows["FIRST"][1], rows
+
+
+def _waits_for_an_unrelated_holder(tmp, lock, outer_argv=(), before=None):
+    """A run of `lock`, started below `outer_argv`, while an unrelated process holds it: it must
+    wait, then run. `before(go)` may hold the start back until `lock` is ready to be taken."""
+    log = os.path.join(tmp, "waits.log")
+    gate = os.path.join(tmp, "waits-gate")
+    inner = [PY, HL, "run", "--lock", lock, "--"] + record_cmd(log, "INNER")
+    if before is None:
+        unrelated = bare_holder(lock, gate)
+        outer = spawn(list(outer_argv) + inner, stderr=subprocess.PIPE, text=True)
+    else:
+        go = os.path.join(tmp, "waits-go")
+        outer = spawn(list(outer_argv) + inner, stderr=subprocess.PIPE, text=True)
+        before(go)
+        unrelated = bare_holder(lock, gate)
+        open(go, "w").close()
+    wait_for(lambda: len(waiters(lock)) == 1 or outer.poll() is not None, "inner ticket")
+    time.sleep(1)  # a run that is wrongly refused ends inside this window
+    assert outer.poll() is None, (outer.returncode, outer.stderr.read())
+    open(gate, "w").close()
+    unrelated.wait(timeout=30)
+    err = outer.communicate(timeout=60)[1]
+    assert outer.returncode == 0 and "nested" not in err, (outer.returncode, err)
+    assert [r[0] for r in read_log(log)] == ["INNER"]
+
+
+def test_a_heavy_lock_holder_of_a_different_lock_still_waits(tmp):
+    mine, theirs = os.path.join(tmp, "mine.lock"), os.path.join(tmp, "theirs.lock")
+    _waits_for_an_unrelated_holder(tmp, theirs, [PY, HL, "run", "--lock", mine, "--"])
+
+
+def test_a_lockf_holder_of_a_different_lock_still_waits(tmp):
+    mine, theirs = os.path.join(tmp, "mine.lock"), os.path.join(tmp, "theirs.lock")
+    _waits_for_an_unrelated_holder(tmp, theirs, [LOCKF, "-k", mine])
+
+
+# Nothing below proves that an ancestor HOLDS the lock, so each must wait (review P1 at 949eae44).
+
+def test_an_ancestor_that_only_has_the_file_open_waits_behind_an_unrelated_holder(tmp):
+    lock = os.path.join(tmp, "open-only.lock")
+    opener = ("import subprocess,sys\nfh = open(sys.argv[1], 'a')\n"
+              "raise SystemExit(subprocess.call(sys.argv[2:]))")
+    _waits_for_an_unrelated_holder(tmp, lock, [PY, "-c", opener, lock])
+
+
+def test_a_lockf_on_another_file_with_this_one_inherited_open_waits(tmp):
+    mine, theirs = os.path.join(tmp, "own.lock"), os.path.join(tmp, "inherited.lock")
+    shell = ["/bin/sh", "-c", 'exec 9>>"$1"; shift; exec "$@"', "sh", theirs]
+    _waits_for_an_unrelated_holder(tmp, theirs, shell + [LOCKF, "-k", mine])
+
+
+def test_a_lockf_whose_lock_file_was_replaced_does_not_hold_the_new_one(tmp):
+    lock = os.path.join(tmp, "replaced.lock")
+    removed = os.path.join(tmp, "replaced-removed")
+    remover = ("import os,sys,time\nos.unlink(sys.argv[1]); open(sys.argv[2],'w').close()\n"
+               "t=time.time()\n"
+               "while not os.path.exists(sys.argv[3]) and time.time()-t<60: time.sleep(0.05)\n"
+               "os.execv(sys.argv[4], sys.argv[4:])")
+    go = os.path.join(tmp, "waits-go")
+    _waits_for_an_unrelated_holder(
+        tmp, lock, [LOCKF, "-k", lock, PY, "-c", remover, lock, removed, go],
+        before=lambda _go: wait_for(lambda: os.path.exists(removed), "the file to be removed"))
+
+
+def test_a_lockf_on_a_longer_name_with_spaces_is_not_a_lockf_on_this_file(tmp):
+    """`ps` prints arguments joined with spaces, so this file name reads as a prefix of the
+    other (review P1 at 4678e66a)."""
+    lock = os.path.join(tmp, "shared.lock")
+    shell = ["/bin/sh", "-c", 'exec 9>>"$1"; shift; exec "$@"', "sh", lock]
+    _waits_for_an_unrelated_holder(tmp, lock, shell + [LOCKF, "-k", lock + " other.lock"])
+
+
+def test_only_lockf_started_on_the_file_itself_counts(tmp):
+    lock = os.path.join(tmp, "operand.lock")
+    fd = os.open(lock, os.O_RDONLY | os.O_CREAT, 0o666)
+    exe = "/usr/bin/lockf"
+    table = [
+        (True, exe, ["lockf", lock, "cmd"]),
+        (True, exe, ["lockf", "-k", "-t", "5", lock, "cmd"]),
+        (True, exe, ["lockf", "-skt5", "--", lock, "cmd"]),
+        (False, os.path.join(tmp, "lockf"), ["lockf", lock, "cmd"]),  # some other program
+        (False, exe, ["lockf", "-k", lock + " other.lock", "cmd"]),
+        (False, exe, ["lockf", "-k", os.path.join(tmp, "elsewhere.lock"), lock]),
+        (False, exe, ["lockf", "-Z", lock, "cmd"]),  # an option this does not know
+        (False, exe, ["lockf", "/dev/fd/%d" % fd, "cmd"]),  # a descriptor of lockf's, not ours
+        (False, exe, ["lockf", os.path.relpath(lock), "cmd"]),  # depends on lockf's directory
+        (False, exe, ["lockf", "-k"]),
+    ]
+    real = heavy_lock._exec_args
+    try:
+        for want, path, argv in table:
+            heavy_lock._exec_args = lambda pid, found=(path, argv): found
+            assert heavy_lock._is_lockf_on(1, lock) is want, (want, path, argv)
+        heavy_lock._exec_args = lambda pid: None  # unreadable
+        assert heavy_lock._is_lockf_on(1, lock) is False
+    finally:
+        heavy_lock._exec_args = real
+        os.close(fd)
+
+
+def test_the_arguments_of_a_running_process_are_read_exactly(tmp):
+    gate = os.path.join(tmp, "args gate")
+    argv = [LOCKF, "-k", os.path.join(tmp, "a  b.lock c.lock")] + gate_cmd(gate)
+    p = spawn(argv)
+    try:
+        wait_for(lambda: heavy_lock._exec_args(p.pid) == (LOCKF, argv), "the argument vector")
+    finally:
+        open(gate, "w").close()
+        p.wait(timeout=30)
+
+
+def test_a_holder_record_nobody_holds_is_not_evidence(tmp):
+    """A crashed holder leaves holder.json behind, and its pid can be reused."""
+    lock = os.path.join(tmp, "stale-record.lock")
+    qdir = heavy_lock.queue_dir(lock)
+    os.makedirs(qdir)
+    with open(os.path.join(qdir, "holder.json"), "w") as fh:
+        fh.write('{"pid": %d}' % os.getpid())  # an ancestor of the run below, holding nothing
+    _waits_for_an_unrelated_holder(tmp, lock)
+
+
+def test_the_holder_record_is_flocked_exactly_as_long_as_the_lock_is_held(tmp):
+    lock = os.path.join(tmp, "record.lock")
+    kept = os.path.join(tmp, "record-kept")  # a second name for the record, which release removes
+    held = heavy_lock.acquire(lock, wait_s=30)
+    try:
+        os.link(os.path.join(heavy_lock.queue_dir(lock), "holder.json"), kept)
+        assert heavy_lock._owner_alive(kept), "the record is not flocked while held"
+    finally:
+        held.release()
+    assert not heavy_lock._owner_alive(kept), "the record stayed flocked after release"
+
+
+def test_without_ps_or_lsof_only_the_parent_and_holder_record_remain(tmp):
+    real = heavy_lock.PS, heavy_lock.LSOF
+    heavy_lock.PS, heavy_lock.LSOF = os.path.join(tmp, "no-ps"), ()
+    try:
+        assert heavy_lock._ancestor_pids() == [os.getppid()]
+        assert heavy_lock._openers([os.getppid()], tmp) == []
+    finally:
+        heavy_lock.PS, heavy_lock.LSOF = real
+
+
 def main():
     if not os.path.exists(LOCKF) or not heavy_lock.available():
         print("CANNOT RUN: needs %s and fcntl.flock (macOS). Not a pass." % LOCKF)

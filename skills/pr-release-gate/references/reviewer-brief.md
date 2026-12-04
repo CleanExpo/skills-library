@@ -53,7 +53,7 @@ not a PASS: answer it N/A with the reason. Emit all eight, by these exact ids:
   guard-falsification      For each guard or allow-list, the bad input PLANTED AND RUN.
                            Reading the regex does not discharge this.
   clean-environment-suite  Suites run ONCE, exactly as CI invokes them, via
-                           `python3 ~/.claude/skills/pr-release-gate/scripts/clean_env.py -- <cmd>`
+                           `python3 -I ~/.claude/skills/pr-release-gate/scripts/clean_env.py -- <cmd>`
                            (no shell; works on Windows, where Git Bash cannot start in the
                            Codex sandbox). Never export env vars first — poisoned evidence
                            voids the run. Record counts.
@@ -115,7 +115,7 @@ evidence and answer it N/A with the reason; do not FAIL for it.
   FACTS. An unprovisioned copy makes every suite item unrunnable, which is how reviewers were
   pushed into FAIL with no finding.
 - Fill the DISPATCHER CLEAN-ENV SUITE slot from your own run at this exact head through
-  `python3 ~/.claude/skills/pr-release-gate/scripts/clean_env.py -- <cmd>` (the one owner of
+  `python3 -I ~/.claude/skills/pr-release-gate/scripts/clean_env.py -- <cmd>` (the one owner of
   "clean environment"; `env -i` is its POSIX equivalent and fails in the Codex Windows
   sandbox, UNI-3754): the command, the counts, and the absolute path of the full output.
 - Pipe the brief via stdin with a trailing `-` (`codex exec --sandbox workspace-write - < brief`);

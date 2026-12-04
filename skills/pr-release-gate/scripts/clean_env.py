@@ -16,8 +16,8 @@ PYTHONPATH, a stray token) cannot reach the suite. It runs the same on Windows, 
 Linux, and returns the child's exit code.
 
 Usage:
-    python3 clean_env.py -- <command> [args...]
-    python3 clean_env.py --show -- <command>     # also print the env keys passed
+    python3 -I clean_env.py -- <command> [args...]
+    python3 -I clean_env.py --show -- <command>     # also print the env keys passed
 
 On Windows, a few OS variables are kept because processes cannot start without them
 (SYSTEMROOT for the network and crypto stacks, TEMP/TMP, USERPROFILE for HOME, PATHEXT and
@@ -79,7 +79,9 @@ def find_on_path(name: str, env: Mapping[str, str], windows: bool | None = None)
         exts = [""] + [e for e in pathext.split(";") if e] if os.path.splitext(name)[1] else \
                [e for e in pathext.split(";") if e]
     for d in (env.get("PATH") or "").split(os.pathsep):
-        d = d.strip().strip('"')
+        if windows:
+            # Windows PATH entries may carry quotes or padding; POSIX entries are exact.
+            d = d.strip().strip('"')
         if not d or d == "." or not os.path.isabs(d):
             continue
         for ext in exts:

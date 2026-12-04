@@ -314,8 +314,11 @@ class Sandbox:
         self.seed()
         self.world = {"repos": {RA: {"prs": [], "required": [RECEIPT]}}}
         self.save_world()
-        gh = self.bin / "gh"
-        self.put(gh, "#!%s\n" % sys.executable + FAKE_GH, repr(str(self.root)), mode=0o755)
+        # No stand-in names the interpreter in its `#!` line: that line is cut at the first space,
+        # and a runner's virtual environment here sits in a folder whose name holds spaces.
+        self.put(self.root / "gh_stand_in.py", FAKE_GH, repr(str(self.root)))
+        self.put(self.bin / "gh", '#!/bin/sh\nexec "%s" "@ROOT@/gh_stand_in.py" "$@"\n' % sys.executable,
+                 str(self.root), mode=0o755)
         self.put(self.bin / "ssh", FAKE_SSH, str(self.root), mode=0o755)
         for name in ("launchctl", "claude", "codex"):
             self.put(self.bin / name, REFUSE, str(self.root), mode=0o755)

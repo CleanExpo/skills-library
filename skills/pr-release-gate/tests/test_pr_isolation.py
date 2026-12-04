@@ -17,6 +17,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import pr_owner_harness as h
 import strict_main
@@ -76,6 +77,20 @@ class StandIns(unittest.TestCase):
 
     def test_every_outside_command_is_a_stand_in(self):
         self.all_stand_in(h.Sandbox(self))
+
+    def test_the_stand_ins_run_when_the_interpreter_path_holds_a_space(self):
+        # A `#!` line is cut at the first space. The mirrored runner's virtual environment sits in
+        # such a folder, and there the gh stand-in could not be started at all.
+        spaced = Path(tempfile.mkdtemp(prefix="a space ")).resolve()
+        self.addCleanup(shutil.rmtree, spaced, True)
+        (spaced / "python3").symlink_to(Path(sys.executable).resolve())
+        with mock.patch.object(sys, "executable", str(spaced / "python3")):
+            sb = h.Sandbox(self)
+        r = sb.run([sb.bin / "gh", "pr", "merge", "1"])
+        self.assertIn("refused", r.stderr + r.stdout)
+        for name in ("python3", "shepherd-python"):
+            r = sb.run([sb.bin / name, "-c", "print('ran')"])
+            self.assertEqual(r.stdout.split(), ["ran"], r.stderr)
 
     def test_a_call_nobody_faked_refuses(self):
         sb = h.Sandbox(self)

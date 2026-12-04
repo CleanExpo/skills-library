@@ -9,6 +9,7 @@ throwaway repository and contract through donectl and holds the lock from a real
 /usr/bin/lockf process. Plain Python, as scripts/run-estate-checks.py runs it:
     python3 skills/done-harness/scripts/test_donectl_lock_wait.py      (exit 1 on any failure)
 """
+import json
 import os
 import shutil
 import subprocess
@@ -200,6 +201,41 @@ def test_a_criterion_without_a_lock_runs_as_before(tmp):
     assert [m["evidence"] for m in out["matrix"]] == ["PROVEN", "FAILED"]
     assert out["matrix"][1]["exit_code"] == 124
     assert not os.path.exists(lock + ".queue")
+
+
+def test_verify_inside_its_own_lock_is_refused_at_once(tmp):
+    """UNI-3782: `heavy_lock.py run --lock X -- donectl verify` (or bare lockf) with a criterion
+    locked on X waited on its own parent for up to 4 h, blocking every other session on X."""
+    lock = lock_file(tmp)
+    flag = os.path.join(os.environ["HOME"], "ran.flag")
+    locked([crit("C1", "/usr/bin/touch '%s'" % flag, lock=lock)])
+    wait_env(20)  # without the refusal verify sits out this whole cap and reports "lock wait"
+    verify = [sys.executable, os.path.join(HERE, "donectl.py"), "verify"]
+    for wrapper in ([sys.executable, os.path.join(HERE, "heavy_lock.py"), "run", "--lock", lock,
+                     "--"], [LOCKF, "-k", lock]):
+        p = subprocess.run(wrapper + verify, capture_output=True, text=True, timeout=120)
+        out = json.loads(p.stdout)
+        m = out["matrix"][0]
+        assert m["evidence"] == "UNPROVEN" and m["result"] == "DID_NOT_RUN_LOCK_ERROR", m
+        assert "nested lock" in m["reason"] and lock in m["reason"], m
+        assert p.returncode == 1 and out["verification_status"] == "BLOCKED", out
+        assert not os.path.exists(flag), "the recipe ran"
+        assert heavy_lock.status(lock)["waiters"] == [], "verify left a ticket in the queue"
+        assert subprocess.run([LOCKF, "-k", "-t", "0", lock, "/usr/bin/true"]).returncode == 0, (
+            "the lock was still held after the wrapper exited")
+
+
+def test_a_recipe_that_locks_the_lock_verify_holds_is_refused(tmp):
+    lock = lock_file(tmp)
+    flag = os.path.join(os.environ["HOME"], "ran.flag")
+    recipe = "'%s' '%s' run --lock '%s' --wait 20 -- /usr/bin/touch '%s'" % (
+        sys.executable, os.path.join(HERE, "heavy_lock.py"), lock, flag)
+    locked([crit("C1", recipe, lock=lock, timeout=60)])
+    out, rc = donectl.verify()
+    m = out["matrix"][0]
+    assert rc == 1 and m["evidence"] == "FAILED" and m["exit_code"] == 75, m
+    assert "nested lock" in open(m["output_log"]).read(), m
+    assert not os.path.exists(flag), "the nested command ran"
 
 
 def test_a_bad_lock_field_is_refused_at_lock_time(tmp):

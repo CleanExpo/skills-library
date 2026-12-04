@@ -65,8 +65,16 @@ Contracts live under `.claude/done/` in the worktree. A missing interpreter or s
   reads as `124 FAILED`. If the lock is not free within `DONECTL_LOCK_WAIT_S` (default 4 h),
   or cannot be taken at all, the criterion is `UNPROVEN` ("did not run: lock wait" or
   "lock error") and `verify` is `BLOCKED`, never FAIL and never PASS: rerun it later.
+  **Nested lock (UNI-3782).** Never wrap `donectl verify` in `heavy_lock.py run` or
+  `lockf` on a criterion's lock: verify would wait on its own parent. `heavy_lock.py` now
+  refuses at once when an ancestor process holds the wanted lock: the criterion reads
+  `UNPROVEN` with "nested lock" in its reason (a rerun does not help until the outer
+  wrapper is removed), and a nested `heavy_lock.py run` exits 75 with "did not run: nested
+  lock". It never runs on the ancestor's lock. A `lockf` ancestor is recognised through
+  `lsof`; without it the wait runs as before. Unrelated holders are waited for as usual.
   Do not also put `lockf` or `heavy_lock.py run` on the same file inside the recipe: the
-  recipe would wait on the lock verify already holds. A recipe written the old way,
+  recipe would want the lock verify already holds (`heavy_lock.py run` is refused; bare
+  `lockf` waits until the criterion times out). A recipe written the old way,
   `/usr/bin/lockf <file> cmd`, still runs exactly as written with the old timer; revise
   such contracts to the `lock` field. An outer `timeout` around `donectl verify` recreates
   the defect one level up: give it more than the lock wait cap, or lower the cap. Killing

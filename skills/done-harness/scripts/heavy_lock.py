@@ -32,6 +32,23 @@ How it works (POSIX only; it needs fcntl.flock):
     helper. A bare-lockf caller can still take the lock ahead of the queue head when the
     lock frees. Switching every caller to this helper removes that.
 
+Nested locks (UNI-3782). A process whose ancestor already holds the wanted lock can never
+get it: the ancestor keeps it until this process ends. `donectl verify` wrapped in
+`heavy_lock.py run` on a criterion's own lock sat that way for 25 minutes, with 4 h allowed,
+blocking every other session. `acquire` now raises NestedLockError the first time it finds
+itself blocked by an ancestor: holder.json names one (a ticket holder), or one has the lock
+file open (bare lockf, which writes no record; needs lsof) while the lock is held.
+
+  * It refuses; it does not run on the ancestor's lock. Running through would let two
+    children of one holder run at once, would let a child carry on unlocked after its holder
+    was killed, and would turn a wrong ancestry reading into two jobs running together. A
+    wrong refusal costs a rerun.
+  * Limits: an ancestor that merely has the lock file open while someone else holds it is
+    refused too. Without lsof, or when ps or lsof fail, a lockf or deeper ancestor is not
+    recognised and the wait runs as before. A bare `lockf` started under a holder is not
+    this code and still waits. A process that detached from its holder is no longer its
+    descendant and waits normally.
+
 Visibility:
 
   python3 heavy_lock.py status --lock FILE     JSON: holder and waiters with positions
@@ -40,6 +57,7 @@ Visibility:
 `run` starts the --timeout clock only once the lock is held. If the lock is not
 acquired within --wait seconds the command never runs and `run` exits 75 with
 "did not run: lock wait" on stderr: a result that is neither a pass nor a code failure.
+A nested lock exits 75 the same way, at once, with "did not run: nested lock".
 
 In a donectl criterion, set `"lock": "FILE"` and leave lockf out of the recipe. donectl
 takes the lock through this module, starts the criterion timer only once it is held, and
@@ -64,6 +82,13 @@ POLL_S = 0.5
 EXIT_LOCK_WAIT = 75  # EX_TEMPFAIL, the same code lockf -t uses when its wait expires
 EXIT_TIMEOUT = 124   # the same code timeout(1) uses
 _TICKET = re.compile(r"^(\d{12})-(\d+)\.ticket$")
+PS = "/bin/ps"
+LSOF = ("/usr/sbin/lsof", "/usr/bin/lsof")  # absolute: a recipe's PATH may not carry it
+PROBE_TIMEOUT_S = 30
+
+
+class NestedLockError(RuntimeError):
+    """An ancestor of this process holds the wanted lock, so waiting for it can never end."""
 
 
 def available():
@@ -193,6 +218,58 @@ def _read_json(path):
         return None
 
 
+def _probe(argv):
+    """stdout of a process-table query, or "" when it cannot be run."""
+    try:
+        return subprocess.run(argv, capture_output=True, text=True,
+                              timeout=PROBE_TIMEOUT_S).stdout
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ""
+
+
+def _ancestor_pids():
+    """Parent, grandparent and so on. Without ps, the parent alone."""
+    parents = {}
+    for line in _probe([PS, "-A", "-o", "pid=,ppid="]).splitlines():
+        words = line.split()
+        if len(words) == 2 and words[0].isdigit() and words[1].isdigit():
+            parents[int(words[0])] = int(words[1])
+    out, pid = [], os.getppid()
+    while pid > 0 and pid not in out:
+        out.append(pid)
+        pid = parents.get(pid, 0)
+    return out
+
+
+def _openers(pids, path):
+    """Those of `pids` that have `path` open, as lsof reports it. [] without lsof."""
+    exe = next((p for p in LSOF if os.access(p, os.X_OK)), None)
+    if exe is None or not pids:
+        return []
+    out = _probe([exe, "-a", "-n", "-P", "-t", "-p", ",".join(map(str, pids)), "--", path])
+    return [pid for pid in pids if str(pid) in out.split()]
+
+
+def _ancestor_holding(lock_path):
+    """(pid, evidence) for an ancestor of this process that holds lock_path, else None.
+
+    Ancestry plus either piece of evidence, and only while the lock really is held."""
+    pids = _ancestor_pids()
+    rec = _read_json(os.path.join(queue_dir(lock_path), "holder.json")) or {}
+    if rec.get("pid") in pids:
+        found = (rec["pid"], "holder.json names it")
+    else:
+        opened = _openers(pids, lock_path)
+        if not opened:
+            return None
+        found = (opened[0], "it has the lock file open")
+    fd = _try_real_lock(lock_path)
+    if fd is None:
+        return found
+    os.close(fd)  # free after all: nobody holds it, so nothing is nested
+    return None
+
+
 class Held:
     """The lock, held. release() is idempotent; also a context manager."""
 
@@ -234,8 +311,9 @@ def acquire(lock_path, wait_s=None, label="", on_position=None, poll_s=POLL_S):
 
     Returns None when wait_s passes first; the ticket is removed and nothing ran.
     on_position(position, waiters) is called whenever this waiter's place changes
-    (position 1 = next in line). Raises RuntimeError where flock is unavailable and
-    OSError when the queue directory cannot be used.
+    (position 1 = next in line). Raises RuntimeError where flock is unavailable,
+    NestedLockError (a RuntimeError) when an ancestor of this process holds the lock,
+    and OSError when the queue directory cannot be used.
     """
     if not available():
         raise RuntimeError("heavy_lock needs fcntl.flock (POSIX)")
@@ -266,6 +344,7 @@ def acquire(lock_path, wait_s=None, label="", on_position=None, poll_s=POLL_S):
     got = None
     entry_position = None
     last = None
+    ancestry_checked = False
     try:
         while True:
             with _Mutex(qdir):
@@ -294,6 +373,17 @@ def acquire(lock_path, wait_s=None, label="", on_position=None, poll_s=POLL_S):
                             raise
                         got = Held(fd, lock_path, waited, entry_position)
                         return got
+            # Blocked. Once is enough: an ancestor that holds the lock held it before we
+            # started. Outside the mutex, so a slow ps or lsof stalls nobody else.
+            if not ancestry_checked:
+                ancestry_checked = True
+                nested = _ancestor_holding(lock_path)
+                if nested:
+                    raise NestedLockError(
+                        "nested lock - process %d, an ancestor of this one, already holds %s "
+                        "(%s), so waiting could never end. Run this without the outer "
+                        "`heavy_lock.py run` or `lockf` on that file; donectl verify takes a "
+                        "criterion's lock itself" % (nested[0], lock_path, nested[1]))
             if on_position and (pos, len(names)) != last:
                 last = (pos, len(names))
                 try:
@@ -348,8 +438,12 @@ def _run_cli(lock_path, wait_s, timeout_s, label, cmd):
         sys.stderr.write("heavy_lock: waiting for %s: position %d of %d\n" % (lock_path, pos, n))
         sys.stderr.flush()
 
-    held = acquire(lock_path, wait_s=wait_s, label=label or " ".join(cmd)[:200],
-                   on_position=report)
+    try:
+        held = acquire(lock_path, wait_s=wait_s, label=label or " ".join(cmd)[:200],
+                       on_position=report)
+    except NestedLockError as e:
+        sys.stderr.write("heavy_lock: did not run: %s\n" % e)
+        return EXIT_LOCK_WAIT
     if held is None:
         sys.stderr.write("heavy_lock: did not run: lock wait (%s still held after %ss)\n"
                          % (lock_path, wait_s))

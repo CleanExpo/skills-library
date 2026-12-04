@@ -206,6 +206,142 @@ def test_the_run_timeout_starts_after_the_lock_is_acquired(tmp):
         rc, p.stderr.read())
 
 
+# --- UNI-3782: a waiter whose own ancestor holds the lock can never get it ---
+
+def gate_then(gate, cmd):
+    """Wait for the gate file, then run cmd as a CHILD of this process and exit with its status."""
+    return [PY, "-c", "import os,subprocess,sys,time\nt=time.time()\n"
+            "while not os.path.exists(sys.argv[1]) and time.time()-t<60: time.sleep(0.05)\n"
+            "raise SystemExit(subprocess.call(sys.argv[2:]))", gate] + cmd
+
+
+def inner_run(lock, log):
+    """argv of a `heavy_lock.py run` to be started by whatever already holds `lock`. Without the
+    refusal it sits out the whole 20 s wait and says "lock wait": the message, not a stopwatch,
+    is what tells the two apart."""
+    return [PY, HL, "run", "--lock", lock, "--wait", "20", "--"] + record_cmd(log, "INNER")
+
+
+def assert_refused_as_nested(p, lock, log):
+    _, err = p.communicate(timeout=120)
+    assert p.returncode == heavy_lock.EXIT_LOCK_WAIT, (p.returncode, err)
+    assert "did not run: nested lock" in err and lock in err, err
+    assert "did not run: lock wait" not in err, "it waited out its cap: " + err
+    assert "INNER" not in [r[0] for r in read_log(log)], "the nested command ran"
+
+
+def test_a_run_nested_inside_its_own_lock_is_refused_at_once(tmp):
+    lock = os.path.join(tmp, "nested.lock")
+    log = os.path.join(tmp, "nested.log")
+    assert_refused_as_nested(hl_run(lock, inner_run(lock, log)), lock, log)
+    assert waiters(lock) == [], "the refused run left a ticket in the queue"
+
+
+def test_a_run_nested_below_an_intermediate_process_is_refused(tmp):
+    lock = os.path.join(tmp, "deep.lock")
+    log = os.path.join(tmp, "deep.log")
+    shell = ["/bin/sh", "-c", '"$@"; exit $?', "sh"]  # `exit` after it: the shell cannot exec
+    assert_refused_as_nested(hl_run(lock, shell + inner_run(lock, log)), lock, log)
+
+
+def _nested_under_bare_lockf(tmp, flags):
+    lock = os.path.join(tmp, "under-lockf%s.lock" % "".join(flags))
+    log = lock + ".log"
+    p = spawn([LOCKF] + flags + [lock] + inner_run(lock, log), stderr=subprocess.PIPE, text=True)
+    assert_refused_as_nested(p, lock, log)
+
+
+def test_a_run_nested_under_a_bare_lockf_is_refused(tmp):
+    _nested_under_bare_lockf(tmp, ["-k"])
+
+
+def test_a_run_nested_under_a_bare_lockf_without_k_is_refused(tmp):
+    _nested_under_bare_lockf(tmp, [])
+
+
+def test_a_nested_run_behind_another_waiter_is_still_refused(tmp):
+    # Not at the head of the queue it never even tries the real lock, and the head never gets it.
+    lock = os.path.join(tmp, "behind.lock")
+    log = os.path.join(tmp, "behind.log")
+    gate = os.path.join(tmp, "behind-gate")
+    outer = hl_run(lock, gate_then(gate, inner_run(lock, log)))
+    wait_for(lambda: heavy_lock.status(lock)["holder"] is not None, "outer holder")
+    sibling = hl_run(lock, record_cmd(log, "SIBLING"), wait=60)
+    wait_for(lambda: len(waiters(lock)) == 1, "the unrelated waiter's ticket")
+    open(gate, "w").close()
+    assert_refused_as_nested(outer, lock, log)
+    assert sibling.wait(timeout=60) == 0, sibling.stderr.read()
+    assert [r[0] for r in read_log(log)] == ["SIBLING"]
+
+
+def test_unrelated_runs_still_exclude_each_other(tmp):
+    """Positive control: no ancestry between the two, so the second waits its turn."""
+    lock = os.path.join(tmp, "siblings.lock")
+    log = os.path.join(tmp, "siblings.log")
+    gate = os.path.join(tmp, "siblings-gate")
+    first = hl_run(lock, gate_then(gate, record_cmd(log, "FIRST", 0.3)))
+    wait_for(lambda: heavy_lock.status(lock)["holder"] is not None, "first holder")
+    second = hl_run(lock, record_cmd(log, "SECOND"))
+    wait_for(lambda: len(waiters(lock)) == 1 or second.poll() is not None, "second ticket")
+    time.sleep(1)  # a second run that is refused or ignores the lock ends inside this window
+    assert second.poll() is None, (second.returncode, second.stderr.read())
+    open(gate, "w").close()
+    assert first.wait(timeout=60) == 0, first.stderr.read()
+    err = second.communicate(timeout=60)[1]
+    assert second.returncode == 0 and "nested" not in err, (second.returncode, err)
+    rows = dict((r[0], r[1:]) for r in read_log(log))
+    assert set(rows) == {"FIRST", "SECOND"} and rows["SECOND"][0] >= rows["FIRST"][1], rows
+
+
+def _holder_of_another_lock_waits(tmp, outer_argv, mine, theirs):
+    """`outer_argv` holds `mine`; inside it a run wants `theirs`, held by an unrelated process."""
+    log = os.path.join(tmp, "other.log")
+    gate = os.path.join(tmp, "other-gate")
+    unrelated = bare_holder(theirs, gate)
+    outer = spawn(outer_argv + [PY, HL, "run", "--lock", theirs, "--"] + record_cmd(log, "INNER"),
+                  stderr=subprocess.PIPE, text=True)
+    wait_for(lambda: len(waiters(theirs)) == 1 or outer.poll() is not None, "inner ticket")
+    time.sleep(1)
+    assert outer.poll() is None, (outer.returncode, outer.stderr.read())
+    open(gate, "w").close()
+    unrelated.wait(timeout=30)
+    err = outer.communicate(timeout=60)[1]
+    assert outer.returncode == 0 and "nested" not in err, (outer.returncode, err)
+    assert [r[0] for r in read_log(log)] == ["INNER"]
+
+
+def test_a_heavy_lock_holder_of_a_different_lock_still_waits(tmp):
+    mine, theirs = os.path.join(tmp, "mine.lock"), os.path.join(tmp, "theirs.lock")
+    _holder_of_another_lock_waits(tmp, [PY, HL, "run", "--lock", mine, "--"], mine, theirs)
+
+
+def test_a_lockf_holder_of_a_different_lock_still_waits(tmp):
+    mine, theirs = os.path.join(tmp, "mine.lock"), os.path.join(tmp, "theirs.lock")
+    _holder_of_another_lock_waits(tmp, [LOCKF, "-k", mine], mine, theirs)
+
+
+def test_an_ancestor_that_only_has_the_file_open_holds_nothing_while_the_lock_is_free(tmp):
+    lock = os.path.join(tmp, "open-only.lock")
+    ask = ("import sys; sys.path.insert(0, sys.argv[1]); import heavy_lock\n"
+           "print(heavy_lock._ancestor_holding(sys.argv[2]))")
+    opener = ("import subprocess,sys\nfh = open(sys.argv[3], 'a')\n"
+              "raise SystemExit(subprocess.call([sys.executable, '-c', sys.argv[1], sys.argv[2],"
+              " sys.argv[3]]))")
+    p = subprocess.run([PY, "-c", opener, ask, HERE, lock], capture_output=True, text=True,
+                       timeout=90)
+    assert p.returncode == 0 and p.stdout.strip() == "None", (p.stdout, p.stderr)
+
+
+def test_without_ps_or_lsof_only_the_parent_and_holder_record_remain(tmp):
+    real = heavy_lock.PS, heavy_lock.LSOF
+    heavy_lock.PS, heavy_lock.LSOF = os.path.join(tmp, "no-ps"), ()
+    try:
+        assert heavy_lock._ancestor_pids() == [os.getppid()]
+        assert heavy_lock._openers([os.getppid()], tmp) == []
+    finally:
+        heavy_lock.PS, heavy_lock.LSOF = real
+
+
 def main():
     if not os.path.exists(LOCKF) or not heavy_lock.available():
         print("CANNOT RUN: needs %s and fcntl.flock (macOS). Not a pass." % LOCKF)

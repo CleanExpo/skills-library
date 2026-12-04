@@ -228,7 +228,47 @@ def serves_every_tool(command: str) -> bool:
                              capture_output=True)
     except (OSError, ValueError, subprocess.SubprocessError):
         return False
-    return run.returncode == 0
+    return run.returncode == 0 and _lets_through(run.stdout)
+
+
+def _lets_through(stdout: bytes) -> bool:
+    """True only for an answer that lets the call run: nothing on stdout, or JSON that neither
+    denies, asks nor blocks. A hook can refuse with exit 0 and a JSON decision, so the exit code
+    alone is not the answer. Anything else on stdout is not understood, so it is not a pass."""
+    text = stdout.decode("utf-8", "replace").strip()
+    if not text:
+        return True
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return False
+    if not isinstance(data, dict) or data.get("continue") is False \
+            or data.get("decision") in ("block", "deny"):
+        return False
+    out = data.get("hookSpecificOutput")
+    if out is None:
+        return True
+    return isinstance(out, dict) and out.get("permissionDecision") in (None, "allow")
+
+
+def register_fitting(settings: Path, command: str, wide: str, narrow: Iterable[str],
+                     earlier: Iterable[str] = (), probe=None) -> Change:
+    """register() under the matcher that fits the INSTALLED hook, moving every other one there.
+
+    `wide` is used when serves_every_tool(command) (or `probe`) holds, `narrow` otherwise. Every matcher this
+    installer could have written before -- the other choice and `earlier` -- is retired into the
+    chosen one, so a move in either direction leaves one entry and no twin (UNI-3522), and a wide
+    entry never outlives a failed probe. Review of UNI-3774 found each installer handling only
+    part of that list; the list now lives here, once. `narrow` with more than one matcher is
+    joined into one anchored pattern, because only one matcher can take retired entries."""
+    narrow = list(narrow)
+    one_narrow = narrow[0] if len(narrow) == 1 else "^(?:" + "|".join(narrow) + ")$"
+    chosen = wide if (probe or serves_every_tool)(command) else one_narrow
+    if chosen != wide:
+        print(f"the installed hook refuses a call with no command; registering {chosen} only. "
+              "Update the installed hook and rerun to cover every tool.", file=sys.stderr)
+    retired = [m for m in dict.fromkeys([wide, one_narrow, *narrow, *earlier]) if m != chosen]
+    return register(settings, (chosen,), command, retired)
 
 
 def _private_file(folder: Path, prefix: str, data: bytes, like: Path | None) -> Path:

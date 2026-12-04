@@ -484,6 +484,42 @@ class AWiderMatcherReplacesTheOldOnes(EveryInstaller):
             hook_entry.ensure([], ("A", "B"), 'python "x.py"', ("C",))
 
 
+class SupabaseMatcherFitsTheInstalledHook(unittest.TestCase):
+    """Review of UNI-3774, P1: a wide supabase entry outlived a failed probe and kept blocking
+    every MCP call. Real stand-in hooks, run by the installer's own probe."""
+
+    REFUSES = ("import json, sys\nif not (json.load(sys.stdin).get('tool_input') or {})"
+               ".get('command'):\n    sys.exit(2)\n")
+    SERVES = "import json, sys\njson.load(sys.stdin)\n"
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.m = load("install_supabase_write_gate_fit",
+                      REPO / "skills" / "supabase-write-gate" / "scripts"
+                      / "install_supabase_write_gate.py")
+        self.m.SETTINGS = self.tmp / "settings.json"
+        self.m.HOOK = self.tmp / "supabase_write_gate.py"
+        self.m.SETTINGS.write_text('{"hooks": {}}\n', encoding="utf-8")
+
+    def install(self, hook: str) -> list[str]:
+        self.m.HOOK.write_text(hook, encoding="utf-8")
+        self.assertEqual(self.m.main(), 0)
+        pre = json.loads(self.m.SETTINGS.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
+        return sorted(item["matcher"] for item in pre
+                      if any("supabase_write_gate.py" in h.get("command", "")
+                             for h in item.get("hooks", [])))
+
+    def test_wide_then_refusing_leaves_only_the_narrow_matcher(self):
+        narrow = "^(?:" + "|".join(self.m.RETIRED) + ")$"
+        self.assertEqual(self.install(self.SERVES), [self.m.MATCHER])
+        self.assertEqual(self.install(self.REFUSES), [narrow])
+
+    def test_refusing_then_serving_leaves_only_the_wide_matcher(self):
+        self.install(self.REFUSES)
+        self.assertEqual(self.install(self.SERVES), [self.m.MATCHER])
+
+
 class EveryHookInstallerUsesTheSharedRule(unittest.TestCase):
     @staticmethod
     def hook_installers() -> list[str]:

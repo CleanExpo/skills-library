@@ -61,6 +61,17 @@ if not (payload.get("tool_input") or {}).get("command"):
     sys.exit(2)
 """
 NEW_GATE = "import json, sys\njson.load(sys.stdin)\n"
+# A hook may refuse with exit 0 and a JSON decision on stdout (review of UNI-3774, P1).
+JSON_DENY_GATE = """import json, sys
+json.load(sys.stdin)
+print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+      "permissionDecision": "deny", "permissionDecisionReason": "no command"}}))
+"""
+JSON_ALLOW_GATE = """import json, sys
+json.load(sys.stdin)
+print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+      "permissionDecision": "allow"}}))
+"""
 
 
 class MatcherFitsTheInstalledGate(unittest.TestCase):
@@ -100,6 +111,18 @@ class MatcherFitsTheInstalledGate(unittest.TestCase):
 
     def test_gate_that_serves_every_tool_gets_the_wide_matcher(self):
         self.assertEqual(self.install(NEW_GATE), [self.installer.MATCHER])
+
+    def test_updating_the_gate_moves_the_shell_entry_to_the_wide_matcher(self):
+        # Review of UNI-3774, P1: narrow then wide left Bash|PowerShell AND the wide matcher, so
+        # the gate ran twice on every shell call (UNI-3522).
+        self.assertEqual(self.install(OLD_GATE), ["Bash|PowerShell"])
+        self.assertEqual(self.install(NEW_GATE), [self.installer.MATCHER])
+
+    def test_a_json_deny_with_exit_zero_is_a_refusal(self):
+        self.assertEqual(self.install(JSON_DENY_GATE), ["Bash|PowerShell"])
+
+    def test_a_json_allow_is_a_pass(self):
+        self.assertEqual(self.install(JSON_ALLOW_GATE), [self.installer.MATCHER])
 
     def test_missing_gate_gets_the_shells_only(self):
         self.installer.install_claude_hook()

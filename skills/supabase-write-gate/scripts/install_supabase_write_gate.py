@@ -21,7 +21,7 @@ from pathlib import Path
 # The shared rule for which hook entry is ours. No fallback: an installer that cannot
 # load the rule must stop, not guess.
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "hooks" / "lib"))
-from hook_entry import home, register, serves_every_tool  # noqa: E402
+from hook_entry import home, register_fitting, serves_every_tool  # noqa: E402
 from tool_call import MATCHER, RETIRED_SHELLS, RETIRED_SUPABASE  # noqa: E402
 
 SETTINGS = home() / ".claude" / "settings.json"     # HOME first on every OS (hook_entry.home)
@@ -51,15 +51,10 @@ def main() -> int:
     # One sound entry under each matcher, by the one shared rule (hooks/lib/hook_entry.py).
     # Reviews of a7ea0f3b, db611864, 5b79b600 and 62e07dd6 each found an entry taken for the gate
     # that was not one (lookalike name, echo, "async": true, "type": "prompt").
-    command = hook_command()
-    if PROBE(command):
-        register(SETTINGS, MATCHERS, command, RETIRED)
-        return 0
-    # An installed hook that refuses a call with no command would block every tool under
-    # MATCHER. Keep the old list until the installed hook is updated.
-    print(f"supabase-write-gate: the installed hook judges commands only; keeping {RETIRED}. "
-          f"Update {HOOK} and rerun to cover every tool.", file=sys.stderr)
-    register(SETTINGS, RETIRED, command)
+    # MATCHER only in front of a hook that passes a call with no command (UNI-3774); otherwise
+    # the old list, joined into one anchored matcher. Either way every other matcher this
+    # installer ever wrote is retired into the chosen one.
+    register_fitting(SETTINGS, hook_command(), MATCHER, RETIRED, probe=PROBE)
     return 0
 
 

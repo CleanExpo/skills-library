@@ -28,15 +28,20 @@ import stdin_bytes  # noqa: E402
 
 HELPER = "stdin_bytes.py"
 
-# DESIGN (two review rounds, one finding kind: "a call shape the scan did not recognise").
+# DESIGN (three review rounds, one finding kind: "a stdin feed the scan did not recognise").
 # Round 1 (b981c48b): text mode passed through **{...} and a positional stdin pipe.
 # Round 2 (bf87d75a): `import subprocess as alias` hid the callee's name.
-# Both came from one choice: the scan recognised process calls BY NAME, and Python can
-# name a callee in endless ways. So the scan no longer asks what is being called. It looks
-# at the channels through which bytes can reach a child's stdin, on EVERY call in the file:
+# Round 3 (c7c376c1): `stdin=-1` (no PIPE name) plus `child.stdin.writelines(text)`.
+# Each came from the scan listing what is BAD (names, then channels); Python always has one
+# more. So the stdin rules are now an allow-list of the only forms the gate scripts use,
+# checked on EVERY call and attribute in the file:
 #   1. an `input=` keyword                      only on .communicate, and visibly bytes
-#   2. a .communicate / .stdin.write argument   visibly bytes (`x.encode(...)` or b"...")
-#   3. a `stdin=` keyword                       DEVNULL/None, or a pipe with no text mode
+#   2. a .communicate argument                  visibly bytes (`x.encode(...)` or b"...")
+#   3. a `stdin=` keyword                       exactly subprocess.DEVNULL, or exactly
+#                                               subprocess.PIPE on a call with no text-mode
+#                                               option and no ** expansion; nothing else
+#   3b. a `.stdin` attribute                    only `sys.stdin`; a child's .stdin (write,
+#                                               writelines, fileno, a text wrapper) never
 #   4. a positional argument naming *.PIPE      never
 #   5. a `**` expansion                         sigint_kwargs(), or dict literals whose
 #                                               keys are constants outside STDIN_KEYS
@@ -107,6 +112,11 @@ def text_mode_stdin_findings(source: str, filename: str) -> list[str]:
             pairs += [(a, d) for a, d in zip(n.kwonlyargs, n.kw_defaults) if d is not None]
             runner_defaults |= {id(d) for a, d in pairs if a.arg == "runner"}
     for node in ast.walk(tree):
+        if (isinstance(node, ast.Attribute) and node.attr == "stdin"
+                and not (isinstance(node.value, ast.Name) and node.value.id == "sys")):
+            found.append(f"{filename}:{node.lineno} uses {ast.unparse(node)}: a child's stdin is "
+                         f"fed only through stdin_bytes.run or a byte .communicate")
+            continue
         if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
                 and node.value.id == "subprocess" and id(node) not in callees
                 and id(node) not in runner_defaults and node.attr not in SUBPROCESS_VALUES
@@ -132,11 +142,15 @@ def text_mode_stdin_findings(source: str, filename: str) -> list[str]:
         if "input" in keys and not (name.endswith(".communicate")
                                     and _visibly_bytes(keys["input"])):
             found.append(f"{where}(input=...) feeds stdin outside stdin_bytes.run")
-        if name.endswith((".communicate", ".stdin.write")) and node.args \
-                and not _visibly_bytes(node.args[0]):
+        if name.endswith(".communicate") and node.args and not _visibly_bytes(node.args[0]):
             found.append(f"{where} feeds stdin a value that is not visibly bytes")
-        if "stdin" in keys and _is_pipe(keys["stdin"]) and text_keys:
-            found.append(f"{where} opens a stdin pipe in text mode ({text_keys})")
+        if "stdin" in keys:
+            value = _name(keys["stdin"])
+            byte_pipe = (value == "subprocess.PIPE" and not text_keys
+                         and all(kw.arg for kw in node.keywords))
+            if value != "subprocess.DEVNULL" and not byte_pipe:
+                found.append(f"{where} stdin={ast.unparse(keys['stdin'])} is not DEVNULL or a "
+                             f"byte-mode subprocess.PIPE")
         if any(_is_pipe(arg) for arg in node.args):
             found.append(f"{where} passes a pipe positionally")
         last = name.rsplit(".", 1)[-1]
@@ -195,6 +209,15 @@ class StaticScanTests(unittest.TestCase):
             "communicate with text": 'proc.communicate("update a b\\n")\n',
             "communicate input= text": 'proc.communicate(input=prompt)\n',
             "stdin.write text": 'proc.stdin.write("x\\n")\n',
+            "round 3: int pipe + writelines":
+                'child = subprocess.Popen(["git", "update-ref", "--stdin"], stdin=-1, encoding="utf-16")\n'
+                'child.stdin.writelines(["update refs/heads/a b\\n"])\n',
+            "int pipe alone": 'subprocess.Popen(["git"], stdin=-1)\n',
+            "pipe held in a name": 'subprocess.Popen(["git"], stdin=pipe)\n',
+            "byte pipe written later": 'p = subprocess.Popen(["git"], stdin=subprocess.PIPE)\np.stdin.write(b"x")\n',
+            "text wrapper": 'io.TextIOWrapper(child.stdin).write("x")\n',
+            "fileno": 'os.write(child.stdin.fileno(), b"x")\n',
+            "PIPE plus ** expansion": 'subprocess.Popen(["git"], stdin=subprocess.PIPE, **sigint_kwargs())\n',
             "getattr": 'getattr(__import__("subprocess"), "run")(["git"])\n',
             "import_module": 'importlib.import_module("subprocess").run(["git"])\n',
             "helper given text mode": 'stdin_bytes.run(["git"], "x", text=True)\n',
@@ -218,7 +241,8 @@ class StaticScanTests(unittest.TestCase):
                    'git(root, *args)\n'
                    'def hook(inner, runner=subprocess.run):\n    pass\n'
                    'flags = subprocess.CREATE_NEW_PROCESS_GROUP\n'
-                   'done = subprocess.CompletedProcess(cmd, 0, out, err)\n')
+                   'done = subprocess.CompletedProcess(cmd, 0, out, err)\n'
+                   'payload = json.load(sys.stdin)\n')
         self.assertEqual(text_mode_stdin_findings(allowed, "ok.py"), [])
 
     def test_every_allowed_expansion_carries_no_stdin_key(self):

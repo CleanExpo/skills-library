@@ -163,6 +163,18 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    `publish` names a conflicting PR ("PR conflicts with main; GitHub cannot run CI") instead
    of "absent or wrong publisher".
 
+   **`issue` and `preflight` refuse a red main, in the same cheap checks** (CARSI, 5/12/2026:
+   main had failed `ci.yml` on every push since 29/11, and a branch queued 42 minutes on the
+   lock before lint errors in files it never touched refused it). They read GitHub's `push`
+   runs on `main` for main's exact tip SHA; any workflow whose latest run concluded `failure`,
+   `timed_out` or `startup_failure` refuses, naming the workflow, the run URL and the SHA, and
+   saying the branch will inherit the failures: fix main first. An unreadable answer is
+   UNKNOWN and refuses; PENDING, INCOMPLETE and NONE go ahead and are printed as not proof of
+   green. A branch that is itself the repair for main may go ahead only with
+   `--allow-red-base <the full main SHA> --red-base-reason '<why>'`: it applies to that exact
+   tip only, never to UNKNOWN, is forwarded to the run under the lock, and is written into
+   the receipt (`base_ci`) and the ledger. Never use `PR_RELEASE_GATE_HUMAN_OVERRIDE` for it.
+
    `issue` copies the reviewer's report into `~/.local/state/pr-release-gate/reviews/`
    before it signs the receipt (RA-7534). The disposable review worktree from step 4 is
    safe to remove immediately after this step — the receipt no longer points back into

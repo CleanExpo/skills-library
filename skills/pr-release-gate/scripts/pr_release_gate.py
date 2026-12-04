@@ -3544,6 +3544,145 @@ def merge_with_main(root: Path, head: str) -> dict:
     return {"main_sha": main, "merged_tree": tree, "same_as_head": same}
 
 
+# A conclusion that is a real failure of the run. cancelled, skipped, neutral and the rest are
+# not failures and are recorded as what they are; they are never a pass either.
+BASE_CI_RED = frozenset({"failure", "timed_out", "startup_failure"})
+BASE_CI_PASSED = frozenset({"success", "skipped", "neutral"})
+BASE_CI_TIMEOUT_SECONDS = 60
+BASE_CI_PER_PAGE = 100
+BASE_OVERRIDE_MIN_REASON = 12
+
+
+def red_base_override(args: argparse.Namespace) -> tuple[str, str] | None:
+    """The explicit, recorded waiver for a red main: (the exact main SHA, the reason).
+
+    Both flags or neither. The SHA is the full 40-hex tip the operator saw refused, so the
+    waiver stops applying the moment main moves, and a branch that is itself the repair for
+    main (CARSI #1397) has to be waived again, by name, against whatever main is then. It is
+    a flag, never an environment variable, so it is visible in the command and the receipt."""
+    sha = getattr(args, "allow_red_base", None)
+    reason = (getattr(args, "red_base_reason", None) or "").strip()
+    if sha is None and not reason:
+        return None
+    if sha is None or not reason:
+        raise ValueError("--allow-red-base <main sha> and --red-base-reason <why> go together; "
+                         "nothing was queued and no --test command ran")
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise ValueError("--allow-red-base needs the full 40-character main SHA that was "
+                         "refused, not a prefix or a branch name")
+    if len(reason) < BASE_OVERRIDE_MIN_REASON:
+        raise ValueError("--red-base-reason must say why this branch may go ahead while main "
+                         f"is red (at least {BASE_OVERRIDE_MIN_REASON} characters)")
+    return sha, reason
+
+
+def base_ci_state(root: Path, main_sha: str) -> dict:
+    """What GitHub says about the CI runs that a push to main started on main's tip commit.
+
+    CARSI, 2026-12-05: main had failed ci.yml on every push since 2026-11-29, and a branch ran
+    `issue`, queued 42 minutes on the heavy lock and was then refused for lint errors in three
+    files it never touched. The failure was knowable from GitHub in a second. This is that
+    read, for the cheap checks.
+
+    Only runs that GitHub itself lists with event `push` on branch `main` for this exact SHA
+    count (the query filters, and the rows are checked again): scheduled and workflow_run
+    runs share the SHA and are red or green for other reasons. Per workflow the highest
+    run_number is the one that counts. Verdicts: RED (a run concluded in BASE_CI_RED),
+    PENDING (nothing red, a run unfinished), INCOMPLETE (nothing red, a run ended cancelled,
+    action_required, stale or another conclusion that is neither failure nor pass), NONE
+    (GitHub lists no push run on this commit), GREEN (every run success, skipped or neutral).
+    Only RED refuses. PENDING, INCOMPLETE and NONE are not proof of green and are printed as
+    what they are.
+
+    Anything unreadable raises ValueError, UNKNOWN: a failed or timed-out call, a body that is
+    not a run list, a list GitHub did not return in full (total_count does not match), a run
+    for another SHA, or a run missing a field the verdict needs. UNKNOWN is never a pass."""
+    def unknown(why: str) -> ValueError:
+        return ValueError(f"could not read the GitHub Actions runs on main {main_sha[:12]} "
+                          f"(UNKNOWN, refused: an unavailable answer is not a pass): {why}; "
+                          "nothing was queued and no --test command ran")
+    try:
+        repo = origin_github_repo(run_git("config", "--local", "--get", "remote.origin.url",
+                                          cwd=root))
+        body = _publication_api(
+            f"repos/{repo}/actions/runs?head_sha={main_sha}&event=push"
+            f"&per_page={BASE_CI_PER_PAGE}", root, BASE_CI_TIMEOUT_SECONDS)
+    except (ValueError, RuntimeError) as exc:
+        raise unknown(str(exc)[:300]) from None
+    runs = body.get("workflow_runs") if isinstance(body, dict) else None
+    if (type(runs) is not list or type(body.get("total_count")) is not int
+            or body["total_count"] != len(runs)):
+        raise unknown("the run list is missing or incomplete")
+    latest: dict = {}
+    for run in runs:
+        if not isinstance(run, dict) or run.get("head_sha") != main_sha:
+            raise unknown("GitHub returned a run that is not on this commit")
+        if run.get("event") != "push" or run.get("head_branch") != "main":
+            continue
+        try:
+            row = {"workflow": str(run["name"]), "status": str(run["status"]),
+                   "conclusion": run["conclusion"], "url": str(run["html_url"]),
+                   "run_number": int(run["run_number"])}
+            key = run["workflow_id"]
+        except (KeyError, TypeError, ValueError):
+            raise unknown("a run is missing a field the verdict needs") from None
+        if type(key) is not int or (row["status"] == "completed"
+                                    and type(row["conclusion"]) is not str):
+            raise unknown("a run has no workflow id or a finished run has no conclusion")
+        if key not in latest or row["run_number"] > latest[key]["run_number"]:
+            latest[key] = row
+    rows = sorted(latest.values(), key=lambda r: r["workflow"])
+    failed = [r for r in rows if r["status"] == "completed" and r["conclusion"] in BASE_CI_RED]
+    pending = [r for r in rows if r["status"] != "completed"]
+    unproven = [r for r in rows if r["status"] == "completed"
+                and r["conclusion"] not in BASE_CI_RED | BASE_CI_PASSED]
+    verdict = ("RED" if failed else "PENDING" if pending else "INCOMPLETE" if unproven
+               else "NONE" if not rows else "GREEN")
+    return {"main_sha": main_sha, "repo": repo, "verdict": verdict, "runs": rows,
+            "failed": failed}
+
+
+def ensure_base_not_red(root: Path, main_sha: str,
+                        override: tuple[str, str] | None = None) -> dict:
+    """Refuse, before any lock or test, when main's own push CI is red on its tip commit.
+
+    A branch inherits main's failures: lint, type and test steps run on the whole tree, so the
+    branch is blocked by files it never touched, hours into a run. Main must be fixed first.
+
+    `override` is red_base_override's pair. It waives only a RED verdict on exactly that SHA;
+    UNKNOWN and a different main SHA still refuse. The returned record goes into the receipt
+    and the ledger line either way, so a waiver is never silent."""
+    state = base_ci_state(root, main_sha)
+    verdict = state["verdict"]
+    if override:
+        state["override"] = {"allowed_sha": override[0], "reason": override[1],
+                             "used": verdict == "RED" and override[0] == main_sha}
+    if verdict == "RED":
+        named = "; ".join(f"{r['workflow']} ({r['conclusion']}) {r['url']}" for r in state["failed"])
+        if override and override[0] == main_sha:
+            print(f"PR release gate: main {main_sha[:12]} is RED ({named}). Waived by "
+                  f"--allow-red-base, reason recorded in the receipt: {override[1]}", flush=True)
+            return state
+        waiver = (f" The waiver names {override[0][:12]}, not this main tip." if override else
+                  " Only a branch that is itself the repair for main may go ahead, with "
+                  f"--allow-red-base {main_sha} --red-base-reason '<why>' (recorded in the receipt).")
+        raise ValueError(
+            f"main ({state['repo']} {main_sha}) is red on GitHub: {named}. This branch will "
+            "inherit those failures, so lint, type-check or tests would fail on files it never "
+            "touched. Fix main first, then run again."
+            f"{waiver} Nothing was queued and no --test command ran")
+    if verdict in ("PENDING", "INCOMPLETE", "NONE"):
+        said = {"NONE": "no push run is listed for this commit",
+                "PENDING": "a run is unfinished",
+                "INCOMPLETE": "a run ended without success or failure"}[verdict]
+        print(f"PR release gate: main {main_sha[:12]} CI is {verdict} on GitHub ({said}); "
+              "that is not proof main is green", flush=True)
+    else:
+        print(f"PR release gate: main {main_sha[:12]} CI is GREEN on GitHub "
+              f"({len(state['runs'])} push run(s))", flush=True)
+    return state
+
+
 def remove_temporary_worktree(root: Path, worktree: Path) -> None:
     """Remove a worktree this gate added, whatever state it is in; never raises."""
     subprocess.run(["git", "worktree", "remove", "--force", "--force", str(worktree)],
@@ -4069,10 +4208,15 @@ def issue_preflight(args: argparse.Namespace) -> dict:
       - with --affected-tests, the R1 command that runs the tests this change can affect.
       - origin main is fetched and HEAD merges with it without conflicts (merge_with_main);
         a conflicting PR gets no CI on GitHub, so it is refused here, before any wait.
+      - main's own push CI is not red on its tip commit (ensure_base_not_red): a branch
+        inherits those failures. An unreadable answer is UNKNOWN and refuses; only the
+        explicit --allow-red-base <sha> --red-base-reason <why> waives a red main, and the
+        waiver is written into the receipt and the ledger.
     Returns what `issue` needs afterwards; persists nothing but the fetched origin/main."""
     disk_free_start, problem = disk_floor_problem([Path.home(), Path.cwd(), STATE_DIR])
     if problem:
         raise ValueError(problem)
+    override = red_base_override(args)
     root, head, base = repo_state()
     try:
         branch = run_git("symbolic-ref", "--short", "HEAD", cwd=root)
@@ -4099,9 +4243,11 @@ def issue_preflight(args: argparse.Namespace) -> dict:
     if not tests:
         raise ValueError("at least one repository verification command is required")
     merge = merge_with_main(root, head)
+    base_ci = ensure_base_not_red(root, merge["main_sha"], override)
     return {"root": root, "head": head, "base": base, "branch": branch, "review": review,
             "review_path": review_path, "tests": tests, "disk_free_start": disk_free_start,
-            "affected_plan": getattr(args, "_affected_plan", None), "merge": merge}
+            "affected_plan": getattr(args, "_affected_plan", None), "merge": merge,
+            "base_ci": base_ci}
 
 
 AFFECTED_TESTS = Path(__file__).resolve().parent / "affected_tests.py"
@@ -4194,6 +4340,11 @@ def issue_command(args: argparse.Namespace) -> list[str]:
         command += ["--test", test]
     if getattr(args, "expect_branch", None):
         command += ["--expect-branch", args.expect_branch]
+    if getattr(args, "allow_red_base", None):
+        # The run under the lock repeats the cheap checks; without the waiver it would refuse
+        # after the whole queue wait, which is the incident this check exists to prevent.
+        command += ["--allow-red-base", args.allow_red_base,
+                    "--red-base-reason", args.red_base_reason]
     if getattr(args, "affected_tests", False):
         command += ["--affected-tests"]
     if getattr(args, "full_command", None):
@@ -4258,6 +4409,9 @@ def issue_after_preflight(args: argparse.Namespace, found: dict) -> int:
         "tests": tests, "ci_mirror": mirror,
         # Recorded, not required by verify: receipts issued before 24/11/2026 lack it.
         "merged_with_main": merged,
+        # Recorded, not required by verify: main's push CI as GitHub showed it when issued,
+        # including any --allow-red-base waiver and the reason given for it.
+        "base_ci": found["base_ci"],
         "issued_at": datetime.now(timezone.utc).isoformat(),
     }
     if getattr(args, "held_heavy_lock", None):
@@ -4292,6 +4446,9 @@ def issue_after_preflight(args: argparse.Namespace, found: dict) -> int:
             "ci_mirror_report_sha256": mirror["report_sha256"],
             "merged_with_main_sha": merged["main_sha"],
             "merged_with_main_verdict": merged["verdict"],
+            "base_ci_verdict": found["base_ci"]["verdict"],
+            "base_ci_override_reason": (found["base_ci"].get("override") or {}).get("reason")
+            if (found["base_ci"].get("override") or {}).get("used") else None,
             "mutation_control_verdict": str(mutation.get("verdict", "")).strip(),
             "mutation_control_reason": str(mutation.get("reason", "")).strip(),
             "mutants": len(mutation.get("mutants") or []),
@@ -5517,10 +5674,17 @@ def publication_environment() -> None:
         raise ValueError("publication target is redirected by " + ", ".join(sorted(redirected)))
 
 
-def _publication_api(path: str, root: Path) -> object:
-    """Read only github.com; never let gh's default repository/host choose policy."""
-    cp = subprocess.run(["gh", "api", path, "--hostname", "github.com"],
-                        cwd=root, text=True, capture_output=True)
+def _publication_api(path: str, root: Path, timeout: float | None = None) -> object:
+    """Read only github.com; never let gh's default repository/host choose policy.
+
+    `timeout` (seconds) is for the cheap checks, which must answer in seconds: a read that
+    does not finish is a read that failed, and refuses."""
+    try:
+        cp = subprocess.run(["gh", "api", path, "--hostname", "github.com"],
+                            cwd=root, text=True, capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise ValueError(f"could not read publication prerequisite {path}: no answer within "
+                         f"{timeout:g}s") from None
     if cp.returncode:
         # GitHub distinguishes an unprotected branch, and a protected branch with no
         # required checks, from an inaccessible repository. A generic 404/403 is not
@@ -5901,6 +6065,12 @@ def main() -> int:
         each.add_argument("--test", action="append", default=[])
         each.add_argument("--expect-branch", default=None,
                           help="refuse unless HEAD is on exactly this branch")
+        each.add_argument("--allow-red-base", default=None, metavar="MAIN_SHA",
+                          help="waive a RED main, only for this exact 40-hex main SHA, and "
+                               "only with --red-base-reason; for a branch that is itself the "
+                               "repair for main. Recorded in the receipt and the ledger")
+        each.add_argument("--red-base-reason", default=None,
+                          help="why this branch may go ahead while main is red")
     issue_parser.add_argument(
         "--heavy-lock", default=None,
         help="flock this file for the --test commands and the mirror, after the cheap checks "

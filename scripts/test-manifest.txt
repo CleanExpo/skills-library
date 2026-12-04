@@ -134,6 +134,7 @@ run  skills/pr-release-gate/tests/test_auto_merge.py
 run  skills/pr-release-gate/tests/test_agent_merge_refused.py
 run  skills/pr-release-gate/tests/test_update_branch.py
 run  skills/pr-release-gate/tests/test_behind_main_receipt.py
+run  skills/pr-release-gate/tests/test_base_ci_red.py
 run  skills/pr-release-gate/tests/test_bot_receipt.py
 run  skills/pr-release-gate/tests/test_board_outbox.py
 run  skills/pr-release-gate/tests/test_pr_shepherd.py

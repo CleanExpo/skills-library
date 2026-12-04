@@ -35,6 +35,10 @@ gate = load("pr_release_gate", ROOT / "scripts" / "pr_release_gate.py")
 gate.fetch_origin_main = lambda root: subprocess.run(
     ["git", "rev-parse", "--verify", "refs/remotes/origin/main^{commit}"], cwd=root,
     check=True, capture_output=True, text=True).stdout.strip()
+# `issue` asks GitHub whether main's own CI is red (ensure_base_not_red), and these fixtures have
+# no GitHub; its tests are in test_base_ci_red.py. Here main reads as green.
+gate.ensure_base_not_red = lambda root, main_sha, override=None: {
+    "main_sha": main_sha, "repo": "example/widget", "verdict": "GREEN", "runs": [], "failed": []}
 mutant_cases = load("mutant_cases", ROOT / "tests" / "mutant_cases.py")
 PNPM_INSTALL = "pnpm install --frozen-lockfile --config.confirm-modules-purge=false"
 

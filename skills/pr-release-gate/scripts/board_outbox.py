@@ -152,15 +152,43 @@ def _prs(v, now):
     return isinstance(v, list) and all(
         isinstance(p, list) and len(p) == 2 and isinstance(p[0], str) and type(p[1]) is int for p in v)
 
-# Completeness has this one owner. A list something is inferred from carries `complete`, set only
-# by its producer once it has finished. Nothing is removed, closed, declared clear or counted as a
-# clean run from a record that does not carry it: no mark means not complete.
-def is_complete(record):
-    return isinstance(record, dict) and record.get("complete") is True
+def _texts(v, now):
+    return isinstance(v, dict) and all(isinstance(x, str) for x in v.values())
+
+def _records(v, now):
+    return isinstance(v, list) and all(isinstance(x, dict) for x in v)
+
+def _numbers(v, now):
+    return isinstance(v, list) and all(type(x) is int for x in v)
+
+def _mapping(v, now):
+    return isinstance(v, dict)
+
+def _anything(v, now):
+    return True  # it only has to be there
+
+# What each kind of record vouches for when it says it is complete: every field a reader takes an
+# answer from, each in its own shape. A new such field belongs here.
+CYCLE = {"repos_read": _names, "repos_unknown": _names, "repos_dropped": _names, "unknown_prs": _prs,
+         "lines": _lines}  # the cycle summary, and the heartbeat made from it
+VOUCHED = {
+    "cycle": CYCLE,
+    "list": {"repos": _names, "errors": _texts, "uncovered": _names, "dropped": _names},
+    "plan": {"repo": _string, "local": _string, "entries": _records, "gone": _numbers, "failed": _numbers},
+    "board": {"total": _count, "cards": _mapping, "watch": _anything},
+}
+
+# Completeness has this one owner. A record something is inferred from carries `complete`, set only
+# by its producer once it has finished, and the mark is believed only beside everything its kind of
+# record vouches for: a missing field is never read as an empty one. Nothing is removed, closed,
+# declared clear or counted as a clean run from any other record.
+def is_complete(kind, record):
+    return (isinstance(record, dict) and record.get("complete") is True
+            and all(name in record and check(record[name], None) for name, check in VOUCHED[kind].items()))
 
 def all_read(record):
-    """Complete, with nothing in it that could not be read: only then is "nothing" an answer."""
-    return is_complete(record) and not record.get("repos_unknown") and not record.get("unknown_prs")
+    """A complete cycle with nothing in it that could not be read: only then is "nothing" an answer."""
+    return is_complete("cycle", record) and not record["repos_unknown"] and not record["unknown_prs"]
 
 def _conditions(v, now):
     return isinstance(v, dict) and all(
@@ -170,8 +198,7 @@ def _conditions(v, now):
 # kind of record -> (fields it must have, fields it may have)
 SHAPES = {
     "heartbeat": ({"ended_at": _past, "consecutive_nonzero": _count, "paused": _flag, "lines": _lines},
-                  {"last_ok_at": _or_none(_past), "repos_read": _names, "repos_unknown": _names,
-                   "unknown_prs": _prs, "repos_dropped": _names, "complete": _flag}),
+                  dict(CYCLE, last_ok_at=_or_none(_past), complete=_flag)),
     "stamp": ({"at": _past}, {"paused": _flag}),
     "state": ({}, {"day": _day, "count": _count, "lines": _lines, "conditions": _conditions,
                    "no_success_since": _past, "delivery_card": _flag, "failed_sends": _count,
@@ -643,8 +670,7 @@ def read(timeout: float | None = None) -> dict:
         data = json.loads(r.stdout)
     except ValueError:
         raise BoardUnreadable("the board answered with something that is not JSON") from None
-    if not (is_complete(data) and data.get("schema") == 1 and type(data.get("total")) is int
-            and data["total"] > 0 and isinstance(data.get("cards"), dict) and "watch" in data):
+    if not (is_complete("board", data) and data.get("schema") == 1 and data["total"] > 0):
         raise BoardUnreadable("the board answer is not the expected shape, or holds no row")
     return data
 
@@ -1094,12 +1120,12 @@ def where() -> dict:
 
 def beat(exit_code: int, paused: bool = False, summary: dict | None = None) -> tuple[bool, str]:
     """The shepherd's heartbeat on the board host. Never queued: a late one would read as fresh.
-    A cycle that left no summary sends empty lists that are marked as not complete."""
+    A cycle that left no summary, or part of one, is marked as not complete, so the empty lists
+    sent for what it lacks are never read as an answer."""
+    whole = is_complete("cycle", summary)
     summary = summary if isinstance(summary, dict) else {}
-    payload = dict(where(), ended_at=now_text(), exit=int(exit_code), paused=bool(paused),
-                   complete=is_complete(summary),
-                   **{name: summary.get(name, [])
-                      for name in ("repos_read", "repos_unknown", "repos_dropped", "unknown_prs", "lines")})
+    payload = dict(where(), ended_at=now_text(), exit=int(exit_code), paused=bool(paused), complete=whole,
+                   **{name: summary.get(name, []) for name in CYCLE})
     try:
         ok, why = _answer(_board(BEAT_SCRIPT, payload))
     except BoardDown as exc:

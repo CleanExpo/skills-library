@@ -41,10 +41,15 @@ def plan(*entries, **kw):
                  "failed": [], "complete": True}, **kw)
 
 
+def whole_list(**kw):
+    """The repository list record as --repo-list writes it when it looked in every place."""
+    return dict({"complete": True, "repos": [h.RA], "errors": {}, "uncovered": [], "dropped": []}, **kw)
+
+
 def shared(**kw):
     return dict({"cards": {}, "watch": {"at": stamp(NOW - 60), "revision": "d" * 40, "dirty": False},
                  "board_error": None, "publisher": h.PUBLISHER, "publisher_error": None,
-                 "list": {"complete": True}}, **kw)
+                 "list": whole_list()}, **kw)
 
 
 def sections(text):
@@ -327,9 +332,70 @@ class Completeness(Case):
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         return view, summary
 
+    def believed(self, listed, found):
+        """One --finish in a sandbox of its own: why the cycle was believed, or None."""
+        self.sb = h.Sandbox(self)
+        try:
+            _, summary = self.not_clear(listed, found)
+            self.assertIsNot(summary.get("complete"), True, summary)
+        except (AssertionError, OSError, KeyError) as exc:
+            return "%s: %s" % (type(exc).__name__, str(exc)[:120])
+        return None
+
+    def test_a_repository_list_marked_complete_and_missing_a_field_is_not_clear(self):
+        wrong = []
+        for name in ("repos", "errors", "uncovered", "dropped"):
+            listed = whole_list()
+            del listed[name]
+            why = self.believed(listed, plan(entry("WAITING")))
+            if why:
+                wrong.append("%s: %s" % (name, why))
+        self.assertEqual(wrong, [])
+
+    def test_a_report_marked_complete_and_missing_a_field_is_not_a_read_repository(self):
+        wrong = []
+        for name in ("repo", "local", "entries", "gone", "failed"):
+            self.sb = h.Sandbox(self)
+            found = plan(entry("WAITING"))
+            del found[name]
+            folder = self.cycle_folder(whole_list())
+            (folder / ("plan-%s.json" % h.RA.replace("/", "__"))).write_text(json.dumps(found))
+            try:
+                r, view, summary = self.finish()
+                self.assertNotIn(NOTHING, view, view)
+                self.assertEqual((summary["repos_read"], summary["repos_unknown"]), ([], [h.RA]))
+            except (AssertionError, OSError) as exc:
+                wrong.append("%s: %s" % (name, str(exc)[:120]))
+        self.assertEqual(wrong, [])
+
+    def test_the_mark_is_believed_only_beside_what_its_kind_of_record_vouches_for(self):
+        # the fields are written out here, so one dropped from the owner's own table is seen
+        board = self.sb.load(self, "board_outbox")
+        whole = {
+            "cycle": {"complete": True, "repos_read": [], "repos_unknown": [], "repos_dropped": [],
+                      "unknown_prs": [], "lines": []},
+            "list": whole_list(),
+            "plan": plan(),
+            "board": {"complete": True, "total": 1, "cards": {}, "watch": None},
+        }
+        fields = {"cycle": ("repos_read", "repos_unknown", "repos_dropped", "unknown_prs", "lines"),
+                  "list": ("repos", "errors", "uncovered", "dropped"),
+                  "plan": ("repo", "local", "entries", "gone", "failed"),
+                  "board": ("total", "cards", "watch")}
+        wrong = []
+        for kind, record in whole.items():
+            if not board.is_complete(kind, record):
+                wrong.append("%s: the whole record is refused" % kind)
+            for name in fields[kind]:
+                if board.is_complete(kind, {k: v for k, v in record.items() if k != name}):
+                    wrong.append("%s without %s" % (kind, name))
+                if name != "watch" and board.is_complete(kind, dict(record, **{name: 1.5})):
+                    wrong.append("%s with %s of the wrong shape" % (kind, name))
+        self.assertEqual(wrong, [])
+
     def test_a_finished_list_with_finished_reports_is_clear(self):
         # the control for the cases below
-        self.cycle_folder({"complete": True, "repos": [h.RA]}, plan(entry("WAITING")))
+        self.cycle_folder(whole_list(), plan(entry("WAITING")))
         r, view, summary = self.finish()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn(NOTHING, view)
@@ -342,28 +408,28 @@ class Completeness(Case):
     def test_a_report_with_no_mark_is_not_a_read_repository(self):
         found = plan(entry("WAITING"))
         del found["complete"]
-        _, summary = self.not_clear({"complete": True, "repos": [h.RA]}, found)
+        _, summary = self.not_clear(whole_list(), found)
         self.assertEqual((summary["repos_read"], summary["repos_unknown"]), ([], [h.RA]))
 
     def test_a_listed_repository_with_no_report_is_unknown(self):
-        view, summary = self.not_clear({"complete": True, "repos": [h.RA, "CleanExpo/X"]}, plan(entry("WAITING")))
+        view, summary = self.not_clear(whole_list(repos=[h.RA, "CleanExpo/X"]), plan(entry("WAITING")))
         self.assertIn("Could not read CleanExpo/X", view)
         self.assertIn("CleanExpo/X", summary["repos_unknown"])
 
     def test_a_closed_card_that_could_not_be_confirmed_is_an_unknown_pull_request(self):
         # nothing else in this cycle failed, so only the unconfirmed number stops the all-clear
-        _, summary = self.not_clear({"complete": True, "repos": [h.RA]}, plan(entry("WAITING"), failed=[9]))
+        _, summary = self.not_clear(whole_list(), plan(entry("WAITING"), failed=[9]))
         self.assertIn([h.RA, 9], summary["unknown_prs"], summary)
 
     def test_a_complete_list_that_names_no_repository_is_not_clear(self):
-        _, summary = self.not_clear({"complete": True, "repos": []})
+        _, summary = self.not_clear(whole_list(repos=[]))
         self.assertIsNot(summary.get("complete"), True, summary)
 
     def test_a_publisher_account_that_could_not_be_read_is_not_a_complete_cycle(self):
         # no open pull request here, so no per-repository run fails on it
         now = datetime.datetime.now(datetime.timezone.utc).isoformat()
         found = shared(watch={"at": now, "revision": "d" * 40, "dirty": False}, publisher_error="no answer")
-        self.cycle_folder({"complete": True, "repos": [h.RA]}, plan(), shared_found=found)
+        self.cycle_folder(whole_list(), plan(), shared_found=found)
         r, view, summary = self.finish()
         self.assertNotIn(NOTHING, view, view)
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
@@ -450,6 +516,20 @@ class Wrapper(Case):
         p.write_text(p.read_text() + "\n# edited\n")
         self.sb.wrapper()
         self.header_names_the_code_it_ran(self.sb.view(), revision, "yes")
+
+    def test_what_the_producers_write_is_believed(self):
+        # the control for every refused record: a list handed to the run, and one it derives itself
+        for kw in ({}, {"repos": None}):
+            with self.subTest(str(kw)):
+                self.sb = h.Sandbox(self)
+                self.watch_stamp()
+                self.sb.prs(h.pr(checks=[{"name": "build", "status": "in_progress"}], merge_state="BLOCKED"))
+                for named in ("CleanExpo/CARSI", "CleanExpo/Pi-Dev-Ops"):  # the wrapper names these itself
+                    self.sb.prs(repo=named)
+                r = self.sb.wrapper(**kw)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr + self.sb.report())
+                beat = self.sb.heartbeat()
+                self.assertEqual((beat["complete"], beat["consecutive_nonzero"]), (True, 0), beat)
 
     def test_a_clean_cycle_with_nothing_for_the_founder_says_so(self):
         self.watch_stamp()

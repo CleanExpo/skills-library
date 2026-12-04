@@ -219,11 +219,11 @@ def founder_lines(beat: dict, sent: list) -> list:
     request among those it could not read. Anything else keeps it: not seeing it is not the same
     as it being gone."""
     lines = list(beat["lines"])
-    covered = set()
-    if board_outbox.is_complete(beat):
-        covered = {r.lower() for r in beat.get("repos_read", []) + beat.get("repos_dropped", [])}
-        covered -= {r.lower() for r in beat.get("repos_unknown", [])}
-    unread_prs = {(repo.lower(), number) for repo, number in beat.get("unknown_prs", [])}
+    covered, unread_prs = set(), set()
+    if board_outbox.is_complete("cycle", beat):
+        covered = {r.lower() for r in beat["repos_read"] + beat["repos_dropped"]}
+        covered -= {r.lower() for r in beat["repos_unknown"]}
+        unread_prs = {(repo.lower(), number) for repo, number in beat["unknown_prs"]}
     seen = {(line["repo"].lower(), line["number"]) for line in lines}
     for old in sent:
         pr = (old["repo"].lower(), old["number"])

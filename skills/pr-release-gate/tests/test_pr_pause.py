@@ -40,7 +40,8 @@ MARKER_SHEPHERD = (
     "    folder = os.environ['HOME'] + '/.local/state/pr-shepherd/cycle/' + os.environ['PR_OWNER_CYCLE']\n"
     "    os.makedirs(folder, exist_ok=True)\n"
     "    with open(folder + '/summary.json', 'w') as f:\n"
-    "        f.write('{\"complete\": true, \"repos_read\": [], \"repos_unknown\": [], \"unknown_prs\": [], \"lines\": []}')\n")
+    "        f.write('{\"complete\": true, \"repos_read\": [], \"repos_unknown\": [], \"repos_dropped\": [], '\n"
+    "                '\"unknown_prs\": [], \"lines\": []}')\n")
 
 
 class HomeCase(unittest.TestCase):

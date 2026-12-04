@@ -102,7 +102,8 @@ else
     done
     # a list handed to this run is whole: it says so, as --repo-list does for one it derives
     SW probe "$STATE/cycle/$CYCLE" \
-      && printf '{"complete": true, "repos": [%s]}\n' "$given" | SW replace "$STATE/cycle/$CYCLE/repo-list.json" \
+      && printf '{"complete": true, "repos": [%s], "errors": {}, "uncovered": [], "dropped": []}\n' "$given" \
+        | SW replace "$STATE/cycle/$CYCLE/repo-list.json" \
       || fail "cannot write the repository list record"
   else
     LIST="$("$PY" "$SCRIPTS/pr_shepherd.py" --repo-list --also "$ALSO_SERVED" 2>&1)"

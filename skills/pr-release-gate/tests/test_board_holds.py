@@ -542,7 +542,7 @@ class Heartbeat(Case):
         sb = self.sandbox()
         summary = sb.root / "summary.json"  # a clean run is exit 0 and a cycle that read everything
         summary.write_text(json.dumps({"complete": True, "repos_read": [], "repos_unknown": [],
-                                       "unknown_prs": [], "lines": []}))
+                                       "repos_dropped": [], "unknown_prs": [], "lines": []}))
         clean = ("--exit", "0", "--summary", str(summary))
         good = self.beat(sb, *clean)
         self.assertEqual((good["consecutive_nonzero"], good["last_ok_at"], good["paused"]),

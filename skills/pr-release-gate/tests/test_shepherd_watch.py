@@ -46,7 +46,7 @@ def beat(sb, ended=0, good=0, failed=0, paused=False, now=NOW, **extra):
     folder.mkdir(exist_ok=True)
     body = dict({"ended_at": ago(ended, now), "last_ok_at": None if good is None else ago(good, now),
                  "consecutive_nonzero": failed, "paused": paused, "lines": [], "repos_unknown": [],
-                 "repos_read": [h.RA], "complete": True}, **extra)
+                 "repos_read": [h.RA], "repos_dropped": [], "unknown_prs": [], "complete": True}, **extra)
     (folder / "heartbeat.json").write_text(json.dumps(body))
 
 
@@ -1134,9 +1134,15 @@ class FindingMutantsGoRed(Case):
     def test_a_missing_completeness_mark_read_as_complete(self):
         # the guard every consumer of absence asks: without it, no mark reads as finished
         self.red(heartbeat_file_with_no_mark, "board_outbox.py",
-                 'return isinstance(record, dict) and record.get("complete") is True',
-                 'return isinstance(record, dict) and record.get("complete", True) is True',
+                 'return (isinstance(record, dict) and record.get("complete") is True',
+                 'return (isinstance(record, dict) and record.get("complete", True) is True',
                  "told that nothing is waiting")
+
+    def test_a_mark_believed_without_what_it_vouches_for(self):
+        self.red(a_summary_missing_the_unread_pull_requests, "board_outbox.py",
+                 "all(name in record and check(record[name], None) for name, check in VOUCHED[kind].items())",
+                 "all(check(record[name], None) for name, check in VOUCHED[kind].items() if name in record)",
+                 "still marked complete")
 
 
 # ---- a cycle that did not finish takes nothing off the list and clears nothing (UNI-3748 1b) -----
@@ -1146,7 +1152,8 @@ NOTHING_WAITING = "No pull request on the last list is waiting on you now."
 
 def summary_of(**kw):
     """The summary of a cycle that read RestoreAssist to its end, unless told otherwise."""
-    return dict({"complete": True, "repos_read": [h.RA], "repos_unknown": [], "unknown_prs": [], "lines": []}, **kw)
+    return dict({"complete": True, "repos_read": [h.RA], "repos_unknown": [], "repos_dropped": [],
+                 "unknown_prs": [], "lines": []}, **kw)
 
 
 def shepherd_beats(case, sb, exit_code=0, summary=None):
@@ -1202,6 +1209,76 @@ def heartbeat_file_with_no_mark(case, sb):
     body["lines"] = []
     path.write_text(json.dumps(body))
     the_line_stays(case, sb, w)
+
+
+# ---- a record marked complete is believed only beside everything it vouches for -----------------
+
+CYCLE_FIELDS = ("repos_read", "repos_unknown", "repos_dropped", "unknown_prs", "lines")
+
+
+def without(record, name):
+    return {k: v for k, v in record.items() if k != name}
+
+
+def a_partial_summary(case, sb, name, summary):
+    """Marked complete, with one field it vouches for missing or of the wrong shape, through the
+    real beat writer: the line already told stays and nobody is told nothing is waiting."""
+    w = one_ready_line_told(case, sb)
+    now = shepherd_beats(case, sb, 0, summary)
+    case.assertIsNot(now.get("complete"), True, "%s: still marked complete" % name)
+    case.assertEqual(now["consecutive_nonzero"], 1, "%s: counted as a clean run" % name)
+    the_line_stays(case, sb, w)
+
+
+def a_summary_missing_the_unread_pull_requests(case, sb):
+    a_partial_summary(case, sb, "unknown_prs", without(summary_of(), "unknown_prs"))
+
+
+class PartialRecord(Case):
+    def test_a_complete_summary_missing_a_field_is_not_complete(self):
+        wrong = []
+        for name in CYCLE_FIELDS:
+            try:
+                a_partial_summary(self, self.sandbox(), name, without(summary_of(), name))
+            except AssertionError as exc:
+                wrong.append("%s: %s" % (name, str(exc)[:160]))
+        self.assertEqual(wrong, [])
+
+    def test_a_complete_summary_with_a_field_of_the_wrong_shape_is_not_a_clean_run(self):
+        wrong = []
+        for name in CYCLE_FIELDS:
+            sb = self.sandbox()
+            now = shepherd_beats(self, sb, 0, summary_of(**{name: None}))
+            if now.get("complete") is True or now["consecutive_nonzero"] != 1:
+                wrong.append(name)
+        self.assertEqual(wrong, [])
+
+    def test_a_heartbeat_file_marked_complete_and_missing_a_list_takes_no_line_off(self):
+        wrong = []
+        for name in CYCLE_FIELDS[:-1]:  # a heartbeat with no lines is refused whole, below
+            sb = self.sandbox()
+            w = one_ready_line_told(self, sb)
+            path = sb.ops / "pr-owner/heartbeat.json"
+            body = without(json.loads(path.read_text()), name)
+            body["lines"] = []
+            path.write_text(json.dumps(body))
+            try:
+                the_line_stays(self, sb, w)
+            except (AssertionError, KeyError) as exc:
+                wrong.append("%s: %r" % (name, exc))
+        self.assertEqual(wrong, [])
+
+    def test_only_a_whole_summary_is_a_clean_cycle_to_the_wrapper(self):
+        sb = self.sandbox()
+        sb.state.mkdir(parents=True, exist_ok=True)
+        path = sb.state / "summary.json"
+
+        def clean(summary):
+            path.write_text(json.dumps(summary))
+            return sb.py("board_outbox.py", "cycle-clean", "--summary", str(path)).returncode
+
+        self.assertEqual(clean(summary_of()), 0, "the control: a whole summary is clean")
+        self.assertEqual([n for n in CYCLE_FIELDS if clean(without(summary_of(), n)) != 1], [])
 
 
 class IncompleteCycle(Case):

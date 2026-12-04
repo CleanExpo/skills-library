@@ -862,7 +862,8 @@ LEAVES_SUMMARY = (
     "    folder = os.environ['HOME'] + '/.local/state/pr-shepherd/cycle/' + os.environ['PR_OWNER_CYCLE']\n"
     "    os.makedirs(folder, exist_ok=True)\n"
     "    with open(folder + '/summary.json', 'w') as f:\n"
-    "        json.dump({'complete': True, 'repos_read': [], 'repos_unknown': [], 'unknown_prs': [], 'lines': []}, f)\n")
+    "        json.dump({'complete': True, 'repos_read': [], 'repos_unknown': [], 'repos_dropped': [],\n"
+    "                   'unknown_prs': [], 'lines': []}, f)\n")
 
 
 class WrapperTest(HomeCase):

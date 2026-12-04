@@ -1097,7 +1097,7 @@ def unread_plan(repo, local, why):
 def finished(plan, repo):
     """A report is used only when its survey reached the end, or says why it could not read the
     repository. Anything else makes the repository unread, never empty."""
-    if isinstance(plan, dict) and (plan.get("unreadable") or board_outbox.is_complete(plan)):
+    if isinstance(plan, dict) and (plan.get("unreadable") or board_outbox.is_complete("plan", plan)):
         return plan
     return unread_plan(repo, "", "its report could not be read, or was not finished")
 
@@ -1267,7 +1267,7 @@ def founder_view(plans, shared, errors, ages, unfinished, header, now, uncovered
     lines += lane_messages
 
     cannot = [] if plans else ["- Could not read any repository in this cycle. Do not merge from an earlier card."]
-    if not board_outbox.is_complete(listed):
+    if not board_outbox.is_complete("list", listed):
         why = (listed or {}).get("why") or "The repository list was not read to its end: a repository may be missing"
         cannot.append(f"- {why}. Do not merge from an earlier card.")
     if lanes_unread:
@@ -1304,7 +1304,7 @@ def founder_view(plans, shared, errors, ages, unfinished, header, now, uncovered
                       "this cycle is over capacity.")
     cannot += [f"- A step for #{number} did not finish; whether it took effect is not known." for number in unfinished]
 
-    whole = (board_outbox.is_complete(listed) and not lanes_unread and not ages.get("damaged")
+    whole = (board_outbox.is_complete("list", listed) and not lanes_unread and not ages.get("damaged")
              and bool(plans)  # a list that names no repository is not a cycle that read them all
              and not shared["publisher_error"])  # with no open pull request, nothing else would show it
     read_repos = [] if shared["board_error"] else [p["repo"] for p in plans if not p["unreadable"]]

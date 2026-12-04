@@ -394,6 +394,9 @@ class InstallClaudeHookTests(unittest.TestCase):
         # mini's TMPDIR is on "/Volumes/Mini Mini 2T Storage", which made it two commands.
         self.installer.GATE = Path("/opt/pr-release-gate-test/pr_release_gate.py")
         self.installer.SETTINGS = base / "settings.json"
+        # These cases are about which entry counts as the gate, for a gate that serves every
+        # tool. Which matcher fits which installed gate is tested in test_hook_matchers.py.
+        self.installer.PROBE = lambda command: True
 
     def tearDown(self):
         self.tmp.cleanup()

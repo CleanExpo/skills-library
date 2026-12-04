@@ -107,6 +107,16 @@ class Case(unittest.TestCase):
                       "gated: CleanExpo/old-master, SomebodyElse/tool", sb.view())
         self.assertEqual(sb.heartbeat()["exit"], 0)
 
+    def an_unreadable_checkout_is_not_left_out_in_silence(self, sb):
+        """UNI-3748 1b review: git cannot read one folder; it may have been a gated repository."""
+        broken = sb.home / "Scratch"
+        (broken / ".git" / "config").write_text("[core\n")
+        r, walked = self.walk(sb)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr + sb.report())
+        self.assertIn(h.RA, walked)
+        self.assertIn("Could not read %s since " % broken, sb.view())
+        self.assertIsNot(sb.heartbeat().get("complete"), True, sb.heartbeat())
+
     def a_gated_repo_that_starts_answering_404_is_unknown(self, sb):
         self.assertIn(OTHER, self.walk(sb)[1])
         sb.prs(repo=OTHER, answers_404="Not Found")
@@ -150,6 +160,9 @@ class RepositoryList(Case):
 
     def test_a_failed_policy_read_is_unknown(self):
         self.policy_fails(self.build())
+
+    def test_a_checkout_git_cannot_read_is_said_and_the_list_is_not_complete(self):
+        self.an_unreadable_checkout_is_not_left_out_in_silence(self.build())
 
     def test_a_gated_repo_whose_checkout_has_gone_is_unknown(self):
         self.gated_repo_goes(self.build())
@@ -218,8 +231,9 @@ class MutantsGoRed(Case):
                   "if why and NO_MAIN_RULES.search(why):"))
 
     def test_forgetting_last_cycles_gated_set_drops_a_vanished_repo_quietly(self):
-        self.red(self.gated_repo_goes, ("pr_shepherd.py", "listed, errors, gated, uncovered = served(also, before)",
-                                        "listed, errors, gated, uncovered = served(also, {})"))
+        self.red(self.gated_repo_goes,
+                 ("pr_shepherd.py", "listed, errors, gated, uncovered, dropped, everywhere = served(also, before)",
+                  "listed, errors, gated, uncovered, dropped, everywhere = served(also, {})"))
 
     def test_a_wrapper_that_stops_naming_carsi_and_pi_dev_ops_drops_pi_dev_ops(self):
         self.red(self.gated_and_named, ("pr_shepherd_all.sh", '--repo-list --also "$ALSO_SERVED"',

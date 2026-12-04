@@ -32,17 +32,19 @@ def stamp(seconds):
 def entry(cls, number=1, head="a" * 40, **kw):
     return dict({"repo": h.RA, "number": number, "head": head, "class": cls, "next": "the next action",
                  "why": ["a reason"], "state": "ready", "step": None, "read_failed": False, "late": False,
+                 "signed": False, "failing": [], "bot": False,
                  "title": "SECRET-TITLE"}, **kw)
 
 
 def plan(*entries, **kw):
     return dict({"repo": h.RA, "local": "/nowhere", "unreadable": None, "entries": list(entries), "gone": [],
-                 "failed": []}, **kw)
+                 "failed": [], "complete": True}, **kw)
 
 
 def shared(**kw):
     return dict({"cards": {}, "watch": {"at": stamp(NOW - 60), "revision": "d" * 40, "dirty": False},
-                 "board_error": None, "publisher": h.PUBLISHER, "publisher_error": None}, **kw)
+                 "board_error": None, "publisher": h.PUBLISHER, "publisher_error": None,
+                 "list": {"complete": True}}, **kw)
 
 
 def sections(text):
@@ -84,6 +86,8 @@ class Case(unittest.TestCase):
             "unconfirmed closed card": dict(plans=[plan(entry("WAITING"), failed=[9])]),
             "unfinished step": dict(plans=[quiet], unfinished=[1]),
             "no repository at all": dict(plans=[]),
+            "a repository list with no mark": dict(plans=[quiet], board=shared(list={})),
+            "a report with no mark": dict(plans=[plan(entry("WAITING"), complete=False)]),
         }
         # one list, not subtests: a mutant must be able to catch the failure
         self.assertEqual([name for name, case in cases.items() if NOTHING in self.view(**case)], [],
@@ -283,12 +287,129 @@ class WatcherAndLanes(Case):
         self.assertIn("A Dependabot gate run for %s#1 has been running 1 h." % h.RA, text)
 
     def test_three_starts_without_a_result_on_an_open_head_are_a_decision_and_the_record_is_not_written(self):
+        self.sh.lane_alive = lambda pid: False  # the real answer for a gone process: test_pr_unreadable LocalReads
         path = self.lanes(running=True, pid=999999, failed=2, started_at=stamp(NOW - HOUR))
         before = path.read_bytes()
         found = self.decisions(self.view([plan(entry("NEEDS WORK"))]))
         self.assertIn("could not finish 3 starts on this commit (log /logs/one.log)", found[0])
         self.assertEqual(path.read_bytes(), before)
         self.assertEqual(self.decisions(self.view([plan(entry("NEEDS WORK", head="b" * 40))])), [])
+
+
+class Completeness(Case):
+    """UNI-3748 1b review: a list that was not read to its end ends in no positive statement."""
+
+    def setUp(self):
+        self.sb = h.Sandbox(self)
+
+    def cycle_folder(self, listed, *plans, shared_found=None):
+        """The folder a cycle leaves for --finish: the repository list record and the reports."""
+        folder = self.sb.state / "cycle" / "t"
+        folder.mkdir(parents=True)
+        (folder / "started").write_text("0")
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        (folder / "shared.json").write_text(json.dumps(
+            shared_found or shared(watch={"at": now, "revision": "d" * 40, "dirty": False})))
+        if listed is not None:
+            (folder / "repo-list.json").write_text(json.dumps(listed))
+        for found in plans:
+            (folder / ("plan-%s.json" % found["repo"].replace("/", "__"))).write_text(json.dumps(found))
+        return folder
+
+    def finish(self):
+        r = self.sb.py("pr_shepherd.py", "--finish", PR_OWNER_CYCLE="t")
+        return r, self.sb.view(), json.loads((self.sb.state / "cycle/t/summary.json").read_text())
+
+    def not_clear(self, listed, *plans):
+        self.cycle_folder(listed, *plans)
+        r, view, summary = self.finish()
+        self.assertNotIn(NOTHING, view, view)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        return view, summary
+
+    def test_a_finished_list_with_finished_reports_is_clear(self):
+        # the control for the cases below
+        self.cycle_folder({"complete": True, "repos": [h.RA]}, plan(entry("WAITING")))
+        r, view, summary = self.finish()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(NOTHING, view)
+        self.assertEqual((summary.get("complete"), summary["repos_read"]), (True, [h.RA]))
+
+    def test_no_repository_list_record_is_not_clear(self):
+        _, summary = self.not_clear(None, plan(entry("WAITING")))
+        self.assertIsNot(summary.get("complete"), True)
+
+    def test_a_report_with_no_mark_is_not_a_read_repository(self):
+        found = plan(entry("WAITING"))
+        del found["complete"]
+        _, summary = self.not_clear({"complete": True, "repos": [h.RA]}, found)
+        self.assertEqual((summary["repos_read"], summary["repos_unknown"]), ([], [h.RA]))
+
+    def test_a_listed_repository_with_no_report_is_unknown(self):
+        view, summary = self.not_clear({"complete": True, "repos": [h.RA, "CleanExpo/X"]}, plan(entry("WAITING")))
+        self.assertIn("Could not read CleanExpo/X", view)
+        self.assertIn("CleanExpo/X", summary["repos_unknown"])
+
+    def test_a_closed_card_that_could_not_be_confirmed_is_an_unknown_pull_request(self):
+        # nothing else in this cycle failed, so only the unconfirmed number stops the all-clear
+        _, summary = self.not_clear({"complete": True, "repos": [h.RA]}, plan(entry("WAITING"), failed=[9]))
+        self.assertIn([h.RA, 9], summary["unknown_prs"], summary)
+
+    def test_a_complete_list_that_names_no_repository_is_not_clear(self):
+        _, summary = self.not_clear({"complete": True, "repos": []})
+        self.assertIsNot(summary.get("complete"), True, summary)
+
+    def test_a_publisher_account_that_could_not_be_read_is_not_a_complete_cycle(self):
+        # no open pull request here, so no per-repository run fails on it
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        found = shared(watch={"at": now, "revision": "d" * 40, "dirty": False}, publisher_error="no answer")
+        self.cycle_folder({"complete": True, "repos": [h.RA]}, plan(), shared_found=found)
+        r, view, summary = self.finish()
+        self.assertNotIn(NOTHING, view, view)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIsNot(summary.get("complete"), True, summary)
+
+    def quiet_world(self):
+        self.sb.prs(h.pr(checks=[{"name": "build", "status": "in_progress"}], merge_state="BLOCKED"))
+        folder = self.sb.ops / "pr-owner"
+        folder.mkdir(exist_ok=True)
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        (folder / "watch.json").write_text(json.dumps({"at": now, "revision": "d" * 40, "dirty": False}))
+
+    def not_clear_after_the_wrapper(self, **kw):
+        r = self.sb.wrapper(**kw)
+        view = self.sb.view()
+        self.assertNotEqual(view, "", r.stdout + r.stderr)
+        self.assertNotIn(NOTHING, view, view)
+        beat = self.sb.heartbeat()
+        self.assertIsNot(beat.get("complete"), True, beat)
+        self.assertEqual(beat["exit"], 1, beat)
+        return view
+
+    def test_a_run_that_dies_while_acting_has_not_said_that_nothing_needs_you(self):
+        self.quiet_world()
+        self.sb.edit("pr_shepherd.py", "    unfinished, waiting, done = [], [], []\n",
+                     "    raise RuntimeError('died while acting')\n    unfinished, waiting, done = [], [], []\n")
+        self.not_clear_after_the_wrapper()
+
+    def test_a_bot_lane_record_that_cannot_be_read_is_not_clear(self):
+        self.quiet_world()
+        self.sb.state.mkdir(parents=True)
+        (self.sb.state / "bot-lanes.json").write_text("[{")
+        self.assertIn("bot lane record", self.not_clear_after_the_wrapper())
+
+    def test_a_gated_set_that_cannot_be_read_leaves_the_repository_list_unfinished(self):
+        self.quiet_world()
+        self.sb.state.mkdir(parents=True)
+        (self.sb.state / "gated.json").write_text("{")
+        self.not_clear_after_the_wrapper(repos=None)
+
+    def test_a_record_of_ages_that_cannot_be_read_is_kept_and_not_clear(self):
+        self.quiet_world()
+        self.sb.state.mkdir(parents=True)
+        (self.sb.state / "ages.json").write_text("{")
+        self.assertIn("ages.json", self.not_clear_after_the_wrapper())
+        self.assertEqual((self.sb.state / "ages.json").read_text(), "{", "the damaged record was written over")
 
 
 class Wrapper(Case):
@@ -381,7 +502,7 @@ class Wrapper(Case):
 
 class MutantsGoRed(Case):
     def test_saying_nothing_needs_you_after_a_failed_read(self):
-        self.load(("pr_shepherd.py", "if complete and not (decisions or first or ready):",
+        self.load(("pr_shepherd.py", "if clear and not (decisions or first or ready):",
                    "if not (decisions or first or ready):"))
         with self.assertRaisesRegex(AssertionError, "said although a read failed"):
             self.failed_reads_never_say_nothing_needs_you()

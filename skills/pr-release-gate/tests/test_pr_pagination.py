@@ -66,6 +66,10 @@ class Case(unittest.TestCase):
                 return {"sha": "f" * 40}
             if "check-runs" in args[1]:
                 return {"total_count": 0, "check_runs": []}
+            if "/statuses?" in args[1]:
+                return []
+            if "actions/runs?head_sha=" in args[1]:
+                return {"total_count": 0, "workflow_runs": []}
             raise AssertionError(args)
 
         def fetch(repo, n, publisher=None):
@@ -179,7 +183,7 @@ def shepherd_says(case, sb, said, **repo_fields):
 
 
 def a_failed_check_on_page_two_of_main(case, sb):
-    shepherd_says(case, sb, MAIN + "RED on ['late']", main_runs=main_checks(100, FAILED_CHECK))
+    shepherd_says(case, sb, MAIN + "RED on ['check failure: late']", main_runs=main_checks(100, FAILED_CHECK))
 
 
 def a_main_list_that_ends_early(case, sb):
@@ -191,6 +195,60 @@ def a_receipt_under_100_newer_statuses(case, sb):
     sb.prs(h.ready(newer_statuses=100))
     r = sb.shepherd()
     case.assertIn("READY FOR PHILL", r.stdout, "the receipt on page two was not read\n" + r.stdout[:1500] + r.stderr)
+
+
+def status(context, state):
+    return {"context": context, "state": state, "description": "x"}
+
+
+def not_green(case, said, **repo_fields):
+    sb = h.Sandbox(case)
+    r = shepherd_says(case, sb, MAIN if said is None else said, **repo_fields)
+    case.assertNotIn(MAIN + "green", r.stdout, "main read as green\n" + r.stdout[:1500])
+
+
+class MainIsGreenOnlyWhenAllOfItWasRead(unittest.TestCase):
+    """UNI-3748 1b review: no check seen is not green; statuses and workflow runs are read too."""
+
+    def test_a_main_with_no_check_at_all_is_not_green(self):
+        not_green(self, MAIN + "no checks seen", main_runs=[])
+
+    def test_a_failed_commit_status_on_main_is_red(self):
+        not_green(self, MAIN + "RED on ['status failure: deploy']", main_statuses=[status("deploy", "failure")])
+
+    def test_a_pending_commit_status_on_main_is_pending(self):
+        not_green(self, MAIN + "pending", main_statuses=[status("deploy", "pending")])
+
+    def test_a_failed_status_on_page_two_of_main_is_red(self):
+        many = [status("ci/%d" % i, "success") for i in range(100)] + [status("deploy", "failure")]
+        not_green(self, MAIN + "RED on ['status failure: deploy']", main_statuses=many)
+
+    def test_only_the_newest_status_of_a_context_counts(self):
+        # the control: an old failure under a newer success is not red
+        newest_first = [status("deploy", "success"), status("deploy", "failure")]
+        shepherd_says(self, h.Sandbox(self), MAIN + "green", main_statuses=newest_first)
+
+    def test_a_main_with_only_a_successful_status_is_green(self):
+        shepherd_says(self, h.Sandbox(self), MAIN + "green", main_runs=[],
+                      main_statuses=[status("deploy", "success")])
+
+    def test_a_workflow_that_failed_at_startup_on_main_is_red(self):
+        broken = {"id": 5, "name": "Deploy", "status": "completed", "conclusion": "startup_failure",
+                  "workflow_id": 3, "check_suite_id": 9, "created_at": h.OLD}
+        not_green(self, MAIN + "RED on ['workflow run startup_failure: Deploy']", main_workflows=[broken])
+
+    def statuses_unread(self, needle):
+        sb = h.Sandbox(self)
+        sb.world["fail"] = [needle]
+        r = shepherd_says(self, sb, "SHEPHERD_READ_FAILED")
+        self.assertNotIn(MAIN + "green", r.stdout)
+        self.assertEqual(r.returncode, 2, r.stdout)
+
+    def test_main_statuses_that_cannot_be_read_make_the_repo_unknown(self):
+        self.statuses_unread("f" * 40 + "/statuses")
+
+    def test_main_workflow_runs_that_cannot_be_read_make_the_repo_unknown(self):
+        self.statuses_unread("head_sha=" + "f" * 40)
 
 
 def history(*pages):
@@ -338,7 +396,7 @@ def threads_pass(case, sb, published_too):
             mock.patch.object(ap, "unresolved_threads", return_value=0), \
             mock.patch.object(ap, "is_listed", return_value=True), \
             mock.patch.object(ap, "worktrees", return_value={}), \
-            mock.patch.object(ap, "write_stalls", said.extend), \
+            mock.patch.object(ap, "write_stalls", lambda stalls, *a: said.extend(stalls)), \
             contextlib.redirect_stdout(io.StringIO()):
         case.assertEqual(ap.main(), 0)
     return [(p["number"], p.get("cut")) for p, _ in said]
@@ -380,6 +438,97 @@ class FullRollup(unittest.TestCase):
                 "return False")
         with self.assertRaisesRegex(AssertionError, "not read in full"):
             a_full_rollup_is_not_published_from(self, sb)
+
+
+# ---- the publisher says "None" and "never ran" only from what it read (UNI-3748 1b review) -------
+
+NONE = "None. Every open PR that is green"
+
+
+def no_rollup():
+    return {"number": 2715, "title": "A change", "headRefOid": CUT_HEAD, "headRefName": "feat/x", "isDraft": False}
+
+
+def publisher(case, required=("build",)):
+    sb = h.Sandbox(case)
+    sb.prs(h.ready(), required=list(required))
+    ap = sb.load(case, "receipt_autopublish")
+    ap.STALL_FILE, ap.STATE_DIR = sb.root / "stalls.md", sb.root / "publisher-state"
+    return ap
+
+
+def whole_pass(case, ap, walked, threads=()):
+    with mock.patch.object(ap, "repos", return_value=walked), mock.patch.object(ap, "THREAD_REPOS", list(threads)), \
+            mock.patch.object(ap, "publisher_id", return_value=h.PUBLISHER), \
+            contextlib.redirect_stdout(io.StringIO()):
+        code = ap.main()
+    return code, ap.STALL_FILE.read_text()
+
+
+class PublisherSaysOnlyWhatItRead(unittest.TestCase):
+    def test_a_clean_pass_with_nothing_stalled_says_none(self):
+        # the control
+        ap = publisher(self)
+        code, said = whole_pass(self, ap, [])
+        self.assertEqual(code, 0)
+        self.assertIn(NONE, said)
+
+    def test_a_pass_in_which_a_repository_failed_does_not_say_none(self):
+        ap = publisher(self)
+        with mock.patch.object(ap, "publish_repo", side_effect=RuntimeError("HTTP 502")):
+            code, said = whole_pass(self, ap, [(h.RA, [])])
+        self.assertEqual(code, 1)
+        self.assertNotIn(NONE, said)
+        self.assertIn(h.RA, said)
+
+    def test_a_required_check_answer_with_no_list_is_not_no_required_checks(self):
+        ap = publisher(self)
+        real = ap.gh_json
+
+        def answer(*args):
+            return {"checks": []} if "required_status_checks" in args[1] else real(*args)
+        with mock.patch.object(ap, "gh_json", side_effect=answer), mock.patch.object(ap, "is_listed", return_value=True), \
+                mock.patch.object(ap, "worktrees", return_value={}):
+            code, said = whole_pass(self, ap, [(h.RA, [])])
+        self.assertEqual(code, 1, said)
+        self.assertNotIn(NONE, said)
+
+    def test_a_pull_request_listed_without_its_checks_is_not_said_never_to_have_run(self):
+        ap = publisher(self)
+        with mock.patch.object(ap, "open_prs", return_value=[no_rollup()]), \
+                mock.patch.object(ap, "is_listed", return_value=True), mock.patch.object(ap, "worktrees", return_value={}):
+            _, said = whole_pass(self, ap, [(h.RA, [])])
+        self.assertNotIn("never ran", said)
+        self.assertNotIn(NONE, said)
+        self.assertIn("#2715", said)
+
+    def test_a_watched_threads_pull_request_listed_without_its_checks_is_said(self):
+        ap = publisher(self)
+        with mock.patch.object(ap, "open_prs", return_value=[no_rollup()]):
+            _, said = whole_pass(self, ap, [], threads=[h.RA])
+        self.assertNotIn(NONE, said)
+        self.assertIn("#2715", said)
+
+    def test_a_pass_that_dies_before_it_looks_does_not_leave_the_last_none_behind(self):
+        ap = publisher(self)
+        whole_pass(self, ap, [])  # an earlier clean pass wrote None
+        with mock.patch.object(ap, "publisher_id", side_effect=RuntimeError("HTTP 502")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(RuntimeError):
+                ap.main()
+        self.assertNotIn(NONE, ap.STALL_FILE.read_text())
+
+    def test_a_watched_repository_that_cannot_be_listed_does_not_leave_the_last_none_behind(self):
+        ap = publisher(self)
+        whole_pass(self, ap, [])  # an earlier clean pass wrote None
+        with mock.patch.object(ap, "open_prs", side_effect=RuntimeError("HTTP 502")):
+            try:
+                whole_pass(self, ap, [], threads=[h.RA])
+            except RuntimeError:
+                pass  # a pass may die loudly, as long as it does not leave the old all-clear
+        said = ap.STALL_FILE.read_text()
+        self.assertNotIn(NONE, said)
+        self.assertIn(h.RA, said)
 
 
 if __name__ == "__main__":

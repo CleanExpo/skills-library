@@ -29,6 +29,7 @@ import strict_main
 UTC = datetime.timezone.utc
 NOW = datetime.datetime(2026, 12, 4, 0, 0, tzinfo=UTC)
 HEAD = "a" * 40
+OTHER_REPO = "CleanExpo/Synthex"
 MINI_JOB = "Library/LaunchAgents/com.unitegroup.receipt-autopublish.plist"
 
 
@@ -44,7 +45,8 @@ def beat(sb, ended=0, good=0, failed=0, paused=False, now=NOW, **extra):
     folder = sb.ops / "pr-owner"
     folder.mkdir(exist_ok=True)
     body = dict({"ended_at": ago(ended, now), "last_ok_at": None if good is None else ago(good, now),
-                 "consecutive_nonzero": failed, "paused": paused, "lines": [], "repos_unknown": []}, **extra)
+                 "consecutive_nonzero": failed, "paused": paused, "lines": [], "repos_unknown": [],
+                 "repos_read": [h.RA], "complete": True}, **extra)
     (folder / "heartbeat.json").write_text(json.dumps(body))
 
 
@@ -378,10 +380,12 @@ class MutantsGoRed(Case):
         self.red(stale_heartbeat, "if now - ended > STALE else False", "if False else False")
 
     def test_without_the_clean_run_threshold(self):
-        self.red(stale_success, "if now - since > STALE else False", "if False else False")
+        self.red(stale_success, 'if now - since > STALE:\n        found["success"]',
+                 'if False:\n        found["success"]')
 
     def test_without_the_failed_runs_threshold(self):
-        self.red(three_failures, "if failed >= FAILED_RUNS else False", "if False else False")
+        self.red(three_failures, 'if failed >= FAILED_RUNS:\n        found["failures"]',
+                 'if False:\n        found["failures"]')
 
     def test_without_the_pause_file(self):
         self.red(paused_file_stops_messages, "if os.path.lexists(paused_file()):\n        stamp(",
@@ -1127,6 +1131,222 @@ class FindingMutantsGoRed(Case):
         self.red(cut_off_record, "shepherd_watch.py", '"count": DAY_CAP - 1', '"count": 0',
                  "let 6 messages leave|let \\d+ messages leave")
 
+    def test_a_missing_completeness_mark_read_as_complete(self):
+        # the guard every consumer of absence asks: without it, no mark reads as finished
+        self.red(heartbeat_file_with_no_mark, "board_outbox.py",
+                 'return isinstance(record, dict) and record.get("complete") is True',
+                 'return isinstance(record, dict) and record.get("complete", True) is True',
+                 "told that nothing is waiting")
+
+
+# ---- a cycle that did not finish takes nothing off the list and clears nothing (UNI-3748 1b) -----
+
+NOTHING_WAITING = "No pull request on the last list is waiting on you now."
+
+
+def summary_of(**kw):
+    """The summary of a cycle that read RestoreAssist to its end, unless told otherwise."""
+    return dict({"complete": True, "repos_read": [h.RA], "repos_unknown": [], "unknown_prs": [], "lines": []}, **kw)
+
+
+def shepherd_beats(case, sb, exit_code=0, summary=None):
+    """The heartbeat as the shepherd writes it: through board_outbox.py beat."""
+    argv = ["beat", "--exit", str(exit_code)]
+    if summary is not None:
+        sb.state.mkdir(parents=True, exist_ok=True)
+        (sb.state / "summary.json").write_text(json.dumps(summary))
+        argv += ["--summary", str(sb.state / "summary.json")]
+    r = sb.py("board_outbox.py", *argv)
+    case.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+    return sb.heartbeat()
+
+
+def one_ready_line_told(case, sb):
+    """A watcher that has told the founder of one ready pull request."""
+    shepherd_beats(case, sb, 0, summary_of(lines=[line(2715, "READY")]))
+    w = case.load(sb)
+    case.assertEqual(w.watch(), 0)
+    case.assertEqual(len(case.texts(sb)), 1, case.texts(sb))
+    case.assertIn("2715", case.texts(sb)[0])
+    return w
+
+
+def the_line_stays(case, sb, w):
+    case.assertEqual(w.watch(), 0)
+    said = case.texts(sb)
+    case.assertEqual([x for x in said if NOTHING_WAITING in x], [], "told that nothing is waiting: %s" % said)
+    held = json.loads((sb.state / "watch-state.json").read_text())["lines"]
+    case.assertEqual([x["number"] for x in held], [2715], "the line already told was taken off the list")
+
+
+def an_exit_with_no_summary(case, sb):
+    w = one_ready_line_told(case, sb)
+    shepherd_beats(case, sb, 143)
+    the_line_stays(case, sb, w)
+
+
+def a_summary_with_no_mark(case, sb):
+    w = one_ready_line_told(case, sb)
+    unmarked = summary_of()
+    del unmarked["complete"]
+    shepherd_beats(case, sb, 0, unmarked)
+    the_line_stays(case, sb, w)
+
+
+def heartbeat_file_with_no_mark(case, sb):
+    """The watcher itself, over a heartbeat that carries no mark."""
+    w = one_ready_line_told(case, sb)
+    path = sb.ops / "pr-owner/heartbeat.json"
+    body = json.loads(path.read_text())
+    body.pop("complete", None)
+    body["lines"] = []
+    path.write_text(json.dumps(body))
+    the_line_stays(case, sb, w)
+
+
+class IncompleteCycle(Case):
+    def test_a_cycle_that_exits_before_its_summary_takes_no_line_off(self):
+        an_exit_with_no_summary(self, self.sandbox())
+
+    def test_a_summary_with_no_mark_takes_no_line_off(self):
+        a_summary_with_no_mark(self, self.sandbox())
+
+    def test_a_heartbeat_with_no_mark_takes_no_line_off(self):
+        heartbeat_file_with_no_mark(self, self.sandbox())
+
+    def test_a_repository_list_that_did_not_finish_takes_no_line_off(self):
+        sb = self.sandbox()
+        w = one_ready_line_told(self, sb)
+        shepherd_beats(self, sb, 1, summary_of(complete=False, repos_read=[],
+                                               repos_unknown=["the repository list"]))
+        the_line_stays(self, sb, w)
+
+    def test_a_list_error_that_names_a_place_and_no_repository_takes_no_line_off(self):
+        sb = self.sandbox()
+        w = one_ready_line_told(self, sb)
+        shepherd_beats(self, sb, 1, summary_of(complete=False, repos_read=[OTHER_REPO],
+                                               repos_unknown=["/Volumes/odd/clone"]))
+        the_line_stays(self, sb, w)
+
+    def test_a_repository_a_finished_cycle_never_names_keeps_its_line(self):
+        sb = self.sandbox()
+        w = one_ready_line_told(self, sb)
+        shepherd_beats(self, sb, 0, summary_of(repos_read=[OTHER_REPO]))
+        the_line_stays(self, sb, w)
+
+    def test_a_repository_dropped_on_purpose_loses_its_line(self):
+        # the control: a finished cycle that says the repository is no longer served
+        sb = self.sandbox()
+        w = one_ready_line_told(self, sb)
+        shepherd_beats(self, sb, 0, summary_of(repos_read=[], repos_dropped=[h.RA.lower()]))
+        w.watch()
+        self.assertIn(NOTHING_WAITING, self.texts(sb)[-1])
+
+    def test_an_emptied_list_beside_an_unread_repository_is_no_all_clear(self):
+        sb = self.sandbox()
+        w = one_ready_line_told(self, sb)
+        shepherd_beats(self, sb, 1, summary_of(repos_unknown=[OTHER_REPO]))
+        w.watch()
+        self.assertEqual(len(self.texts(sb)), 2, self.texts(sb))
+        self.assertNotIn(NOTHING_WAITING, self.texts(sb)[1])
+        self.assertIn("not everything was read", self.texts(sb)[1])
+
+    def test_an_emptied_list_after_a_failed_run_is_no_all_clear(self):
+        sb = self.sandbox()
+        w = one_ready_line_told(self, sb)
+        shepherd_beats(self, sb, 1, summary_of())  # it read the repository, and the run still failed
+        w.watch()
+        self.assertEqual(len(self.texts(sb)), 2, self.texts(sb))
+        self.assertNotIn(NOTHING_WAITING, self.texts(sb)[1])
+
+    def test_a_heartbeat_that_names_an_unread_repository_is_no_all_clear(self):
+        # the count of runs can say none beside an unread repository: the list itself decides
+        sb = self.sandbox()
+        w = self.load(sb)
+        beat(sb, lines=[line()])
+        self.run_watch(w)
+        beat(sb, repos_unknown=[OTHER_REPO])
+        self.run_watch(w)
+        self.assertEqual(len(self.texts(sb)), 2, self.texts(sb))
+        self.assertNotIn(NOTHING_WAITING, self.texts(sb)[1])
+
+    def clean_run_after_two_hours(self, exit_code, summary):
+        sb = self.sandbox()
+        folder = sb.ops / "pr-owner"
+        folder.mkdir()
+        earlier = ago(0, datetime.datetime.now(UTC) - datetime.timedelta(hours=2))
+        (folder / "heartbeat.json").write_text(json.dumps(
+            {"ended_at": earlier, "last_ok_at": earlier, "consecutive_nonzero": 0, "paused": False, "lines": []}))
+        beat_now = shepherd_beats(self, sb, exit_code, summary)
+        return beat_now, earlier
+
+    def test_a_run_that_left_no_summary_is_not_a_clean_run(self):
+        now, earlier = self.clean_run_after_two_hours(0, None)
+        self.assertEqual((now["last_ok_at"], now["consecutive_nonzero"]), (earlier, 1), now)
+
+    def test_a_run_that_did_not_read_everything_is_not_a_clean_run(self):
+        for what in ({"repos_unknown": [OTHER_REPO]}, {"unknown_prs": [[h.RA, 9]]}, {"complete": False}):
+            with self.subTest(str(what)):
+                now, earlier = self.clean_run_after_two_hours(0, summary_of(**what))
+                self.assertEqual((now["last_ok_at"], now["consecutive_nonzero"]), (earlier, 1), now)
+
+    def test_a_run_that_read_everything_is_a_clean_run(self):
+        now, earlier = self.clean_run_after_two_hours(0, summary_of())
+        self.assertNotEqual(now["last_ok_at"], earlier)
+        self.assertEqual(now["consecutive_nonzero"], 0)
+
+    def test_a_heartbeat_that_lost_its_history_clears_no_alarm(self):
+        sb = self.sandbox()
+        w = self.load(sb)
+        beat(sb, good=66, failed=3)
+        self.run_watch(w)
+        self.assertIn("no clean run", self.texts(sb)[0])
+        self.assertIn("failed 3 runs", self.texts(sb)[0])
+        beat(sb, good=None, failed=1)  # the earlier heartbeat could not be read when this one was written
+        self.run_watch(w)
+        self.assertEqual([x for x in self.texts(sb) if "ALL CLEAR" in x], [], self.texts(sb))
+
+    def test_a_clean_run_clears_both_alarms(self):
+        # the control for the case above
+        sb = self.sandbox()
+        w = self.load(sb)
+        beat(sb, good=66, failed=3)
+        self.run_watch(w)
+        beat(sb, good=0, failed=0)
+        self.run_watch(w)
+        self.assertEqual(self.texts(sb)[-1].count("ALL CLEAR"), 2, self.texts(sb))
+
+    # ---- through the wrapper, as launchd runs it
+
+    def after_a_good_cycle(self, sb):
+        sb.prs(h.ready())
+        r = sb.wrapper()
+        w = self.load(sb)
+        w.watch()
+        self.assertIn("2715", "".join(self.texts(sb)), r.stdout + r.stderr + sb.report())
+        return w
+
+    def cycle_breaks(self, script, addition, **kw):
+        sb = self.sandbox()
+        w = self.after_a_good_cycle(sb)
+        path = sb.scripts / script
+        path.write_text(path.read_text() + addition)
+        r = sb.wrapper(**kw)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr + sb.report())
+        the_line_stays(self, sb, w)
+
+    def test_a_wrapper_run_whose_shepherd_does_not_import_takes_no_line_off(self):
+        self.cycle_breaks("pr_shepherd.py", "\nraise ImportError('half merged')\n")
+
+    def test_a_wrapper_run_whose_repository_list_dies_takes_no_line_off(self):
+        self.cycle_breaks("receipt_autopublish.py",
+                          "\ndef repos(failed):\n    raise RuntimeError('the list broke')\n", repos=None)
+
+    def test_a_wrapper_run_that_could_not_look_everywhere_takes_no_line_off(self):
+        self.cycle_breaks("receipt_autopublish.py",
+                          "\ndef repos(failed):\n    failed.append('/Volumes/odd/clone')\n    return []\n",
+                          repos=None)
+
 
 class MiniInterpreter(unittest.TestCase):
     """The alarm path runs only when something is wrong, so a fault in it under the Mini's own
@@ -1140,7 +1360,7 @@ class MiniInterpreter(unittest.TestCase):
             self.fail("the 2-minute job file could not be read, so its interpreter is untested: %s" % exc)
         r = subprocess.run([interpreter, str(Path(__file__).resolve()), "Watcher", "MacbookAlarm", "TestRequest",
                             "PublisherStartsWatcher", "MessageIdentity", "OneLockForEachRecord",
-                            "StoredDataIsJudged", "UnreadableRecord"],
+                            "StoredDataIsJudged", "UnreadableRecord", "IncompleteCycle"],
                            capture_output=True, text=True, timeout=600)
         self.assertEqual(r.returncode, 0, interpreter + "\n" + r.stderr[-4000:])
 

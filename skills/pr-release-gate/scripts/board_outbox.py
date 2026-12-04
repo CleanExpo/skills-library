@@ -152,6 +152,16 @@ def _prs(v, now):
     return isinstance(v, list) and all(
         isinstance(p, list) and len(p) == 2 and isinstance(p[0], str) and type(p[1]) is int for p in v)
 
+# Completeness has this one owner. A list something is inferred from carries `complete`, set only
+# by its producer once it has finished. Nothing is removed, closed, declared clear or counted as a
+# clean run from a record that does not carry it: no mark means not complete.
+def is_complete(record):
+    return isinstance(record, dict) and record.get("complete") is True
+
+def all_read(record):
+    """Complete, with nothing in it that could not be read: only then is "nothing" an answer."""
+    return is_complete(record) and not record.get("repos_unknown") and not record.get("unknown_prs")
+
 def _conditions(v, now):
     return isinstance(v, dict) and all(
         isinstance(r, dict) and _past(r.get("since"), now) and _or_none(_past)(r.get("sent_at"), now)
@@ -161,7 +171,7 @@ def _conditions(v, now):
 SHAPES = {
     "heartbeat": ({"ended_at": _past, "consecutive_nonzero": _count, "paused": _flag, "lines": _lines},
                   {"last_ok_at": _or_none(_past), "repos_read": _names, "repos_unknown": _names,
-                   "unknown_prs": _prs}),
+                   "unknown_prs": _prs, "repos_dropped": _names, "complete": _flag}),
     "stamp": ({"at": _past}, {"paused": _flag}),
     "state": ({}, {"day": _day, "count": _count, "lines": _lines, "conditions": _conditions,
                    "no_success_since": _past, "delivery_card": _flag, "failed_sends": _count,
@@ -459,7 +469,7 @@ if os.path.lexists(stamp):
             watch = json.load(f)
     except Exception as exc:
         watch = {"unreadable": type(exc).__name__}
-print(json.dumps({"schema": 1, "total": len(jobs), "cards": cards, "watch": watch}))
+print(json.dumps({"schema": 1, "complete": True, "total": len(jobs), "cards": cards, "watch": watch}))
 '''
 
 BEAT_SCRIPT = STORED_RULES + r'''
@@ -487,8 +497,9 @@ def carried(name, other):
 count = carried("consecutive_nonzero", 0)
 ok_at = carried("last_ok_at", None)
 if not beat["paused"]:  # a paused run is neither a success nor a failure
-    count = 0 if beat["exit"] == 0 else count + 1
-    if beat["exit"] == 0:
+    clean = beat["exit"] == 0 and all_read(beat)  # exit 0 alone is not a cycle that read everything
+    count = 0 if clean else count + 1
+    if clean:
         ok_at = beat["ended_at"]
 beat.update(consecutive_nonzero=count, last_ok_at=ok_at)
 fd, tmp = tempfile.mkstemp(dir=folder, prefix=".heartbeat-")
@@ -620,7 +631,8 @@ def _push(card: dict) -> tuple[bool, str]:
 
 def read(timeout: float | None = None) -> dict:
     """The PR cards, merge cards and watcher stamp. Counts only with exit 0, parsable JSON, the
-    expected schema and a total row count above zero; anything else raises BoardUnreadable."""
+    expected schema, the completeness mark and a total row count above zero; anything else raises
+    BoardUnreadable."""
     try:
         r = _board(READ_SCRIPT, {}, timeout)
     except BoardDown as exc:
@@ -631,7 +643,7 @@ def read(timeout: float | None = None) -> dict:
         data = json.loads(r.stdout)
     except ValueError:
         raise BoardUnreadable("the board answered with something that is not JSON") from None
-    if not (isinstance(data, dict) and data.get("schema") == 1 and type(data.get("total")) is int
+    if not (is_complete(data) and data.get("schema") == 1 and type(data.get("total")) is int
             and data["total"] > 0 and isinstance(data.get("cards"), dict) and "watch" in data):
         raise BoardUnreadable("the board answer is not the expected shape, or holds no row")
     return data
@@ -1081,11 +1093,13 @@ def where() -> dict:
 
 
 def beat(exit_code: int, paused: bool = False, summary: dict | None = None) -> tuple[bool, str]:
-    """The shepherd's heartbeat on the board host. Never queued: a late one would read as fresh."""
-    summary = summary or {}
+    """The shepherd's heartbeat on the board host. Never queued: a late one would read as fresh.
+    A cycle that left no summary sends empty lists that are marked as not complete."""
+    summary = summary if isinstance(summary, dict) else {}
     payload = dict(where(), ended_at=now_text(), exit=int(exit_code), paused=bool(paused),
-                   repos_read=summary.get("repos_read", []), repos_unknown=summary.get("repos_unknown", []),
-                   unknown_prs=summary.get("unknown_prs", []), lines=summary.get("lines", []))
+                   complete=is_complete(summary),
+                   **{name: summary.get(name, [])
+                      for name in ("repos_read", "repos_unknown", "repos_dropped", "unknown_prs", "lines")})
     try:
         ok, why = _answer(_board(BEAT_SCRIPT, payload))
     except BoardDown as exc:
@@ -1116,6 +1130,8 @@ def _parser() -> argparse.ArgumentParser:
         if name == "hold":
             p.add_argument("--kind", required=True, choices=["review", "ruling"])
             p.add_argument("--report", help="the failed review report; its hash names the hold")
+    w = sub.add_parser("cycle-clean", help="exit 0 only for a summary of a cycle that read everything")
+    w.add_argument("--summary", required=True)
     b = sub.add_parser("beat")
     b.add_argument("--exit", required=True, type=int)
     b.add_argument("--paused", action="store_true")
@@ -1133,6 +1149,17 @@ def _change(a) -> tuple[bool, str]:
     return clear_step(a.repo, a.pr)
 
 
+def _summary(path: str | None):
+    """The cycle's summary file, or None when there is none or it cannot be read."""
+    if not (path and os.path.isfile(path)):
+        return None
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError) as exc:
+        print(f"board_outbox: the cycle summary could not be read: {exc}", file=sys.stderr)
+        return None
+
+
 def main() -> int:
     a = _parser().parse_args()
     if a.cmd == "card":
@@ -1146,14 +1173,13 @@ def main() -> int:
             print(f"BOARD_UNREADABLE {exc}", file=sys.stderr)
             return 2
         return 0
+    if a.cmd == "cycle-clean":
+        if all_read(_summary(a.summary)):
+            return 0
+        print("board_outbox: this cycle left no complete summary with everything in it read")
+        return 1
     if a.cmd == "beat":
-        summary = None
-        if a.summary and os.path.isfile(a.summary):
-            try:
-                summary = json.loads(Path(a.summary).read_text())
-            except (OSError, ValueError) as exc:
-                print(f"board_outbox: the cycle summary could not be read: {exc}", file=sys.stderr)
-        ok, msg = beat(a.exit, a.paused, summary)
+        ok, msg = beat(a.exit, a.paused, _summary(a.summary))
         print(msg, file=sys.stdout if ok else sys.stderr)
         return 0 if ok else 1
     try:

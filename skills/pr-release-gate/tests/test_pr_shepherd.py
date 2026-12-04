@@ -487,8 +487,13 @@ class ShepherdCase(HomeCase):
         def gh_json(*args):
             if args[1].endswith("/commits/main"):
                 return {"sha": "m" * 40}
-            if "check-runs" in args[1]:
-                return {"total_count": 0, "check_runs": []}
+            if "/actions/runs?head_sha=" in args[1]:
+                return {"total_count": 0, "workflow_runs": []}
+            if "m" * 40 + "/statuses?" in args[1]:
+                return []
+            if "check-runs" in args[1]:  # a main with a check seen and green: no check at all is not green
+                return {"total_count": 1, "check_runs": [{"name": "build", "status": "completed",
+                                                          "conclusion": "success"}]}
             if args[:2] == ("pr", "view"):
                 state = self.pr_state.get(int(args[2]), "MERGED")
                 if state == "FAIL":
@@ -850,6 +855,14 @@ class MergeReadyCardTest(ShepherdCase):
 # ------------------------------------------------------------------ wrapper exit and alarm
 
 FAKE_SHEPHERD_OK = "import sys\nprint('main ok')\nsys.exit(0)\n"
+# What a real cycle leaves behind (UNI-3748 1b): without it the wrapper does not call a run clean.
+LEAVES_SUMMARY = (
+    "import json, os\n"
+    "def leave_summary():\n"
+    "    folder = os.environ['HOME'] + '/.local/state/pr-shepherd/cycle/' + os.environ['PR_OWNER_CYCLE']\n"
+    "    os.makedirs(folder, exist_ok=True)\n"
+    "    with open(folder + '/summary.json', 'w') as f:\n"
+    "        json.dump({'complete': True, 'repos_read': [], 'repos_unknown': [], 'unknown_prs': [], 'lines': []}, f)\n")
 
 
 class WrapperTest(HomeCase):
@@ -888,10 +901,14 @@ class WrapperTest(HomeCase):
         self.assertEqual(r.returncode, 1)
         self.assertEqual(self.failed()["failures"], ["CleanExpo/B"])
 
-    def test_wrapper_clean_run_exits_0_and_clears_alarm(self):
+    def clean_shepherd(self):
         (self.scripts / "pr_shepherd.py").write_text(
             "import sys\nsys.path.insert(0, __import__('os').path.dirname(__file__))\nimport bot_receipt\n"
-            "if __name__ == '__main__':\n    print('main green')\n")
+            + LEAVES_SUMMARY +
+            "if __name__ == '__main__':\n    leave_summary()\n    print('main green')\n")
+
+    def test_wrapper_clean_run_exits_0_and_clears_alarm(self):
+        self.clean_shepherd()
         self.state.mkdir(parents=True)
         (self.state / "FAILED.json").write_text("{}")
         r = self.run_wrapper()
@@ -902,9 +919,7 @@ class WrapperTest(HomeCase):
     def test_wrapper_clean_run_keeps_alarm_open_until_close_card_is_held(self):
         # Same kind as reviews of 86521d63 and 28632901: FAILED.json was removed before the
         # close card was held, so a lost close was never retried and the board alarm stuck.
-        (self.scripts / "pr_shepherd.py").write_text(
-            "import sys\nsys.path.insert(0, __import__('os').path.dirname(__file__))\nimport bot_receipt\n"
-            "if __name__ == '__main__':\n    print('main green')\n")
+        self.clean_shepherd()
         self.state.mkdir(parents=True)
         (self.state / "FAILED.json").write_text("{}")
         (self.state / "board-outbox.json").mkdir()  # the outbox cannot be read or written
@@ -916,12 +931,26 @@ class WrapperTest(HomeCase):
         self.assertIsNone(self.failed())
 
 
+    def test_wrapper_run_that_leaves_no_summary_is_not_a_clean_run(self):
+        # UNI-3748 1b review: exit 0 from a cycle that never wrote its summary closed the alarm
+        (self.scripts / "pr_shepherd.py").write_text(
+            "import sys\nsys.path.insert(0, __import__('os').path.dirname(__file__))\nimport bot_receipt\n"
+            "if __name__ == '__main__':\n    print('main green')\n")
+        self.state.mkdir(parents=True)
+        (self.state / "FAILED.json").write_text("{}")
+        r = self.run_wrapper()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(self.failed()["failures"], ["incomplete cycle"])
+        self.assertNotIn("completed cleanly", (self.state / "board-outbox.json").read_text())
+
     # ---- state folder not writable (UNI-3575 bounded repair, K3)
 
     def marker_shepherd(self):
         (self.scripts / "pr_shepherd.py").write_text(
             "import sys, os\nsys.path.insert(0, os.path.dirname(__file__))\nimport bot_receipt\n"
-            "if __name__ == '__main__':\n    open(os.environ['HOME'] + '/ran-' + sys.argv[2].replace('/', '_'), 'w').close()\n")
+            + LEAVES_SUMMARY +
+            "if __name__ == '__main__':\n    open(os.environ['HOME'] + '/ran-' + sys.argv[2].replace('/', '_'), 'w').close()\n"
+            "    leave_summary()\n")
 
     def ran(self):
         return sorted(p.name for p in self.home.glob("ran-*"))
@@ -1019,7 +1048,9 @@ class WrapperTest(HomeCase):
         # (the old scratch report lived there), then returns 0.
         (self.scripts / "pr_shepherd.py").write_text(
             "import sys, os\nsys.path.insert(0, os.path.dirname(__file__))\nimport bot_receipt\n"
+            + LEAVES_SUMMARY +
             "if __name__ == '__main__':\n"
+            "    leave_summary()\n"
             "    d = os.environ['TMPDIR']\n"
             "    for n in (os.listdir(d) if 'CleanExpo/B' in sys.argv else []):\n"
             "        os.chmod(os.path.join(d, n), 0o400)\n"

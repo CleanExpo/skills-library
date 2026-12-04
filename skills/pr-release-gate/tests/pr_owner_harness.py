@@ -24,13 +24,14 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 from pathlib import Path
 from unittest import mock
 
 TESTS = Path(__file__).resolve().parent
 SCRIPTS = Path(os.environ.get("PR_OWNER_SCRIPTS") or TESTS.parent / "scripts").resolve()
 FIXTURES = TESTS / "fixtures" / "pr_owner"
-BOARD_LINE = 'BOARD = "/Volumes/Mini Mini 2T Storage/ops/jobs.json"'
+BOARD_LINE = "BOARD = "  # the one line of board_outbox.py naming the board, whatever it names now
 RECEIPT = "nexus/release-receipt"
 CODEX_PASS = "PASS reviewer=codex review=0123456789ab"
 PUBLISHER = 501
@@ -155,10 +156,12 @@ if args[0] == "api" and args[1].startswith("repos/"):  # a write, as `api -X PUT
         if len(rest) == 2:
             out({"date": by_sha(r, sha).get("committed", "2026-01-01T00:00:00Z")})
         if sha == main and rest[2] == "check-runs":
-            runs = r.get("main_runs", [])
+            runs = r.get("main_runs", [{"name": "build", "status": "completed", "conclusion": "success"}])
             if "--jq" in args:  # the caller asks for the array alone: it gets one page of it
                 out([{k: x.get(k) for k in ("name", "conclusion", "status")} for x in page_of(runs, args[1])])
             out({"total_count": r.get("main_total", len(runs)), "check_runs": page_of(runs, args[1])})
+        if sha == main and rest[2] == "statuses":  # newest first, as GitHub gives them
+            out(page_of(r.get("main_statuses", []), args[1]))
         p = by_sha(r, sha)
         if rest[2] == "statuses":
             out(page_of(statuses(p), args[1]))
@@ -171,7 +174,7 @@ if args[0] == "api" and args[1].startswith("repos/"):  # a write, as `api -X PUT
             out({"total_count": len(c), "check_runs": c})
     if rest[:2] == ["actions", "runs"] and len(rest) == 2:
         sha = args[1].split("head_sha=")[1].split("&")[0]
-        w = by_sha(r, sha).get("runs", [])
+        w = r.get("main_workflows", []) if sha == r.get("main", "f" * 40) else by_sha(r, sha).get("runs", [])
         out({"total_count": len(w), "workflow_runs": w})
     if rest[:2] == ["actions", "runs"] and rest[3:] == ["jobs"]:
         for p in r["prs"]:
@@ -255,6 +258,29 @@ def merge_row(card_id=MERGE_ID, number=2715, **kw):
                  "note": "READY", "url": "https://github.com/%s/pull/%d" % (RA, number)}, **kw)
 
 
+def ps(*args):
+    """What /bin/ps printed, or None where it may not be asked (a Codex sandbox refuses it)."""
+    try:
+        r = subprocess.run(["/bin/ps", *args], capture_output=True, text=True)
+    except OSError:
+        return None
+    if r.returncode == 0:
+        return r.stdout
+    # `-p` answers 1 and nothing at all when there is no such process; anything else is no answer
+    return "" if args[0] == "-p" and r.returncode == 1 and not r.stderr.strip() else None
+
+
+def exists(pid, signal_to=os.kill):
+    """Whether the kernel still knows this process (or group). It can only over-report."""
+    try:
+        signal_to(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        pass
+    return True
+
+
 class PlantingFailed(Exception):
     """A mutant whose text is not in the script. Deliberately not an AssertionError: a mutant is
     counted as seen red by catching one, so a plant that missed would otherwise count as red."""
@@ -265,6 +291,7 @@ class Sandbox:
 
     def __init__(self, case, scripts: Path = SCRIPTS):
         self.root = Path(tempfile.mkdtemp(prefix="pr-owner-")).resolve()
+        self.groups = set()  # process groups run() started that still had members when it returned
         case.addCleanup(self.close)
         self.home = self.root / "home"
         self.bin = self.root / "bin"
@@ -280,7 +307,7 @@ class Sandbox:
         shutil.copy2(lock, self.home / ".local/bin/jobs_lock.py")
         shutil.copy2(lock, self.skills / "guardian/scripts/jobs_lock.py")
         self.put(self.skills / "guardian/scripts/jev-cap-watcher.py", FAKE_TELEGRAM, repr(str(self.root)))
-        self.edit("board_outbox.py", BOARD_LINE, "BOARD = %r" % str(self.board))
+        self.point_board()
         # repository discovery globs volumes of this machine by name: send those here too
         found = self.scripts / "receipt_autopublish.py"
         found.write_text(found.read_text().replace('"/Volumes/', '"%s/Volumes/' % self.root))
@@ -308,24 +335,47 @@ class Sandbox:
                 p.chmod(0o700)
         shutil.rmtree(self.root, True)
 
+    def point_board(self):
+        """The copy under test names the temporary board. An export whose board line was already
+        redirected by hand is taken too; a copy without exactly one such line is refused."""
+        lines = [x for x in (self.scripts / "board_outbox.py").read_text().split("\n") if x.startswith(BOARD_LINE)]
+        if len(lines) != 1:
+            raise PlantingFailed("planting failed: %d board lines in board_outbox.py, wanted 1" % len(lines))
+        self.edit("board_outbox.py", "\n" + lines[0] + "\n", "\nBOARD = %r\n" % str(self.board))
+
     def hung_children(self):
         """The grandchildren the hanging stand-ins started that are still running."""
         alive = []
         for line in self.log("hang.pids"):
-            r = subprocess.run(["/bin/ps", "-p", line, "-o", "command="], capture_output=True, text=True)
-            if "sleep 600" in r.stdout:
+            said = ps("-p", line, "-o", "command=")
+            if said is None:  # ps refused: ask the kernel, giving a killed child a moment to be reaped
+                limit = time.monotonic() + 2
+                while exists(int(line)) and time.monotonic() < limit:
+                    time.sleep(0.05)
+                said = "sleep 600" if exists(int(line)) else ""
+            if "sleep 600" in said:
                 alive.append(int(line))
         return alive
 
     def kill_strays(self):
-        """Kill any process still running from this sandbox (a detached lane outlives its parent)."""
+        """Kill any process still running from this sandbox (a detached lane outlives its parent).
+
+        First the process groups run() itself started, which needs no process list. Then the
+        recorded hanging grandchildren. Then, where ps answers, every process naming this sandbox,
+        with its group. Where ps is refused that last sweep cannot be made: a detached process
+        that records no pid is left to the sandbox that refused ps."""
+        for group in sorted(self.groups):
+            try:
+                os.killpg(group, signal.SIGKILL)
+            except OSError:
+                pass
+        self.groups.clear()
         for pid in self.hung_children():
             try:
                 os.kill(pid, signal.SIGKILL)
             except OSError:
                 pass
-        ps = subprocess.run(["/bin/ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
-        for line in ps.splitlines():
+        for line in (ps("-axo", "pid=,command=") or "").splitlines():
             pid, _, command = line.strip().partition(" ")
             if str(self.root) in command and int(pid) != os.getpid():
                 try:
@@ -370,6 +420,10 @@ class Sandbox:
             self.kill_strays()
             p.communicate(timeout=30)
             raise
+        # a group with members left keeps its number, so it is safe to kill at cleanup; an empty
+        # one is forgotten, because its number may be given to another process
+        if exists(p.pid, os.killpg):
+            self.groups.add(p.pid)
         return subprocess.CompletedProcess(argv, p.returncode, out, err)
 
     def py(self, script, *args, **kw):

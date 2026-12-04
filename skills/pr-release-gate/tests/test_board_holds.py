@@ -518,8 +518,9 @@ class Reading(Case):
             ob.read()
         self.assertEqual(sb.py("board_outbox.py", "read").returncode, 2)
         sb.flag("ssh.empty", False)
-        for body in ('{"schema": 1, "tot', '{"schema": 2, "total": 4, "cards": {}, "watch": null}',
-                     '{"schema": 1, "total": 0, "cards": {}, "watch": null}', "[]"):
+        for body in ('{"schema": 1, "tot', '{"schema": 2, "complete": true, "total": 4, "cards": {}, "watch": null}',
+                     '{"schema": 1, "complete": true, "total": 0, "cards": {}, "watch": null}', "[]",
+                     '{"schema": 1, "total": 4, "cards": {}, "watch": null}'):  # no mark: not a full answer
             with self.subTest(body), mock.patch.object(
                     ob, "_run", return_value=subprocess.CompletedProcess([], 0, body, "")):
                 with self.assertRaises(ob.BoardUnreadable):
@@ -539,7 +540,11 @@ class Heartbeat(Case):
 
     def test_failures_are_counted_and_the_last_good_end_is_kept(self):
         sb = self.sandbox()
-        good = self.beat(sb, "--exit", "0")
+        summary = sb.root / "summary.json"  # a clean run is exit 0 and a cycle that read everything
+        summary.write_text(json.dumps({"complete": True, "repos_read": [], "repos_unknown": [],
+                                       "unknown_prs": [], "lines": []}))
+        clean = ("--exit", "0", "--summary", str(summary))
+        good = self.beat(sb, *clean)
         self.assertEqual((good["consecutive_nonzero"], good["last_ok_at"], good["paused"]),
                          (0, good["ended_at"], False))
         for key in ("revision", "dirty", "host", "interpreter", "repos_read", "repos_unknown", "lines"):
@@ -550,7 +555,7 @@ class Heartbeat(Case):
         paused = self.beat(sb, "--exit", "0", "--paused")
         self.assertEqual((paused["consecutive_nonzero"], paused["last_ok_at"], paused["paused"]),
                          (2, good["ended_at"], True))
-        self.assertEqual(self.beat(sb, "--exit", "0")["consecutive_nonzero"], 0)
+        self.assertEqual(self.beat(sb, *clean)["consecutive_nonzero"], 0)
 
     def test_nothing_unbelievable_in_the_old_heartbeat_is_carried_on(self):
         ahead = "2999-01-01T00:00:00+00:00"

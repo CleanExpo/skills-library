@@ -87,6 +87,8 @@ class MainPublishes(unittest.TestCase):
         status = [{"context": AP.CONTEXT, "state": "success", "creator": {"id": 1}, "description": desc}]
 
         def gh(*args):
+            if args[0] == "api" and "required_status_checks" in args[1]:
+                return {"contexts": []}  # GitHub's answer always carries the list; without it is a failed read
             return status if args[0] == "api" and "statuses" in args[1] else {"id": 1}
         calls = []
 
@@ -136,9 +138,9 @@ class Worktrees(unittest.TestCase):
                 return "c" * 40
             return ""
         with mock.patch.object(AP, "ROOT_GLOBS", ["/root"]), mock.patch.object(AP.glob, "glob", return_value=["/root"]), \
-                mock.patch.object(AP.os.path, "isdir", return_value=True), \
-                mock.patch.object(AP.os.path, "isfile", return_value=True), mock.patch.object(AP, "git", fake_git):
-            return AP.worktrees()
+                mock.patch.object(AP, "is_dir", return_value=True), \
+                mock.patch.object(AP, "is_file", return_value=True), mock.patch.object(AP, "git", fake_git):
+            return AP.worktrees(unread=[])
 
     def test_exact_origin_is_a_holder(self):
         self.assertEqual(self.holders("https://github.com/CleanExpo/Unite-Group.git"), {"c" * 40: ["/wt/one"]})
@@ -315,7 +317,7 @@ class MainNamesChecksThatNeverRan(unittest.TestCase):
                 mock.patch.object(AP, "worktrees", return_value={"c" * 40: ["/wt"]}), \
                 mock.patch.object(AP, "run") as run, mock.patch.object(AP, "THREAD_REPOS", []), \
                 mock.patch.object(AP, "repos", return_value=[(AP.REPO, AP.ROOT_GLOBS)]), \
-                mock.patch.object(AP, "write_stalls", side_effect=stalls.append), \
+                mock.patch.object(AP, "write_stalls", side_effect=lambda s, *_: stalls.append(s)), \
                 mock.patch.object(AP, "STATE_DIR", Path(tempfile.mkdtemp())):
             AP.main()
         return stalls, run
@@ -368,7 +370,7 @@ class MultiRepo(unittest.TestCase):
                 return []
             return [pr]
 
-        def wts(repo=None, globs=None):
+        def wts(repo=None, globs=None, unread=None):
             return {self.SHA: ["/sk-wt"]} if holder and repo == "CleanExpo/skills-library" else {}
 
         def fake_run(cmd, cwd=None, timeout=120):
@@ -479,6 +481,155 @@ class Discovery(unittest.TestCase):
             rc = AP.main()
         asked.discard(AP.REPO)  # the listed repo is always asked; only the discovered ones are under test
         return rc, gh_calls, [c for c in run_calls if "publish" in c], asked
+
+    def failing_git(self, folder, *ask):
+        """git exits 128 for this one question about this one folder."""
+        real = AP.run
+
+        def answer(cmd, cwd=None, timeout=120):
+            if cmd[:3] == ["git", "-C", str(folder)] and tuple(cmd[3:3 + len(ask)]) == ask:
+                return subprocess.CompletedProcess(cmd, 128, "", "fatal: failed to read .git/worktrees/x/commondir")
+            return real(cmd, cwd=cwd, timeout=timeout)
+        patcher = mock.patch.object(AP, "run", answer)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def refused(self, folder, mode=0):
+        """Take the permissions of `folder` away until the case ends."""
+        os.chmod(folder, mode)
+        self.addCleanup(os.chmod, folder, 0o755)
+
+    def locked(self, name="locked"):
+        folder = self.base.parent / f"{self.base.name}-{name}"
+        folder.mkdir()
+        self.addCleanup(shutil.rmtree, folder, True)
+        return folder
+
+    # UNI-3748 1b review: a look that was refused is not "there is nothing there"
+    def test_a_checkout_folder_that_refuses_a_look_fails_the_pass(self):
+        _, self.head = self.checkout("ra", "https://github.com/CleanExpo/RestoreAssist.git", receipt=True)
+        self.refused(self.base / "ra")
+        rc, _, pubs, _ = self.run_main()
+        self.assertEqual((rc, pubs), (1, []))
+        self.assertIn(str(self.base / "ra"), AP.write_stalls.call_args[0][1])
+
+    def test_a_listed_folder_that_cannot_be_looked_into_fails_the_pass(self):
+        # its names can be listed, but nothing under it can be looked at
+        shelf = self.locked("shelf")
+        (shelf / "one").mkdir()
+        self.refused(shelf, 0o444)
+        with mock.patch.object(AP, "DISCOVERY_ROOTS", [str(shelf / "*")]):
+            self.head = self.SHA_HEAD
+            rc = self.run_main()[0]
+        self.assertEqual((rc, AP.write_stalls.call_args[0][1:]), (1, ([str(shelf / "one")],)))
+
+    def test_a_discovery_folder_that_refuses_its_listing_fails_the_pass(self):
+        shelf = self.locked("shelf")
+        self.refused(shelf)
+        with mock.patch.object(AP, "DISCOVERY_ROOTS", [str(shelf / "*")]):
+            self.head = self.SHA_HEAD
+            rc = self.run_main()[0]
+        self.assertEqual((rc, AP.write_stalls.call_args[0][1:]), (1, ([str(shelf / "*")],)))
+
+    def test_a_listed_root_that_refuses_its_listing_fails_the_pass(self):
+        shelf = self.locked("shelf")
+        self.refused(shelf)
+        with mock.patch.object(AP, "ROOT_GLOBS", [str(shelf / "*")]), mock.patch.object(AP, "DISCOVERY_ROOTS", []):
+            self.head = self.SHA_HEAD
+            rc = self.run_main()[0]
+        self.assertEqual((rc, AP.write_stalls.call_args[0][1:]), (1, ([AP.REPO],)))
+
+    def test_a_listed_root_that_cannot_be_looked_into_fails_the_pass(self):
+        shelf = self.locked("shelf")
+        (shelf / "one").mkdir()
+        self.refused(shelf, 0o444)
+        with mock.patch.object(AP, "ROOT_GLOBS", [str(shelf / "*")]), mock.patch.object(AP, "DISCOVERY_ROOTS", []):
+            self.head = self.SHA_HEAD
+            rc = self.run_main()[0]
+        self.assertEqual((rc, AP.write_stalls.call_args[0][1:]), (1, ([AP.REPO],)))
+
+    def test_a_root_named_in_full_that_refuses_a_look_fails_the_pass(self):
+        shelf = self.locked("shelf")
+        (shelf / "one").mkdir()
+        self.refused(shelf, 0o444)
+        with mock.patch.object(AP, "ROOT_GLOBS", [str(shelf / "one")]), mock.patch.object(AP, "DISCOVERY_ROOTS", []):
+            self.head = self.SHA_HEAD
+            rc = self.run_main()[0]
+        self.assertEqual((rc, AP.write_stalls.call_args[0][1:]), (1, ([AP.REPO],)))
+
+    def test_a_git_pointer_that_cannot_be_opened_fails_the_pass(self):
+        linked, self.head = self.checkout("ra", "https://github.com/CleanExpo/RestoreAssist.git", receipt=True)
+        os.chmod(linked / ".git", 0)
+        self.addCleanup(os.chmod, linked / ".git", 0o644)
+        rc, _, pubs, _ = self.run_main()
+        self.assertEqual((rc, pubs), (1, []))
+
+    def test_a_listed_worktree_that_refuses_a_look_fails_the_pass(self):
+        # git still lists it, and its own answer is exit 0
+        linked, self.head = self.checkout("ra", "https://github.com/CleanExpo/RestoreAssist.git", receipt=True)
+        shelf = self.locked()
+        sh("git", "worktree", "add", "-q", "-b", "other", str(shelf / "wt"), cwd=self.base / "ra")
+        self.refused(shelf)
+        rc, _, pubs, _ = self.run_main()
+        self.assertEqual((rc, len(pubs)), (1, 1))
+
+    def test_a_receipt_that_refuses_a_look_fails_the_pass(self):
+        linked, self.head = self.checkout("ra", "https://github.com/CleanExpo/RestoreAssist.git", receipt=True)
+        receipt = Path(subprocess.run(["git", "rev-parse", "--git-path", "pr-release-gate.json"], cwd=linked,
+                                      capture_output=True, text=True, check=True).stdout.strip())
+        shelf = self.locked()
+        receipt.rename(shelf / "receipt.json")
+        receipt.symlink_to(shelf / "receipt.json")
+        self.refused(shelf)
+        rc, _, pubs, _ = self.run_main()
+        self.assertEqual((rc, pubs), (1, []))
+
+    # UNI-3748 1b review: a git read that failed is not "nothing here holds a receipt"
+    def test_a_checkout_git_cannot_read_fails_the_pass(self):
+        _, self.head = self.checkout("ra", "https://github.com/CleanExpo/RestoreAssist.git", receipt=True)
+        (self.base / "ra" / ".git" / "config").write_text("[core\n")
+        rc, _, pubs, _ = self.run_main()
+        self.assertEqual((rc, pubs), (1, []))
+        self.assertIn(str(self.base / "ra"), AP.write_stalls.call_args[0][1])
+
+    def test_a_worktree_list_that_fails_is_not_a_repository_with_no_receipt(self):
+        _, self.head = self.checkout("ra", "https://github.com/CleanExpo/RestoreAssist.git", receipt=True)
+        self.failing_git(self.base / "ra", "worktree", "list")
+        rc, _, pubs, _ = self.run_main()
+        self.assertEqual((rc, pubs), (1, []))
+        self.assertIn("CleanExpo/RestoreAssist", AP.write_stalls.call_args[0][1])
+
+    def test_one_worktree_git_cannot_read_is_a_failed_pass_and_does_not_stop_the_others(self):
+        _, self.head = self.checkout("ra", "https://github.com/CleanExpo/RestoreAssist.git", receipt=True)
+        other = self.base.parent / f"{self.base.name}-other-wt"
+        self.addCleanup(shutil.rmtree, other, True)
+        sh("git", "worktree", "add", "-q", "-b", "other", str(other), cwd=self.base / "ra")
+        self.failing_git(other, "config", "--get")
+        rc, _, pubs, _ = self.run_main()
+        self.assertEqual((rc, len(pubs)), (1, 1))
+
+    def test_a_plain_folder_a_root_pattern_matches_does_not_fail_the_pass(self):
+        # the control: git exits 128 there, and there is no .git at all
+        _, self.head = self.checkout("ra", "https://github.com/CleanExpo/RestoreAssist.git", receipt=True)
+        (self.base / "plain").mkdir()
+        with mock.patch.object(AP, "ROOT_GLOBS", [str(self.base / "plain")]):
+            rc, _, pubs, _ = self.run_main()
+        self.assertEqual((rc, len(pubs)), (0, 1))
+
+    def test_a_folder_with_no_repository_to_read_here_does_not_fail_the_pass(self):
+        # the control, shapes seen on the Mini: a pointer to a repository that is not there (removed,
+        # or its drive away), a worktree folder that lost its pointer, a checkout with no origin
+        _, self.head = self.checkout("ra", "https://github.com/CleanExpo/RestoreAssist.git", receipt=True)
+        away = self.base / "away"
+        away.mkdir()
+        (away / ".git").write_text("gitdir: %s\n" % (self.base / "no-such-drive" / "x"))
+        lost, _ = self.checkout("sk", "https://github.com/CleanExpo/skills-library.git", receipt=False)
+        (lost / ".git").unlink()
+        alone = self.base / "no-origin"
+        alone.mkdir()
+        sh("git", "init", "-q", cwd=alone)
+        rc, _, pubs, _ = self.run_main()
+        self.assertEqual((rc, len(pubs)), (0, 1))
 
     def test_a_restoreassist_like_repo_with_a_receipt_is_discovered_and_published(self):
         wt, self.head = self.checkout("ra", "https://github.com/CleanExpo/RestoreAssist.git", receipt=True)

@@ -133,10 +133,15 @@ def read_checks(repo, sha, call=None):
                                                            for s in statuses):
         raise ReadError(f"combined status on {sha[:8]} is {status['state']} but no status failed; not trusted")
     wf = page(call(["api", f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100"]), "workflow_runs", sha)
-    by_suite = {w["check_suite_id"]: {"id": w["workflow_id"], "created_at": w["created_at"]} for w in wf}
+    with_workflows(runs, wf)
+    return runs, statuses, wf
+
+
+def with_workflows(runs, workflow_runs):
+    """Say on each check run which workflow it came from, so a superseded one can be told."""
+    by_suite = {w["check_suite_id"]: {"id": w["workflow_id"], "created_at": w["created_at"]} for w in workflow_runs}
     for r in runs:
         r["workflow"] = by_suite.get((r.get("check_suite") or {}).get("id"))
-    return runs, statuses, wf
 
 
 def page(answer, key, sha):

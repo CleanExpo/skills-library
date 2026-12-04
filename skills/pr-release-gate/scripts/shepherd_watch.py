@@ -186,8 +186,16 @@ def read_heartbeat(state: dict, now: datetime.datetime) -> tuple[dict | None, di
     else:
         since = good
         state.pop("no_success_since", None)
-    found["success"] = f"the shepherd has had no clean run since {said(since)}" if now - since > STALE else False
-    found["failures"] = f"the shepherd has failed {failed} runs in a row" if failed >= FAILED_RUNS else False
+    # An alarm is cleared only by what is on record: a clean run, and a count back at none. A
+    # heartbeat that lost its history has neither, so the condition is left out, not cleared.
+    if now - since > STALE:
+        found["success"] = f"the shepherd has had no clean run since {said(since)}"
+    elif good is not None:
+        found["success"] = False
+    if failed >= FAILED_RUNS:
+        found["failures"] = f"the shepherd has failed {failed} runs in a row"
+    elif failed == 0:
+        found["failures"] = False
     return beat, found
 
 
@@ -206,21 +214,29 @@ def line_key(line: dict) -> tuple:
 
 
 def founder_lines(beat: dict, sent: list) -> list:
-    """The lines to hold against what was last sent. A repository or pull request that could not
-    be read keeps its old line: not seeing it is not the same as it being gone."""
+    """The lines to hold against what was last sent. An old line goes only when a complete cycle
+    says it read that repository to the end, or no longer serves it, and does not name the pull
+    request among those it could not read. Anything else keeps it: not seeing it is not the same
+    as it being gone."""
     lines = list(beat["lines"])
-    unread_repos = set(beat.get("repos_unknown", []))
-    unread_prs = {tuple(p) for p in beat.get("unknown_prs", [])}
-    seen = {(line["repo"], line["number"]) for line in lines}
+    covered = set()
+    if board_outbox.is_complete(beat):
+        covered = {r.lower() for r in beat.get("repos_read", []) + beat.get("repos_dropped", [])}
+        covered -= {r.lower() for r in beat.get("repos_unknown", [])}
+    unread_prs = {(repo.lower(), number) for repo, number in beat.get("unknown_prs", [])}
+    seen = {(line["repo"].lower(), line["number"]) for line in lines}
     for old in sent:
-        pr = (old["repo"], old["number"])
-        if pr not in seen and (old["repo"] in unread_repos or pr in unread_prs):
+        pr = (old["repo"].lower(), old["number"])
+        if pr not in seen and (pr[0] not in covered or pr in unread_prs):
             lines.append(old)
     return sorted(lines, key=line_key)
 
 
-def message_lines(lines: list) -> str:
+def message_lines(lines: list, clear: bool) -> str:
     if not lines:
+        if not clear:
+            return ("In the last run not everything was read, so this is not an all-clear: it lists "
+                    "no pull request. See view.md on the shepherd machine.")
         return "No pull request on the last list is waiting on you now."
     out = ["Pull requests waiting on you:"] + [render(line) for line in lines[:MAX_LINES]]
     if len(lines) > MAX_LINES:
@@ -301,7 +317,8 @@ def tell_founder(state: dict, path: Path, now: datetime.datetime) -> None:
         held = {line_key(x) for x in sent}
         if {line_key(x) for x in lines} != held:
             ordered = sorted(lines, key=lambda x: line_key(x) in held)  # what is new is written first
-            parts.append(message_lines(ordered))
+            clear = board_outbox.all_read(beat) and beat["consecutive_nonzero"] == 0
+            parts.append(message_lines(ordered, clear))
             # a line is held as sent only once a message has written it out
             told = ordered[:MAX_LINES] + [x for x in ordered[MAX_LINES:] if line_key(x) in held]
             on_delivery.append(lambda new=told: state.update(lines=new))

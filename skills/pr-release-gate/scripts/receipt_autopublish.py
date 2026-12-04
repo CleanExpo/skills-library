@@ -30,6 +30,7 @@ import json
 import os
 import re
 import signal
+import stat
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -100,9 +101,81 @@ def gh_json(*args: str):
     return json.loads(cp.stdout)
 
 
+def refused(path: str, exc: OSError) -> RuntimeError:
+    return RuntimeError(f"could not look at {path}: {type(exc).__name__}")
+
+
+def look(path: str) -> os.stat_result | None:
+    """What is at `path`; None only when nothing is there. A look that is refused raises:
+    os.path.isdir and its neighbours answer False to that, which reads as "not there"."""
+    try:
+        return os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError as exc:
+        raise refused(path, exc) from exc
+
+
+def is_dir(path: str) -> bool:
+    found = look(path)
+    return found is not None and stat.S_ISDIR(found.st_mode)
+
+
+def is_file(path: str) -> bool:
+    found = look(path)
+    return found is not None and stat.S_ISREG(found.st_mode)
+
+
+def matching(pattern: str) -> list[str]:
+    """glob.glob, except that being refused the folder it would list raises: glob reads that as no
+    match. The folder looked at is the one before the first wildcard."""
+    wild = re.search(r"[*?\[]", pattern)
+    if not wild:
+        look(pattern)
+    else:
+        folder = os.path.dirname(pattern[:wild.start()]) or "."
+        try:
+            os.scandir(folder).close()
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        except OSError as exc:
+            raise refused(folder, exc) from exc
+    return glob.glob(pattern)
+
+
+def no_repository(folder: str) -> bool:
+    """True when there is no repository here to read on this machine as it stands: no .git, or a
+    .git pointer to a folder that is not there (removed, or on a drive that is not attached).
+    A look that is refused raises."""
+    dot = os.path.join(folder, ".git")
+    found = look(dot)
+    if found is None:
+        return True
+    if not stat.S_ISREG(found.st_mode):
+        return False
+    try:
+        with open(dot, errors="replace") as f:
+            said = f.read(4096)
+    except OSError as exc:
+        raise refused(dot, exc) from exc
+    if not said.startswith("gitdir:"):
+        return False
+    return look(os.path.join(folder, said[len("gitdir:"):].strip(), "HEAD")) is None
+
+
+def git_answer(folder: str, args, cp: subprocess.CompletedProcess) -> str:
+    """What a finished git call said about this folder. "" is an answer too: nothing printed, a
+    config key that is not set, or no repository here to read. Any other failure raises: a git
+    that failed has not said "nothing"."""
+    if cp.returncode == 0:
+        return cp.stdout.strip()
+    if (args[0] == "config" and cp.returncode == 1 and not cp.stderr.strip()) or no_repository(folder):
+        return ""
+    raise RuntimeError(f"git {args[0]} exit {cp.returncode} in {folder}: {cp.stderr.strip()[:200]}")
+
+
 def git(wt: str, *args: str) -> str:
-    cp = run(["git", "-C", wt, *args], timeout=30)
-    return cp.stdout.strip() if cp.returncode == 0 else ""
+    return git_answer(wt, args, run(["git", "-C", wt, *args], timeout=30))
 
 
 def _load_gate():
@@ -186,9 +259,15 @@ def discover_repos(errors: list[str] | None = None) -> dict[str, list[str]]:
     patterns = list(DISCOVERY_ROOTS) + [p for p in os.environ.get("RECEIPT_AUTOPUBLISH_ROOTS", "").split(os.pathsep) if p]
     found: dict[str, tuple[str, list[str]]] = {}
     for pattern in patterns:
-        for root in sorted(glob.glob(pattern)):
+        try:
+            matched = sorted(matching(pattern))
+        except RuntimeError as exc:  # this pattern only
+            errors.append(pattern)
+            log(f"ERROR discovery {pattern}: {exc}")
+            continue
+        for root in matched:
             try:
-                if not os.path.isdir(root) or not os.path.exists(os.path.join(root, ".git")):
+                if not is_dir(root) or look(os.path.join(root, ".git")) is None:
                     continue
                 name = canonical_repo(git(root, "config", "--get", "remote.origin.url"))
                 if not name or is_excluded(name):
@@ -228,32 +307,49 @@ def repos(errors: list[str] | None = None) -> list[tuple[str, list[str]]]:
     return out
 
 
-def worktrees(repo: str | None = None, globs: list[str] | None = None) -> dict[str, list[str]]:
-    """Map head SHA -> worktrees on this machine that hold a receipt file."""
+def worktrees(repo: str | None = None, globs: list[str] | None = None, *, unread: list) -> dict[str, list[str]]:
+    """Map head SHA -> worktrees on this machine that hold a receipt file. A folder git could not
+    read is passed over and named in `unread`: with anything there, the map may be missing it."""
     repo = repo or REPO
     seen: set[str] = set()
     for pattern in ROOT_GLOBS if globs is None else globs:
-        for root in glob.glob(pattern):
-            if not os.path.isdir(root) or not git(root, "rev-parse", "--git-dir"):
+        try:
+            matched = matching(pattern)
+        except RuntimeError as exc:
+            unread.append(str(exc))
+            continue
+        for root in matched:
+            try:
+                if not is_dir(root) or not git(root, "rev-parse", "--git-dir"):
+                    continue
+                listing = git(root, "worktree", "list", "--porcelain")
+            except RuntimeError as exc:
+                unread.append(str(exc))
                 continue
-            listing = git(root, "worktree", "list", "--porcelain")
             for line in listing.splitlines():
                 if line.startswith("worktree "):
                     seen.add(line[len("worktree "):])
     heads: dict[str, list[str]] = {}
     for wt in sorted(seen):
-        if not os.path.isdir(wt) or not same_repo(git(wt, "config", "--get", "remote.origin.url"), repo):
+        try:
+            head = receipt_head(wt, repo)
+        except RuntimeError as exc:
+            unread.append(str(exc))
             continue
-        receipt = git(wt, "rev-parse", "--git-path", "pr-release-gate.json")
-        if not receipt:
-            continue
-        rpath = receipt if os.path.isabs(receipt) else os.path.join(wt, receipt)
-        if not os.path.isfile(rpath):
-            continue
-        head = git(wt, "rev-parse", "HEAD")
         if head:
             heads.setdefault(head, []).append(wt)
     return heads
+
+
+def receipt_head(wt: str, repo: str) -> str:
+    """The head of this worktree when it is of `repo` and holds a receipt file, else ""."""
+    if not is_dir(wt) or not same_repo(git(wt, "config", "--get", "remote.origin.url"), repo):
+        return ""
+    receipt = git(wt, "rev-parse", "--git-path", "pr-release-gate.json")
+    if not receipt:
+        return ""
+    rpath = receipt if os.path.isabs(receipt) else os.path.join(wt, receipt)
+    return git(wt, "rev-parse", "HEAD") if is_file(rpath) else ""
 
 
 def publisher_id() -> int:
@@ -332,6 +428,11 @@ def rollup_cut(pr: dict) -> bool:
     return isinstance(rollup, list) and len(rollup) >= ROLLUP_CUT
 
 
+def rollup_unread(pr: dict) -> bool:
+    """Whether this pull request was listed without any list of checks. An empty list is a list."""
+    return not isinstance(pr.get("statusCheckRollup"), list)
+
+
 def others_green(pr: dict) -> tuple[bool, datetime | None]:
     """True only when the check data is present and every check on the head (bar our own
     receipt) has finished successfully. Missing, empty, unknown or still-running data is
@@ -380,9 +481,20 @@ def open_prs(repo: str, fields: str) -> list:
 
 
 def main() -> int:
+    stalls: list = []
+    try:
+        failed = one_pass(stalls)
+    except Exception:
+        write_stalls(stalls, None)  # a pass that died read less than everything: no earlier "None." stands
+        raise
+    write_stalls(stalls, failed)  # only a pass that got this far says which repositories failed
+    return 1 if failed else 0
+
+
+def one_pass(stalls: list) -> list[str]:
+    """Walk every repository, adding to `stalls`. Returns what could not be read."""
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     actor = publisher_id()
-    stalls: list = []
     failed: list[str] = []
     todo = repos(failed)  # discovery problems land in this run's list only
     for repo, globs in todo:
@@ -394,23 +506,40 @@ def main() -> int:
     for repo in canonical_list(",".join(THREAD_REPOS), "RECEIPT_AUTOPUBLISH_THREAD_REPOS"):
         if is_excluded(repo):
             continue
-        for pr in open_prs(repo, "number,headRefOid,headRefName,isDraft,statusCheckRollup"):
-            said = any(p.get("cut") and (p["repo"], p["number"]) == (repo, pr["number"]) for p, _ in stalls)
-            if not pr["isDraft"] and rollup_cut(pr) and not said:
-                stalls.append(({**pr, "repo": repo, "cut": True}, None))
-            if pr["isDraft"] or not others_green(pr)[0]:
-                continue
-            open_threads = unresolved_threads(repo, pr["number"])
-            if open_threads:
-                stalls.append(({**pr, "repo": repo, "threads": open_threads}, None))
-    write_stalls(stalls)
-    return 1 if failed else 0
+        try:  # a watched repository that cannot be read is a failure of this pass, and the file says so
+            watch_threads(repo, stalls)
+        except Exception as exc:
+            failed.append(repo)
+            log(f"ERROR {repo}: threads not read: {exc}")
+    return failed
+
+
+def watch_threads(repo: str, stalls: list) -> None:
+    for pr in open_prs(repo, "number,headRefOid,headRefName,isDraft,statusCheckRollup"):
+        said = any((p.get("cut") or p.get("unread")) and (p["repo"], p["number"]) == (repo, pr["number"])
+                   for p, _ in stalls)
+        if not pr["isDraft"] and rollup_cut(pr) and not said:
+            stalls.append(({**pr, "repo": repo, "cut": True}, None))
+        if not pr["isDraft"] and rollup_unread(pr) and not said:
+            stalls.append(({**pr, "repo": repo, "unread": True}, None))
+        if pr["isDraft"] or not others_green(pr)[0]:
+            continue
+        open_threads = unresolved_threads(repo, pr["number"])
+        if open_threads:
+            stalls.append(({**pr, "repo": repo, "threads": open_threads}, None))
 
 
 def publish_repo(repo: str, globs: list[str], actor: int, stalls: list) -> None:
     if is_excluded(repo):
         return
-    heads = worktrees(repo, globs)
+    unread: list[str] = []
+    publish_heads(repo, worktrees(repo, globs, unread=unread), actor, stalls)
+    if unread:  # what could be read was acted on; the pass still did not read everything
+        raise RuntimeError(f"{repo}: {len(unread)} read(s) of its checkouts failed, the first: {unread[0]}")
+
+
+def publish_heads(repo: str, heads: dict[str, list[str]], actor: int, stalls: list) -> None:
+    """publish_repo, once the worktrees that hold a receipt are known."""
     discovered = not is_listed(repo)
     if discovered and not heads:
         return  # nothing here holds a receipt for it: no GitHub call (bounds the API cost)
@@ -422,7 +551,10 @@ def publish_repo(repo: str, globs: list[str], actor: int, stalls: list) -> None:
             raise RuntimeError(f"{repo}: required-check policy unreadable: {exc}") from exc
         required = [c for c, _app in policy]
     else:
-        required = gh_json("api", f"repos/{repo}/branches/main/protection/required_status_checks").get("contexts", [])
+        answer = gh_json("api", f"repos/{repo}/branches/main/protection/required_status_checks")
+        required = answer.get("contexts") if isinstance(answer, dict) else None
+        if not isinstance(required, list):  # a missing list is not "nothing is required"
+            raise RuntimeError(f"{repo}: the required-check answer carries no list of checks")
     if discovered and CONTEXT not in required:
         log(f"SKIP {repo}: main does not require {CONTEXT}")
         return
@@ -433,9 +565,12 @@ def publish_repo(repo: str, globs: list[str], actor: int, stalls: list) -> None:
         if rollup_cut(pr):  # neither "green" nor "never ran" can be said from part of the list
             stalls.append(({**pr, "cut": True}, None))
             continue
+        if rollup_unread(pr):  # nor from no list at all
+            stalls.append(({**pr, "unread": True}, None))
+            continue
         # A hand-started (workflow_dispatch) run is NOT counted for the PR by GitHub: #1257 and
         # #1259 (25/10) sat BLOCKED with every dispatch check green. Name it instead of waiting silently.
-        present = {c.get("name") or c.get("context") for c in pr.get("statusCheckRollup") or []}
+        present = {c.get("name") or c.get("context") for c in pr["statusCheckRollup"]}
         missing = [r for r in required if r != CONTEXT and r not in present]
         if missing:
             stalls.append(({**pr, "missing": missing}, None))
@@ -500,12 +635,23 @@ def unresolved_threads(repo: str, number: int) -> int:
     raise RuntimeError(f"{repo} #{number}: reviewThreads pagination did not finish")
 
 
-def write_stalls(stalls: list) -> None:
+def write_stalls(stalls: list, failed: list | None = None) -> None:
+    """`failed` is what a pass that ran to its end could not read: an empty list is the only thing
+    that lets this file say None. Not given means not known, so not complete."""
     lines = ["# Release receipt stalls (written by receipt_autopublish.py on "
              f"{os.uname().nodename}, {now().strftime('%Y-%m-%d %H:%M UTC')})", ""]
-    if not stalls:
+    if failed is None or failed:
+        named = ", ".join(str(x) for x in failed or []) or "which ones is not recorded"
+        lines.append(f"- Not everything was read in this pass ({named}), so this list may be missing stalls. "
+                     "Owner: the Mini lead reads receipt-autopublish.log.")
+    elif not stalls:
         lines.append("None. Every open PR that is green has its receipt, or is still running checks.")
     for pr, waited in stalls:
+        if pr.get("unread"):
+            lines.append(f"- {pr['repo']} #{pr['number']} {pr['headRefName']} head {pr['headRefOid'][:12]}: GitHub "
+                         "listed it without its checks, so whether all are green is unknown and nothing is "
+                         "published from this pass. Owner: the lane that built it reads the checks on this head.")
+            continue
         if pr.get("cut"):
             lines.append(f"- {pr['repo']} #{pr['number']} {pr['headRefName']} head {pr['headRefOid'][:12]}: GitHub "
                          f"lists only the first {ROLLUP_CUT} checks here, so whether all are green is unknown and "
@@ -532,6 +678,9 @@ def write_stalls(stalls: list) -> None:
     except OSError as exc:
         log(f"could not write stall file: {exc}")
     for pr, waited in stalls:
+        if pr.get("unread"):
+            log(f"STALL {pr['repo']} #{pr['number']} {pr['headRefOid'][:8]} checks unknown: listed without them")
+            continue
         if pr.get("cut"):
             log(f"STALL {pr['repo']} #{pr['number']} {pr['headRefOid'][:8]} checks unknown: only the first "
                 f"{ROLLUP_CUT} were listed")

@@ -95,7 +95,15 @@ else
   # LIST: one "REPO<tab>name<tab>checkout" line per repo; any other line is for the report.
   LIST=""
   if [ -n "${SHEPHERD_REPOS:-}" ]; then
-    for pair in $SHEPHERD_REPOS; do LIST="${LIST}REPO"$'\t'"${pair%%:*}"$'\t'"${pair#*:}"$'\n'; done
+    given=""
+    for pair in $SHEPHERD_REPOS; do
+      LIST="${LIST}REPO"$'\t'"${pair%%:*}"$'\t'"${pair#*:}"$'\n'
+      given="${given}${given:+, }\"${pair%%:*}\""
+    done
+    # a list handed to this run is whole: it says so, as --repo-list does for one it derives
+    SW probe "$STATE/cycle/$CYCLE" \
+      && printf '{"complete": true, "repos": [%s]}\n' "$given" | SW replace "$STATE/cycle/$CYCLE/repo-list.json" \
+      || fail "cannot write the repository list record"
   else
     LIST="$("$PY" "$SCRIPTS/pr_shepherd.py" --repo-list --also "$ALSO_SERVED" 2>&1)"
     [ "$?" -eq 0 ] || note_failure "repository list"
@@ -132,6 +140,14 @@ out="$("$PY" "$SCRIPTS/shepherd_watch.py" --mac-check 2>&1)"
 rc=$?
 say_out "$out"
 [ "$rc" -eq 0 ] || note_failure "watcher check"
+# Nothing having failed is not enough: a cycle that left no summary, or did not read everything,
+# is not a clean run, so the alarm card is not closed on it.
+if [ -z "$FAILURES" ]; then
+  out="$("$PY" "$SCRIPTS/board_outbox.py" cycle-clean --summary "$STATE/cycle/$CYCLE/summary.json" 2>&1)"
+  rc=$?
+  say_out "$out"
+  [ "$rc" -eq 0 ] || note_failure "incomplete cycle"
+fi
 publish_report
 
 if [ -n "$FAILURES" ]; then

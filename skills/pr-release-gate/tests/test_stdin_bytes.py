@@ -29,11 +29,24 @@ import stdin_bytes  # noqa: E402
 HELPER = "stdin_bytes.py"
 
 
+
+# An allow-list, not a list of bad shapes (review of b981c48b: `**{"input": ..., "text": True}`
+# and a positional stdin pipe both slipped past a scan that looked for named keywords).
+# A process call may pass its command as the only positional argument, named keywords, and
+# no `**` expansion except the ones listed here, each proven free of stdin keys at run time
+# (test_every_allowed_expansion_carries_no_stdin_key).
+PROCESS_FUNCS = {"run", "Popen", "call", "check_call", "check_output"}
+STDIN_KEYS = {"input", "stdin", *stdin_bytes.TEXT_MODE_KEYS}
+ALLOWED_EXPANSIONS = {"sigint_kwargs()"}
+
+
 def _name(func) -> str:
     if isinstance(func, ast.Attribute):
         return f"{_name(func.value)}.{func.attr}"
     if isinstance(func, ast.Name):
         return func.id
+    if isinstance(func, ast.Call):
+        return _name(func.func) + "()"
     return "?"
 
 
@@ -41,24 +54,58 @@ def _is_pipe(node) -> bool:
     return _name(node).endswith("PIPE")
 
 
+def _process_kind(name: str, from_subprocess: set[str]) -> str | None:
+    """'helper', 'process' or None. Injected runners (any name containing 'runner') count as
+    process calls: they stand for subprocess.run."""
+    if name == "stdin_bytes.run":
+        return "helper"
+    head, _, last = name.rpartition(".")
+    if head == "subprocess" and last in PROCESS_FUNCS:
+        return "process"
+    if not head and (name in from_subprocess or "runner" in name):
+        return "process"
+    return None
+
+
 def text_mode_stdin_findings(source: str, filename: str) -> list[str]:
-    """Every way `source` feeds a child's stdin other than through stdin_bytes.run."""
+    """Every way `source` could feed a child's stdin other than through stdin_bytes.run."""
+    tree = ast.parse(source, filename)
+    from_subprocess = {alias.asname or alias.name for node in ast.walk(tree)
+                       if isinstance(node, ast.ImportFrom) and node.module == "subprocess"
+                       for alias in node.names}
     found = []
-    for node in ast.walk(ast.parse(source, filename)):
+    for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
         name = _name(node.func)
+        where = f"{filename}:{node.lineno} {name}"
         keys = {kw.arg: kw.value for kw in node.keywords if kw.arg}
+        stars = [_name(kw.value) for kw in node.keywords if kw.arg is None]
+        if name.endswith(".communicate"):
+            continue  # its Popen is checked below; a byte-mode Popen takes bytes here
+        kind = _process_kind(name, from_subprocess)
+        if kind is None:
+            if "input" in keys:
+                found.append(f"{where}(input=...) is not stdin_bytes.run")
+            continue
+        bad_stars = [s for s in stars if s not in ALLOWED_EXPANSIONS]
+        if bad_stars:
+            found.append(f"{where} expands {bad_stars}: stdin or text mode could hide inside")
+        if any(isinstance(arg, ast.Starred) for arg in node.args):
+            found.append(f"{where} passes *args: stdin could hide inside")
+        max_positional = 2 if kind == "helper" else 1
+        if len(node.args) > max_positional:
+            found.append(f"{where} has {len(node.args)} positional arguments; stdin could be one")
+        if kind == "helper":
+            text_keys = sorted(set(keys) & set(stdin_bytes.TEXT_MODE_KEYS))
+            if text_keys:
+                found.append(f"{where} passes text-mode option(s) {text_keys} to the helper")
+            continue
+        if "input" in keys:
+            found.append(f"{where}(input=...) does not go through stdin_bytes.run")
         text_keys = sorted(set(keys) & set(stdin_bytes.TEXT_MODE_KEYS))
-        if "input" in keys and not name.endswith(".communicate"):
-            if name not in ("stdin_bytes.run", "run") or filename == HELPER:
-                found.append(f"{filename}:{node.lineno} {name}(input=...) does not go through "
-                             f"stdin_bytes.run")
-            elif name == "run":
-                found.append(f"{filename}:{node.lineno} bare run(input=...): call "
-                             f"stdin_bytes.run by its module name")
-        if name.endswith("Popen") and "stdin" in keys and _is_pipe(keys["stdin"]) and text_keys:
-            found.append(f"{filename}:{node.lineno} {name} writes stdin in text mode ({text_keys})")
+        if "stdin" in keys and _is_pipe(keys["stdin"]) and text_keys:
+            found.append(f"{where} opens a stdin pipe in text mode ({text_keys})")
     return found
 
 
@@ -83,6 +130,16 @@ class StaticScanTests(unittest.TestCase):
             "bytes, bypassing the owner": 'subprocess.run(["git"], input=b"x")\n',
             "injected runner": 'runner(args, input=payload, text=True)\n',
             "text-mode Popen": 'subprocess.Popen(["git"], stdin=subprocess.PIPE, text=True)\n',
+            "run with **dict": 'subprocess.run(["git"], **{"input": "x\\n", "text": True})\n',
+            "Popen with **dict": 'subprocess.Popen(["git"], **{"stdin": subprocess.PIPE, "text": True})\n',
+            "run with **name": 'subprocess.run(["git"], **kw)\n',
+            "Popen positional stdin": 'subprocess.Popen(["git"], -1, None, subprocess.PIPE, text=True)\n',
+            "run positional stdin": 'subprocess.run(["git"], -1, None, subprocess.PIPE, text=True)\n',
+            "*args": 'subprocess.run(*args)\n',
+            "from-import alias": 'from subprocess import run as go\ngo(["git"], input="x", text=True)\n',
+            "helper given text mode": 'stdin_bytes.run(["git"], "x", text=True)\n',
+            "helper given **": 'stdin_bytes.run(["git"], "x", **kw)\n',
+            "unknown call with input": 'shell.run_it(["git"], input="x")\n',
         }
         for label, source in planted.items():
             with self.subTest(label):
@@ -90,10 +147,18 @@ class StaticScanTests(unittest.TestCase):
 
     def test_the_scan_admits_the_sanctioned_forms(self):
         allowed = ('stdin_bytes.run(["git"], "x\\n", capture_output=True)\n'
+                   'stdin_bytes.run(["git"], "x\\n", runner=runner, decode=False)\n'
                    'p = subprocess.Popen(["x"], stdin=subprocess.PIPE)\n'
                    'p.communicate(input=b"x", timeout=5)\n'
-                   'subprocess.run(["git"], stdin=subprocess.DEVNULL, text=True)\n')
+                   'subprocess.run(["git"], stdin=subprocess.DEVNULL, text=True)\n'
+                   'subprocess.run(cmd, cwd=root, env=env, **sigint_kwargs())\n')
         self.assertEqual(text_mode_stdin_findings(allowed, "ok.py"), [])
+
+    def test_every_allowed_expansion_carries_no_stdin_key(self):
+        import pr_release_gate
+        self.assertEqual(ALLOWED_EXPANSIONS, {"sigint_kwargs()"},
+                         "a new allowed expansion needs its own check here")
+        self.assertFalse(set(pr_release_gate.sigint_kwargs()) & STDIN_KEYS)
 
 
 ECHO_BYTES = "import sys; sys.stdout.write(sys.stdin.buffer.read().hex())"

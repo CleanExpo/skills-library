@@ -115,6 +115,20 @@ class CleanEnvTests(unittest.TestCase):
             finally:
                 os.chdir(old_cwd)
 
+    @unittest.skipIf(os.name == "nt", "POSIX PATH semantics")
+    def test_posix_path_entry_kept_exactly(self):
+        # CodeRabbit on #355: a POSIX entry ending in a space was stripped, so the runner
+        # searched a different directory. Windows-only quoting/padding cleanup stays.
+        with tempfile.TemporaryDirectory() as base:
+            spaced = Path(base) / "tools "
+            plain = Path(base) / "tools"
+            spaced.mkdir(); plain.mkdir()
+            for d, code in ((spaced, 0), (plain, 23)):
+                f = d / "probe-tool"
+                f.write_text("#!/bin/sh" + chr(10) + f"exit {code}" + chr(10), encoding="utf-8"); f.chmod(0o755)
+            found = clean_env.find_on_path("probe-tool", {"PATH": str(spaced)}, windows=False)
+            self.assertEqual(found, str(spaced / "probe-tool"))
+
     def test_home_is_always_passed(self):
         # Discovery sweep of 9e33ee6e, P2: with no HOME (and no USERPROFILE) the child got
         # none, where `env -i HOME="$HOME"` passed an empty value.

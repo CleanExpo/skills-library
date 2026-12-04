@@ -356,7 +356,7 @@ coverage-ledger, plan-conformance, weakened-checks, mutation-control, guard-fals
 clean-environment-suite, blast-radius, outbound-actions.
 - mutation-control and guard-falsification may be N/A with a reason: the diff adds no test or guard.
 - clean-environment-suite: run what CI runs for this diff, via
-  `python3 ~/.claude/skills/pr-release-gate/scripts/clean_env.py -- <cmd>` (no shell; works in the Codex Windows sandbox).
+  `python3 -I ~/.claude/skills/pr-release-gate/scripts/clean_env.py -- <cmd>` (no shell; works in the Codex Windows sandbox).
   {suite}
 
 FAILURE-PATH INVENTORY

@@ -157,15 +157,30 @@ class StopProcess(unittest.TestCase):
                 return False
         return wait
 
-    def test_python_script_runs_its_finally_block(self):
+    # A ceiling for a loaded runner, not a delay: the wait ends as soon as the job says it is ready.
+    READY_LIMIT_S = 60
+
+    def wait_until_ready(self, p, ready, limit):
+        end = time.monotonic() + limit
+        while not ready.exists():
+            if p.poll() is not None:
+                self.fail("job exited with %s before it was ready" % p.returncode)
+            if time.monotonic() >= end:
+                self.fail("job never signalled ready within %s s" % limit)
+            time.sleep(0.02)
+
+    def stop_a_job_and_check_state(self, startup="", limit=READY_LIMIT_S):
+        """Run a job holding unsaved state in a try block and stop it once it is inside that block.
+        A fixed sleep cannot promise that: interrupted any earlier, its finally never runs (UNI-3781)."""
         with tempfile.TemporaryDirectory() as d:
             state = Path(d, "state.txt")
+            ready = Path(d, "ready")
             script = Path(d, "job.py")
-            script.write_text("import time\ntry:\n    while True: time.sleep(0.1)\n"
-                              "finally:\n    open(%r, 'w').write('saved')\n" % str(state))
+            script.write_text("import time\n%stry:\n    open(%r, 'w').close()\n    while True: time.sleep(0.1)\n"
+                              "finally:\n    open(%r, 'w').write('saved')\n" % (startup, str(ready), str(state)))
             p = subprocess.Popen([sys.executable, str(script)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
-                time.sleep(0.5)
+                self.wait_until_ready(p, ready, limit)
                 sig = et.stop_process(p.pid, wait=self.reaper(p))
             finally:
                 if p.poll() is None:
@@ -173,6 +188,21 @@ class StopProcess(unittest.TestCase):
                     p.wait()
             self.assertEqual(state.read_text() if state.exists() else "", "saved",
                              "pending state lost; stopped with %s" % sig)
+
+    def test_python_script_runs_its_finally_block(self):
+        self.stop_a_job_and_check_state()
+
+    def test_a_slow_starting_job_is_waited_for(self):
+        # what a loaded runner does: the job is nowhere near its try block half a second after it starts
+        self.stop_a_job_and_check_state(startup="time.sleep(2)\n")
+
+    def test_a_job_that_never_signals_ready_fails_by_name(self):
+        with self.assertRaisesRegex(AssertionError, "never signalled ready within 1 s"):
+            self.stop_a_job_and_check_state(startup="while True: time.sleep(0.1)\n", limit=1)
+
+    def test_a_job_that_dies_before_ready_fails_by_name(self):
+        with self.assertRaisesRegex(AssertionError, "exited with 3 before it was ready"):
+            self.stop_a_job_and_check_state(startup="raise SystemExit(3)\n")
 
 
 class InstallerMode(unittest.TestCase):

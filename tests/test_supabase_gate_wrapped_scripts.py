@@ -53,7 +53,7 @@ scan() {
   [[ -d "$1" ]] || return 0
   # a clone's own list is read below, not by walking its files (never inside one).
   find "$1" -maxdepth 6 \\( -name .git -print -prune \\) -o \\( -type d \\( -name node_modules \\
-    -o -name lib -o -name prisma -o -name scripts \\) -prune \\) 2>/dev/null
+    -o -name lib -o -name prisma -o -name scripts \\) -prune \\) 2>/dev/null >> "$1.raw"
 }
 v_rename() {
   [[ ! -e "$1" && -e "$2" && ! -f "$2/.git" ]] || { echo "FAIL rename $1 -> $2"; return 1; }
@@ -286,6 +286,30 @@ class ShellParameterIsNotAnEncodedCommand(GateCase):
             with self.subTest(command=command):
                 self.assert_blocks(command, "BLOCKED", tool="PowerShell")
 
+    def test_a_test_that_is_not_one_closed_bracket_pair_gives_no_pass(self):
+        # The exemption holds only from a real `[[` to its `]]`, joined by && or ||.
+        for command in ("'[[' x; -e $2",
+                        '"[[" x && -e $2 && echo "]]"',
+                        "\\[[ x && -e $2 && echo \\]]",
+                        "[[ x; -e $2 ]]",
+                        "[[ x\n-e $2 ]]",
+                        "[[ x | -e $2 ]]",
+                        "[[ x && -e $2",
+                        "[[ x && -e $2; echo ]]",
+                        "''[[ x && -e $2 ]]",
+                        '""[[ x && -e $2 ]]',
+                        "[\\[ x && -e $2 ]]",
+                        "[''[ x && -e $2 ]]",
+                        "''[[ x && -e $2 ]] && echo ' [[ '",
+                        "[[ x && -e $2 && echo ]\\]",
+                        "[[ x && -e $2 && echo ]''] "):
+            for tool in ("Bash", "PowerShell"):
+                with self.subTest(command=command, tool=tool):
+                    self.assert_blocks(command, "BLOCKED", tool=tool)
+
+    def test_a_character_class_elsewhere_does_not_end_the_exemption(self):
+        self.assert_permits("[[ -n x && -e $2 ]] && grep '[[:space:]]' f")
+
 
 class CommentsAndQuotes(GateCase):
     """The reader of lines and comments must follow the shell, or a later line goes unread."""
@@ -398,12 +422,103 @@ class CaseArmsMainRefusedStayRead(GateCase):
 
 
 class FindPatterns(GateCase):
-    def test_a_pattern_naming_a_tool_is_data(self):
-        for command in ("find . -name prisma",
-                        "find . -maxdepth 3 -type d -name prisma -prune -o -name psql -print",
-                        "find . -iname supabase -o -path '*/knex'"):
+    # A pattern is data in ONE proven shape only: a `find` standing alone, with nothing but
+    # tests and printing, its list going into an ordinary file, not piped, not substituted.
+    INERT = (
+        "find . -name {n} > list.txt",
+        "find . -maxdepth 3 -type d -name {n} -prune -o -name x -print >> list.txt",
+        "find . -iname {n} -mtime -5 -size -10k 1> list.txt && wc -l list.txt",
+        'find "$r" -maxdepth 6 \\( -name .git -print -prune \\) -o \\( -type d \\( -name lib '
+        '-o -name {n} \\) -prune \\) 2>/dev/null >> "$L.raw"',
+        "find . -name {n} \\\n  > list.txt; sort list.txt",
+        'for r in a b; do\n  find "$r" -name {n} >> list.txt\ndone',
+        'find . -name {n} > list.txt || echo none',
+    )
+    # Whatever takes the list here is permitted on its own, so only the find can refuse.
+    # Every other shape keeps the reading origin/main gave it. None of these names a database
+    # tool anywhere but in the find test, so only that word can refuse them.
+    NOT_INERT = (
+        # find runs a word, or does more than test and print
+        "find . -name {n} -exec ./write.sh \\;",
+        "find . -name {n} -exec ./write.sh {{}} +",
+        "find . -name {n} -exec {{}} db push \\;",
+        "find . -name {n} -exec {{}} db push \\; > list",
+        "find . -name {n} -execdir ./write.sh \\; > list",
+        "find . -name {n} -ok ./write.sh \\; > list",
+        "find . -name {n} -okdir ./write.sh \\; > list",
+        "find . -name {n} -delete > list",
+        "find . -name {n} -fprint list",
+        "find . -name {n} -printf %p > list",
+        # the list can reach another command
+        "find . -name {n}",
+        "find . -name {n} 2>/dev/null",
+        "find . -name {n} | xargs -I{{}} {{}} db push",
+        "find . -name {n} 2>/dev/null | xargs -I{{}} {{}} db push",
+        "find . -name {n} 2> list | xargs -I{{}} {{}} db push",
+        "find . -name {n} > list | xargs -I{{}} {{}} db push",        # zsh sends it to BOTH
+        "find . -name {n} >> list | xargs -I{{}} {{}} db push",
+        "find . -name {n} > list |& xargs -I{{}} {{}} db push",
+        "find . -name {n} > list |\nxargs -I{{}} {{}} db push",
+        "find . -name {n} > list \\\n| xargs -I{{}} {{}} db push",
+        "find . -name {n} > list; find . -name {n}",
+        "find . -name {n} > /dev/stdout | xargs -I{{}} {{}} db push",
+        "find . -name {n} > /dev/fd/1",
+        "find . -name {n} > >(xargs -I{{}} {{}} db push)",
+        "find . -name {n} 3>&1 > list 1>&3",
+        "find . -name {n} > list >&1",
+        '"$(find . -name {n})" db push',
+        '"$(find . -name {n} > list)" db push',
+        "`find . -name {n}` db push",
+        "P=$(find . -name {n}); $P db push",
+        "diff <(find . -name {n}) x",
+        "find . -name {n} | while read p; do \"$p\" db push; done",
+        "( find . -name {n} ) | xargs -I{{}} {{}} db push",
+        "{{ find . -name {n}; }} | xargs -I{{}} {{}} db push",
+        # the target is not provably a file: a loop or group pipe could get the list back
+        "find . -name {n} > list",
+        "for x in 1; do\n  find . -name {n} > /dev/stdout\ndone | xargs -I{{}} {{}} db push",
+        "for x in 1; do\n  find . -name {n} > //dev/stdout\ndone | xargs -I{{}} {{}} db push",
+        "for x in 1; do\n  find . -name {n} > /proc/self/fd/1\ndone | xargs -I{{}} {{}} db push",
+        "for x in 1; do\n  find . -name {n} > $OUT\ndone | xargs -I{{}} {{}} db push",
+        "{{ true\n  find . -name {n} > ${{OUT}}\n}} | xargs -I{{}} {{}} db push",
+        "find . -name {n} > list.txt > /dev/stdout",
+        "find . -name {n} > list.txt <<E | xargs -I{{}} {{}} db push\nx\nE",
+        "find . -name {n} -newer '>' list.txt",
+        "find . -name {n} -newer \\> list.txt",
+        "''find . -name {n} > list.txt",
+        # not a find standing alone
+        "sudo find . -name {n} > list",
+        "xargs find . -name {n} > list",
+    )
+
+    def test_a_pattern_naming_a_tool_is_data_in_the_inert_shape(self):
+        for name in ("prisma", "psql", "supabase"):
+            for form in self.INERT:
+                command = form.replace("{n}", name)
+                with self.subTest(command=command):
+                    self.assert_permits(command)
+
+    # `supabase` with flags only was never refused, so only the forms that give it a write
+    # subcommand can fail for it.
+    NOT_INERT_SUPABASE = (
+        "find . -name supabase -exec {} db push \\;",
+        "find . -name supabase | xargs -I{} {} db push",
+        '"$(find . -name supabase)" db push',
+        "`find . -name supabase` db push",
+        "diff <(find . -name supabase) x",
+    )
+
+    def test_the_consumer_alone_is_permitted(self):
+        # The control for the controls: if this were refused, the pipe cases would prove nothing.
+        self.assert_permits("true | xargs -I{} {} db push")
+        self.assert_permits("for x in 1; do\n  true\ndone | xargs -I{} {} db push")
+
+    def test_every_other_shape_keeps_the_refusal(self):
+        self.script("write.sh", f"#!/bin/sh\n{WRITE}\n")
+        commands = [form.format(n=name) for name in ("prisma", "psql") for form in self.NOT_INERT]
+        for command in commands + list(self.NOT_INERT_SUPABASE):
             with self.subTest(command=command):
-                self.assert_permits(command)
+                self.assert_blocks(command, "BLOCKED")
 
     def test_a_tool_that_find_runs_is_refused(self):
         for command in ("find . -exec prisma migrate deploy \\;",

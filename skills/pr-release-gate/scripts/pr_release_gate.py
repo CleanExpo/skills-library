@@ -3880,12 +3880,16 @@ def _stdin_bytes():
     """The one owner of feeding a child's stdin (scripts/stdin_bytes.py: bytes, never text
     mode, which on Windows turned each line end into CR LF and broke git). Imported on
     first use: this file is also loaded by path, and copied alone by tests that never
-    feed stdin."""
-    scripts = str(MERGE_READY.parent)
-    if scripts not in sys.path:
-        sys.path.append(scripts)
-    import stdin_bytes
-    return stdin_bytes
+    feed stdin. Loaded by its absolute sibling path under a private name, never by an
+    import search: a foreign stdin_bytes earlier on sys.path or already in sys.modules
+    must not stand in for it and forge a passing WSL gate result. A missing sibling raises
+    FileNotFoundError, which the caller treats as a failed gate."""
+    path = MERGE_READY.parent / "stdin_bytes.py"
+    spec = importlib.util.spec_from_file_location("stdin_bytes_for_gate", path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader
+    spec.loader.exec_module(module)
+    return module
 
 
 def _merge_ready_module():

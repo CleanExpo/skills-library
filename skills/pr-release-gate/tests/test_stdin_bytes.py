@@ -55,9 +55,19 @@ HELPER = "stdin_bytes.py"
 # call can only be spelled subprocess.<fn>(...) or runner(...).
 # Every feed of text therefore has to go through stdin_bytes.run, whose data argument is
 # positional and which refuses text-mode options itself.
-# NAMED LIMIT: code built at run time (eval/exec, a string handed to a shell, a native
-# extension), and a runner rebound to a name without "runner" in it, are outside this
-# static scan. That is recorded here, not tested for.
+# NAMED LIMIT (founder's rule, 04/11/2026: a kind the design cannot close is recorded, then
+# no longer tested for). Round 4 (ae4fc8e0) found K1 a fourth time, every case a deliberate
+# use of Python's dynamic names: `sys` rebound to a Popen, a local `def sigint_kwargs()`
+# shadowing the audited one, `getattr(p, "stdin")`. A static scan cannot know what a name
+# holds at run time, so this scan guards the ACCIDENTAL fault (an ordinary spelling of a
+# text-mode feed, as in the 04/12/2026 bug), not code written to evade it. Outside it:
+# code built at run time (eval/exec, a string handed to a shell, a native extension); any
+# name the scan trusts (sys, subprocess, sigint_kwargs, stdin_bytes, runner) rebound or
+# shadowed; and a computed attribute (getattr) that reaches a child's stdin. Review, not
+# this test, owns deliberate evasion.
+# The scan covers every gate script INCLUDING the helper; its one audited subprocess call
+# inside run() is the only exemption (round 4: the helper was outside its own scan).
+AUDITED_HELPER_CALL = "proc = (runner or subprocess.run)(cmd, input=payload, **kwargs)"
 SUBPROCESS_VALUES = {"PIPE", "DEVNULL", "STDOUT", "CalledProcessError", "TimeoutExpired",
                      "CompletedProcess", "SubprocessError"}
 STDIN_KEYS = {"input", "stdin", *stdin_bytes.TEXT_MODE_KEYS}
@@ -169,18 +179,48 @@ def text_mode_stdin_findings(source: str, filename: str) -> list[str]:
     return found
 
 
+def helper_findings(source: str) -> list[str]:
+    """Scan the helper itself. Its one audited call is exempt by its exact line, and only
+    while that line appears exactly once and inside run()."""
+    tree = ast.parse(source)
+    run_def = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "run"]
+    lines = source.splitlines()
+    audited = [i + 1 for i, line in enumerate(lines) if line.strip() == AUDITED_HELPER_CALL]
+    found = text_mode_stdin_findings(source, HELPER)
+    if len(run_def) != 1 or len(audited) != 1 or not (
+            run_def[0].lineno <= audited[0] <= run_def[0].end_lineno):
+        return found + [f"{HELPER}: the audited call is not exactly once inside run()"]
+    return [f for f in found if not f.startswith(f"{HELPER}:{audited[0]} ")]
+
+
 class StaticScanTests(unittest.TestCase):
     def test_no_gate_script_feeds_stdin_in_text_mode(self):
-        files = sorted(p for p in SCRIPTS.glob("*.py") if p.name != HELPER)
-        # Positive control on the scope: the scan saw the gate scripts and the helper's callers.
+        files = sorted(SCRIPTS.glob("*.py"))
+        # Positive control on the scope: the scan saw the gate scripts, the helper and its callers.
         self.assertGreater(len(files), 20, [p.name for p in files])
+        self.assertIn(HELPER, [p.name for p in files])
         findings, callers = [], 0
         for path in files:
             source = path.read_text(encoding="utf-8")
-            findings += text_mode_stdin_findings(source, path.name)
+            if path.name == HELPER:
+                findings += helper_findings(source)
+            else:
+                findings += text_mode_stdin_findings(source, path.name)
             callers += source.count("stdin_bytes.run(")
         self.assertEqual(findings, [])
         self.assertGreaterEqual(callers, 7, "the seven stdin feeds should all call the helper")
+
+    def test_the_helper_exemption_covers_its_one_call_only(self):
+        source = (SCRIPTS / HELPER).read_text(encoding="utf-8")
+        # Control: without the exemption the audited call itself is a finding.
+        self.assertTrue(text_mode_stdin_findings(source, HELPER))
+        self.assertEqual(helper_findings(source), [])
+        probe = ('\n\ndef _probe_unscanned_owner():\n'
+                 '    subprocess.run(["cat"], input="x\\n", text=True)\n')
+        self.assertTrue(helper_findings(source + probe), "round 4: a second feed in the helper")
+        moved = source + "\n\ndef other(cmd, payload, runner=None, **kwargs):\n    " + \
+            AUDITED_HELPER_CALL + "\n"
+        self.assertTrue(helper_findings(moved), "the exempt line copied elsewhere")
 
     def test_the_scan_fires_on_each_form_of_the_fault(self):
         planted = {
@@ -248,6 +288,34 @@ class StaticScanTests(unittest.TestCase):
     def test_every_allowed_expansion_carries_no_stdin_key(self):
         import pr_release_gate
         self.assertFalse(set(pr_release_gate.sigint_kwargs()) & STDIN_KEYS)
+
+
+class GateLoaderTests(unittest.TestCase):
+    def test_the_gate_loads_its_sibling_helper_not_a_foreign_one(self):
+        # Round 4: an import search let a foreign stdin_bytes (earlier on sys.path, or
+        # already in sys.modules) stand in for the helper and forge a passing WSL result.
+        import importlib.util
+        import pr_release_gate
+        with tempfile.TemporaryDirectory() as tmp:
+            foreign = Path(tmp) / HELPER
+            foreign.write_bytes(b"FOREIGN = True\n")
+            spec = importlib.util.spec_from_file_location("stdin_bytes", foreign)
+            fake = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(fake)
+            saved_path, saved_mod = list(sys.path), sys.modules.get("stdin_bytes")
+            sys.path.insert(0, tmp)
+            sys.modules["stdin_bytes"] = fake
+            try:
+                module = pr_release_gate._stdin_bytes()
+            finally:
+                sys.path[:] = saved_path
+                if saved_mod is None:
+                    sys.modules.pop("stdin_bytes", None)
+                else:
+                    sys.modules["stdin_bytes"] = saved_mod
+        self.assertEqual(Path(module.__file__).resolve(), (SCRIPTS / HELPER).resolve())
+        self.assertFalse(hasattr(module, "FOREIGN"))
+        self.assertTrue(callable(module.run))
 
 
 ECHO_BYTES = "import sys; sys.stdout.write(sys.stdin.buffer.read().hex())"

@@ -244,6 +244,9 @@ def install_git_hook() -> None:
 def main() -> None:
     if not GATE.exists():
         raise SystemExit(f"missing gate: {GATE}")
+    # Every refusal before any write: a relative core.hooksPath must stop the run before
+    # settings.json or the key is touched, not after (UNI-3774).
+    active_hooks_path()
     install_key()
     install_claude_hook()
     install_git_hook()

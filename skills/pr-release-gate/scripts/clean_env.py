@@ -16,8 +16,8 @@ PYTHONPATH, a stray token) cannot reach the suite. It runs the same on Windows, 
 Linux, and returns the child's exit code.
 
 Usage:
-    python3 clean_env.py -- <command> [args...]
-    python3 clean_env.py --show -- <command>     # also print the env keys passed
+    python3 -I clean_env.py -- <command> [args...]
+    python3 -I clean_env.py --show -- <command>     # also print the env keys passed
 
 On Windows, a few OS variables are kept because processes cannot start without them
 (SYSTEMROOT for the network and crypto stacks, TEMP/TMP, USERPROFILE for HOME, PATHEXT and

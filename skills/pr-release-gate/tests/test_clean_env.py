@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import os
 import subprocess
 import sys
@@ -128,6 +129,41 @@ class CleanEnvTests(unittest.TestCase):
                 f.write_text("#!/bin/sh" + chr(10) + f"exit {code}" + chr(10), encoding="utf-8"); f.chmod(0o755)
             found = clean_env.find_on_path("probe-tool", {"PATH": str(spaced)}, windows=False)
             self.assertEqual(found, str(spaced / "probe-tool"))
+
+    # One owner for "how the wrapper is started": every documented invocation carries -I.
+    # The same kind was found three times (reviewer-brief.md, bot_receipt.py, the usage text
+    # in clean_env.py itself), so this checks the whole skills tree, not a file list.
+    _INVOCATION = re.compile(r"\bpython3?(?:\.exe)?((?:\s+-[A-Za-z]+)*)\s+\S*clean_env\.py\b")
+
+    def _missing_isolation(self, text):
+        return [m.group(0) for m in self._INVOCATION.finditer(text) if "-I" not in m.group(1).split()]
+
+    def test_every_documented_invocation_is_isolated(self):
+        self.assertEqual(self._missing_isolation("run python3 clean_env.py -- x"), ["python3 clean_env.py"],
+                         "control: the scan must report a planted invocation without -I")
+        self.assertEqual(self._missing_isolation("run python3 -I clean_env.py -- x"), [])
+        skills = ROOT.parent
+        bad = []
+        for p in skills.rglob("*"):
+            if not p.is_file() or "tests" in p.parts or p.suffix not in {".md", ".py", ".sh", ".txt", ".json"}:
+                continue
+            for hit in self._missing_isolation(p.read_text(encoding="utf-8", errors="replace")):
+                bad.append(f"{p.relative_to(skills)}: {hit}")
+        self.assertEqual(bad, [], "documented clean_env invocations without python3 -I")
+
+    @unittest.skipIf(os.name == "nt", "POSIX probe")
+    def test_isolated_start_ignores_caller_pythonpath(self):
+        with tempfile.TemporaryDirectory() as d:
+            marker = Path(d) / "marker"
+            (Path(d) / "subprocess.py").write_text(
+                "open(" + repr(str(marker)) + ", 'w').close()" + chr(10) + "raise SystemExit(99)" + chr(10),
+                encoding="utf-8")
+            env = dict(os.environ, PYTHONPATH=d)
+            subprocess.run([sys.executable, str(SCRIPT), "--", "true"], env=env, capture_output=True)
+            self.assertTrue(marker.exists(), "control: without -I the planted module must load")
+            marker.unlink()
+            subprocess.run([sys.executable, "-I", str(SCRIPT), "--", "true"], env=env, capture_output=True)
+            self.assertFalse(marker.exists(), "python3 -I still loaded a module from caller PYTHONPATH")
 
     def test_home_is_always_passed(self):
         # Discovery sweep of 9e33ee6e, P2: with no HOME (and no USERPROFILE) the child got

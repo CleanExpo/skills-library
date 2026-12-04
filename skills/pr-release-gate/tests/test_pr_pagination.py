@@ -205,6 +205,24 @@ def noise(count):
     return [{"context": "ci/other-%d" % i, "state": "success"} for i in range(count)]
 
 
+def main_pages(case, sb, why, *answers):
+    """pr_merge_ready.pages over these answers, the last one repeating, must refuse and say why."""
+    rule = sb.load(case, "pr_merge_ready")
+    left = list(answers)
+    with case.assertRaisesRegex(rule.ReadError, why):
+        rule.pages(lambda args: left.pop(0) if len(left) > 1 else left[0],
+                   "repos/x/y/commits/s/check-runs?per_page=100", "check_runs", "f" * 40)
+
+
+def a_main_count_that_moves(case, sb):
+    main_pages(case, sb, "total_count", {"total_count": 101, "check_runs": main_checks(100)},
+               {"total_count": 102, "check_runs": main_checks(101)[100:]})
+
+
+def a_main_page_that_repeats(case, sb):
+    main_pages(case, sb, "twice", {"total_count": 200, "check_runs": main_checks(100)})
+
+
 class WholeLists(unittest.TestCase):
     def test_a_failed_check_on_page_two_of_main_is_red(self):
         a_failed_check_on_page_two_of_main(self, h.Sandbox(self))
@@ -220,18 +238,10 @@ class WholeLists(unittest.TestCase):
         a_main_list_that_ends_early(self, h.Sandbox(self))
 
     def test_a_main_count_that_moves_between_pages_is_unknown(self):
-        sh = h.Sandbox(self).load(self, "pr_merge_ready")
-        answers = [{"total_count": 101, "check_runs": main_checks(100)},
-                   {"total_count": 102, "check_runs": main_checks(101)[100:]}]
-        with self.assertRaisesRegex(sh.ReadError, "total_count"):
-            sh.pages(lambda args: answers.pop(0), "repos/x/y/commits/s/check-runs?per_page=100",
-                     "check_runs", "f" * 40)
+        a_main_count_that_moves(self, h.Sandbox(self))
 
     def test_a_main_page_that_repeats_is_unknown(self):
-        sh = h.Sandbox(self).load(self, "pr_merge_ready")
-        with self.assertRaisesRegex(sh.ReadError, "twice"):
-            sh.pages(lambda args: {"total_count": 200, "check_runs": main_checks(100)},
-                     "repos/x/y/commits/s/check-runs?per_page=100", "check_runs", "f" * 40)
+        a_main_page_that_repeats(self, h.Sandbox(self))
 
     def test_a_receipt_under_100_newer_statuses_is_read_by_the_merge_rule(self):
         a_receipt_under_100_newer_statuses(self, h.Sandbox(self))
@@ -270,6 +280,14 @@ class WholeListMutantsGoRed(unittest.TestCase):
     def test_a_short_main_list_taken_as_whole(self):
         self.red(a_main_list_that_ends_early, "pr_merge_ready.py",
                  'return page({"total_count": total, key: found}, key, sha)', "return found", "not said")
+
+    def test_a_moved_count_not_noticed(self):
+        self.red(a_main_count_that_moves, "pr_merge_ready.py", "if counted != total:", "if False:",
+                 "ReadError not raised")
+
+    def test_a_repeated_item_not_noticed(self):
+        self.red(a_main_page_that_repeats, "pr_merge_ready.py", "if len(ids) != len(set(ids)):", "if False:",
+                 "ReadError not raised")
 
     def test_only_the_first_page_of_the_statuses(self):
         self.red(a_receipt_under_100_newer_statuses, "receipt_autopublish.py",
@@ -310,6 +328,26 @@ def a_full_rollup_is_not_published_from(case, sb):
     case.assertIn("first 100 checks", said)
 
 
+def threads_pass(case, sb, published_too):
+    """main() with a repository whose threads are watched; `published_too` also walks it for receipts."""
+    sb.prs(h.ready(checks=[{"name": "c%03d" % i} for i in range(100)]))
+    ap = sb.load(case, "receipt_autopublish")
+    said = []
+    walked = [(h.RA, [])] if published_too else []
+    with mock.patch.object(ap, "repos", return_value=walked), mock.patch.object(ap, "THREAD_REPOS", [h.RA]), \
+            mock.patch.object(ap, "unresolved_threads", return_value=0), \
+            mock.patch.object(ap, "is_listed", return_value=True), \
+            mock.patch.object(ap, "worktrees", return_value={}), \
+            mock.patch.object(ap, "write_stalls", said.extend), \
+            contextlib.redirect_stdout(io.StringIO()):
+        case.assertEqual(ap.main(), 0)
+    return [(p["number"], p.get("cut")) for p, _ in said]
+
+
+def said_once(case, sb):
+    case.assertEqual(threads_pass(case, sb, published_too=True), [(2715, True)], "said more than once, or not at all")
+
+
 class FullRollup(unittest.TestCase):
     def test_99_green_checks_are_published(self):
         called, said = publish_pass(self, h.Sandbox(self), 99)
@@ -324,27 +362,17 @@ class FullRollup(unittest.TestCase):
         self.assertIn("first 100 checks", said)
         self.assertEqual(called, [])
 
-    def threads_pass(self, published_too):
-        """main() with a repository whose threads are watched; `published_too` also walks it for receipts."""
-        sb = h.Sandbox(self)
-        sb.prs(h.ready(checks=[{"name": "c%03d" % i} for i in range(100)]))
-        ap = sb.load(self, "receipt_autopublish")
-        said = []
-        walked = [(h.RA, [])] if published_too else []
-        with mock.patch.object(ap, "repos", return_value=walked), mock.patch.object(ap, "THREAD_REPOS", [h.RA]), \
-                mock.patch.object(ap, "unresolved_threads", return_value=0), \
-                mock.patch.object(ap, "is_listed", return_value=True), \
-                mock.patch.object(ap, "worktrees", return_value={}), \
-                mock.patch.object(ap, "write_stalls", said.extend), \
-                contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(ap.main(), 0)
-        return [(p["number"], p.get("cut")) for p, _ in said]
-
     def test_a_full_rollup_in_a_watched_threads_repo_is_said(self):
-        self.assertEqual(self.threads_pass(published_too=False), [(2715, True)])
+        self.assertEqual(threads_pass(self, h.Sandbox(self), published_too=False), [(2715, True)])
 
     def test_a_full_rollup_seen_by_both_walks_is_said_once(self):
-        self.assertEqual(self.threads_pass(published_too=True), [(2715, True)])
+        said_once(self, h.Sandbox(self))
+
+    def test_mutant_that_says_it_once_a_walk(self):
+        sb = h.Sandbox(self)
+        sb.edit("receipt_autopublish.py", "and rollup_cut(pr) and not said:", "and rollup_cut(pr):")
+        with self.assertRaisesRegex(AssertionError, "said more than once"):
+            said_once(self, sb)
 
     def test_mutant_that_reads_a_full_rollup_as_whole(self):
         sb = h.Sandbox(self)

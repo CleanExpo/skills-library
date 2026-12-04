@@ -42,7 +42,7 @@ import subprocess
 import sys
 import time
 
-from receipt_autopublish import CONTEXT as RECEIPT_CONTEXT, RECEIPT_DESCRIPTION, publisher_id
+from receipt_autopublish import CONTEXT as RECEIPT_CONTEXT, RECEIPT_DESCRIPTION, publisher_id, whole_list
 
 READ_TIMEOUT = 60  # seconds for one gh call; a call that never answers is a failed read
 GREEN = {"success", "skipped", "neutral"}
@@ -111,9 +111,7 @@ def fetch(repo, pr, publisher=None):
         raise ReadError(f"PR {repo}#{pr} not readable: {json.dumps(data)[:300]}")
     sha = p["headRefOid"]
     # Newest first. The list (unlike the combined status) carries each status's creator.
-    listed = gh(["api", f"repos/{repo}/commits/{sha}/statuses?per_page=100"])
-    if not isinstance(listed, list):
-        raise ReadError(f"status list for {sha[:8]} is not a list: {json.dumps(listed)[:200]}")
+    listed = whole_list(gh, f"repos/{repo}/commits/{sha}/statuses?per_page=100", ReadError)
     p["receiptStatuses"] = [s for s in listed if s.get("context") == RECEIPT_CONTEXT]
     p["publisherId"] = publisher_id() if publisher is None else publisher
     return (p, *read_checks(repo, sha))
@@ -151,6 +149,32 @@ def page(answer, key, sha):
         raise ReadError(f"{key} on {sha[:8]}: total_count {answer['total_count']} but {len(answer[key])} read; "
                         "not all were read")
     return answer[key]
+
+
+def pages(call, url, key, sha):
+    """Every page of a counted GitHub list ({total_count, <key>}); `url` ends ?per_page=100.
+    A count that moves, a page that ends the list early or an item answered twice raises
+    ReadError, and the whole is then judged by page()."""
+    def read(number):
+        answer = call(["api", url if number == 1 else f"{url}&page={number}"])
+        if not isinstance(answer, dict) or not isinstance(answer.get(key), list) \
+                or not isinstance(answer.get("total_count"), int):
+            raise ReadError(f"{key} answer for {sha[:8]} is not the expected shape: {json.dumps(answer)[:200]}")
+        return answer["total_count"], answer[key]
+    total, found = read(1)
+    found, number = list(found), 1
+    while len(found) < total:
+        number += 1
+        counted, more = read(number)
+        if counted != total:
+            raise ReadError(f"{key} on {sha[:8]}: total_count moved from {total} to {counted} while it was read")
+        if not more or number > 50:
+            break
+        found += more
+    ids = [x["id"] for x in found if isinstance(x, dict) and "id" in x]
+    if len(ids) != len(set(ids)):
+        raise ReadError(f"{key} on {sha[:8]}: an item was answered twice; not all were read")
+    return page({"total_count": total, key: found}, key, sha)
 
 
 def superseded(r, runs):

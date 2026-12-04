@@ -1,4 +1,4 @@
-"""Part of the open list is never read as all of it (UNI-3748, spec 9.3, AC-3).
+"""Part of a list is never read as all of it (UNI-3748, spec 9.3, AC-3; 1b review).
 
 The shepherd lists through receipt_autopublish.open_prs: 205 open pull requests are all
 classified; an answer at its 500 limit, or a failed list, makes the repo UNKNOWN and closes
@@ -8,6 +8,11 @@ lists with the old 100 limit is named below.
 More pull requests than one cycle can read: the wrapper runs against a stand-in GitHub that is
 slow for one repository. What was reached is classified, the rest is UNKNOWN and said, and the
 view and the heartbeat are still written.
+
+The other lists. main's check runs and a commit's status history are read to the end, or the
+answer is unknown: a failed check on the second page of main is never green. The open list's
+own rollup stops at GitHub's first 100 checks a pull request (gh asks for contexts(first:100)
+and its pr list reads no further), so a rollup that long is never read as green, and is said.
 """
 from __future__ import annotations
 
@@ -15,6 +20,7 @@ import contextlib
 import io
 import json
 import re
+import subprocess
 import sys
 import time
 import unittest
@@ -59,7 +65,7 @@ class Case(unittest.TestCase):
             if args[1].endswith("/commits/main"):
                 return {"sha": "f" * 40}
             if "check-runs" in args[1]:
-                return []
+                return {"total_count": 0, "check_runs": []}
             raise AssertionError(args)
 
         def fetch(repo, n, publisher=None):
@@ -151,6 +157,201 @@ class OverCapacity(unittest.TestCase):
         sb = self.cycle([("pr_shepherd.py", 'late = sum(bool(e.get("late")) for e in entries)', "late = 0")])
         with self.assertRaisesRegex(AssertionError, "over capacity"):
             self.says_it_is_over_capacity(sb)
+
+
+# ---- main's checks and a commit's statuses are read to the end (UNI-3748 1b review) --------------
+
+MAIN = "main ffffffff: "
+FAILED_CHECK = {"status": "completed", "conclusion": "failure"}
+RUNNING_CHECK = {"status": "in_progress", "conclusion": None}
+
+
+def main_checks(green, last=None):
+    runs = [{"id": i, "name": "c%03d" % i, "status": "completed", "conclusion": "success"} for i in range(green)]
+    return runs + ([dict(last, id=green, name="late")] if last else [])
+
+
+def shepherd_says(case, sb, said, **repo_fields):
+    sb.prs(h.ready(), **repo_fields)
+    r = sb.shepherd()
+    case.assertIn(said, r.stdout, "not said: %s\n%s%s" % (said, r.stdout[:1500], r.stderr[-1500:]))
+    return r
+
+
+def a_failed_check_on_page_two_of_main(case, sb):
+    shepherd_says(case, sb, MAIN + "RED on ['late']", main_runs=main_checks(100, FAILED_CHECK))
+
+
+def a_main_list_that_ends_early(case, sb):
+    r = shepherd_says(case, sb, "SHEPHERD_READ_FAILED", main_runs=main_checks(100), main_total=130)
+    case.assertNotIn(MAIN + "green", r.stdout)
+
+
+def a_receipt_under_100_newer_statuses(case, sb):
+    sb.prs(h.ready(newer_statuses=100))
+    r = sb.shepherd()
+    case.assertIn("READY FOR PHILL", r.stdout, "the receipt on page two was not read\n" + r.stdout[:1500] + r.stderr)
+
+
+def history(*pages):
+    """gh_json for a status history of these pages; the last one repeats for ever."""
+    def gh_json(*args):
+        n = int(args[1].split("&page=")[1]) if "&page=" in args[1] else 1
+        return pages[min(n, len(pages)) - 1]
+    return gh_json
+
+
+def noise(count):
+    return [{"context": "ci/other-%d" % i, "state": "success"} for i in range(count)]
+
+
+class WholeLists(unittest.TestCase):
+    def test_a_failed_check_on_page_two_of_main_is_red(self):
+        a_failed_check_on_page_two_of_main(self, h.Sandbox(self))
+
+    def test_a_running_check_on_page_two_of_main_is_pending(self):
+        shepherd_says(self, h.Sandbox(self), MAIN + "pending", main_runs=main_checks(100, RUNNING_CHECK))
+
+    def test_two_green_pages_of_main_are_green(self):
+        # the control: more than one page is not itself a fault
+        shepherd_says(self, h.Sandbox(self), MAIN + "green", main_runs=main_checks(200))
+
+    def test_a_main_list_that_ends_before_its_count_makes_the_repo_unknown(self):
+        a_main_list_that_ends_early(self, h.Sandbox(self))
+
+    def test_a_main_count_that_moves_between_pages_is_unknown(self):
+        sh = h.Sandbox(self).load(self, "pr_merge_ready")
+        answers = [{"total_count": 101, "check_runs": main_checks(100)},
+                   {"total_count": 102, "check_runs": main_checks(101)[100:]}]
+        with self.assertRaisesRegex(sh.ReadError, "total_count"):
+            sh.pages(lambda args: answers.pop(0), "repos/x/y/commits/s/check-runs?per_page=100",
+                     "check_runs", "f" * 40)
+
+    def test_a_main_page_that_repeats_is_unknown(self):
+        sh = h.Sandbox(self).load(self, "pr_merge_ready")
+        with self.assertRaisesRegex(sh.ReadError, "twice"):
+            sh.pages(lambda args: {"total_count": 200, "check_runs": main_checks(100)},
+                     "repos/x/y/commits/s/check-runs?per_page=100", "check_runs", "f" * 40)
+
+    def test_a_receipt_under_100_newer_statuses_is_read_by_the_merge_rule(self):
+        a_receipt_under_100_newer_statuses(self, h.Sandbox(self))
+
+    def has_receipt(self, *pages):
+        ap = h.Sandbox(self).load(self, "receipt_autopublish")
+        receipt = {"context": ap.CONTEXT, "state": "success", "creator": {"id": h.PUBLISHER},
+                   "description": "PASS reviewer=codex review=0123456789ab"}
+        pages = [[receipt if x == "receipt" else x for x in p] if isinstance(p, list) else p for p in pages]
+        with mock.patch.object(ap, "gh_json", history(*pages)):
+            return ap.has_receipt("a" * 40, h.PUBLISHER, h.RA)
+
+    def test_the_publisher_finds_a_receipt_on_page_two(self):
+        self.assertTrue(self.has_receipt(noise(100), ["receipt"]))
+
+    def test_the_publisher_does_not_answer_from_a_history_with_no_end(self):
+        with self.assertRaisesRegex(RuntimeError, "still full"):
+            self.has_receipt(noise(100))
+
+    def test_a_history_page_that_is_not_a_list_is_unknown(self):
+        with self.assertRaisesRegex(RuntimeError, "not a list"):
+            self.has_receipt(noise(100), {"message": "Server Error"})
+
+
+class WholeListMutantsGoRed(unittest.TestCase):
+    def red(self, scenario, script, old, new, why):
+        sb = h.Sandbox(self)
+        sb.edit(script, old, new)
+        with self.assertRaisesRegex(AssertionError, why):
+            scenario(self, sb)
+
+    def test_only_the_first_page_of_main(self):
+        self.red(a_failed_check_on_page_two_of_main, "pr_merge_ready.py",
+                 "while len(found) < total:", "while False:", "not said")
+
+    def test_a_short_main_list_taken_as_whole(self):
+        self.red(a_main_list_that_ends_early, "pr_merge_ready.py",
+                 'return page({"total_count": total, key: found}, key, sha)', "return found", "not said")
+
+    def test_only_the_first_page_of_the_statuses(self):
+        self.red(a_receipt_under_100_newer_statuses, "receipt_autopublish.py",
+                 "if len(part) < LIST_PAGE:", "if True:", "page two was not read")
+
+
+# ---- the open list's rollup stops at 100 checks a pull request -----------------------------------
+
+CUT_HEAD = "a" * 40
+
+
+def publish_pass(case, sb, checks, required=()):
+    """One publishing pass over a pull request whose head a worktree here holds a receipt for.
+    Returns (publish calls, stall file)."""
+    sb.prs(h.ready(checks=[{"name": "c%03d" % i} for i in range(checks)], receipt=None),
+           required=["c000", h.RECEIPT, *required])
+    ap = sb.load(case, "receipt_autopublish")
+    ap.STALL_FILE = sb.root / "stalls.md"
+    called, stalls = [], []
+
+    def run(argv, cwd=None, timeout=120):
+        if argv[0] == "gh":
+            return subprocess.run(argv, text=True, capture_output=True, timeout=timeout)
+        called.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "published", "")
+    with mock.patch.object(ap, "run", run), mock.patch.object(ap, "is_listed", return_value=True), \
+            mock.patch.object(ap, "worktrees", return_value={CUT_HEAD: ["/nowhere"]}), \
+            contextlib.redirect_stdout(io.StringIO()):
+        ap.publish_repo(h.RA, [], h.PUBLISHER, stalls)
+        ap.write_stalls(stalls)
+    return called, ap.STALL_FILE.read_text()
+
+
+def a_full_rollup_is_not_published_from(case, sb):
+    called, said = publish_pass(case, sb, 100)
+    case.assertEqual(called, [], "published from a list of checks that was not read in full")
+    case.assertIn("#2715", said)
+    case.assertIn("first 100 checks", said)
+
+
+class FullRollup(unittest.TestCase):
+    def test_99_green_checks_are_published(self):
+        called, said = publish_pass(self, h.Sandbox(self), 99)
+        self.assertEqual(len(called), 1, said)
+
+    def test_a_rollup_of_100_is_not_read_as_green_and_is_said(self):
+        a_full_rollup_is_not_published_from(self, h.Sandbox(self))
+
+    def test_a_required_check_beyond_a_full_rollup_is_not_said_never_to_have_run(self):
+        called, said = publish_pass(self, h.Sandbox(self), 100, required=("beyond",))
+        self.assertNotIn("never ran", said)
+        self.assertIn("first 100 checks", said)
+        self.assertEqual(called, [])
+
+    def threads_pass(self, published_too):
+        """main() with a repository whose threads are watched; `published_too` also walks it for receipts."""
+        sb = h.Sandbox(self)
+        sb.prs(h.ready(checks=[{"name": "c%03d" % i} for i in range(100)]))
+        ap = sb.load(self, "receipt_autopublish")
+        said = []
+        walked = [(h.RA, [])] if published_too else []
+        with mock.patch.object(ap, "repos", return_value=walked), mock.patch.object(ap, "THREAD_REPOS", [h.RA]), \
+                mock.patch.object(ap, "unresolved_threads", return_value=0), \
+                mock.patch.object(ap, "is_listed", return_value=True), \
+                mock.patch.object(ap, "worktrees", return_value={}), \
+                mock.patch.object(ap, "write_stalls", said.extend), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(ap.main(), 0)
+        return [(p["number"], p.get("cut")) for p, _ in said]
+
+    def test_a_full_rollup_in_a_watched_threads_repo_is_said(self):
+        self.assertEqual(self.threads_pass(published_too=False), [(2715, True)])
+
+    def test_a_full_rollup_seen_by_both_walks_is_said_once(self):
+        self.assertEqual(self.threads_pass(published_too=True), [(2715, True)])
+
+    def test_mutant_that_reads_a_full_rollup_as_whole(self):
+        sb = h.Sandbox(self)
+        sb.edit("receipt_autopublish.py", "return isinstance(rollup, list) and len(rollup) >= ROLLUP_CUT",
+                "return False")
+        with self.assertRaisesRegex(AssertionError, "not read in full"):
+            a_full_rollup_is_not_published_from(self, sb)
 
 
 if __name__ == "__main__":

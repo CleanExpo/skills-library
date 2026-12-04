@@ -759,13 +759,14 @@ def survey(repo, local, shared, dry_run):
     plan = {"repo": repo, "local": local, "unreadable": None, "entries": [], "gone": [], "failed": []}
     try:
         main_sha = gh_json("api", f"repos/{repo}/commits/main", "--jq", "{sha:.sha}")["sha"]
-        runs = gh_json("api", f"repos/{repo}/commits/{main_sha}/check-runs?per_page=100",
-                       "--jq", "[.check_runs[]|{name,conclusion,status}]")
+        runs = pr_merge_ready.pages(lambda args: gh_json(*args),
+                                    f"repos/{repo}/commits/{main_sha}/check-runs?per_page=100",
+                                    "check_runs", main_sha)
         main_red = sorted(r["name"] for r in runs if r["status"] == "completed"
                           and (r["conclusion"] or "").upper() not in OK)
         main_pending = [r["name"] for r in runs if r["status"] != "completed"]
         listed = autopublish().open_prs(repo, FIELDS)
-    except (RuntimeError, ValueError, KeyError, TypeError) as exc:
+    except (pr_merge_ready.ReadError, RuntimeError, ValueError, KeyError, TypeError) as exc:
         print(f"SHEPHERD_READ_FAILED {exc}", flush=True)
         plan["unreadable"] = str(exc)[:300]
         return plan

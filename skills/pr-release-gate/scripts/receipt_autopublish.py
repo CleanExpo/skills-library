@@ -293,17 +293,43 @@ def receipt_description_pattern():
 RECEIPT_DESCRIPTION = receipt_description_pattern()
 
 
+LIST_PAGE = 100
+LIST_PAGES = 50
+
+
+def whole_list(read, url: str, error=RuntimeError) -> list:
+    """Every item of a GitHub endpoint that answers a bare array, such as a commit's statuses.
+    `url` ends ?per_page=100; pages are read until one comes back short. A page that is not a
+    list, or a list still full after LIST_PAGES pages, raises: part of a list is never all of it."""
+    found: list = []
+    for number in range(1, LIST_PAGES + 1):
+        part = read(["api", url if number == 1 else f"{url}&page={number}"])
+        if not isinstance(part, list):
+            raise error(f"page {number} of {url.split('?')[0]} is not a list: {str(part)[:200]}")
+        found += part
+        if len(part) < LIST_PAGE:
+            return found
+    raise error(f"{url.split('?')[0]} is still full after {LIST_PAGES} pages; not all of it was read")
+
+
 def has_receipt(sha: str, actor: int, repo: str | None = None) -> bool:
     """True only for a success receipt status created by `actor` carrying the gate's
     own description shape. Used ONLY for a PR with no local receipt to verify against;
     where this machine holds the receipt, `publish` decides (it is idempotent)."""
-    statuses = gh_json("api", f"repos/{repo or REPO}/commits/{sha}/statuses?per_page=100")
-    if not isinstance(statuses, list):
-        raise RuntimeError("unexpected statuses response")
+    statuses = whole_list(lambda args: gh_json(*args), f"repos/{repo or REPO}/commits/{sha}/statuses?per_page=100")
     latest = next((s for s in statuses if s.get("context") == CONTEXT), None)
     return bool(latest and latest.get("state") == "success"
                 and (latest.get("creator") or {}).get("id") == actor
                 and RECEIPT_DESCRIPTION.fullmatch(str(latest.get("description") or "")))
+
+
+ROLLUP_CUT = 100  # gh pr list asks for statusCheckRollup contexts(first:100) and reads no further
+
+
+def rollup_cut(pr: dict) -> bool:
+    """Whether the checks listed for this pull request may be only the first of them."""
+    rollup = pr.get("statusCheckRollup")
+    return isinstance(rollup, list) and len(rollup) >= ROLLUP_CUT
 
 
 def others_green(pr: dict) -> tuple[bool, datetime | None]:
@@ -311,7 +337,7 @@ def others_green(pr: dict) -> tuple[bool, datetime | None]:
     receipt) has finished successfully. Missing, empty, unknown or still-running data is
     NOT green: an unavailable check must never read as a pass. Returns the last completion."""
     rollup = pr.get("statusCheckRollup")
-    if not isinstance(rollup, list) or not rollup:
+    if not isinstance(rollup, list) or not rollup or rollup_cut(pr):
         return False, None
     last = None
     seen = 0
@@ -369,6 +395,9 @@ def main() -> int:
         if is_excluded(repo):
             continue
         for pr in open_prs(repo, "number,headRefOid,headRefName,isDraft,statusCheckRollup"):
+            said = any(p.get("cut") and (p["repo"], p["number"]) == (repo, pr["number"]) for p, _ in stalls)
+            if not pr["isDraft"] and rollup_cut(pr) and not said:
+                stalls.append(({**pr, "repo": repo, "cut": True}, None))
             if pr["isDraft"] or not others_green(pr)[0]:
                 continue
             open_threads = unresolved_threads(repo, pr["number"])
@@ -401,6 +430,9 @@ def publish_repo(repo: str, globs: list[str], actor: int, stalls: list) -> None:
     for pr in prs:
         pr = {**pr, "repo": repo}
         sha = pr["headRefOid"]
+        if rollup_cut(pr):  # neither "green" nor "never ran" can be said from part of the list
+            stalls.append(({**pr, "cut": True}, None))
+            continue
         # A hand-started (workflow_dispatch) run is NOT counted for the PR by GitHub: #1257 and
         # #1259 (25/10) sat BLOCKED with every dispatch check green. Name it instead of waiting silently.
         present = {c.get("name") or c.get("context") for c in pr.get("statusCheckRollup") or []}
@@ -474,6 +506,12 @@ def write_stalls(stalls: list) -> None:
     if not stalls:
         lines.append("None. Every open PR that is green has its receipt, or is still running checks.")
     for pr, waited in stalls:
+        if pr.get("cut"):
+            lines.append(f"- {pr['repo']} #{pr['number']} {pr['headRefName']} head {pr['headRefOid'][:12]}: GitHub "
+                         f"lists only the first {ROLLUP_CUT} checks here, so whether all are green is unknown and "
+                         "nothing is published from this pass. Owner: the lane that built it reads every check on "
+                         "this head and runs the gate.")
+            continue
         if pr.get("missing"):
             lines.append(f"- {pr['repo']} #{pr['number']} {pr['headRefName']} head {pr['headRefOid'][:12]}: "
                          f"{len(pr['missing'])} required check(s) never ran FOR THIS PR (a hand-started run does "
@@ -494,6 +532,10 @@ def write_stalls(stalls: list) -> None:
     except OSError as exc:
         log(f"could not write stall file: {exc}")
     for pr, waited in stalls:
+        if pr.get("cut"):
+            log(f"STALL {pr['repo']} #{pr['number']} {pr['headRefOid'][:8]} checks unknown: only the first "
+                f"{ROLLUP_CUT} were listed")
+            continue
         if pr.get("missing"):
             log(f"STALL {pr.get('repo', REPO)} #{pr['number']} {pr['headRefOid'][:8]} required checks never ran for the PR: {len(pr['missing'])}")
             continue

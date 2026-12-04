@@ -90,6 +90,17 @@ def check_runs(p):
              "conclusion": c.get("conclusion", "success") if c.get("status", "completed") == "completed" else None,
              "app": {"slug": c.get("app", "github-actions")}, "check_suite": {"id": c.get("suite", 1)}}
             for c in p.get("checks", [{"name": "build"}])]
+def page_of(items, url):
+    """The page GitHub gives for this URL: 30 an answer unless it asks for more."""
+    q = dict(x.split("=", 1) for x in url.split("?", 1)[1].split("&")) if "?" in url else {}
+    n, size = int(q.get("page", 1)), int(q.get("per_page", 30))
+    return items[(n - 1) * size:n * size]
+def statuses(p):
+    """Newest first: `newer_statuses` of other checks stand above the receipt."""
+    newer = [{"context": "ci/other-%d" % i, "state": "success", "description": "ok",
+              "created_at": "2026-02-01T00:00:00Z", "creator": {"id": 7, "login": "ci"}}
+             for i in range(p.get("newer_statuses", 0))]
+    return newer + receipts(p)
 def row(p):
     rollup = [{"name": c["name"], "status": c["status"].upper(), "conclusion": (c["conclusion"] or "").upper()}
               for c in check_runs(p)]
@@ -144,10 +155,13 @@ if args[0] == "api" and args[1].startswith("repos/"):  # a write, as `api -X PUT
         if len(rest) == 2:
             out({"date": by_sha(r, sha).get("committed", "2026-01-01T00:00:00Z")})
         if sha == main and rest[2] == "check-runs":
-            out(r.get("main_runs", []))
+            runs = r.get("main_runs", [])
+            if "--jq" in args:  # the caller asks for the array alone: it gets one page of it
+                out([{k: x.get(k) for k in ("name", "conclusion", "status")} for x in page_of(runs, args[1])])
+            out({"total_count": r.get("main_total", len(runs)), "check_runs": page_of(runs, args[1])})
         p = by_sha(r, sha)
         if rest[2] == "statuses":
-            out(receipts(p))
+            out(page_of(statuses(p), args[1]))
         if rest[2] == "status":
             s = [{k: x[k] for k in ("context", "state", "description")} for x in receipts(p)]
             bad = any(x["state"] in ("failure", "error") for x in s)

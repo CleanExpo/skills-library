@@ -488,7 +488,7 @@ class ShepherdCase(HomeCase):
             if args[1].endswith("/commits/main"):
                 return {"sha": "m" * 40}
             if "check-runs" in args[1]:
-                return []
+                return {"total_count": 0, "check_runs": []}
             if args[:2] == ("pr", "view"):
                 state = self.pr_state.get(int(args[2]), "MERGED")
                 if state == "FAIL":

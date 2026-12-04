@@ -970,17 +970,24 @@ class StoredDataIsJudged(Case):
         sb = self.sandbox()
         sb.state.mkdir(parents=True)
         summary = sb.state / "summary.json"
-        summary.write_text(json.dumps({"repos_read": [h.RA], "repos_unknown": ["the repository list"],
-                                       "unknown_prs": [[h.RA, 9]],
+        summary.write_text(json.dumps({"complete": True, "repos_read": [h.RA], "repos_dropped": [],
+                                       "repos_unknown": ["the repository list"], "unknown_prs": [[h.RA, 9]],
                                        "lines": [line(), line(2713, "READY, DO FIRST", step="x")]}))
         r = sb.py("board_outbox.py", "beat", "--exit", "0", "--summary", str(summary))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        written = sb.heartbeat()
+        self.assertIs(written["complete"], True, written)  # a whole summary is passed on as whole
+        self.assertEqual([x["number"] for x in written["lines"]], [2715, 2713])
+        # whole, but with something unread: believed, and still not counted as a clean run
+        self.assertEqual((written["consecutive_nonzero"], written["last_ok_at"]), (1, None), written)
         w = self.load(sb)
         w.watch()
         w.watch()
         self.assertEqual(len(self.texts(sb)), 1, self.texts(sb))
         self.assertNotIn("ALARM", self.texts(sb)[0])
         self.assertNotIn("unreadable", self.texts(sb)[0])
+        for number in ("2715", "2713"):
+            self.assertIn(number, self.texts(sb)[0])
 
 
 # a record that cannot be read never starts the day's count again

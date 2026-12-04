@@ -21,7 +21,7 @@ import subprocess
 TEXT_MODE_KEYS = ("text", "universal_newlines", "encoding", "errors")
 
 
-def run(cmd, data, *, runner=subprocess.run, decode: bool = True, **kwargs):
+def run(cmd, data, *, runner=None, decode: bool = True, **kwargs):
     """Run `cmd` with `data` on its stdin as exact bytes; str is encoded as UTF-8.
 
     With decode=True (the default) stdout and stderr that came back as bytes are returned
@@ -37,7 +37,9 @@ def run(cmd, data, *, runner=subprocess.run, decode: bool = True, **kwargs):
         payload = bytes(data)
     else:
         raise TypeError(f"stdin_bytes.run needs str or bytes, got {type(data).__name__}")
-    proc = runner(cmd, input=payload, **kwargs)
+    # Looked up at call time, not bound as a default: a test that replaces subprocess.run
+    # must still intercept the call (test_codex_receives_contract.py reads the brief there).
+    proc = (runner or subprocess.run)(cmd, input=payload, **kwargs)
     if decode:
         proc.stdout = _text(proc.stdout)
         proc.stderr = _text(proc.stderr)

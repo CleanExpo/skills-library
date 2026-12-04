@@ -42,7 +42,9 @@ def captured_brief() -> str:
 
     def fake_run(cmd, **kw):
         if cmd[0] == "/usr/bin/true":
-            seen["brief"] = kw.get("input", "")
+            data = kw.get("input", b"")
+            # The brief leaves as UTF-8 bytes (stdin_bytes.run), never text-mode str.
+            seen["brief"] = data.decode("utf-8") if isinstance(data, bytes) else data
         return types.SimpleNamespace(returncode=0, stdout="", stderr="")
 
     @contextlib.contextmanager

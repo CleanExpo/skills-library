@@ -123,6 +123,16 @@ class HelperTests(unittest.TestCase):
             with self.subTest(key), self.assertRaises(TypeError):
                 stdin_bytes.run([sys.executable, "-c", "pass"], "x", **{key: True})
 
+    def test_a_replaced_subprocess_run_is_still_called(self):
+        # The default runner is looked up at call time. Bound as a default argument, it
+        # ignored tests that replace subprocess.run (test_codex_receives_contract.py).
+        from unittest import mock
+        fake = mock.Mock(return_value=subprocess.CompletedProcess(["x"], 0, b"", b""))
+        with mock.patch.object(subprocess, "run", fake):
+            stdin_bytes.run(["x"], "a\n", capture_output=True)
+        fake.assert_called_once()
+        self.assertEqual(fake.call_args.kwargs["input"], b"a\n")
+
     def test_an_injected_runner_receives_bytes(self):
         seen = {}
 

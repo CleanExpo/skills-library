@@ -3876,6 +3876,18 @@ def start_full_suite(root: Path, repo: str, branch: str, head: str, base: str, r
 MERGE_READY = Path(__file__).resolve().parent / "pr_merge_ready.py"
 
 
+def _stdin_bytes():
+    """The one owner of feeding a child's stdin (scripts/stdin_bytes.py: bytes, never text
+    mode, which on Windows turned each line end into CR LF and broke git). Imported on
+    first use: this file is also loaded by path, and copied alone by tests that never
+    feed stdin."""
+    scripts = str(MERGE_READY.parent)
+    if scripts not in sys.path:
+        sys.path.append(scripts)
+    import stdin_bytes
+    return stdin_bytes
+
+
 def _merge_ready_module():
     # pr_merge_ready imports its sibling receipt_autopublish by bare name, which resolves only
     # when this folder is on sys.path (true when the gate runs as a script, not when imported).
@@ -4537,9 +4549,10 @@ def wsl_delegated_hook(distro: str | None, cd: str | None, inner: list[str],
     args = ["wsl.exe", *(["-d", distro] if distro else []), *(["--cd", cd] if cd else []),
             "--", "bash", "-lc", WSL_GATE]
     try:
-        proc = runner(args, input=json.dumps(payload), text=True, capture_output=True, timeout=1800,
-                      cwd=None if cd else start_dir)
-    except (OSError, subprocess.SubprocessError) as exc:
+        stdin_bytes = _stdin_bytes()
+        proc = stdin_bytes.run(args, json.dumps(payload), runner=runner, capture_output=True,
+                               timeout=1800, cwd=None if cd else start_dir)
+    except (OSError, subprocess.SubprocessError, ImportError) as exc:  # no helper: fail closed
         sys.stderr.write(f"PR release gate BLOCKED: the release gate inside WSL could not run ({exc})\n")
         return 2
     sys.stdout.write(proc.stdout or "")
@@ -5013,8 +5026,9 @@ def content_patch_id(root: Path, base: str, head: str) -> str:
         raise ValueError(f"could not diff {base[:12]}..{head[:12]}: {diff.stderr.decode(errors='replace')[:200]}")
     if not diff.stdout.strip():
         raise ValueError(f"{base[:12]}..{head[:12]} has no diff; nothing was reviewed to carry")
-    proc = subprocess.run(["git", "patch-id", "--verbatim"], input=diff.stdout,
-                          cwd=root, capture_output=True)
+    stdin_bytes = _stdin_bytes()
+    proc = stdin_bytes.run(["git", "patch-id", "--verbatim"], diff.stdout, decode=False,
+                           cwd=root, capture_output=True)
     lines = proc.stdout.decode(errors="replace").splitlines()
     value = lines[0].split()[0] if len(lines) == 1 and lines[0].split() else ""
     if proc.returncode or not SHA40.fullmatch(value):

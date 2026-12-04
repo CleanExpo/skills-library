@@ -146,6 +146,7 @@ run  skills/pr-release-gate/tests/test_ci_mirror_exemptions.py
 run  skills/pr-release-gate/tests/test_ci_mirror_unshallow_error.py
 run  skills/pr-release-gate/tests/test_ci_mirror_carsi_receipt_job.py
 run  skills/pr-release-gate/tests/test_ci_mirror_checkout_origin.py
+run  skills/pr-release-gate/tests/test_stdin_bytes.py
 run  skills/pr-release-gate/tests/test_ci_mirror_expressions.py
 run  skills/pr-release-gate/tests/test_ci_mirror_fresh_job.py
 run  skills/pr-release-gate/tests/test_ci_mirror_gate_repairs.py

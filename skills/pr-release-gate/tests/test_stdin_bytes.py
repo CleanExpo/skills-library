@@ -322,6 +322,12 @@ ECHO_BYTES = "import sys; sys.stdout.write(sys.stdin.buffer.read().hex())"
 
 
 class HelperTests(unittest.TestCase):
+    def test_fed_text_reads_bytes_and_refuses_text_mode(self):
+        self.assertEqual(stdin_bytes.fed_text({"input": "zwei é\n".encode("utf-8")}), "zwei é\n")
+        for bad in ({"input": "text\n"}, {}):
+            with self.subTest(bad), self.assertRaises(TypeError):
+                stdin_bytes.fed_text(bad)
+
     def test_str_is_sent_as_utf8_with_lf_exactly(self):
         data = "update a b\nzwei é\n"
         proc = stdin_bytes.run([sys.executable, "-c", ECHO_BYTES], data,

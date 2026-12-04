@@ -26,6 +26,7 @@ from unittest import mock
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import independent_review as review  # noqa: E402
+import stdin_bytes  # noqa: E402
 
 BASE, HEAD = "a" * 40, "b" * 40
 REAL_RUN = subprocess.run
@@ -133,8 +134,9 @@ class LaneEnvironmentTests(unittest.TestCase):
         self.assertIn(("--add-dir", str(tmp)), pairs, "the sandbox must be told it may write the temp folder")
         self.assertIn(("-c", "allow_login_shell=false"), pairs,
                       "without this the login shell resets TMPDIR outside the sandbox (reproduced 12/11)")
-        self.assertIn("Temp folders:", kw["input"])
-        self.assertIn(str(tmp), kw["input"], "the brief must name the literal folder")
+        brief = stdin_bytes.fed_text(kw)
+        self.assertIn("Temp folders:", brief)
+        self.assertIn(str(tmp), brief, "the brief must name the literal folder")
 
     def test_cursor_lane_gets_a_writable_temp_folder(self):
         h = self.check_lane_env("lane_cursor")
@@ -496,7 +498,7 @@ class CodexPreflightTests(unittest.TestCase):
             if isinstance(argv, list) and argv and str(argv[0]).startswith("git"):
                 return REAL_RUN(argv, **kw)
             self.argvs.append((argv, kw))
-            nonce = kw["input"].split("preflight-")[1].split('"')[0]
+            nonce = stdin_bytes.fed_text(kw).split("preflight-")[1].split('"')[0]
             behaviour(nonce, Path(kw["env"]["TMPDIR"]))
             return subprocess.CompletedProcess(argv, 0, "DONE", "")
 

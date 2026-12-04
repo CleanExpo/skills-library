@@ -46,6 +46,19 @@ def run(cmd, data, *, runner=None, decode: bool = True, **kwargs):
     return proc
 
 
+def fed_text(kwargs) -> str:
+    """What a replaced subprocess.run received on stdin, decoded as UTF-8 text.
+
+    The one reader of this module's wire format, for test fakes: a fake that read
+    kwargs["input"] itself silently depended on text mode, and nine tests broke when the
+    feed became bytes (04/12/2026). This refuses anything but bytes, so a fake also fails
+    if a caller ever feeds stdin in text mode again."""
+    data = kwargs.get("input")
+    if not isinstance(data, (bytes, bytearray)):
+        raise TypeError(f"stdin was fed as {type(data).__name__}, not bytes")
+    return bytes(data).decode("utf-8")
+
+
 def _text(value):
     if isinstance(value, (bytes, bytearray)):
         return bytes(value).decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")

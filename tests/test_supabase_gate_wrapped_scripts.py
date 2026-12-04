@@ -233,17 +233,21 @@ class ReadingAScriptNeverGrantsAPass(GateCase):
 
 
 class EstateRunnerConstructs(GateCase):
+    # The third form is the call refused on 05/12/2026: a double-quoted path holding spaces.
     FORMS = ("{s} verify Repo row",
-             "env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=gc.auto GIT_CONFIG_VALUE_0=0 {s} apply Repo row")
+             "env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=gc.auto GIT_CONFIG_VALUE_0=0 {s} apply Repo row",
+             '"{p}" plan RestoreAssist')
 
     def check(self, body: str, naming: str | None):
-        s = shlex.quote(str(self.script("estate", body)))
+        path = self.script("estate", body)
+        s = shlex.quote(str(path))
         for form in self.FORMS:
             with self.subTest(form=form):
+                command = form.format(s=s, p=path)
                 if naming:
-                    self.assert_blocks(form.format(s=s), naming)
+                    self.assert_blocks(command, naming)
                 else:
-                    self.assert_permits(form.format(s=s))
+                    self.assert_permits(command)
 
     def test_the_read_only_runner_is_permitted(self):
         self.check(ESTATE_LIKE, None)

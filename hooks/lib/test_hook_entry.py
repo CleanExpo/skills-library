@@ -163,6 +163,7 @@ def release_installer(tmp: Path) -> Installer:
              REPO / "skills" / "pr-release-gate" / "scripts" / "install_pr_release_gate.py")
     m.SETTINGS = tmp / "settings.json"
     m.GATE = Path("/opt/pr-release-gate-test/pr_release_gate.py")
+    m.PROBE = lambda command: True     # the rules here are for a gate that serves every tool
     return Installer("pr_release_gate", m, m.SETTINGS, m.MATCHERS, m.hook_command(),
                      m.install_claude_hook)
 
@@ -173,6 +174,7 @@ def supabase_installer(tmp: Path) -> Installer:
     m.SETTINGS = tmp / "settings.json"
     m.HOOK = tmp / "supabase_write_gate.py"
     m.HOOK.write_text("# stand-in\n", encoding="utf-8")
+    m.PROBE = lambda command: True
 
     def run():
         assert m.main() == 0

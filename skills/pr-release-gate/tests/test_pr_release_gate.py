@@ -336,6 +336,8 @@ class GateTests(unittest.TestCase):
                 ["python3", str(ROOT / "scripts/install_pr_release_gate.py")],
                 env=env, check=True, text=True, capture_output=True,
             )
+            # The installer runs the gate once to ask what it serves; only the push may count.
+            marker.unlink(missing_ok=True)
             preserved = prior_hooks / "pre-push.before-pr-release-gate"
             self.assertEqual(preserved.read_text(), "#!/bin/sh\ncat >/dev/null\n")
             installed = prior_hooks / "pre-push"

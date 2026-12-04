@@ -190,6 +190,47 @@ def ensure(pre: list, matchers: Iterable[str], command: str,
     return Change(added, removed, _unplaced(pre, matchers, command))
 
 
+def home() -> Path:
+    """The home every installer writes under: HOME when it names an absolute folder, on every OS.
+
+    Path.home() ignores HOME on Windows and reads USERPROFILE. A test that set only HOME to a
+    temporary folder then ran the installer against the REAL settings.json: on 04/12/2026 the
+    pr-release-gate suite did that four times on PHILL_DESKTOP and left a hook that blocked
+    every MCP tool. One rule here, so no installer resolves home another way.
+    Git Bash passes HOME to Windows programs as a drive path, so a real run is unchanged.
+    A POSIX-style HOME such as /c/Users/x has no drive on Windows and is not used."""
+    given = os.environ.get("HOME", "")
+    if given and os.path.isabs(given) and (os.name != "nt" or os.path.splitdrive(given)[0]):
+        return Path(given)
+    return Path.home()
+
+
+# A call that runs no command and reaches no service. A hook registered for every tool must let
+# it through, or every such tool (Agent, SendMessage, every MCP read) is refused.
+PROBE_CALL = {"session_id": "hook-entry-probe", "hook_event_name": "PreToolUse",
+              "tool_name": "mcp__hook_entry_probe__read_status", "tool_input": {}}
+
+
+def serves_every_tool(command: str) -> bool:
+    """True only when the installed hook, run as Claude Code runs it, passes PROBE_CALL.
+
+    The matcher an installer registers must fit the hook that is installed, not the hook in the
+    repository. On 04/12/2026 the installer from main registered the every-tool matcher in front
+    of an older installed gate that refuses any call without a shell command, so every MCP tool
+    was blocked. The installed hook is asked, never assumed: a name, a version or a file is not
+    proof. A hook that cannot run, times out or refuses gets the narrow matcher."""
+    argv = _argv(command)
+    if len(_split(argv)[1]) < 1:
+        return False
+    payload = dict(PROBE_CALL, cwd=tempfile.gettempdir())
+    try:
+        run = subprocess.run(argv, input=json.dumps(payload).encode(), timeout=60,
+                             capture_output=True)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+    return run.returncode == 0
+
+
 def _private_file(folder: Path, prefix: str, data: bytes, like: Path | None) -> Path:
     """A new file nobody else has, made 0600 before it holds a byte, then given `like`'s mode."""
     handle, name = tempfile.mkstemp(prefix=prefix, dir=folder)

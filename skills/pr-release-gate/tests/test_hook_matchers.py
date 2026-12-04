@@ -28,6 +28,7 @@ class HookMatchers(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.installer = load_installer()
         self.installer.SETTINGS = Path(self.tmp.name) / "settings.json"
+        self.installer.PROBE = lambda command: True     # a gate that serves every tool
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -49,6 +50,72 @@ class HookMatchers(unittest.TestCase):
         self.installer.install_claude_hook()
         self.installer.install_claude_hook()
         self.assertEqual(sorted(self.gate_matchers()), [self.installer.MATCHER])
+
+
+# Stand-in gates, run for real by the installer's probe. OLD_GATE acts like the gate installed on
+# PHILL_DESKTOP on 04/12/2026: it refuses any call without a shell command.
+OLD_GATE = """import json, sys
+payload = json.load(sys.stdin)
+if not (payload.get("tool_input") or {}).get("command"):
+    sys.stderr.write("PR release gate BLOCKED: missing hook command\\n")
+    sys.exit(2)
+"""
+NEW_GATE = "import json, sys\njson.load(sys.stdin)\n"
+
+
+class MatcherFitsTheInstalledGate(unittest.TestCase):
+    """The every-tool matcher is registered only in front of a gate that passes a call with no
+    shell command. On 04/12/2026 it was registered in front of an OLD_GATE and every MCP tool,
+    Agent and SendMessage call was refused."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.installer = load_installer()
+        self.installer.SETTINGS = Path(self.tmp.name) / "settings.json"
+        self.installer.GATE = Path(self.tmp.name) / "pr_release_gate.py"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def matchers(self) -> list[str]:
+        pre = json.loads(self.installer.SETTINGS.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
+        return sorted(item["matcher"] for item in pre
+                      if any("pr_release_gate.py" in h.get("command", "")
+                             for h in item.get("hooks", [])))
+
+    def install(self, gate: str, settings: dict | None = None) -> list[str]:
+        self.installer.GATE.write_text(gate, encoding="utf-8")
+        if settings is not None:
+            self.installer.SETTINGS.write_text(json.dumps(settings), encoding="utf-8")
+        self.installer.install_claude_hook()
+        return self.matchers()
+
+    def test_old_gate_gets_the_shells_only(self):
+        self.assertEqual(self.install(OLD_GATE), ["Bash|PowerShell"])
+
+    def test_old_gate_loses_a_wide_entry_left_by_an_earlier_run(self):
+        wide = {"hooks": {"PreToolUse": [{"matcher": self.installer.MATCHER, "hooks": [
+            {"type": "command", "command": self.installer.hook_command()}]}]}}
+        self.assertEqual(self.install(OLD_GATE, wide), ["Bash|PowerShell"])
+
+    def test_gate_that_serves_every_tool_gets_the_wide_matcher(self):
+        self.assertEqual(self.install(NEW_GATE), [self.installer.MATCHER])
+
+    def test_missing_gate_gets_the_shells_only(self):
+        self.installer.install_claude_hook()
+        self.assertEqual(self.matchers(), ["Bash|PowerShell"])
+
+
+class InstallerHomeIsHome(unittest.TestCase):
+    """A test that sets HOME must never reach the real settings.json. Path.home() ignores HOME
+    on Windows, and on 04/12/2026 test_pr_release_gate.py wrote the real file four times."""
+
+    def test_settings_follow_home_on_every_os(self):
+        import os
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as raw, mock.patch.dict(os.environ, {"HOME": raw}):
+            installer = load_installer()
+        self.assertEqual(installer.SETTINGS, Path(raw) / ".claude" / "settings.json")
 
 
 if __name__ == "__main__":

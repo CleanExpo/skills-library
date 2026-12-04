@@ -13,10 +13,10 @@ from pathlib import Path
 # The shared rule for which hook entry is ours. No fallback: an installer that cannot
 # load the rule must stop, not guess.
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "hooks" / "lib"))
-from hook_entry import register  # noqa: E402
+from hook_entry import home, register, serves_every_tool  # noqa: E402
 from tool_call import MATCHER, RETIRED_SHELLS  # noqa: E402
 
-HOME = Path.home()
+HOME = home()     # HOME first on every OS: a test that sets HOME must never reach the real file
 SETTINGS = HOME / ".claude" / "settings.json"
 GATE = HOME / ".claude" / "skills" / "pr-release-gate" / "scripts" / "pr_release_gate.py"
 DEFAULT_HOOKS = HOME / ".config" / "git" / "hooks"
@@ -57,13 +57,27 @@ def hook_command() -> str:
 # Any name on such a list left the next shell open, so the hook is registered for every tool that
 # can act and reads what the call does (UNI-3634).
 MATCHERS = (MATCHER,)
+# The matcher for an installed gate that judges shell commands only. One item, so the gate never
+# runs twice on a Bash call (UNI-3522).
+SHELL_MATCHER = "|".join(RETIRED_SHELLS)
+# Asks the installed gate whether it passes a call with no shell command (hooks/lib/hook_entry.py).
+PROBE = serves_every_tool
 
 
 def install_claude_hook() -> None:
     # One sound entry under each matcher, by the one shared rule (hooks/lib/hook_entry.py).
     # An entry from before GATE was quoted (RA-7791), under another Python, or with a timeout
     # (UNI-3522) is this gate, and gets no twin.
-    register(SETTINGS, MATCHERS, hook_command(), RETIRED_SHELLS)
+    command = hook_command()
+    if PROBE(command):
+        register(SETTINGS, MATCHERS, command, RETIRED_SHELLS)
+        return
+    # The installed gate refuses every call that carries no shell command. Under MATCHER it would
+    # block every MCP tool, Agent and SendMessage, as it did on 04/12/2026. Register the shells
+    # only, and move a wide entry left by an earlier run back to them.
+    print("pr-release-gate: the installed gate judges shell commands only; registering "
+          f"{SHELL_MATCHER}. Update {GATE} and rerun to cover every tool.", file=sys.stderr)
+    register(SETTINGS, (SHELL_MATCHER,), command, (MATCHER, *RETIRED_SHELLS))
 
 
 def configured_hooks_path() -> Path | None:

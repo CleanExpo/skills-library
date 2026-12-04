@@ -13,10 +13,10 @@ from pathlib import Path
 # The shared rule for which hook entry is ours. No fallback: an installer that cannot
 # load the rule must stop, not guess.
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "hooks" / "lib"))
-from hook_entry import register  # noqa: E402
+from hook_entry import home, probe_hook, register_fitting  # noqa: E402
 from tool_call import MATCHER, RETIRED_SHELLS  # noqa: E402
 
-HOME = Path.home()
+HOME = home()     # HOME first on every OS: a test that sets HOME must never reach the real file
 SETTINGS = HOME / ".claude" / "settings.json"
 GATE = HOME / ".claude" / "skills" / "pr-release-gate" / "scripts" / "pr_release_gate.py"
 DEFAULT_HOOKS = HOME / ".config" / "git" / "hooks"
@@ -57,13 +57,22 @@ def hook_command() -> str:
 # Any name on such a list left the next shell open, so the hook is registered for every tool that
 # can act and reads what the call does (UNI-3634).
 MATCHERS = (MATCHER,)
+# The matcher for an installed gate that judges shell commands only. One item, so the gate never
+# runs twice on a Bash call (UNI-3522).
+SHELL_MATCHER = "|".join(RETIRED_SHELLS)
+# Asks the installed gate whether it passes a call with no shell command (hooks/lib/hook_entry.py).
+PROBE = probe_hook
 
 
 def install_claude_hook() -> None:
     # One sound entry under each matcher, by the one shared rule (hooks/lib/hook_entry.py).
     # An entry from before GATE was quoted (RA-7791), under another Python, or with a timeout
     # (UNI-3522) is this gate, and gets no twin.
-    register(SETTINGS, MATCHERS, hook_command(), RETIRED_SHELLS)
+    # MATCHER only in front of a gate that passes a call with no shell command; an older gate
+    # under MATCHER blocked every MCP tool, Agent and SendMessage on 04/12/2026 (UNI-3774).
+    # register_fitting retires every other matcher this installer ever wrote into the chosen one.
+    register_fitting(SETTINGS, hook_command(), MATCHER, (SHELL_MATCHER,), RETIRED_SHELLS,
+                     probe=PROBE)
 
 
 def configured_hooks_path() -> Path | None:
@@ -235,6 +244,9 @@ def install_git_hook() -> None:
 def main() -> None:
     if not GATE.exists():
         raise SystemExit(f"missing gate: {GATE}")
+    # Every refusal before any write: a relative core.hooksPath must stop the run before
+    # settings.json or the key is touched, not after (UNI-3774).
+    active_hooks_path()
     install_key()
     install_claude_hook()
     install_git_hook()

@@ -190,6 +190,115 @@ def ensure(pre: list, matchers: Iterable[str], command: str,
     return Change(added, removed, _unplaced(pre, matchers, command))
 
 
+def home() -> Path:
+    """The home every installer writes under: HOME when it names an absolute folder, on every OS.
+
+    Path.home() ignores HOME on Windows and reads USERPROFILE. A test that set only HOME to a
+    temporary folder then ran the installer against the REAL settings.json: on 04/12/2026 the
+    pr-release-gate suite did that four times on PHILL_DESKTOP and left a hook that blocked
+    every MCP tool. One rule here, so no installer resolves home another way.
+    Git Bash passes HOME to Windows programs as a drive path, so a real run is unchanged.
+    A POSIX-style HOME such as /c/Users/x has no drive on Windows and is not used."""
+    given = os.environ.get("HOME", "")
+    if given and os.path.isabs(given) and (os.name != "nt" or os.path.splitdrive(given)[0]):
+        return Path(given)
+    return Path.home()
+
+
+# A call that runs no command and reaches no service. A hook registered for every tool must let
+# it through, or every such tool (Agent, SendMessage, every MCP read) is refused.
+PROBE_CALL = {"session_id": "hook-entry-probe", "hook_event_name": "PreToolUse",
+              "tool_name": "mcp__hook_entry_probe__read_status", "tool_input": {}}
+
+
+SERVES, REFUSES, UNKNOWN = "serves", "refuses", "unknown"
+
+
+def probe_hook(command: str) -> str:
+    """Ask the INSTALLED hook, run as Claude Code runs it, what it does with PROBE_CALL.
+
+    The matcher an installer registers must fit the hook that is installed, not the hook in the
+    repository. On 04/12/2026 the installer from main registered the every-tool matcher in front
+    of an older installed gate that refuses any call without a shell command, so every MCP tool
+    was blocked. The hook is asked, never assumed: a name, a version or a file is not proof.
+
+    Three answers, because "could not ask" is not "said no" (review of UNI-3774, round 2): a
+    timeout taken for a refusal moved a working every-tool gate back to the shells and left MCP
+    merges unguarded.
+      SERVES   exit 0, and stdout empty or JSON that neither denies, asks nor blocks.
+      REFUSES  exit 2, or exit 0 with JSON that denies, asks or blocks.
+      UNKNOWN  anything else: no script file, no start, a timeout, another exit code, or stdout
+               that is not understood."""
+    argv = _argv(command)
+    tail = _split(argv)[1]
+    if not tail or not os.path.isfile(tail[0]):
+        return UNKNOWN
+    payload = dict(PROBE_CALL, cwd=tempfile.gettempdir())
+    try:
+        run = subprocess.run(argv, input=json.dumps(payload).encode(), timeout=60,
+                             capture_output=True)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return UNKNOWN
+    if run.returncode == 2:
+        return REFUSES
+    if run.returncode != 0:
+        return UNKNOWN
+    return _answer_on_stdout(run.stdout)
+
+
+def serves_every_tool(command: str) -> bool:
+    return probe_hook(command) == SERVES
+
+
+def _answer_on_stdout(stdout: bytes) -> str:
+    """SERVES for nothing on stdout or JSON that lets the call run; REFUSES for JSON that denies,
+    asks or blocks (a hook can refuse with exit 0); UNKNOWN for anything not understood."""
+    text = stdout.decode("utf-8", "replace").strip()
+    if not text:
+        return SERVES
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return UNKNOWN
+    if not isinstance(data, dict):
+        return UNKNOWN
+    out = data.get("hookSpecificOutput")
+    if data.get("continue") is False or data.get("decision") in ("block", "deny") \
+            or (isinstance(out, dict) and out.get("permissionDecision") in ("deny", "ask")):
+        return REFUSES
+    if out is None or (isinstance(out, dict) and out.get("permissionDecision") in (None, "allow")):
+        return SERVES
+    return UNKNOWN
+
+
+def register_fitting(settings: Path, command: str, wide: str, narrow: Iterable[str],
+                     earlier: Iterable[str] = (), probe=None) -> Change:
+    """register() under the matcher that fits the INSTALLED hook, moving every other one there.
+
+    `wide` when probe_hook(command) (or `probe`) answers SERVES, `narrow` when it answers REFUSES.
+    On UNKNOWN nothing is written and the installer stops: settings.json keeps whatever guarded
+    it before. Every matcher this installer could have written -- the other choice and `earlier`
+    -- is retired into the chosen one, so a move in either direction leaves one entry and no twin
+    (UNI-3522), and a wide entry never outlives a refusal. Review of UNI-3774 found each installer
+    handling only part of that list; the list now lives here, once. `narrow` with more than one
+    matcher is joined into one anchored pattern, because only one matcher can take retired
+    entries. A `probe` may answer True/False for SERVES/REFUSES."""
+    answer = (probe or probe_hook)(command)
+    answer = {True: SERVES, False: REFUSES}.get(answer, answer) if isinstance(answer, bool) \
+        else answer
+    if answer not in (SERVES, REFUSES):
+        raise SystemExit(f"could not tell whether the installed hook serves every tool "
+                         f"({command}); settings.json left unchanged. Fix the hook and rerun.")
+    narrow = list(narrow)
+    one_narrow = narrow[0] if len(narrow) == 1 else "^(?:" + "|".join(narrow) + ")$"
+    chosen = wide if answer == SERVES else one_narrow
+    if chosen != wide:
+        print(f"the installed hook refuses a call with no command; registering {chosen} only. "
+              "Update the installed hook and rerun to cover every tool.", file=sys.stderr)
+    retired = [m for m in dict.fromkeys([wide, one_narrow, *narrow, *earlier]) if m != chosen]
+    return register(settings, (chosen,), command, retired)
+
+
 def _private_file(folder: Path, prefix: str, data: bytes, like: Path | None) -> Path:
     """A new file nobody else has, made 0600 before it holds a byte, then given `like`'s mode."""
     handle, name = tempfile.mkstemp(prefix=prefix, dir=folder)

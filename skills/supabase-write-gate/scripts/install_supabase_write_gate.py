@@ -21,13 +21,15 @@ from pathlib import Path
 # The shared rule for which hook entry is ours. No fallback: an installer that cannot
 # load the rule must stop, not guess.
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "hooks" / "lib"))
-from hook_entry import register  # noqa: E402
+from hook_entry import home, probe_hook, register_fitting  # noqa: E402
 from tool_call import MATCHER, RETIRED_SHELLS, RETIRED_SUPABASE  # noqa: E402
 
-SETTINGS = Path.home() / ".claude" / "settings.json"
-HOOK = Path.home() / ".claude" / "hooks" / "PreToolUse" / "supabase_write_gate.py"
+SETTINGS = home() / ".claude" / "settings.json"     # HOME first on every OS (hook_entry.home)
+HOOK = home() / ".claude" / "hooks" / "PreToolUse" / "supabase_write_gate.py"
 MATCHERS = (MATCHER,)
 RETIRED = (RETIRED_SUPABASE, *RETIRED_SHELLS)
+# Asks the installed hook whether it passes a call with no command (hooks/lib/hook_entry.py).
+PROBE = probe_hook
 
 
 def hook_command() -> str:
@@ -49,7 +51,10 @@ def main() -> int:
     # One sound entry under each matcher, by the one shared rule (hooks/lib/hook_entry.py).
     # Reviews of a7ea0f3b, db611864, 5b79b600 and 62e07dd6 each found an entry taken for the gate
     # that was not one (lookalike name, echo, "async": true, "type": "prompt").
-    register(SETTINGS, MATCHERS, hook_command(), RETIRED)
+    # MATCHER only in front of a hook that passes a call with no command (UNI-3774); otherwise
+    # the old list, joined into one anchored matcher. Either way every other matcher this
+    # installer ever wrote is retired into the chosen one.
+    register_fitting(SETTINGS, hook_command(), MATCHER, RETIRED, probe=PROBE)
     return 0
 
 

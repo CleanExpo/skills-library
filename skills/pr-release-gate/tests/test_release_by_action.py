@@ -324,6 +324,7 @@ class TheInstallerRegistersOneBroadMatcher(unittest.TestCase):
         spec.loader.exec_module(module)
         with tempfile.TemporaryDirectory() as tmp:
             module.SETTINGS = Path(tmp) / "settings.json"
+            module.PROBE = lambda command: True     # a gate that serves every tool
             module.install_claude_hook()
             pre = json.loads(module.SETTINGS.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
         self.assertEqual([i["matcher"] for i in pre],

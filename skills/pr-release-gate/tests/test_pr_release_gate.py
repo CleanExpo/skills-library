@@ -336,6 +336,8 @@ class GateTests(unittest.TestCase):
                 ["python3", str(ROOT / "scripts/install_pr_release_gate.py")],
                 env=env, check=True, text=True, capture_output=True,
             )
+            # The installer runs the gate once to ask what it serves; only the push may count.
+            marker.unlink(missing_ok=True)
             preserved = prior_hooks / "pre-push.before-pr-release-gate"
             self.assertEqual(preserved.read_text(), "#!/bin/sh\ncat >/dev/null\n")
             installed = prior_hooks / "pre-push"
@@ -392,6 +394,9 @@ class InstallClaudeHookTests(unittest.TestCase):
         # mini's TMPDIR is on "/Volumes/Mini Mini 2T Storage", which made it two commands.
         self.installer.GATE = Path("/opt/pr-release-gate-test/pr_release_gate.py")
         self.installer.SETTINGS = base / "settings.json"
+        # These cases are about which entry counts as the gate, for a gate that serves every
+        # tool. Which matcher fits which installed gate is tested in test_hook_matchers.py.
+        self.installer.PROBE = lambda command: True
 
     def tearDown(self):
         self.tmp.cleanup()

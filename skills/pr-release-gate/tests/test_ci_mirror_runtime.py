@@ -344,6 +344,208 @@ class InternalExecRootTests(unittest.TestCase):
             self.assertIn("/Volumes", str(cm.exception))
 
 
+def _repo_with_workflow(d: Path, run: str) -> Path:
+    """A repository on a `feature` branch whose one pull_request step runs `run`."""
+    import subprocess
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(d), "-c", "user.email=t@t", "-c", "user.name=t", *args],
+                       check=True, capture_output=True)
+
+    (d / ".github" / "workflows").mkdir(parents=True)
+    (d / ".github" / "workflows" / "ci.yml").write_text(
+        "name: planted\non: pull_request\njobs:\n  planted:\n    runs-on: self-hosted\n"
+        "    steps:\n      - name: s\n        run: " + run + "\n")
+    git("init", "-q", "-b", "main")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    git("checkout", "-qb", "feature")
+    (d / "f").write_text("x")
+    git("add", ".")
+    git("commit", "-qm", "change")
+    return d
+
+
+@unittest.skipUnless(sys.platform == "darwin", "the seal is macOS sandbox-exec; elsewhere the "
+                                               "mirror says not-sealed and only GitHub proves it")
+class AccountFileSealTests(unittest.TestCase):
+    """UNI-3794. GitHub runs the checks as another account, on a machine with none of this
+    account's files. A job's empty HOME does not hide them: `pwd.getpwuid` and an absolute
+    path still reach the real home. On 05/12/2026 a test read this account's installed job
+    file, passed both local mirrors and failed on GitHub (pull request 364, head 07fe3998).
+
+    The "account home" here is a planted folder, so nothing real is read or written."""
+
+    # The incident's shape: the home is found without HOME, and an installed file is read.
+    PLANTED = ("import sys\nfrom pathlib import Path\n"
+               "Path(sys.argv[1]).read_bytes()\nprint('read the installed file')\n")
+
+    def setUp(self):
+        base = Path(os.path.realpath(tempfile.mkdtemp()))
+        self.addCleanup(shutil.rmtree, base, True)
+        self.base = base
+        self.home = base / "account-home"
+        self.job = self.home / "Library" / "LaunchAgents" / "planted.plist"
+        self.job.parent.mkdir(parents=True)
+        self.job.write_text("installed")
+        (self.home / ".claude").mkdir()
+        (self.home / ".claude" / "rules.md").write_text("installed")
+        self.reader = base / "reader.py"
+        self.reader.write_text(self.PLANTED)
+        patch = mock.patch.object(mirror, "account_home", return_value=self.home)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def _mirror(self, root: Path, path_prefix: str = ""):
+        """The whole mirror, as the gate runs it, in this process so the home is the planted one."""
+        import contextlib
+        import io
+        import json
+        out = self.base / "report.json"
+        args = mirror._parser().parse_args(["--repo", str(root), "--base", "main",
+                                            "--json", str(out)])
+        env = {"PATH": f"{path_prefix}{os.pathsep}{os.environ['PATH']}"} if path_prefix else {}
+        printed = io.StringIO()
+        with mock.patch.object(mirror, "STATE", self.base / "state"), \
+                mock.patch.dict(os.environ, env), contextlib.redirect_stdout(printed):
+            code = mirror._mirror(args, root, mirror.git(root, "rev-parse", "HEAD"), out)
+        return code, json.loads(out.read_text()), printed.getvalue()
+
+    def _root(self, run: str, at: Path | None = None) -> Path:
+        root = at or self.base / "repo"
+        root.mkdir(parents=True)
+        return _repo_with_workflow(root, run)
+
+    def _read(self, target: Path) -> str:
+        return f"python3 {shlex.quote(str(self.reader))} {shlex.quote(str(target))}"
+
+    def _step(self, report) -> dict:
+        return [r for r in report["results"] if r["step"] == "s"][0]
+
+    def test_a_step_that_reads_an_installed_account_file_fails_as_on_github(self):
+        code, report, printed = self._mirror(self._root(self._read(self.job)))
+        step = self._step(report)
+        self.assertEqual(step["status"], "FAIL", printed)
+        self.assertIn("FileNotFoundError", step["detail"])  # the runner's own words for it
+        self.assertEqual((code, report["verdict"]), (1, "FAIL"))
+        self.assertEqual(report["account_files"]["status"], "sealed")
+        self.assertIn("account_files=sealed", printed)
+
+    def test_the_same_run_passes_when_the_step_reads_only_the_checkout(self):
+        # the control: the planted read is what turns the run red, not the seal itself
+        code, report, printed = self._mirror(self._root(self._read(Path("f"))))
+        self.assertEqual((code, report["verdict"]), (0, "PASS"), printed)
+
+    def test_the_same_step_passes_when_the_seal_is_off(self):
+        # the old mirror: with nothing sealed, the planted read passes
+        off = mirror.AccountSeal([], "not-sealed", "test", [])
+        with mock.patch.object(mirror, "account_seal", return_value=off):
+            code, report, printed = self._mirror(self._root(self._read(self.job)))
+        self.assertEqual((code, report["verdict"]), (0, "PASS"), printed)
+
+    def test_a_checkout_and_tools_under_the_account_home_still_run(self):
+        # the MacBook and the GitHub runner keep their checkout under the account home
+        tools = self.home / ".local" / "bin"
+        tools.mkdir(parents=True)
+        shim = tools / "estate-note"
+        shim.write_text("#!/bin/sh\necho installed\n")
+        shim.chmod(0o755)
+        linked = self.home / ".local" / "opt" / "tool"
+        linked.mkdir(parents=True)
+        (linked / "run").write_text("#!/bin/sh\necho toolchain\n")
+        (linked / "run").chmod(0o755)
+        (tools / "tool").symlink_to(linked / "run")
+        root = self._root("cat f && git rev-parse HEAD && tool", at=self.home / "code" / "repo")
+        code, report, printed = self._mirror(root, path_prefix=str(tools))
+        self.assertEqual((code, report["verdict"]), (0, "PASS"), self._step(report)["detail"])
+
+    def test_a_python_venv_on_path_under_the_home_stays_that_venv(self):
+        # hide its pyvenv.cfg and the same python3 silently becomes the system one
+        import subprocess
+        venv = self.home / "work" / "tools"
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+        script = venv / "bin" / "venv-tool"
+        script.write_text("#!/bin/sh\necho from-the-venv\n")
+        script.chmod(0o755)
+        check = "import sys; sys.exit(0 if sys.prefix.endswith('tools') else sys.prefix)"
+        root = self._root(f"venv-tool && python3 -c {shlex.quote(check)}")
+        code, report, printed = self._mirror(root, path_prefix=str(venv / "bin"))
+        self.assertEqual((code, report["verdict"]), (0, "PASS"), self._step(report)["detail"])
+
+    def test_a_script_installed_in_a_path_folder_is_hidden(self):
+        # a runner has none of this account's own scripts, though the folder is on PATH
+        tools = self.home / ".local" / "bin"
+        tools.mkdir(parents=True)
+        shim = tools / "estate-note"
+        shim.write_text("#!/bin/sh\necho installed\n")
+        shim.chmod(0o755)
+        code, report, printed = self._mirror(self._root("estate-note"), path_prefix=str(tools))
+        self.assertEqual(self._step(report)["status"], "FAIL", printed)
+
+    def test_a_shortcut_in_the_home_that_leads_out_of_it_is_hidden(self):
+        outside = self.base / "elsewhere"
+        outside.mkdir()
+        (outside / "note").write_text("installed")
+        (self.home / "storage").symlink_to(outside)
+        code, report, printed = self._mirror(self._root(self._read(self.home / "storage" / "note")))
+        self.assertEqual(self._step(report)["status"], "FAIL", printed)
+
+    def test_ps_and_a_steps_own_sandbox_still_work(self):
+        own = '/usr/bin/sandbox-exec -p "(version 1)(allow default)" /usr/bin/true'
+        code, report, printed = self._mirror(self._root(f"/bin/ps -o pid= -p $$ && {own}"))
+        self.assertEqual((code, report["verdict"]), (0, "PASS"), self._step(report)["detail"])
+
+    def test_a_missing_shell_is_still_reported_as_missing(self):
+        root = self._root("exit 0\n        shell: pwsh")
+        with mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}):
+            code, report, printed = self._mirror(root)
+        self.assertIn("is not installed here", self._step(report)["detail"], printed)
+
+    def test_a_seal_that_cannot_be_applied_is_never_a_pass(self):
+        with mock.patch.object(mirror, "SANDBOX_EXEC", "/nonexistent/sandbox-exec"):
+            code, report, printed = self._mirror(self._root(self._read(self.job)))
+        self.assertEqual((code, report["verdict"]), (1, "UNPROVEN-HOST"), printed)
+        self.assertEqual(report["account_files"]["status"], "failed")
+        self.assertIn("account_files=failed", printed)
+
+    def test_a_seal_that_leaves_the_installed_files_readable_is_never_a_pass(self):
+        # positive control: an allow rule wide enough to open the home's own folders
+        with mock.patch.object(mirror, "TOOLCHAIN_HOME", ("Library",)):
+            code, report, printed = self._mirror(self._root("true"))
+        self.assertEqual(report["verdict"], "UNPROVEN-HOST", printed)
+        self.assertIn("LaunchAgents", report["account_files"]["detail"])
+
+    def test_a_mirror_started_inside_a_sealed_step_keeps_the_outer_seal(self):
+        # the gate's own tests run mirrors; a second profile would replace the first one
+        import subprocess
+        root = self._root("true")
+        outer = mirror.account_seal(root, SimpleNamespace(values={}, artifact_store=None))
+        self.assertEqual(outer.status, "sealed", outer.detail)
+        inner = ("import sys; from pathlib import Path; from types import SimpleNamespace\n"
+                 f"sys.path.insert(0, {str(SCRIPTS)!r})\n"
+                 "import ci_mirror as m\n"
+                 f"m.account_home = lambda: Path({str(self.home)!r})\n"
+                 f"s = m.account_seal(Path({str(root)!r}),"
+                 " SimpleNamespace(values={}, artifact_store=None))\n"
+                 "print(s.status, len(s.prefix), s.detail)\n")
+        done = subprocess.run([*outer.prefix, sys.executable, "-c", inner],
+                              capture_output=True, text=True, timeout=120)
+        self.assertTrue(done.stdout.startswith("sealed 0 inherited"),
+                        done.stdout + done.stderr)
+
+    def test_the_checkout_that_is_the_account_home_cannot_be_sealed(self):
+        import subprocess
+        subprocess.run(["git", "init", "-q", str(self.home)], check=True)
+        seal = mirror.account_seal(self.home, SimpleNamespace(values={}, artifact_store=None))
+        self.assertEqual((seal.status, seal.prefix), ("failed", []), seal.detail)
+
+    def test_off_macos_the_report_says_the_files_are_not_hidden(self):
+        seal = mirror.account_seal(self.base, SimpleNamespace(values={}, artifact_store=None),
+                                   platform="linux")
+        self.assertEqual((seal.status, seal.prefix), ("not-sealed", []))
+        self.assertIn("GitHub", seal.detail)
+
+
 def _git_repo(d: str) -> Path:
     import subprocess
     subprocess.run(["git", "init", "-q", d], check=True)

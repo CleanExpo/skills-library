@@ -28,6 +28,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -164,9 +165,12 @@ class BaseCiStateTests(unittest.TestCase):
     # 4: states that are not red ----------------------------------------------------------
 
     def test_green_pending_incomplete_and_none_are_each_named(self):
-        green = [run("CI", 1, 1), run("Lint", 2, 1, conclusion="skipped"),
-                 run("Neutral", 3, 1, conclusion="neutral")]
-        self.assertEqual(self.read(listing(*green))["verdict"], "GREEN")
+        self.assertEqual(self.read(listing(run("CI", 1, 1), run("Lint", 2, 1)))["verdict"],
+                         "GREEN")
+        # skipped and neutral prove nothing ran green: never labelled GREEN.
+        for conclusion in ("skipped", "neutral"):
+            self.assertEqual(self.read(listing(run("CI", 1, 1, conclusion=conclusion)))["verdict"],
+                             "INCOMPLETE")
         self.assertEqual(self.read(listing(run("CI", 1, 1, status="in_progress",
                                                conclusion=None)))["verdict"], "PENDING")
         self.assertEqual(self.read(listing(run("CI", 1, 1, conclusion="cancelled")))["verdict"],
@@ -199,7 +203,15 @@ class BaseCiStateTests(unittest.TestCase):
         no_conclusion = run("CI", 1, 1, conclusion=None)
         no_name = run("CI", 1, 1)
         del no_name["name"]
-        for bad in (no_id, no_conclusion, no_name, "not a run", None):
+        bad_rows = [no_id, no_conclusion, no_name, "not a run", None]
+        for field, value in (("status", None), ("status", "weird"), ("name", None), ("name", " "),
+                             ("html_url", None), ("html_url", "http://elsewhere/x"),
+                             ("run_number", 1.5), ("run_number", True), ("run_number", 0),
+                             ("run_number", "7"), ("workflow_id", True), ("conclusion", 5)):
+            row = run("CI", 1, 1, conclusion="failure")
+            row[field] = value
+            bad_rows.append(row)
+        for bad in bad_rows:
             with self.subTest(bad=bad):
                 self.refused(listing(bad))
 
@@ -221,6 +233,24 @@ class BaseCiStateTests(unittest.TestCase):
             gate._publication_api("repos/a/b/actions/runs", self.root, 1)
         self.assertIn("no answer within 1s", str(caught.exception))
         self.assertLess(time.monotonic() - started, 20)
+
+    def test_a_missing_gh_is_unknown_not_a_traceback(self):
+        only_git = self.root / "only-git"
+        only_git.mkdir()
+        (only_git / "git").symlink_to(shutil.which("git"))
+        saved = os.environ["PATH"]
+        os.environ["PATH"] = str(only_git)
+        self.addCleanup(os.environ.__setitem__, "PATH", saved)
+        with self.assertRaises(ValueError) as caught:
+            gate._publication_api("repos/a/b/actions/runs", self.root, 5)
+        self.assertIn("gh could not run", str(caught.exception))
+        self.refused_for_real_reader()
+
+    def refused_for_real_reader(self):
+        # the whole chain, with the real reader: base_ci_state turns that into UNKNOWN
+        with self.assertRaises(ValueError) as caught:
+            gate.base_ci_state(self.root, CARSI_MAIN)
+        self.assertIn("UNKNOWN", str(caught.exception))
 
     # 5: the refusal and the waiver -------------------------------------------------------
 
@@ -286,7 +316,7 @@ class BaseCiStateTests(unittest.TestCase):
                     ns(sha=CARSI_MAIN[:12], why="the repair for main"),
                     ns(sha=CARSI_MAIN.upper(), why="the repair for main"),
                     ns(sha="main", why="the repair for main"), ns(sha=CARSI_MAIN, why="  too "),
-                    ns(sha=CARSI_MAIN, why="   ")):
+                    ns(sha=CARSI_MAIN, why="   "), ns(why="   "), ns(sha="")):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 gate.red_base_override(bad)
         self.assertEqual(gate.red_base_override(ns(sha=CARSI_MAIN, why="  the repair for main ")),

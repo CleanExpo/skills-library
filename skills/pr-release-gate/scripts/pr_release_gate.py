@@ -3547,7 +3547,10 @@ def merge_with_main(root: Path, head: str) -> dict:
 # A conclusion that is a real failure of the run. cancelled, skipped, neutral and the rest are
 # not failures and are recorded as what they are; they are never a pass either.
 BASE_CI_RED = frozenset({"failure", "timed_out", "startup_failure"})
-BASE_CI_PASSED = frozenset({"success", "skipped", "neutral"})
+BASE_CI_PASSED = frozenset({"success"})
+# Every state GitHub's API documents for a run; anything else is a row this gate cannot judge.
+BASE_CI_STATUSES = frozenset({"completed", "in_progress", "queued", "requested", "waiting",
+                              "pending"})
 BASE_CI_TIMEOUT_SECONDS = 60
 BASE_CI_PER_PAGE = 100
 BASE_OVERRIDE_MIN_REASON = 12
@@ -3561,9 +3564,10 @@ def red_base_override(args: argparse.Namespace) -> tuple[str, str] | None:
     main (CARSI #1397) has to be waived again, by name, against whatever main is then. It is
     a flag, never an environment variable, so it is visible in the command and the receipt."""
     sha = getattr(args, "allow_red_base", None)
-    reason = (getattr(args, "red_base_reason", None) or "").strip()
-    if sha is None and not reason:
+    raw_reason = getattr(args, "red_base_reason", None)
+    if sha is None and raw_reason is None:
         return None
+    reason = (raw_reason or "").strip()
     if sha is None or not reason:
         raise ValueError("--allow-red-base <main sha> and --red-base-reason <why> go together; "
                          "nothing was queued and no --test command ran")
@@ -3589,8 +3593,8 @@ def base_ci_state(root: Path, main_sha: str) -> dict:
     runs share the SHA and are red or green for other reasons. Per workflow the highest
     run_number is the one that counts. Verdicts: RED (a run concluded in BASE_CI_RED),
     PENDING (nothing red, a run unfinished), INCOMPLETE (nothing red, a run ended cancelled,
-    action_required, stale or another conclusion that is neither failure nor pass), NONE
-    (GitHub lists no push run on this commit), GREEN (every run success, skipped or neutral).
+    action_required, skipped, neutral, stale or another conclusion that is neither failure
+    nor success), NONE (GitHub lists no push run on this commit), GREEN (every run success).
     Only RED refuses. PENDING, INCOMPLETE and NONE are not proof of green and are printed as
     what they are.
 
@@ -3607,7 +3611,7 @@ def base_ci_state(root: Path, main_sha: str) -> dict:
         body = _publication_api(
             f"repos/{repo}/actions/runs?head_sha={main_sha}&event=push"
             f"&per_page={BASE_CI_PER_PAGE}", root, BASE_CI_TIMEOUT_SECONDS)
-    except (ValueError, RuntimeError) as exc:
+    except (ValueError, RuntimeError, OSError) as exc:
         raise unknown(str(exc)[:300]) from None
     runs = body.get("workflow_runs") if isinstance(body, dict) else None
     if (type(runs) is not list or type(body.get("total_count")) is not int
@@ -3619,16 +3623,18 @@ def base_ci_state(root: Path, main_sha: str) -> dict:
             raise unknown("GitHub returned a run that is not on this commit")
         if run.get("event") != "push" or run.get("head_branch") != "main":
             continue
-        try:
-            row = {"workflow": str(run["name"]), "status": str(run["status"]),
-                   "conclusion": run["conclusion"], "url": str(run["html_url"]),
-                   "run_number": int(run["run_number"])}
-            key = run["workflow_id"]
-        except (KeyError, TypeError, ValueError):
-            raise unknown("a run is missing a field the verdict needs") from None
-        if type(key) is not int or (row["status"] == "completed"
-                                    and type(row["conclusion"]) is not str):
-            raise unknown("a run has no workflow id or a finished run has no conclusion")
+        row = {"workflow": run.get("name"), "status": run.get("status"),
+               "conclusion": run.get("conclusion"), "url": run.get("html_url"),
+               "run_number": run.get("run_number")}
+        key = run.get("workflow_id")
+        if not (type(key) is int and type(row["run_number"]) is int and row["run_number"] > 0
+                and isinstance(row["workflow"], str) and row["workflow"].strip()
+                and row["status"] in BASE_CI_STATUSES
+                and isinstance(row["url"], str) and row["url"].startswith("https://github.com/")
+                and (row["conclusion"] is None or isinstance(row["conclusion"], str))
+                and (row["status"] != "completed" or bool(row["conclusion"]))):
+            raise unknown("a run has a missing or malformed name, url, status, conclusion, "
+                          "run number or workflow id")
         if key not in latest or row["run_number"] > latest[key]["run_number"]:
             latest[key] = row
     rows = sorted(latest.values(), key=lambda r: r["workflow"])
@@ -5685,6 +5691,9 @@ def _publication_api(path: str, root: Path, timeout: float | None = None) -> obj
     except subprocess.TimeoutExpired:
         raise ValueError(f"could not read publication prerequisite {path}: no answer within "
                          f"{timeout:g}s") from None
+    except OSError as exc:
+        raise ValueError(f"could not read publication prerequisite {path}: gh could not run "
+                         f"({exc.__class__.__name__})") from None
     if cp.returncode:
         # GitHub distinguishes an unprotected branch, and a protected branch with no
         # required checks, from an inaccessible repository. A generic 404/403 is not

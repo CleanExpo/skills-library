@@ -224,6 +224,7 @@ run  skills/spm/scripts/test_board.py
 run  skills/spm/scripts/test_design_gate.py
 run  skills/supabase-write-gate/tests/test_gate_by_action.py
 run  skills/supabase-write-gate/tests/test_write_gate_scope.py
+run  skills/permission-bench/tests/test_permission_bench.py
 run  skills/waterline/tests/test_anchor.py
 run  skills/waterline/tests/test_scripts.py
 run  tests/test_cloud_secrets_gate.py

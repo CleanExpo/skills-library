@@ -2198,6 +2198,9 @@ def names_database_surface(command: str, depth: int = 0,
     return False
 
 
+UNTOKENISABLE_REASON = "the command cannot be tokenised"  # one owner: bash_reason says it, command_refusal reads it
+
+
 def _tokenisable(command: str) -> bool:
     """False when shlex cannot split this command at all.
 
@@ -2220,7 +2223,7 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
     # present, so a still-untokenisable command fails closed.
     segments, foreign_bodies = _walk(command, bases)
     if segments is None:
-        return ("the command cannot be tokenised (unbalanced quoting, a trailing escape, "
+        return (UNTOKENISABLE_REASON + " (unbalanced quoting, a trailing escape, "
                 "or a `case` inside a quoted, heredoc or backtick substitution), so this "
                 "gate cannot tell a read from a write -- refusing rather than guessing")
     for body in foreign_bodies:
@@ -2465,12 +2468,68 @@ def sql_refusal(query: str) -> str | None:
     return None
 
 
+# A COMMAND THAT CANNOT REACH A DATABASE IS NOT TOKENISED (founder-approved 06/12/2026).
+# 195 refusals in 14 days were harmless commands the lexer could not split (an apostrophe,
+# an unbalanced quote). The full check refuses what it cannot tokenise, which is right for a
+# command that may hide a database and wrong for one that names none. This pre-filter passes
+# a command only when ALL of these hold, each tested on the raw text with no lexing:
+#   * no database marker (the DB_SURFACE words, supabase, psql, pg_dump/pg_restore,
+#     DATABASE_URL, POSTGRES, prisma, a postgres:// URL), also with quote glue removed;
+#   * no way to build or fetch a command: `$`, backtick, <( >(, `<`, a decoder, eval/source/
+#     iex, xargs, a pipe into a shell or interpreter;
+#   * no word that names a script or an existing file, because a file can hold the database.
+# Anything else, and everything that matches, takes today's full check unchanged.
+_DB_MARKERS = re.compile(
+    r"supabase|psql|pg_dump|pg_restore|database_url|postgres|prisma|pgcli|pg_isready",
+    re.IGNORECASE)
+_INDIRECTION = re.compile(
+    r"[$`<]|[>]\(|(?<![\w.-])(?:eval|source|iex|invoke-expression|xargs|base64|base32|basenc|xxd|"
+    r"openssl|uudecode|-enc|-encodedcommand)(?![\w-])|\|\s*&?\s*[\"']?[\w./\\:-]*"
+    r"(?:bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|python3?|node|perl|ruby|php|bun|deno)"
+    r"(?:\.exe)?(?![\w-])", re.IGNORECASE)
+_PLAIN_BINARY = (".exe", ".com", ".dll")
+
+
+def _names_a_file_or_script(text: str) -> bool:
+    # A path may hold spaces, quoted or escaped; test those spans whole as well as word by word.
+    spans = [m for pair in re.findall(r"\"([^\"]*)\"|'([^']*)'", text) for m in pair]
+    spans += [w.replace("\\ ", " ") for w in re.split(r"(?<!\\)\s+", text) if "\\ " in w]
+    # An unbalanced quote leaves its tail unmatched above: offer everything after each quote.
+    spans += [text[i + 1:].strip() for i, ch in enumerate(text) if ch in "\"'"]
+    for word in [*spans, *re.split(r"[\s\"'=;&|(){}]+", text)]:
+        if not word or word.startswith("-") or word.lower().endswith(_PLAIN_BINARY):
+            continue
+        if word.lower().endswith(_SHELL_SCRIPT_SUFFIXES + _CODE_SCRIPT_SUFFIXES):
+            return True
+        if len(word) <= 1024 and _resolve_local_path(word):
+            return True
+    return False
+
+
+def cannot_reach_a_database(command: str) -> bool:
+    if not command.strip():
+        return False
+    for text in (command, _SHELL_GLUE.sub("", command)):
+        if _DB_MARKERS.search(text) or DB_SURFACE.search(text) or _INDIRECTION.search(text):
+            return False
+    return not _names_a_file_or_script(command)
+
+
 def command_refusal(tool: str, command: str) -> str | None:
     posix = _powershell_as_posix(command)
     seen = {"Bash": [command], "PowerShell": [posix]}.get(tool, [*dict.fromkeys((command, posix))])
     # No database named: Claude Code's permissions and classifier decide.
     named = names_database_surface(command) or any(map(names_database_surface, seen))
-    return next(filter(None, map(bash_reason, seen)), None) if named else None
+    if not named:
+        return None
+    reasons = [r for r in map(bash_reason, seen) if r]
+    # The ONLY refusal this pre-filter lifts is "cannot be tokenised" (top level or inside a
+    # `bash -c` payload), and only when every spelling of the command passes the marker test.
+    # Any other refusal, and any command with a marker, keeps today's decision.
+    if reasons and all(r.startswith(UNTOKENISABLE_REASON) for r in reasons) \
+            and all(map(cannot_reach_a_database, dict.fromkeys((command, *seen)))):
+        return None
+    return reasons[0] if reasons else None
 
 
 def main() -> int:

@@ -50,8 +50,3 @@ Never reword a refused command and retry; never route around a safeguard. Detail
 - test: none: gate works as designed
 - status: rule-only
 - matches: pr_release_gate::stale|in_progress|refused until|advisory|Publication|no GitHub Actions run
-### K-G Branch queued on a red main (CARSI, 5/12/2026)
-- fix: issue and preflight read main's push CI first and refuse a red main; a branch that repairs main waives it with --allow-red-base <sha> --red-base-reason, recorded in the receipt
-- test: skills/pr-release-gate/tests/test_base_ci_red.py
-- status: fixed
-- matches: pr_release_gate::is red|Fix main first

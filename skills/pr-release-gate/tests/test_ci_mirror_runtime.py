@@ -490,6 +490,53 @@ class AccountFileSealTests(unittest.TestCase):
         code, report, printed = self._mirror(self._root(self._read(self.home / "storage" / "note")))
         self.assertEqual(self._step(report)["status"], "FAIL", printed)
 
+    def _script(self, path: Path) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("#!/bin/sh\necho installed\n")
+        path.chmod(0o755)
+        return path
+
+    def test_a_path_shortcut_to_a_script_outside_the_home_is_hidden(self):
+        # the link is this account's own install, wherever the script it names lives
+        script = self._script(self.base / "elsewhere" / "account-tool")
+        tools = self.home / ".local" / "bin"
+        tools.mkdir(parents=True)
+        (tools / "account-tool").symlink_to(script)
+        code, report, printed = self._mirror(self._root("account-tool"), path_prefix=str(tools))
+        self.assertEqual(self._step(report)["status"], "FAIL", printed)
+
+    def test_a_path_folder_that_is_a_shortcut_out_of_the_home_is_hidden(self):
+        self._script(self.base / "elsewhere" / "account-tool")
+        (self.home / "tools").symlink_to(self.base / "elsewhere")
+        code, report, printed = self._mirror(self._root("account-tool"),
+                                             path_prefix=str(self.home / "tools"))
+        self.assertEqual(self._step(report)["status"], "FAIL", printed)
+
+    def test_a_compiled_program_linked_into_a_path_folder_still_runs(self):
+        tools = self.home / ".local" / "bin"
+        tools.mkdir(parents=True)
+        (tools / "installed-echo").symlink_to("/bin/echo")
+        code, report, printed = self._mirror(self._root("installed-echo ok"),
+                                             path_prefix=str(tools))
+        self.assertEqual((code, report["verdict"]), (0, "PASS"), self._step(report)["detail"])
+
+    def test_a_toolchain_that_is_itself_a_shortcut_still_runs(self):
+        # the Mini keeps whole toolchains on another volume behind a link in the home
+        self._script(self.base / "store" / "bin" / "toolchain-tool")
+        (self.home / ".bun").symlink_to(self.base / "store")
+        code, report, printed = self._mirror(self._root("toolchain-tool"),
+                                             path_prefix=str(self.home / ".bun" / "bin"))
+        self.assertEqual((code, report["verdict"]), (0, "PASS"), self._step(report)["detail"])
+
+    def test_a_command_linked_into_a_toolchain_kept_outside_the_home_still_runs(self):
+        self._script(self.base / "store" / "tool" / "run")
+        (self.home / ".local" / "bin").mkdir(parents=True)
+        (self.home / ".local" / "opt").symlink_to(self.base / "store")
+        (self.home / ".local" / "bin" / "moved-tool").symlink_to("../opt/tool/run")
+        code, report, printed = self._mirror(self._root("moved-tool"),
+                                             path_prefix=str(self.home / ".local" / "bin"))
+        self.assertEqual((code, report["verdict"]), (0, "PASS"), self._step(report)["detail"])
+
     def test_ps_and_a_steps_own_sandbox_still_work(self):
         own = '/usr/bin/sandbox-exec -p "(version 1)(allow default)" /usr/bin/true'
         code, report, printed = self._mirror(self._root(f"/bin/ps -o pid= -p $$ && {own}"))
@@ -515,23 +562,42 @@ class AccountFileSealTests(unittest.TestCase):
         self.assertEqual(report["verdict"], "UNPROVEN-HOST", printed)
         self.assertIn("LaunchAgents", report["account_files"]["detail"])
 
-    def test_a_mirror_started_inside_a_sealed_step_keeps_the_outer_seal(self):
-        # the gate's own tests run mirrors; a second profile would replace the first one
+    def test_a_mirror_started_inside_a_sealed_step_proves_its_own_seal(self):
+        # the gate's own tests run mirrors inside the gate's mirror
         import subprocess
         root = self._root("true")
         outer = mirror.account_seal(root, SimpleNamespace(values={}, artifact_store=None))
         self.assertEqual(outer.status, "sealed", outer.detail)
-        inner = ("import sys; from pathlib import Path; from types import SimpleNamespace\n"
+        read = [str(self.reader), str(self.job)]
+        inner = ("import subprocess, sys; from pathlib import Path; from types import SimpleNamespace\n"
                  f"sys.path.insert(0, {str(SCRIPTS)!r})\n"
                  "import ci_mirror as m\n"
                  f"m.account_home = lambda: Path({str(self.home)!r})\n"
                  f"s = m.account_seal(Path({str(root)!r}),"
                  " SimpleNamespace(values={}, artifact_store=None))\n"
-                 "print(s.status, len(s.prefix), s.detail)\n")
+                 f"r = subprocess.run([*s.prefix, sys.executable, *{read!r}],"
+                 " capture_output=True, text=True)\n"
+                 "print(s.status, bool(s.prefix), 'FileNotFoundError' in r.stderr, s.detail)\n")
         done = subprocess.run([*outer.prefix, sys.executable, "-c", inner],
                               capture_output=True, text=True, timeout=120)
-        self.assertTrue(done.stdout.startswith("sealed 0 inherited"),
-                        done.stdout + done.stderr)
+        self.assertTrue(done.stdout.startswith("sealed True True"), done.stdout + done.stderr)
+
+    def test_a_home_that_only_refuses_to_be_listed_is_not_taken_as_hidden(self):
+        # a listing that says "no such file" proves nothing about the files under it
+        import subprocess
+        real = os.listdir
+
+        def listdir(path="."):
+            if os.fspath(path) == str(self.home):
+                raise FileNotFoundError(path)
+            return real(path)
+
+        root = self._root("true")
+        with mock.patch.object(os, "listdir", listdir):
+            seal = mirror.account_seal(root, SimpleNamespace(values={}, artifact_store=None))
+        done = subprocess.run([*seal.prefix, sys.executable, str(self.reader), str(self.job)],
+                              capture_output=True, text=True, timeout=120)
+        self.assertIn("FileNotFoundError", done.stderr, f"{seal.status}: {seal.detail}")
 
     def test_the_checkout_that_is_the_account_home_cannot_be_sealed(self):
         import subprocess

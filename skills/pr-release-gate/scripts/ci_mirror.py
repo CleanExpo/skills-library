@@ -2474,8 +2474,8 @@ TOOLCHAIN_HOME = (".local/opt", ".local/share/uv/python", ".local/share/node",
                   ".local/lib/node_modules", ".local/node*", ".nvm/versions", ".pyenv",
                   ".cargo/bin", ".rustup", ".bun", "Library/pnpm", ".docker/bin",
                   ".docker/run", "Library/Caches/ms-playwright")
-# Folders that must read as absent once sealed ("" is the home itself).
-SEAL_CANARIES = ("", ".claude", "Library/LaunchAgents")
+# Folders under the home that must read as absent once sealed, as the home itself must.
+SEAL_CANARIES = (".claude", "Library/LaunchAgents")
 # The first four bytes of a compiled macOS program: thin either way round, or universal.
 MACH_O = tuple(bytes.fromhex(magic) for magic in
                ("feedface", "cefaedfe", "feedfacf", "cffaedfe", "cafebabe", "cafebabf"))
@@ -2532,6 +2532,10 @@ class _Opened:
         self.trees: set[str] = set()  # readable with everything under them
         self.files: set[str] = set()  # this one path only: a file, a link, a folder listing
         self.names: set[str] = set()  # existence only: the folders on the way to the above
+        self.toolchains: set[str] = set()  # where the installed toolchains really are
+
+    def holds(self, path: str) -> bool:
+        return any(_within(path, tree) for tree in self.trees | self.toolchains)
 
     def below(self, path: str) -> bool:
         return path != self.home and _within(path, self.home)
@@ -2547,7 +2551,7 @@ class _Opened:
             self.names.update(str(up) for up in Path(path).parents if _within(str(up), self.home))
 
     def covers(self, path: str) -> bool:
-        return not _within(path, self.home) or any(_within(path, tree) for tree in self.trees)
+        return not _within(path, self.home) or self.holds(path)
 
 
 def _compiled_program(path: str) -> bool:
@@ -2560,15 +2564,22 @@ def _compiled_program(path: str) -> bool:
 
 def _open_path_folder(opened: _Opened, folder: str) -> None:
     """A PATH folder under the home is open for its listing, its compiled programs and its
-    links into what is open anyway. A script installed there is this account's own. A Python
+    links into what is open anyway. A script installed there is this account's own, and so is
+    a link that names one, wherever the script lives; so is a PATH folder that is only a
+    shortcut out of the home, unless a toolchain is installed behind that shortcut. A Python
     venv's folder is the exception: it is an installed environment, open whole."""
+    named = os.path.abspath(folder)
+    real = os.path.realpath(folder)
+    if opened.below(named) and not _within(real, opened.home) and any(
+            opened.below(link) and link not in opened.files
+            for link in _links_on_the_way(named)):
+        return
     venv = os.path.dirname(os.path.normpath(folder))
     if os.path.isfile(os.path.join(venv, "pyvenv.cfg")):
         # with pyvenv.cfg hidden, its python3 silently becomes the system interpreter
         opened.add(venv)
         opened.add(folder)
         return
-    real = os.path.realpath(folder)
     opened.add(folder, whole=False)
     if opened.covers(real):
         return
@@ -2579,13 +2590,11 @@ def _open_path_folder(opened: _Opened, folder: str) -> None:
     for entry in entries:
         if not entry.is_file():  # follows a link; folders and broken links need nothing
             continue
-        target = os.path.realpath(entry.path)
-        if entry.is_symlink():
-            usable = opened.covers(target) or (
-                os.path.dirname(target) == real and _compiled_program(target))
-        else:
-            usable = _compiled_program(target)
-        if usable:
+        target = os.path.realpath(entry.path)  # a plain file names itself
+        # A compiled program beside the entry or outside the home stands in for one a
+        # runner's setup installs. Anything else must already be open.
+        near = os.path.dirname(target) == real or not _within(target, opened.home)
+        if opened.holds(target) or (near and _compiled_program(target)):
             opened.add(entry.path, whole=False)
 
 
@@ -2603,15 +2612,6 @@ def account_seal(root: Path, ctx: "Ctx", environ: dict | None = None,
     if _within(home, checkout):
         return AccountSeal([], "failed", f"the checkout {checkout} holds the whole account "
                            "home, so the account's files cannot be hidden from it", [])
-    try:
-        os.listdir(home)
-    except FileNotFoundError:
-        # This mirror is itself a sealed step (the gate's own tests run mirrors). Every
-        # process it starts inherits that seal; a second profile would replace it.
-        return AccountSeal([], "sealed", "inherited: the account home already reads as absent "
-                           "to this run", [])
-    except OSError:
-        pass  # refused in some other way: not this seal, so apply and prove our own
     opened = _Opened(home)
     opened.add(checkout)
     essential = [checkout]
@@ -2645,6 +2645,7 @@ def account_seal(root: Path, ctx: "Ctx", environ: dict | None = None,
         for tool in (Path(home).glob(pattern) if "*" in pattern else [Path(home) / pattern]):
             if os.path.lexists(tool):
                 opened.add(tool)
+                opened.toolchains.add(os.path.realpath(tool))
     for folder in environ.get("PATH", "").split(os.pathsep):
         if os.path.isabs(folder) and os.path.isdir(folder):
             _open_path_folder(opened, folder)
@@ -2668,9 +2669,10 @@ def account_seal(root: Path, ctx: "Ctx", environ: dict | None = None,
     prefix += ["-p", "".join(rules)]
     allowed = sorted(path for path in opened.trees if os.path.exists(path))
 
-    canaries = [path for path in (os.path.join(home, name) if name else home
-                                  for name in SEAL_CANARIES)
-                if os.path.isdir(path) and not any(_within(path, top) for top in essential)]
+    # Asked for whether or not this process can see them: a mirror started inside a sealed
+    # step sees none of them, and it too must prove the profile it is about to apply.
+    canaries = [home] + [path for path in (os.path.join(home, name) for name in SEAL_CANARIES)
+                         if not any(_within(path, top) for top in essential)]
     try:
         probe = subprocess.run([*prefix, sys.executable, "-I", "-c", SEAL_PROBE, checkout,
                                 *canaries], cwd=checkout, capture_output=True, text=True,
@@ -2679,8 +2681,8 @@ def account_seal(root: Path, ctx: "Ctx", environ: dict | None = None,
             (probe.stderr or probe.stdout).strip() or f"the probe exited {probe.returncode}")
     except (OSError, subprocess.TimeoutExpired) as exc:
         why = str(exc)
-    if why or not canaries:
-        why = why.splitlines()[-1][:300] if why else "there was no account folder to test it on"
+    if why:
+        why = why.splitlines()[-1][:300]
         return AccountSeal([], "failed", f"the seal over {home} did not hold: {why}. The steps "
                            "ran able to read this account's files, so a test that depends on "
                            "them is not caught here. Run the gate outside any other sandbox",

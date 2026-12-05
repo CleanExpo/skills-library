@@ -197,15 +197,34 @@ class BaseCiStateTests(unittest.TestCase):
     def test_a_run_for_another_commit_is_unknown(self):
         self.refused(listing(run("CI", 1, 1, sha=OTHER_MAIN)))
 
-    def test_a_run_missing_what_the_verdict_needs_is_unknown(self):
-        no_id = run("CI", 1, 1)
-        del no_id["workflow_id"]
-        no_conclusion = run("CI", 1, 1, conclusion=None)
-        no_name = run("CI", 1, 1)
-        del no_name["name"]
-        bad_rows = [no_id, no_conclusion, no_name, "not a run", None]
-        for field, value in (("status", None), ("status", "weird"), ("name", None), ("name", " "),
-                             ("html_url", None), ("html_url", "http://elsewhere/x"),
+    def test_a_run_missing_or_nulling_any_field_the_check_reads_is_unknown(self):
+        # The field list is written out here, not read from the code under test: a list the
+        # check owns would lose a field in the same edit that stops validating it. A field
+        # added to the check later makes the equality below fail until it is listed here.
+        # Both a failed push-on-main row (would be RED) and a non-push row are tried: an
+        # incomplete row must never be skipped as "some other run" (round 1 P1: event and
+        # head_branch were read for the skip, not validated).
+        fields = ("head_sha", "event", "head_branch", "name", "status", "conclusion",
+                  "html_url", "run_number", "workflow_id")
+        self.assertEqual(set(gate.BASE_CI_RUN_FIELDS), set(fields))
+        samples = (run("CI", 1, 1, conclusion="failure"),
+                   run("CI", 1, 1, event="schedule", conclusion="failure"),
+                   run("CI", 1, 1, branch="feature", conclusion="failure"))
+        for sample in samples:
+            for field in fields:
+                gone = dict(sample)
+                del gone[field]
+                with self.subTest(sample=sample["event"] + "/" + sample["head_branch"],
+                                  field=field, how="missing"):
+                    self.refused(listing(gone))
+                if field != "conclusion":  # a null conclusion is only valid while unfinished
+                    nulled = dict(sample, **{field: None})
+                    with self.subTest(sample=sample["event"], field=field, how="null"):
+                        self.refused(listing(nulled))
+        self.refused(listing(run("CI", 1, 1, conclusion=None)))  # finished without a conclusion
+        bad_rows = ["not a run", None]
+        for field, value in (("status", "weird"), ("name", " "), ("event", ""),
+                             ("head_branch", 7), ("html_url", "http://elsewhere/x"),
                              ("run_number", 1.5), ("run_number", True), ("run_number", 0),
                              ("run_number", "7"), ("workflow_id", True), ("conclusion", 5)):
             row = run("CI", 1, 1, conclusion="failure")

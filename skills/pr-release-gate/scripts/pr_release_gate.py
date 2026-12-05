@@ -3580,6 +3580,38 @@ def red_base_override(args: argparse.Namespace) -> tuple[str, str] | None:
     return sha, reason
 
 
+# Every field base_ci_state reads from a run, for the verdict AND for deciding to skip the row.
+# parse_base_ci_run proves each one present and of the exact type BEFORE any decision is made on
+# it, so a row GitHub returned incomplete is UNKNOWN and never a row that is quietly skipped.
+# (Two reviews found the same kind twice: first the verdict fields, then event and head_branch,
+# which were read for the skip. One parser now owns the rule; the tests iterate this tuple.)
+BASE_CI_RUN_FIELDS = ("head_sha", "event", "head_branch", "name", "status", "conclusion",
+                      "html_url", "run_number", "workflow_id")
+
+
+def parse_base_ci_run(run: object, main_sha: str) -> dict:
+    """One GitHub Actions run row, fully validated, or ValueError. No coercion anywhere."""
+    if not isinstance(run, dict) or any(f not in run for f in BASE_CI_RUN_FIELDS):
+        raise ValueError("a run row is missing a field the check needs")
+    if run["head_sha"] != main_sha:
+        raise ValueError("GitHub returned a run that is not on this commit")
+    row = {"workflow": run["name"], "status": run["status"], "conclusion": run["conclusion"],
+           "url": run["html_url"], "run_number": run["run_number"], "event": run["event"],
+           "branch": run["head_branch"], "workflow_id": run["workflow_id"]}
+    if not (type(row["workflow_id"]) is int and type(row["run_number"]) is int
+            and row["run_number"] > 0
+            and isinstance(row["workflow"], str) and row["workflow"].strip()
+            and isinstance(row["event"], str) and row["event"]
+            and isinstance(row["branch"], str) and row["branch"]
+            and row["status"] in BASE_CI_STATUSES
+            and isinstance(row["url"], str) and row["url"].startswith("https://github.com/")
+            and (row["conclusion"] is None or isinstance(row["conclusion"], str))
+            and (row["status"] != "completed" or bool(row["conclusion"]))):
+        raise ValueError("a run row has a malformed name, event, branch, url, status, "
+                         "conclusion, run number or workflow id")
+    return row
+
+
 def base_ci_state(root: Path, main_sha: str) -> dict:
     """What GitHub says about the CI runs that a push to main started on main's tip commit.
 
@@ -3619,22 +3651,13 @@ def base_ci_state(root: Path, main_sha: str) -> dict:
         raise unknown("the run list is missing or incomplete")
     latest: dict = {}
     for run in runs:
-        if not isinstance(run, dict) or run.get("head_sha") != main_sha:
-            raise unknown("GitHub returned a run that is not on this commit")
-        if run.get("event") != "push" or run.get("head_branch") != "main":
-            continue
-        row = {"workflow": run.get("name"), "status": run.get("status"),
-               "conclusion": run.get("conclusion"), "url": run.get("html_url"),
-               "run_number": run.get("run_number")}
-        key = run.get("workflow_id")
-        if not (type(key) is int and type(row["run_number"]) is int and row["run_number"] > 0
-                and isinstance(row["workflow"], str) and row["workflow"].strip()
-                and row["status"] in BASE_CI_STATUSES
-                and isinstance(row["url"], str) and row["url"].startswith("https://github.com/")
-                and (row["conclusion"] is None or isinstance(row["conclusion"], str))
-                and (row["status"] != "completed" or bool(row["conclusion"]))):
-            raise unknown("a run has a missing or malformed name, url, status, conclusion, "
-                          "run number or workflow id")
+        try:
+            row = parse_base_ci_run(run, main_sha)
+        except ValueError as exc:
+            raise unknown(str(exc)) from None
+        if row["event"] != "push" or row["branch"] != "main":
+            continue  # judged only after the whole row was proven readable
+        key = row["workflow_id"]
         if key not in latest or row["run_number"] > latest[key]["run_number"]:
             latest[key] = row
     rows = sorted(latest.values(), key=lambda r: r["workflow"])

@@ -16,8 +16,10 @@ install.
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -215,6 +217,67 @@ def test_catches_missing_routing_note(tree: Path):
     sk = tree / "skills/tao/SKILL.md"
     sk.write_text(sk.read_text(encoding="utf-8").replace(ROUTING_NOTE, "use something else"), encoding="utf-8")
     assert any("skills/tao/SKILL.md" in p for p in check_wiring(tree))
+
+
+# ---- the board holds a captain must record (UNI-3748) -----------------------------------
+
+GATE_SCRIPTS = "skills/pr-release-gate/scripts"
+HOLD_COMMANDS = ("hold", "clear-hold", "step", "clear-step")
+
+
+def check_holds(root: Path) -> list[str]:
+    """The commands the skill tells a captain to run are the ones the board script accepts, and
+    the test-request file it names is the one the watcher looks for. Both are read from the
+    scripts: the command's own --help, and the watcher's constant."""
+    skill = (root / "skills/repo-captain/SKILL.md").read_text(encoding="utf-8")
+    problems: list[str] = []
+    for command in HOLD_COMMANDS:
+        written = re.findall(rf"^python3 board_outbox\.py {command} (.*)$", skill, re.M)
+        if len(written) != 1:
+            problems.append(f"skill shows `board_outbox.py {command}` {len(written)} times, wanted 1")
+            continue
+        plain = {k: v for k, v in os.environ.items() if k != "FORCE_COLOR"}
+        r = subprocess.run([sys.executable, "-B", str(root / GATE_SCRIPTS / "board_outbox.py"), command, "--help"],
+                           capture_output=True, text=True, timeout=60,
+                           env=dict(plain, NO_COLOR="1", PYTHON_COLORS="0"))  # colour codes carry "["
+        usage = r.stdout.split("\n\n")[0]
+        real = set(re.findall(r"--[a-z][a-z-]*", usage)) - {"--help"}
+        required = set(re.findall(r"--[a-z][a-z-]*", re.sub(r"\[[^\]]*\]", "", usage)))
+        shown = set(re.findall(r"--[a-z][a-z-]*", written[0]))
+        if r.returncode or not real:
+            problems.append(f"board_outbox.py has no command {command}")
+        elif shown - real or required - shown:
+            problems.append(f"skill's {command} line has unknown flags {sorted(shown - real)} "
+                            f"or misses {sorted(required - shown)}")
+    watcher = (root / GATE_SCRIPTS / "shepherd_watch.py").read_text(encoding="utf-8")
+    name = re.search(r'^TEST_REQUEST = "([^"]+)"', watcher, re.M)
+    if not name or f"`{name.group(1)}`" not in skill:
+        problems.append("skill does not name the watcher's test-request file")
+    return problems
+
+
+@pytest.fixture
+def holds_tree(tmp_path: Path) -> Path:
+    dst = tmp_path / "repo"
+    shutil.copytree(ROOT / GATE_SCRIPTS, dst / GATE_SCRIPTS, ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copy2(ROOT / "skills/repo-captain/SKILL.md", _mk(dst / "skills/repo-captain/SKILL.md"))
+    assert check_holds(dst) == [], "the copy must start clean or the planted cases prove nothing"
+    return dst
+
+
+def test_skill_hold_commands_are_real():
+    assert check_holds(ROOT) == []
+
+
+@pytest.mark.parametrize("old, new, said", [
+    ("python3 board_outbox.py clear-step", "python3 board_outbox.py clearstep", "clear-step` 0 times"),
+    ("--passed-head <head>", "--head <head>", "misses ['--passed-head']"),
+    ("--by <who> [--report <file>]", "--who <who> [--report <file>]", "unknown flags ['--who']"),
+    ("`send-test-once`", "`send-test`", "test-request file"),
+])
+def test_catches_a_wrong_hold_instruction(holds_tree: Path, old: str, new: str, said: str):
+    _sub(holds_tree / "skills/repo-captain/SKILL.md", old, new)
+    assert any(said in p for p in check_holds(holds_tree))
 
 
 # ---- run as a script (UNI-3748) ---------------------------------------------------------

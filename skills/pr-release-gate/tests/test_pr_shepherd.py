@@ -31,7 +31,7 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = ROOT / "scripts"
+SCRIPTS = Path(os.environ.get("PR_OWNER_SCRIPTS") or ROOT / "scripts")
 WRAPPER = SCRIPTS / "pr_shepherd_all.sh"
 
 
@@ -53,9 +53,14 @@ class HomeCase(unittest.TestCase):
     def setUp(self):
         self.home = Path(tempfile.mkdtemp(prefix="shepherd-home-"))
         self.addCleanup(shutil.rmtree, self.home, True)
-        self.env = mock.patch.dict(os.environ, {"HOME": str(self.home)})
+        # Never the live board or a real message: on the board host the board is a local file, so
+        # a test must name an ssh host that cannot exist.
+        self.env = mock.patch.dict(os.environ, {"HOME": str(self.home), "BOARD_SSH_HOST": "shepherd-test.invalid",
+                                                "JEV_WATCH_DRY": "1"})
         self.env.start()
         self.addCleanup(self.env.stop)
+        for name in ("PR_OWNER_STATE", "PR_OWNER_CYCLE", "PR_OWNER_DEADLINE"):
+            os.environ.pop(name, None)
         self.state = self.home / ".local/state/pr-shepherd"
 
 
@@ -413,12 +418,21 @@ class ShepherdCase(HomeCase):
         self.deliver = True
         self.rows, self.rule, self.compare_fail, self.out = {}, {}, set(), ""
         self.pr_state = {}  # number -> what GitHub says about a PR the open list left out; "FAIL" = read fails
+        self.board = {}  # the PR and merge cards the fake board holds
         for target, name, fake in ((self.sh.board_outbox, "send_ok", self.send_ok),
+                                   (self.sh.board_outbox, "_board", self.no_board),
+                                   (self.sh.board_outbox, "read", self.read_board),
                                    (self.rm, "gh", self.rule_gh),
                                    (self.rm, "publisher_id", lambda: PUBLISHER)):
             p = mock.patch.object(target, name, side_effect=fake)
             p.start()
             self.addCleanup(p.stop)
+
+    def no_board(self, *args, **kw):
+        raise AssertionError("a shepherd test reached the real board route")
+
+    def read_board(self, timeout=None):
+        return {"schema": 1, "total": 1, "cards": dict(self.board), "watch": None}
 
     def send_ok(self, card):
         self.sent.append(dict(card))
@@ -473,8 +487,13 @@ class ShepherdCase(HomeCase):
         def gh_json(*args):
             if args[1].endswith("/commits/main"):
                 return {"sha": "m" * 40}
-            if "check-runs" in args[1]:
+            if "/actions/runs?head_sha=" in args[1]:
+                return {"total_count": 0, "workflow_runs": []}
+            if "m" * 40 + "/statuses?" in args[1]:
                 return []
+            if "check-runs" in args[1]:  # a main with a check seen and green: no check at all is not green
+                return {"total_count": 1, "check_runs": [{"name": "build", "status": "completed",
+                                                          "conclusion": "success"}]}
             if args[:2] == ("pr", "view"):
                 state = self.pr_state.get(int(args[2]), "MERGED")
                 if state == "FAIL":
@@ -486,6 +505,10 @@ class ShepherdCase(HomeCase):
                 if any(head in args[1] for head in self.compare_fail):
                     raise RuntimeError("gh api repos/CleanExpo/RestoreAssist/compare failed: HTTP 502")
                 return {"n": 0}
+            if "/pulls/" in args[1]:
+                return {"association": "MEMBER"}
+            if "/commits/" in args[1]:
+                return {"date": "2000-01-01T00:00:00Z"}
             raise AssertionError(args)
         argv = ["pr_shepherd.py", "--repo", "CleanExpo/RestoreAssist", "--local", str(self.home)] + (["--dry-run"] if dry else [])
         out = io.StringIO()
@@ -608,7 +631,7 @@ class MergeReadyRuleTest(ShepherdCase):
         answer = ("not_ready", "a" * 40, ["blocker only the rule knows about"])
         with mock.patch.object(self.rm, "verdict", create=True, return_value=answer) as asked:
             self.assertEqual(self.run_shepherd([self.ready_pr()]), 0)
-        asked.assert_called_once_with("CleanExpo/RestoreAssist", 2715, "a" * 40)
+        asked.assert_called_once_with("CleanExpo/RestoreAssist", 2715, "a" * 40, read=mock.ANY)
         self.assert_not_called_ready()
         self.assertIn("blocker only the rule knows about", self.need())
 
@@ -793,14 +816,9 @@ class MergeReadyCardTest(ShepherdCase):
 
     def test_merge_card_is_remembered_even_when_a_later_pr_crashes_the_run(self):
         prs = [self.ready_pr(n=7), self.pr(n=9, head="c" * 40)]
-        real_checks = self.sh.checks
-
-        def checks(rollup):  # PR 9 has no receipt on its row; PR 7 has one
-            if not any(c.get("context") == RECEIPT for c in rollup):
-                raise RuntimeError("an unexpected fault while reporting a later PR")
-            return real_checks(rollup)
-        with mock.patch.object(self.sh, "checks", side_effect=checks), self.assertRaises(RuntimeError):
-            self.run_shepherd(prs)
+        fault = RuntimeError("an unexpected fault while acting on a later PR")
+        with mock.patch.object(self.sh, "receipt_card", side_effect=fault), self.assertRaises(RuntimeError):
+            self.run_shepherd(prs)  # PR 9 is green without a receipt, so it asks for a receipt card
         self.run_shepherd(prs)
         self.assertEqual([c["status"] for c in self.merge_cards()], ["todo"])
 
@@ -837,6 +855,15 @@ class MergeReadyCardTest(ShepherdCase):
 # ------------------------------------------------------------------ wrapper exit and alarm
 
 FAKE_SHEPHERD_OK = "import sys\nprint('main ok')\nsys.exit(0)\n"
+# What a real cycle leaves behind (UNI-3748 1b): without it the wrapper does not call a run clean.
+LEAVES_SUMMARY = (
+    "import json, os\n"
+    "def leave_summary():\n"
+    "    folder = os.environ['HOME'] + '/.local/state/pr-shepherd/cycle/' + os.environ['PR_OWNER_CYCLE']\n"
+    "    os.makedirs(folder, exist_ok=True)\n"
+    "    with open(folder + '/summary.json', 'w') as f:\n"
+    "        json.dump({'complete': True, 'repos_read': [], 'repos_unknown': [], 'repos_dropped': [],\n"
+    "                   'unknown_prs': [], 'lines': []}, f)\n")
 
 
 class WrapperTest(HomeCase):
@@ -850,7 +877,7 @@ class WrapperTest(HomeCase):
         self.tmp.mkdir(exist_ok=True)
         env = {"HOME": str(self.home), "PATH": "/usr/bin:/bin", "TMPDIR": str(self.tmp),
                "SHEPHERD_SCRIPTS": str(self.scripts), "SHEPHERD_REPOS": repos,
-               "BOARD_SSH_HOST": "shepherd-test.invalid"}
+               "BOARD_SSH_HOST": "shepherd-test.invalid", "JEV_WATCH_DRY": "1"}
         return subprocess.run(["/bin/bash", str(self.scripts / "pr_shepherd_all.sh")],
                               env=env, capture_output=True, text=True, timeout=120)
 
@@ -875,10 +902,14 @@ class WrapperTest(HomeCase):
         self.assertEqual(r.returncode, 1)
         self.assertEqual(self.failed()["failures"], ["CleanExpo/B"])
 
-    def test_wrapper_clean_run_exits_0_and_clears_alarm(self):
+    def clean_shepherd(self):
         (self.scripts / "pr_shepherd.py").write_text(
             "import sys\nsys.path.insert(0, __import__('os').path.dirname(__file__))\nimport bot_receipt\n"
-            "if __name__ == '__main__':\n    print('main green')\n")
+            + LEAVES_SUMMARY +
+            "if __name__ == '__main__':\n    leave_summary()\n    print('main green')\n")
+
+    def test_wrapper_clean_run_exits_0_and_clears_alarm(self):
+        self.clean_shepherd()
         self.state.mkdir(parents=True)
         (self.state / "FAILED.json").write_text("{}")
         r = self.run_wrapper()
@@ -889,9 +920,7 @@ class WrapperTest(HomeCase):
     def test_wrapper_clean_run_keeps_alarm_open_until_close_card_is_held(self):
         # Same kind as reviews of 86521d63 and 28632901: FAILED.json was removed before the
         # close card was held, so a lost close was never retried and the board alarm stuck.
-        (self.scripts / "pr_shepherd.py").write_text(
-            "import sys\nsys.path.insert(0, __import__('os').path.dirname(__file__))\nimport bot_receipt\n"
-            "if __name__ == '__main__':\n    print('main green')\n")
+        self.clean_shepherd()
         self.state.mkdir(parents=True)
         (self.state / "FAILED.json").write_text("{}")
         (self.state / "board-outbox.json").mkdir()  # the outbox cannot be read or written
@@ -903,12 +932,26 @@ class WrapperTest(HomeCase):
         self.assertIsNone(self.failed())
 
 
+    def test_wrapper_run_that_leaves_no_summary_is_not_a_clean_run(self):
+        # UNI-3748 1b review: exit 0 from a cycle that never wrote its summary closed the alarm
+        (self.scripts / "pr_shepherd.py").write_text(
+            "import sys\nsys.path.insert(0, __import__('os').path.dirname(__file__))\nimport bot_receipt\n"
+            "if __name__ == '__main__':\n    print('main green')\n")
+        self.state.mkdir(parents=True)
+        (self.state / "FAILED.json").write_text("{}")
+        r = self.run_wrapper()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(self.failed()["failures"], ["incomplete cycle"])
+        self.assertNotIn("completed cleanly", (self.state / "board-outbox.json").read_text())
+
     # ---- state folder not writable (UNI-3575 bounded repair, K3)
 
     def marker_shepherd(self):
         (self.scripts / "pr_shepherd.py").write_text(
             "import sys, os\nsys.path.insert(0, os.path.dirname(__file__))\nimport bot_receipt\n"
-            "if __name__ == '__main__':\n    open(os.environ['HOME'] + '/ran-' + sys.argv[2].replace('/', '_'), 'w').close()\n")
+            + LEAVES_SUMMARY +
+            "if __name__ == '__main__':\n    open(os.environ['HOME'] + '/ran-' + sys.argv[2].replace('/', '_'), 'w').close()\n"
+            "    leave_summary()\n")
 
     def ran(self):
         return sorted(p.name for p in self.home.glob("ran-*"))
@@ -1006,7 +1049,9 @@ class WrapperTest(HomeCase):
         # (the old scratch report lived there), then returns 0.
         (self.scripts / "pr_shepherd.py").write_text(
             "import sys, os\nsys.path.insert(0, os.path.dirname(__file__))\nimport bot_receipt\n"
+            + LEAVES_SUMMARY +
             "if __name__ == '__main__':\n"
+            "    leave_summary()\n"
             "    d = os.environ['TMPDIR']\n"
             "    for n in (os.listdir(d) if 'CleanExpo/B' in sys.argv else []):\n"
             "        os.chmod(os.path.join(d, n), 0o400)\n"
@@ -1035,26 +1080,8 @@ class WrapperTest(HomeCase):
         self.assertIn("(exit 2)", (self.state / "latest.txt").read_text())
         self.assertEqual(self.failed()["failures"], ["CleanExpo/B"])
 
-    def test_wrapper_default_repo_list_covers_skills_library(self):
-        # UNI-3620: skills-library's own PRs were never walked, so nothing said when one was
-        # ready. This runs the wrapper with its DEFAULT list (no SHEPHERD_REPOS) against a
-        # stand-in shepherd that only records which repos it was asked to walk.
-        (self.scripts / "pr_shepherd.py").write_text(
-            "import os, sys\nsys.path.insert(0, os.path.dirname(__file__))\nimport bot_receipt\n"
-            "if __name__ == '__main__':\n"
-            "    with open(os.path.expanduser('~/walked.txt'), 'a') as f:\n"
-            "        f.write(' '.join(sys.argv[1:]) + '\\n')\n")
-        tmp = self.home / "tmp"
-        tmp.mkdir(exist_ok=True)
-        env = {"HOME": str(self.home), "PATH": "/usr/bin:/bin", "TMPDIR": str(tmp),
-               "SHEPHERD_SCRIPTS": str(self.scripts), "BOARD_SSH_HOST": "shepherd-test.invalid"}
-        r = subprocess.run(["/bin/bash", str(self.scripts / "pr_shepherd_all.sh")],
-                           env=env, capture_output=True, text=True, timeout=120)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        walked = (self.home / "walked.txt").read_text().splitlines()
-        self.assertEqual(walked, [f"--repo CleanExpo/{repo} --local {self.home}/{folder}" for repo, folder in (
-            ("Unite-Group", "Unite-Group"), ("RestoreAssist", "RestoreAssist"), ("CARSI", "CARSI"),
-            ("Pi-Dev-Ops", "Pi-Dev-Ops"), ("skills-library", ".claude"))])
+    # The wrapper's default repository list is derived since UNI-3748: test_pr_exclusions.py
+    # runs it, skills-library from ~/.claude (UNI-3620) and CARSI and Pi-Dev-Ops included.
 
 
 if __name__ == "__main__":

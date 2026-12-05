@@ -190,17 +190,21 @@ DISKUTIL = "/usr/sbin/diskutil"  # absolute: a launchd service's PATH need not i
 # window keeps its old answer until the window ends.
 IDENTITY_TTL_S = 5
 _now = time.monotonic
-_uuids: dict[str, tuple[float, str | None]] = {}
+# diskutil gave no answer at all (not in time, not runnable, not a plist). Unknown is not
+# "nothing is mounted there": under load the Mini's diskutil outlasts VOLUME_PROBE_S
+# (UNI-3761). It equals no UUID, so it approves nothing.
+UNANSWERED = object()
+_uuids: dict[str, tuple[float, object]] = {}
 
 
-def volume_uuid(volume: Path) -> str | None:
+def volume_uuid(volume: Path) -> object:
     """The UUID of the volume mounted AT `volume`, as macOS answered it less than
-    IDENTITY_TTL_S ago; None when nothing is mounted exactly there or the answer cannot be
-    had. `diskutil` reads no file on the volume, so it still answers for one that is closed
-    to this account or has stopped answering reads (29/11/2026). It describes the volume
-    that CONTAINS a path, so the mount point it reports must be the path asked about: a
-    folder left at the mount path on the internal disk must not borrow that disk's
-    identity."""
+    IDENTITY_TTL_S ago; None when macOS answered with no such volume; UNANSWERED when it
+    gave no answer. `diskutil` reads no file on the volume, so it still answers for one
+    that is closed to this account or has stopped answering reads (29/11/2026). It
+    describes the volume that CONTAINS a path, so the mount point it reports must be the
+    path asked about: a folder left at the mount path on the internal disk must not borrow
+    that disk's identity. Named limit: a diskutil that exits non-zero has answered."""
     key = str(volume)
     held = _uuids.get(key)
     if held is None or _now() - held[0] >= IDENTITY_TTL_S:
@@ -211,8 +215,10 @@ def volume_uuid(volume: Path) -> str | None:
             info = plistlib.loads(r.stdout) if r.returncode == 0 else {}
             if info.get("MountPoint") == key and isinstance(info.get("VolumeUUID"), str):
                 uuid = info["VolumeUUID"]
-        except Exception:  # no diskutil, no answer in time, not a plist: identity unknown
-            pass
+        except Exception as e:  # no diskutil, no answer in time, not a plist
+            uuid = UNANSWERED
+            print(f"ci_mirror: diskutil gave no answer about {volume} ({type(e).__name__}); "
+                  "which volume is there is unknown", file=sys.stderr)
         held = _uuids[key] = (_now(), uuid)
     return held[1]
 
@@ -220,8 +226,40 @@ def volume_uuid(volume: Path) -> str | None:
 def approved_drive(volume: Path, uuid: str) -> bool:
     """The one place that says "this approved drive is mounted", for both drives: macOS
     reports the drive's own volume UUID mounted exactly at that path. A name, a mount
-    point or a marker file proves nothing about which drive it is (UNI-3629)."""
+    point or a marker file proves nothing about which drive it is (UNI-3629). False is
+    "not proven", never "gone": only may_be_mounted() answers that."""
     return volume_uuid(volume) == uuid
+
+
+MOUNT = "/sbin/mount"  # lists the kernel's mounts; asks nothing of any one volume
+MOUNT_TABLE_S = 30
+
+
+def mount_table_lists(volume: Path) -> bool | None:
+    """Whether the mount table lists something mounted exactly at `volume`; None when the
+    table cannot be read. It says that a volume is there, never which one."""
+    try:
+        r = subprocess.run([MOUNT], stdin=subprocess.DEVNULL, capture_output=True,
+                           timeout=MOUNT_TABLE_S)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0 or not r.stdout.strip():
+        return None
+    # macOS prints `<device> on <mount point> (<options>)`.
+    return any(line.partition(" on ")[2].rpartition(" (")[0] == str(volume)
+               for line in r.stdout.decode("utf-8", "replace").splitlines())
+
+
+def may_be_mounted(volume: Path, uuid: str) -> bool | None:
+    """Asked only before a refusal: False when this drive is shown to be absent, None when
+    nothing could say. When diskutil gave no answer the mount table is asked instead
+    (UNI-3761). True here approves no use of the drive. Named limit: another disk mounted
+    at an approved path while diskutil is silent counts as mounted; scratch_root() then
+    returns None, so it is not handed that disk's path."""
+    found = volume_uuid(volume)
+    if found is UNANSWERED:
+        return mount_table_lists(volume)
+    return found == uuid
 
 
 def is_mac_mini(hostname: str | None = None) -> bool:
@@ -278,6 +316,9 @@ def scratch_root(environ: dict | None = None, hostname: str | None = None) -> st
       else Storage Unit mounted and writable           -> the Storage Unit
       else either approved drive mounted but closed to
         this account, or not answering                 -> None (this account's temp dir)
+      else diskutil silent about a drive whose path
+        the mount table lists                          -> None (this account's temp dir)
+      else diskutil silent and the table unreadable    -> RuntimeError "could not tell"
       else neither approved drive mounted              -> RuntimeError naming both
     Losing one drive while the other is mounted is not a refusal; having neither is,
     never a fall back to the internal disk."""
@@ -301,11 +342,18 @@ def scratch_root(environ: dict | None = None, hostname: str | None = None) -> st
     # temp dir as the only place it can write. Calling that "not mounted" would refuse every
     # run on the runner, which is what happened on 28/11/2026 when the Storage Unit dropped
     # off the Mini while the SSD stayed mounted.
-    if unit_mounted or approved_drive(FAST_VOLUME, FAST_VOLUME_UUID):
+    if unit_mounted:
         return None
-    raise RuntimeError(f"this is the Mac mini but neither approved external drive is "
-                       f"mounted ({FAST_VOLUME}, {STORAGE_UNIT}); refusing to put "
-                       "ci-mirror scratch on the internal disk")
+    unknown = False
+    for volume, uuid in ((FAST_VOLUME, FAST_VOLUME_UUID), (STORAGE_UNIT, MINI_VOLUME_UUID)):
+        there = may_be_mounted(volume, uuid)
+        if there:
+            return None
+        unknown = unknown or there is None
+    found = ("could not tell whether either approved external drive is mounted" if unknown
+             else "neither approved external drive is mounted")
+    raise RuntimeError(f"this is the Mac mini but {found} ({FAST_VOLUME}, {STORAGE_UNIT}); "
+                       "refusing to put ci-mirror scratch on the internal disk")
 
 
 def under_volumes(path: Path | str) -> bool:

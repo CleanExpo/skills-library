@@ -237,6 +237,7 @@ run  tests/test_cloud_secrets_gate_single_line.py
 run  tests/test_harness_skill_slots.py
 run  tests/test_py39_floor.py
 run  tests/test_gates_spaced_cd_paths.py
+run tests/test_supabase_gate_wrapped_scripts.py
 run  tests/test_find_cred.py
 run  tests/test_context_entrypoint.py
 run  tests/test_bin_secret_free_argv.py

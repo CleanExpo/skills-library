@@ -411,7 +411,7 @@ class AccountFileSealTests(unittest.TestCase):
             code = mirror._mirror(args, root, mirror.git(root, "rev-parse", "HEAD"), out)
         return code, json.loads(out.read_text()), printed.getvalue()
 
-    def _root(self, run: str, at: Path | None = None) -> Path:
+    def _root(self, run: str, at=None) -> Path:
         root = at or self.base / "repo"
         root.mkdir(parents=True)
         return _repo_with_workflow(root, run)

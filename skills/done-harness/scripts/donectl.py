@@ -1872,8 +1872,15 @@ def _run(cmd, cwd=None, timeout=900):
         # safe is the POSITION: LAST, after every system directory, so a file dropped
         # in either can never answer for cmd, where or any other system tool.
         # test_recipe_path_hardening.py asserts that ordering, not merely membership.
-        _node_dirs = [r"C:\Program Files\nodejs", r"C:\nvm\nodejs"]
-        env["PATH"] = ";".join([env["PATH"]] + [d for d in _node_dirs if os.path.isdir(d)])
+        # AND GIT, THE SAME GAP ONE TOOL OVER. Found 07/12/2026 on CARSI work
+        # w_decea2860352: the course-tool suite spawns git, so every such test died with
+        # "spawnSync git ENOENT" and four criteria read FAILED for a tooling reason while
+        # the same suite passed 114 of 115 (1 skip) in a normal shell. Same rule: one fixed
+        # location, Git for Windows' own Git\cmd, appended after node and only when
+        # present. Not Git\bin or Git\usr\bin: those carry bash, sh, find and sort.
+        _tool_dirs = [r"C:\Program Files\nodejs", r"C:\nvm\nodejs",
+                      r"C:\Program Files\Git\cmd"]
+        env["PATH"] = ";".join([env["PATH"]] + [d for d in _tool_dirs if os.path.isdir(d)])
         # CMD SEARCHES THE CURRENT DIRECTORY FIRST. P1 at c6d5f40c: every recipe is an
         # opaque string run with shell=True and cwd set to the REVIEWED REPOSITORY, so a
         # committed `python3.cmd` in the repo root would win before any fixed system

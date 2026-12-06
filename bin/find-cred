@@ -192,8 +192,8 @@ def _rel(base, p) -> str:
     """Path of p under base, '/'-separated. A string slice, not os.path.relpath: relpath
     raises ValueError on a Windows reserved-name entry such as a stray `nul` file in the
     home dir, which killed the whole env-file source in the 06/12/2026 end-to-end run."""
-    prefix, p = str(base).rstrip("\/"), str(p)
-    return p[len(prefix):].lstrip("\/").replace(os.sep, "/") if p.startswith(prefix) else p
+    prefix, p = str(base).rstrip("\\/"), str(p)
+    return p[len(prefix):].lstrip("\\/").replace(os.sep, "/") if p.startswith(prefix) else p
 
 
 def env_files_budgeted(base: Path = HOME, budget: float | None = None,

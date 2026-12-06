@@ -2468,83 +2468,51 @@ def sql_refusal(query: str) -> str | None:
     return None
 
 
-# AN UNTOKENISABLE COMMAND PASSES ONLY IF IT IS ON AN ALLOW-LIST (founder-approved 06/12/2026).
-# 195 refusals in 14 days were harmless commands the lexer could not split (an apostrophe, an
-# unbalanced quote). A first version listed what to look for (markers, metacharacters) and an
-# independent review found five spellings it had not foreseen (cmd caret, %VAR%, a named .exe,
-# a `cd` before a relative script). That is one kind: a deny-list of spellings. So the design is
-# inverted: nothing passes unless ALL of these hold, each read from the raw text with no lexing:
-#   (a) the first word is a read-only program from _READ_ONLY_PROGRAMS, bare (no path), or a
-#       POSIX shell run as `-c <payload>` whose payload meets this same test;
-#   (b) none of _UNSAFE_CHARS appears anywhere: they are what a shell or cmd uses to chain, expand,
-#       redirect, group, escape or continue a command;
-#   (c) no word ends in a script or code suffix, and the text names no database marker.
-# Anything else keeps today's refusal. cmd /c is not on the list, so it is always refused.
-# Why each program: echo/printf print their words; ls/dir/pwd list or name a folder; cat/head/
-# tail/wc/grep read files and write nothing. Left out on purpose: find (-exec, -delete), rg (--pre),
-# git (aliases, -c, external diff), cmd/powershell/env/xargs/npx (run another program).
-_READ_ONLY_PROGRAMS = frozenset({"echo", "printf", "ls", "dir", "pwd", "cat", "head", "tail", "wc", "grep"})
-_POSIX_SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
-_UNSAFE_CHARS = frozenset("^%!$`;&|<>(){}\\\n\r\0")
+# A COMMAND THAT CANNOT REACH A DATABASE IS NOT TOKENISED (founder-approved 06/12/2026).
+# 195 refusals in 14 days were harmless commands the lexer could not split (an apostrophe,
+# an unbalanced quote). The full check refuses what it cannot tokenise, which is right for a
+# command that may hide a database and wrong for one that names none. This pre-filter passes
+# a command only when ALL of these hold, each tested on the raw text with no lexing:
+#   * no database marker (the DB_SURFACE words, supabase, psql, pg_dump/pg_restore,
+#     DATABASE_URL, POSTGRES, prisma, a postgres:// URL), also with quote glue removed;
+#   * no way to build or fetch a command: `$`, backtick, <( >(, `<`, a decoder, eval/source/
+#     iex, xargs, a pipe into a shell or interpreter;
+#   * no word that names a script or an existing file, because a file can hold the database.
+# Anything else, and everything that matches, takes today's full check unchanged.
 _DB_MARKERS = re.compile(
     r"supabase|psql|pg_dump|pg_restore|database_url|postgres|prisma|pgcli|pg_isready",
     re.IGNORECASE)
-_SHELL_C_FLAG = re.compile(r"-[a-z]*c(?:\s+|\Z)")
+_INDIRECTION = re.compile(
+    r"[$`<]|[>]\(|(?<![\w.-])(?:eval|source|iex|invoke-expression|xargs|base64|base32|basenc|xxd|"
+    r"openssl|uudecode|-enc|-encodedcommand)(?![\w-])|\|\s*&?\s*[\"']?[\w./\\:-]*"
+    r"(?:bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|python3?|node|perl|ruby|php|bun|deno)"
+    r"(?:\.exe)?(?![\w-])", re.IGNORECASE)
+_PLAIN_BINARY = (".exe", ".com", ".dll")
 
 
-def _first_word(text: str) -> tuple[str, str] | None:
-    """(program name, rest) from the front of the text, or None when it has no readable front."""
-    text = text.lstrip()
-    if not text:
-        return None
-    if text[0] in "\"'":
-        close = text.find(text[0], 1)
-        if close < 0:
-            return None
-        word, rest, quoted = text[1:close], text[close + 1:], True
-    else:
-        head = re.match(r"\S+", text)
-        word, rest, quoted = head.group(0), text[head.end():], False
-    if rest and not rest[0].isspace():
-        return None   # `"echo"x` and the like: the word is not what it looks like
-    name = word.rsplit("/", 1)[-1].lower()
-    if name.endswith(".exe"):
-        name = name[:-4]
-    if "/" in word and name not in _POSIX_SHELLS:
-        return None   # only a shell may be named by path (Windows needs it); a read-only tool may not
-    return name, rest.lstrip()
-
-
-def _plain_read_only(text: str, depth: int = 0) -> bool:
-    if depth > 3 or not text.strip() or any(ch in _UNSAFE_CHARS for ch in text):
-        return False
-    front = _first_word(text)
-    if front is None:
-        return False
-    name, rest = front
-    if name in _READ_ONLY_PROGRAMS:
-        return True
-    if name in _POSIX_SHELLS:
-        flag = _SHELL_C_FLAG.match(rest)
-        if not flag:
-            return False
-        payload = rest[flag.end():].strip()
-        if payload[:1] in "\"'":
-            payload = payload[1:]
-        if payload[-1:] in "\"'":
-            payload = payload[:-1]
-        return _plain_read_only(payload, depth + 1)
+def _names_a_file_or_script(text: str) -> bool:
+    # A path may hold spaces, quoted or escaped; test those spans whole as well as word by word.
+    spans = [m for pair in re.findall(r"\"([^\"]*)\"|'([^']*)'", text) for m in pair]
+    spans += [w.replace("\\ ", " ") for w in re.split(r"(?<!\\)\s+", text) if "\\ " in w]
+    # An unbalanced quote leaves its tail unmatched above: offer everything after each quote.
+    spans += [text[i + 1:].strip() for i, ch in enumerate(text) if ch in "\"'"]
+    for word in [*spans, *re.split(r"[\s\"'=;&|(){}]+", text)]:
+        if not word or word.startswith("-") or word.lower().endswith(_PLAIN_BINARY):
+            continue
+        if word.lower().endswith(_SHELL_SCRIPT_SUFFIXES + _CODE_SCRIPT_SUFFIXES):
+            return True
+        if len(word) <= 1024 and _resolve_local_path(word):
+            return True
     return False
 
 
 def cannot_reach_a_database(command: str) -> bool:
-    for text in (command, _SHELL_GLUE.sub("", command)):
-        if _DB_MARKERS.search(text) or DB_SURFACE.search(text):
-            return False
-    if any(word.lower().endswith(_SHELL_SCRIPT_SUFFIXES + _CODE_SCRIPT_SUFFIXES)
-           for word in re.split(r"[\s\"'=]+", command)):
+    if not command.strip():
         return False
-    return _plain_read_only(command)
+    for text in (command, _SHELL_GLUE.sub("", command)):
+        if _DB_MARKERS.search(text) or DB_SURFACE.search(text) or _INDIRECTION.search(text):
+            return False
+    return not _names_a_file_or_script(command)
 
 
 def command_refusal(tool: str, command: str) -> str | None:

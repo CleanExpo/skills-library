@@ -85,7 +85,7 @@ class SshDelegatedHookTests(unittest.TestCase):
         return mock.patch("sys.stdout", new=io.StringIO()), mock.patch("sys.stderr", new=io.StringIO())
 
     def test_allow_only_when_remote_gate_allows(self):
-        runner, calls = self._runner(0, "PR_RELEASE_GATE_PASS head=abc\n")
+        runner, calls = self._runner(0, f"PR_RELEASE_GATE_PASS head=abc\n{gate.hook_allow_line([INNER])}\n")
         out, err = self._quiet()
         with out as o, err:
             self.assertEqual(gate.ssh_delegated_hook("mini", INNER, runner=runner), 0)
@@ -93,6 +93,20 @@ class SshDelegatedHookTests(unittest.TestCase):
         args, kwargs = calls[0]
         self.assertEqual(args, ["ssh", "-o", "BatchMode=yes", "mini", gate.SSH_GATE])
         self.assertEqual(json.loads(kwargs["input"])["tool_input"]["command"], INNER)
+
+    def test_exit_zero_without_this_commands_allow_line_is_a_refusal(self):
+        other = gate.hook_allow_line(["git push origin other"])
+        for stdout in ("", "{}", "garbage\n", f"{other}\n",
+                       f"{gate.hook_allow_line([INNER])}\ntrailing\n"):
+            with self.subTest(stdout=stdout):
+                runner, _ = self._runner(0, stdout)
+                out, err = self._quiet()
+                with out, err as e:
+                    self.assertEqual(gate.ssh_delegated_hook("mini", INNER, runner=runner), 2)
+                self.assertIn("no allow answer", e.getvalue())
+
+    def test_remote_gate_is_asked_to_attest(self):
+        self.assertTrue(gate.SSH_GATE.endswith(" hook --attest"))
 
     def test_remote_refusal_is_a_refusal(self):
         runner, _ = self._runner(2, "", "PR release gate BLOCKED: no receipt\n")
@@ -151,6 +165,13 @@ class SshHookIntegrationTests(unittest.TestCase):
         self.assertEqual(code, 2)
         delegated.assert_not_called()
 
+    def test_nested_gh_pr_update_and_view_reach_the_remote_gate(self):
+        for action in ("update-branch 7", "view 7"):
+            with self.subTest(action=action):
+                code, delegated, _ = self._run(f"ssh mini 'gh pr {action}'")
+                self.assertEqual(code, 0)
+                delegated.assert_called_once_with("mini", f"gh pr {action}")
+
     def test_non_release_ssh_untouched(self):
         code, delegated, _ = self._run("ssh mini 'git -C /r log --oneline -1'")
         self.assertEqual(code, 0)
@@ -159,3 +180,25 @@ class SshHookIntegrationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HookAttestTests(unittest.TestCase):
+    """`hook --attest` prints the allow line after an allow, and nothing like it after a refusal."""
+
+    def _hook(self, command):
+        payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
+        with mock.patch("sys.stdin", new=io.StringIO(payload)), \
+             mock.patch("sys.stdout", new=io.StringIO()) as out, \
+             mock.patch("sys.stderr", new=io.StringIO()):
+            code = gate.hook(attest=True)
+        return code, out.getvalue()
+
+    def test_allow_prints_the_line_for_this_command(self):
+        code, out = self._hook("ls")
+        self.assertEqual(code, 0)
+        self.assertEqual(out.strip().splitlines()[-1], gate.hook_allow_line(["ls"]))
+
+    def test_refusal_prints_no_allow_line(self):
+        code, out = self._hook("git push --no-verify origin x")
+        self.assertEqual(code, 2)
+        self.assertNotIn(gate.HOOK_ALLOW_MARK, out)

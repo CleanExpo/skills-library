@@ -4579,7 +4579,16 @@ def wsl_delegated_hook(distro: str | None, cd: str | None, inner: list[str],
 # that bash and zsh read the same way, so the remote gate decides the exact text the remote shell
 # runs. Any other ssh command that may release is refused.
 SSH_SHAPE = "ssh <registered host> '<one plain command>'"
-SSH_GATE = 'exec python3 "$HOME/.claude/skills/pr-release-gate/scripts/pr_release_gate.py" hook'
+SSH_GATE = 'exec python3 "$HOME/.claude/skills/pr-release-gate/scripts/pr_release_gate.py" hook --attest'
+# `hook --attest` prints this line, with the sha256 of the commands it allowed, after an allow
+# and never after a refusal. Exit 0 alone is not an answer: a remote that exits 0 without
+# deciding (an old gate, a wrapper, a broken install) must not read as approval.
+HOOK_ALLOW_MARK = "PR_RELEASE_GATE_HOOK_ALLOW"
+
+
+def hook_allow_line(commands: list[str]) -> str:
+    digest = hashlib.sha256("\n".join(commands).encode("utf-8")).hexdigest()
+    return f"{HOOK_ALLOW_MARK} sha256={digest}"
 REMOTE_GATE_HOSTS_FILE = Path(__file__).resolve().parent.parent / "remote-gate-hosts.json"
 _SSH_HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _SSH_PLAIN_INNER = re.compile(r"[A-Za-z0-9 \t\"'/._:@,=+-]+")
@@ -4645,11 +4654,18 @@ def ssh_delegated_hook(host: str, inner: str, runner=subprocess.run) -> int:
     except (OSError, subprocess.SubprocessError, ImportError) as exc:  # no answer: fail closed
         sys.stderr.write(f"PR release gate BLOCKED: the release gate on {host} could not run ({exc})\n")
         return 2
-    sys.stdout.write(proc.stdout or "")
+    stdout = proc.stdout or ""
+    sys.stdout.write(stdout)
     sys.stderr.write(proc.stderr or "")
     if proc.returncode != 0:
         sys.stderr.write(
             f"PR release gate BLOCKED: the release gate on {host} refused (exit {proc.returncode})\n")
+        return 2
+    lines = [line.strip() for line in stdout.splitlines() if line.strip()]
+    if not lines or lines[-1] != hook_allow_line([inner]):
+        sys.stderr.write(
+            f"PR release gate BLOCKED: the release gate on {host} gave no allow answer for this "
+            "command (expected its attested allow line as the last line of output)\n")
         return 2
     sys.stderr.write(f"PR release gate: allowed by the release gate on {host}\n")
     return 0
@@ -4800,9 +4816,19 @@ def _tool_call():
     return tool_call
 
 
-def hook() -> int:
-    """The PreToolUse hook; every refusal is written to the shared block log."""
-    return run_logged("pr_release_gate", _hook)
+_HOOK_COMMANDS: list[str] = []
+
+
+def hook(attest: bool = False) -> int:
+    """The PreToolUse hook; every refusal is written to the shared block log.
+
+    With `attest` (the ssh hand-off, see SSH_GATE) an allow also prints hook_allow_line for
+    the commands judged, so the caller can tell a decision from a silent exit 0."""
+    _HOOK_COMMANDS.clear()
+    code = run_logged("pr_release_gate", _hook)
+    if attest and code == 0 and _HOOK_COMMANDS:
+        sys.stdout.write(hook_allow_line(_HOOK_COMMANDS) + "\n")
+    return code
 
 
 def _hook() -> int:
@@ -4832,6 +4858,7 @@ def _hook() -> int:
         return 2
     if not commands:
         return 0
+    _HOOK_COMMANDS[:] = list(commands)
     try:
         folder = call.folder()
     except ValueError as exc:
@@ -4905,6 +4932,22 @@ def _hook_command(command: str, tool: str, hook_cwd: str | None) -> int:
     ):
         sys.stderr.write("PR release gate BLOCKED: bypass/force flags are agent-forbidden\n")
         return 2
+    # After the force / --no-verify refusals above, which read the whole typed command, and
+    # before the gh pr literal parser below: that parser reads the quoted inner command as a
+    # lookalike. The inner command's gh pr actions are judged here and by the remote gate.
+    try:
+        ssh = ssh_release_parts(data_heredocs_removed(typed_command))
+    except ValueError as exc:
+        sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
+        return 2
+    if ssh is not None:
+        if served:
+            sys.stderr.write(f"PR release gate BLOCKED: `{tool}` runs its own shell; run the ssh "
+                             "release in the session's own shell\n")
+            return 2
+        if agent_forbidden_refusal(literal_gh_pr_actions(ssh[1])):
+            return 2
+        return ssh_delegated_hook(*ssh)
     # Decided on shell-semantics words (dequoted), never on the blanked text alone.
     gh_actions = literal_gh_pr_actions(visible)
     if gh_pr_lookalike(visible):
@@ -4943,20 +4986,6 @@ def _hook_command(command: str, tool: str, hook_cwd: str | None) -> int:
         if non_draft_create_refusal(gh_actions, [wsl[2]]):
             return 2
         return wsl_delegated_hook(*wsl, start_dir=hook_cwd)
-    # After the force / --no-verify / served refusals above, which read the whole typed command.
-    try:
-        ssh = ssh_release_parts(data_heredocs_removed(typed_command))
-    except ValueError as exc:
-        sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
-        return 2
-    if ssh is not None:
-        if served:
-            sys.stderr.write(f"PR release gate BLOCKED: `{tool}` runs its own shell; run the ssh "
-                             "release in the session's own shell\n")
-            return 2
-        if agent_forbidden_refusal(literal_gh_pr_actions(ssh[1])):
-            return 2
-        return ssh_delegated_hook(*ssh)
     has_gh_release = any(action in RELEASE_ACTIONS for action in gh_actions)
     # `gh pr update-branch` moves the PR head, so it takes the same path as every other
     # release below: the --repo / target refusals and the plain-release rule run first, and
@@ -6019,7 +6048,8 @@ def main() -> int:
     # git's pre-push hook passes the ref lines it was handed (UNI-3381).
     verify_parser.add_argument("--pre-push-refs", default=None)
     verify_parser.add_argument("--pre-push-remote", default=None)
-    sub.add_parser("hook")
+    hook_parser = sub.add_parser("hook")
+    hook_parser.add_argument("--attest", action="store_true")
     provision_parser = sub.add_parser("provision")
     provision_parser.add_argument("--repo-path", default=None)
     create_parser = sub.add_parser("pr-create")
@@ -6068,7 +6098,7 @@ def main() -> int:
         return attest(args)
     if args.action == "publish":
         return publish(args)
-    return hook()
+    return hook(attest=bool(getattr(args, "attest", False)))
 
 
 try:  # one block-log format for every blocking hook: hooks/lib/block_log.py

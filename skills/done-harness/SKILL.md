@@ -130,7 +130,8 @@ line. "Obviously fine" is the phrase that precedes the defects.
 
 A criterion recipe runs with a system PATH, never yours. On Windows a recipe may name its
 interpreter by absolute path; a bare name resolves only from the system directories plus
-the fixed node locations (`C:\Program Files\nodejs`, `C:\nvm\nodejs`).
+the fixed tool locations, appended last and only when present (`C:\Program Files\nodejs`,
+`C:\nvm\nodejs`, `C:\Program Files\Git\cmd`).
 
 ## What Done is not
 

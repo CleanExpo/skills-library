@@ -2457,14 +2457,19 @@ def with_sudo_refused(env: dict) -> dict:
 # whole account home, and opens again only what a runner has too: the checkout, the
 # mirror's own scratch, the interpreter running it, and installed toolchains. It is an
 # allow-list: anything else under the home, a script in a PATH folder included, is absent,
-# as on the runner. Elsewhere nothing is hidden and the report says so.
+# as on the runner. A link or a list that merely points at a folder opens nothing: a
+# borrowed install, venv or object store must prove it is one (_Opened.add_found), and
+# commands on PATH are judged one by one (_open_path_folder). Elsewhere nothing is hidden and
+# the report says so.
 #
 # Named limits. Reads only, and only by a path under the account home: files outside it (an
 # external volume), writes into it, and whatever a service reads on a step's behalf
-# (keychain, launchd, Docker, any socket) are not covered. A toolchain folder below is open
-# whole. A step that runs sandbox-exec leaves this seal for its own profile, because macOS
-# lets no sealed process apply a second one. Other setuid programs than ps stay refused,
-# though a runner could run them.
+# (keychain, launchd, Docker, any socket) are not covered. Open whole, wherever a link at
+# that name leads: the toolchain folders below, and the folders this run made or is configured
+# with (checkout, its git folder, scratch, temp, runner temp, artifacts, browser caches and
+# copies, ESTATE_TEST_LOG_DIR, the interpreter running it). A step that runs sandbox-exec
+# leaves this seal for its own profile, because macOS lets no sealed process apply a second
+# one. Other setuid programs than ps stay refused, though a runner could run them.
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 # Run outside the seal: sandbox-exec (see above), and ps, which is setuid, so macOS refuses
 # it in any sandbox at all.
@@ -2550,8 +2555,29 @@ class _Opened:
         for path in (given, real, *links):
             self.names.update(str(up) for up in Path(path).parents if _within(str(up), self.home))
 
+    def add_found(self, given, proof) -> None:
+        """Open what a link or a list kept on this account points at (a borrowed install or
+        object store) only when what it resolves to proves to be that. The name alone opens
+        nothing: on a runner it would lead to nothing."""
+        if proof(os.path.realpath(given)):
+            self.add(given)
+
     def covers(self, path: str) -> bool:
         return not _within(path, self.home) or self.holds(path)
+
+
+def _installed_modules(folder: str) -> bool:
+    return os.path.basename(folder) == "node_modules" and os.path.isfile(
+        os.path.join(os.path.dirname(folder), "package.json"))
+
+
+def _python_venv(folder: str) -> bool:
+    return os.path.isfile(os.path.join(folder, "pyvenv.cfg"))
+
+
+def _object_store(folder: str) -> bool:
+    return os.path.basename(folder) == "objects" and os.path.isfile(
+        os.path.join(os.path.dirname(folder), "HEAD"))
 
 
 def _compiled_program(path: str) -> bool:
@@ -2575,7 +2601,7 @@ def _open_path_folder(opened: _Opened, folder: str) -> None:
             for link in _links_on_the_way(named)):
         return
     venv = os.path.dirname(os.path.normpath(folder))
-    if os.path.isfile(os.path.join(venv, "pyvenv.cfg")):
+    if _python_venv(venv) and _within(real, os.path.realpath(venv)):
         # with pyvenv.cfg hidden, its python3 silently becomes the system interpreter
         opened.add(venv)
         opened.add(folder)
@@ -2626,17 +2652,17 @@ def account_seal(root: Path, ctx: "Ctx", environ: dict | None = None,
         if alternates.is_file():  # a clone that borrows objects from another
             for line in alternates.read_text().splitlines():
                 if line.strip() and not line.startswith("#"):
-                    opened.add(store / "objects" / line.strip())
+                    opened.add_found(store / "objects" / line.strip(), _object_store)
     for pattern in ("node_modules", ".venv*", "*/node_modules", "*/.venv*", "*/*/node_modules"):
         for borrowed in Path(checkout).glob(pattern):  # installs the checkout links to
             if borrowed.is_symlink():
-                opened.add(borrowed)
-    # The mirror's own scratch and caches, and the interpreter running it.
+                opened.add_found(borrowed, _installed_modules if borrowed.name == "node_modules"
+                                 else _python_venv)
+    # What this run made or is configured to hand its steps, and the interpreter running it.
     for path in (scratch_root(), tempfile.gettempdir(), ctx.values.get("runner.temp"),
                  getattr(ctx, "artifact_store", None), executables_root(environ, platform),
                  host_browser_cache(environ, Path(home), platform),
-                 environ.get("ESTATE_TEST_LOG_DIR"), environ.get("RUNNER_TEMP"),
-                 environ.get("RUNNER_TOOL_CACHE"), sys.prefix, sys.exec_prefix,
+                 environ.get("ESTATE_TEST_LOG_DIR"), sys.prefix, sys.exec_prefix,
                  sys.base_prefix, sys.base_exec_prefix):
         if path:
             opened.add(path)

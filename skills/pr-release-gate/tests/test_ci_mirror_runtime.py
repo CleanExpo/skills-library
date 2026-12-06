@@ -537,6 +537,109 @@ class AccountFileSealTests(unittest.TestCase):
                                              path_prefix=str(self.home / ".local" / "bin"))
         self.assertEqual((code, report["verdict"]), (0, "PASS"), self._step(report)["detail"])
 
+    # A name this account controls never opens a folder by pointing at it: what it resolves
+    # to has to be the thing the name claims, or it stays hidden.
+
+    def _private(self) -> Path:
+        folder = self.home / ".config" / "account-only"
+        folder.mkdir(parents=True)
+        (folder / "secret.txt").write_text("installed")
+        self._script(folder / "account-tool")
+        return folder
+
+    def _ran(self, root: Path, path_prefix: str = "") -> tuple:
+        code, report, printed = self._mirror(root, path_prefix=path_prefix)
+        return self._step(report)["status"], self._step(report)["detail"]
+
+    def test_a_modules_link_in_the_checkout_opens_only_an_install(self):
+        root = self._root("cat node_modules/secret.txt")
+        (root / "node_modules").symlink_to(self._private())
+        status, detail = self._ran(root)
+        self.assertEqual(status, "FAIL", detail)
+
+    def test_a_venv_link_in_the_checkout_opens_only_a_venv(self):
+        root = self._root("cat .venv/secret.txt")
+        (root / ".venv").symlink_to(self._private())
+        status, detail = self._ran(root)
+        self.assertEqual(status, "FAIL", detail)
+
+    def test_an_install_and_a_venv_borrowed_from_the_home_still_read(self):
+        other = self.home / "code" / "other"
+        (other / "node_modules" / "pkg").mkdir(parents=True)
+        (other / "package.json").write_text("{}")
+        (other / "node_modules" / "pkg" / "index.js").write_text("1")
+        (other / "env").mkdir()
+        (other / "env" / "pyvenv.cfg").write_text("home = /usr/bin\n")
+        root = self._root("cat node_modules/pkg/index.js .venv/pyvenv.cfg")
+        (root / "node_modules").symlink_to(other / "node_modules")
+        (root / ".venv").symlink_to(other / "env")
+        status, detail = self._ran(root)
+        self.assertEqual(status, "PASS", detail)
+
+    def test_a_venv_whose_commands_are_a_link_elsewhere_is_not_opened_whole(self):
+        venv = self.home / "work" / "tools"
+        venv.mkdir(parents=True)
+        (venv / "pyvenv.cfg").write_text("home = /usr/bin\n")
+        (venv / "bin").symlink_to(self._private())
+        status, detail = self._ran(self._root("account-tool"), path_prefix=str(venv / "bin"))
+        self.assertEqual(status, "FAIL", detail)
+
+    def test_a_borrowed_object_list_opens_only_object_stores(self):
+        private = self._private()
+        root = self._root(self._read(private / "secret.txt"))
+        (root / ".git" / "objects" / "info" / "alternates").write_text(f"{private}\n")
+        status, detail = self._ran(root)
+        self.assertEqual(status, "FAIL", detail)
+
+    def test_a_clone_that_borrows_objects_kept_in_the_home_still_works(self):
+        import subprocess
+        source = self._root("git cat-file -p HEAD", at=self.home / "code" / "source")
+        clone = self.base / "clone"
+        subprocess.run(["git", "clone", "-q", "--shared", str(source), str(clone)], check=True)
+        subprocess.run(["git", "-C", str(clone), "branch", "-q", "main", "origin/main"], check=True)
+        status, detail = self._ran(clone)
+        self.assertEqual(status, "PASS", detail)
+
+    def test_only_the_folders_this_run_is_configured_with_stay_readable(self):
+        import subprocess
+        root = self._root("true")
+
+        def readable(name: str, environ=None, patch=None, ctx=None) -> bool:
+            folder = self.home / "configured" / name
+            folder.mkdir(parents=True)
+            (folder / "kept").write_text("x")
+            env = {"PATH": "/usr/bin:/bin", **({k: str(folder) for k in environ or ()})}
+            run = ctx(str(folder)) if ctx else SimpleNamespace(values={}, artifact_store=None)
+            with (patch(folder) if patch else mock.patch.dict({}, {})):
+                seal = mirror.account_seal(root, run, environ=env)
+            self.assertEqual(seal.status, "sealed", seal.detail)
+            return subprocess.run([*seal.prefix, "/bin/cat", str(folder / "kept")],
+                                  capture_output=True, timeout=60).returncode == 0
+
+        for key in ("ESTATE_TEST_LOG_DIR", "CI_MIRROR_EXEC_ROOT", "PLAYWRIGHT_BROWSERS_PATH"):
+            with self.subTest(key):
+                self.assertTrue(readable(key, environ=(key,)))
+        made = {
+            "scratch": lambda f: mock.patch.object(mirror, "scratch_root", lambda: str(f)),
+            "temp": lambda f: mock.patch.object(mirror.tempfile, "gettempdir", lambda: str(f)),
+        }
+        for attribute in ("prefix", "exec_prefix", "base_prefix", "base_exec_prefix"):
+            made[attribute] = lambda f, a=attribute: mock.patch.object(mirror.sys, a, str(f))
+        for name, patch in made.items():
+            with self.subTest(name):
+                self.assertTrue(readable(name, patch=patch))
+        of_the_run = {
+            "runner temp": lambda f: SimpleNamespace(values={"runner.temp": f}, artifact_store=None),
+            "artifacts": lambda f: SimpleNamespace(values={}, artifact_store=f),
+        }
+        for name, ctx in of_the_run.items():
+            with self.subTest(name):
+                self.assertTrue(readable(name, ctx=ctx))
+        # no step is handed these, so a folder they name stays this account's own
+        for key in ("RUNNER_TEMP", "RUNNER_TOOL_CACHE"):
+            with self.subTest(key):
+                self.assertFalse(readable(key, environ=(key,)))
+
     def test_ps_and_a_steps_own_sandbox_still_work(self):
         own = '/usr/bin/sandbox-exec -p "(version 1)(allow default)" /usr/bin/true'
         code, report, printed = self._mirror(self._root(f"/bin/ps -o pid= -p $$ && {own}"))

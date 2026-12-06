@@ -367,7 +367,7 @@ class FakeClock:
 
 def _slow_walker(clock, seconds_per_dir, tree):
     """os.walk stand-in: each directory costs clock time. tree: {top_path: [(root, dirs, files)]}"""
-    def walker(top):
+    def walker(top, onerror=None):
         for item in tree[str(top)]:
             clock.now += seconds_per_dir
             yield item
@@ -418,8 +418,8 @@ def test_proven_empty_cache_dirs_are_not_walked(tmp_path):
     visited = []
     real = __import__("os").walk
 
-    def spy(top):
-        for item in real(top):
+    def spy(top, onerror=None):
+        for item in real(top, onerror=onerror):
             visited.append(item[0])
             yield item
     fc.env_files_budgeted(tmp_path, budget=60, walker=spy)
@@ -493,3 +493,27 @@ def test_slow_reads_spend_the_same_budget_and_are_reported(tmp_path):
         Path.read_text = real_read
     assert len(hits) < 3
     assert "INCOMPLETE" in status and "not read" in status
+
+
+def test_an_unreadable_subfolder_is_reported_not_dropped(tmp_path):
+    """os.walk ignores errors unless given onerror, so a permission-denied folder vanished
+    from the search and the sweep could say NOT FOUND for a place it never looked."""
+    (tmp_path / "proj").mkdir()
+
+    def walker(top, onerror=None):
+        assert onerror is not None, "walk called without an error handler: errors are dropped"
+        err = PermissionError(13, "Permission denied", str(Path(top) / "locked"))
+        onerror(err)
+        yield (str(top), [], [])
+    files, unsearched = fc.env_files_budgeted(tmp_path, budget=60, walker=walker)
+    assert any("locked" in u and "unreadable" in u for u in unsearched), unsearched
+    hits, status = fc.src_env_files(fc.SERVICES["xai"], tmp_path, budget=60, walker=walker)
+    assert status.startswith("INCOMPLETE") and "locked" in status, status
+
+
+def test_an_unlistable_home_is_incomplete_not_clean(tmp_path):
+    missing = tmp_path / "does-not-exist"
+    files, unsearched = fc.env_files_budgeted(missing, budget=60)
+    assert files == [] and unsearched and str(missing) in unsearched[0]
+    hits, status = fc.src_env_files(fc.SERVICES["xai"], missing, budget=60)
+    assert status.startswith("INCOMPLETE"), status

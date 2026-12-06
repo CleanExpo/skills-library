@@ -203,8 +203,14 @@ def env_files_budgeted(base: Path = HOME, budget: float | None = None,
     (the one running when the budget ran out, plus those never started). A non-empty
     unsearched means the result is PARTIAL - the caller must say INCOMPLETE."""
     found: list[Path] = []
+    # Folders or entries that could not be read. A walk that drops an unreadable folder
+    # without saying so reports NOT FOUND for a search that never looked there.
+    failed: list[str] = []
     deadline = None if budget is None else clock() + budget
     base_depth = str(base).count(os.sep)
+
+    def on_error(exc: OSError) -> None:
+        failed.append(f"{getattr(exc, 'filename', None) or exc} (unreadable: {exc.strerror or exc})")
 
     def rel(p) -> str:
         return _rel(base, p)
@@ -217,7 +223,8 @@ def env_files_budgeted(base: Path = HOME, budget: float | None = None,
     for e in entries:
         try:
             is_dir = e.is_dir(follow_symlinks=False)
-        except OSError:
+        except OSError as exc:
+            failed.append(f"{e.path} (unreadable: {exc.strerror or exc})")
             continue
         if is_dir:
             if e.name not in SKIP_DIRS and not e.name.startswith(".vscode") \
@@ -230,8 +237,8 @@ def env_files_budgeted(base: Path = HOME, budget: float | None = None,
     last = [base / p for p in WALK_LAST if (base / p).is_dir()]
     for i, top in enumerate(tops):
         if deadline is not None and clock() > deadline:
-            return found, [str(t) for t in tops[i:]] + [str(l) for l in last]
-        for root, dirs, files in walker(top):
+            return found, failed + [str(t) for t in tops[i:]] + [str(l) for l in last]
+        for root, dirs, files in walker(top, onerror=on_error):
             dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".vscode")
                        and rel(os.path.join(root, d)) not in SKIP_PATHS
                        and rel(os.path.join(root, d)) not in WALK_LAST]
@@ -241,11 +248,11 @@ def env_files_budgeted(base: Path = HOME, budget: float | None = None,
                 if f.startswith(".env") or f.endswith(".env"):
                     found.append(Path(root) / f)
             if deadline is not None and clock() > deadline:
-                return found, [str(t) for t in tops[i:]] + [str(l) for l in last]
+                return found, failed + [str(t) for t in tops[i:]] + [str(l) for l in last]
     for j, top in enumerate(last):
         if deadline is not None and clock() > deadline:
-            return found, [str(t) for t in last[j:]]
-        for root, dirs, files in walker(top):
+            return found, failed + [str(t) for t in last[j:]]
+        for root, dirs, files in walker(top, onerror=on_error):
             dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".vscode")]
             if root.count(os.sep) - base_depth > 6:
                 dirs[:] = []
@@ -253,8 +260,8 @@ def env_files_budgeted(base: Path = HOME, budget: float | None = None,
                 if f.startswith(".env") or f.endswith(".env"):
                     found.append(Path(root) / f)
             if deadline is not None and clock() > deadline:
-                return found, [str(t) for t in last[j:]]
-    return found, []
+                return found, failed + [str(t) for t in last[j:]]
+    return found, failed
 
 
 def env_files(base: Path = HOME) -> list[Path]:

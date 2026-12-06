@@ -63,6 +63,11 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    every `pull_request` workflow whose paths match the change, with `services:` containers
    started in Docker. A step that cannot run locally FAILs unless it is exempted with a reason
    in the repo's `.github/ci-mirror.exempt.json` or `ci-mirror-exempt/<owner>__<repo>.json`.
+   GitHub's runner is another account without this one's files, so on macOS each step runs
+   with the account home reported as absent apart from the checkout, scratch and installed
+   toolchains (UNI-3794). A `FileNotFoundError` under the home that only the mirror shows is a
+   test depending on this account: fix the test. A seal that does not hold reads
+   UNPROVEN-HOST. A PC mirror prints `account_files=not-sealed`: only GitHub proves it there.
    `issue` runs it and binds the PASS into the receipt, `verify` refuses a receipt without it,
    and `gh pr ready` is refused until GitHub's own checks on the head are all green. Phill gets
    a PR link only after that, never while checks are pending. A workflow that runs on `push`

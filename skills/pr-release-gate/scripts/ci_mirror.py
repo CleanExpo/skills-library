@@ -49,6 +49,13 @@ the one job that PC genuinely cannot run (a job inside a Playwright container im
 Both statements were wrong on the host that read them. The missing dimension was the
 host, so entries now take an optional `host`.
 
+THE ACCOUNT'S OWN FILES (UNI-3794). GitHub runs the checks as another account, which has
+none of this one's installed files. On macOS each step runs under a sandbox that reports
+the account home as absent apart from the checkout, the mirror's scratch and installed
+toolchains (account_seal), so a test that depends on those files fails here too. The report's
+`account_files` says whether that held; on macOS a seal that did not hold is
+UNAVAILABLE-host, and on other systems it reads `not-sealed`.
+
     python3 ci_mirror.py [--repo DIR] [--base REF] [--json OUT]
 Exit 0 only when the verdict is PASS: no step FAILed AND no step was unavailable here.
 The JSON result is what pr_release_gate binds to the head.
@@ -2440,6 +2447,288 @@ def with_sudo_refused(env: dict) -> dict:
     return {**env, "PATH": f"{sudo_refusal_dir()}{os.pathsep}{env.get('PATH', '')}"}
 
 
+# GitHub runs these checks as another account, on a machine with none of this account's
+# files. The job's empty HOME does not hide them: `pwd.getpwuid` and an absolute path still
+# reach the real home. On 05/12/2026 a test read this account's installed launchd job file,
+# passed `donectl verify` and both mirrors, and failed on GitHub (pull request 364, head
+# 07fe3998; UNI-3794).
+#
+# On macOS every step therefore runs under a sandbox that answers "no such file" for the
+# whole account home, and opens again only what a runner has too: the checkout, the
+# mirror's own scratch, the interpreter running it, and installed toolchains. It is an
+# allow-list: anything else under the home, a script in a PATH folder included, is absent,
+# as on the runner. A link or a list that merely points at a folder opens nothing: a
+# borrowed install, venv or object store must prove it is one (_Opened.add_found), and
+# commands on PATH are judged one by one (_open_path_folder). Elsewhere nothing is hidden and
+# the report says so.
+#
+# Named limits. Reads only, and only by a path under the account home: files outside it (an
+# external volume), writes into it, and whatever a service reads on a step's behalf
+# (keychain, launchd, Docker, any socket) are not covered. Open whole, wherever a link at
+# that name leads: the toolchain folders below, and the folders this run made or is configured
+# with (checkout, its git folder, scratch, temp, runner temp, artifacts, browser caches and
+# copies, ESTATE_TEST_LOG_DIR, the interpreter running it). A step that runs sandbox-exec
+# leaves this seal for its own profile, because macOS lets no sealed process apply a second
+# one. Other setuid programs than ps stay refused, though a runner could run them. A seal
+# built inside a sealed step cannot list a folder a toolchain wildcard names, nor re-read the
+# marker beside a borrowed install or object store, so it hides those: less open, never more.
+SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+# Run outside the seal: sandbox-exec (see above), and ps, which is setuid, so macOS refuses
+# it in any sandbox at all.
+SEAL_UNSEALED = (SANDBOX_EXEC, "/bin/ps")
+# Installed toolchains, relative to the account home: what setup steps give a runner.
+TOOLCHAIN_HOME = (".local/opt", ".local/share/uv/python", ".local/share/node",
+                  ".local/lib/node_modules", ".local/node*", ".nvm/versions", ".pyenv",
+                  ".cargo/bin", ".rustup", ".bun", "Library/pnpm", ".docker/bin",
+                  ".docker/run", "Library/Caches/ms-playwright")
+# Folders under the home that must read as absent once sealed, as the home itself must.
+SEAL_CANARIES = (".claude", "Library/LaunchAgents")
+# The first four bytes of a compiled macOS program: thin either way round, or universal.
+MACH_O = tuple(bytes.fromhex(magic) for magic in
+               ("feedface", "cefaedfe", "feedfacf", "cffaedfe", "cafebabe", "cafebabf"))
+SEAL_PROBE = ("import os,sys\n"
+              "os.listdir(sys.argv[1])\n"
+              "for path in sys.argv[2:]:\n"
+              " try: os.listdir(path)\n"
+              " except FileNotFoundError: continue\n"
+              " sys.exit('still readable: ' + path)\n"
+              "print('SEALED')\n")
+
+
+class AccountSeal(NamedTuple):
+    prefix: list   # put in front of every step's command; empty means steps run as before
+    status: str    # "sealed", "not-sealed" (this host cannot) or "failed" (it did not hold)
+    detail: str
+    allowed: list  # what stays readable under the account home, for the report
+
+
+def account_home() -> Path:
+    """The account's real home, as `pwd.getpwuid` gives it to any test, whatever HOME says."""
+    import pwd
+    return Path(pwd.getpwuid(os.getuid()).pw_dir)
+
+
+def _within(path: str, top: str) -> bool:
+    return path == top or path.startswith(top.rstrip(os.sep) + os.sep)
+
+
+def _links_on_the_way(path: str) -> list[str]:
+    """Every link that resolving `path` passes through, a link's own target included."""
+    found: list[str] = []
+    todo = os.path.abspath(path)
+    for _ in range(40):  # the kernel gives up on a loop long before this
+        parts = Path(todo).parts
+        for end in range(2, len(parts) + 1):
+            prefix = os.path.join(*parts[:end])
+            if os.path.islink(prefix):
+                found.append(prefix)
+                todo = os.path.normpath(os.path.join(
+                    os.path.dirname(prefix), os.readlink(prefix), *parts[end:]))
+                break
+        else:
+            break
+    return found
+
+
+class _Opened:
+    """What stays readable under the account home. Nothing outside it needs a rule, and no
+    rule is ever made for the home itself or above it."""
+
+    def __init__(self, home: str):
+        self.home = home
+        self.trees: set[str] = set()  # readable with everything under them
+        self.files: set[str] = set()  # this one path only: a file, a link, a folder listing
+        self.names: set[str] = set()  # existence only: the folders on the way to the above
+        self.toolchains: set[str] = set()  # where the installed toolchains really are
+
+    def holds(self, path: str) -> bool:
+        return any(_within(path, tree) for tree in self.trees | self.toolchains)
+
+    def below(self, path: str) -> bool:
+        return path != self.home and _within(path, self.home)
+
+    def add(self, given, whole: bool = True) -> None:
+        given = os.path.abspath(given)
+        real = os.path.realpath(given)
+        links = _links_on_the_way(given)
+        self.files.update(link for link in links if self.below(link))
+        if self.below(real):
+            (self.trees if whole else self.files).add(real)
+        for path in (given, real, *links):
+            self.names.update(str(up) for up in Path(path).parents if _within(str(up), self.home))
+
+    def add_found(self, given, proof) -> None:
+        """Open what a link or a list kept on this account points at (a borrowed install or
+        object store) only when what it resolves to proves to be that. The name alone opens
+        nothing: on a runner it would lead to nothing."""
+        if proof(os.path.realpath(given)):
+            self.add(given)
+
+    def covers(self, path: str) -> bool:
+        return not _within(path, self.home) or self.holds(path)
+
+
+def _installed_modules(folder: str) -> bool:
+    return os.path.basename(folder) == "node_modules" and os.path.isfile(
+        os.path.join(os.path.dirname(folder), "package.json"))
+
+
+def _python_venv(folder: str) -> bool:
+    return os.path.isfile(os.path.join(folder, "pyvenv.cfg"))
+
+
+def _object_store(folder: str) -> bool:
+    return os.path.basename(folder) == "objects" and os.path.isfile(
+        os.path.join(os.path.dirname(folder), "HEAD"))
+
+
+def _named_by(home: str, pattern: str) -> list:
+    """What a wildcard under the home names. A folder that cannot be listed names nothing: a
+    seal built inside another seal is refused there (Python before 3.13 raises it), and what
+    a seal builder cannot see it does not open."""
+    try:
+        return list(Path(home).glob(pattern))
+    except OSError:
+        return []
+
+
+def _compiled_program(path: str) -> bool:
+    try:
+        with open(path, "rb") as handle:
+            return handle.read(4) in MACH_O
+    except OSError:
+        return False
+
+
+def _open_path_folder(opened: _Opened, folder: str) -> None:
+    """A PATH folder under the home is open for its listing, its compiled programs and its
+    links into what is open anyway. A script installed there is this account's own, and so is
+    a link that names one, wherever the script lives; so is a PATH folder that is only a
+    shortcut out of the home, unless a toolchain is installed behind that shortcut. A Python
+    venv's folder is the exception: it is an installed environment, open whole."""
+    named = os.path.abspath(folder)
+    real = os.path.realpath(folder)
+    if opened.below(named) and not _within(real, opened.home) and any(
+            opened.below(link) and link not in opened.files
+            for link in _links_on_the_way(named)):
+        return
+    venv = os.path.dirname(os.path.normpath(folder))
+    if _python_venv(venv) and _within(real, os.path.realpath(venv)):
+        # with pyvenv.cfg hidden, its python3 silently becomes the system interpreter
+        opened.add(venv)
+        opened.add(folder)
+        return
+    opened.add(folder, whole=False)
+    if opened.covers(real):
+        return
+    try:
+        entries = list(os.scandir(real))
+    except OSError:
+        return
+    for entry in entries:
+        if not entry.is_file():  # follows a link; folders and broken links need nothing
+            continue
+        target = os.path.realpath(entry.path)  # a plain file names itself
+        # A compiled program beside the entry or outside the home stands in for one a
+        # runner's setup installs. Anything else must already be open.
+        near = os.path.dirname(target) == real or not _within(target, opened.home)
+        if opened.holds(target) or (near and _compiled_program(target)):
+            opened.add(entry.path, whole=False)
+
+
+def account_seal(root: Path, ctx: "Ctx", environ: dict | None = None,
+                 platform: str | None = None) -> AccountSeal:
+    """How this run hides the build account's files from its steps, proved before use: a
+    sealed child must list the checkout and must be told the account's folders are absent."""
+    environ = dict(os.environ) if environ is None else environ
+    platform = sys.platform if platform is None else platform
+    if platform != "darwin":
+        return AccountSeal([], "not-sealed", "this host cannot hide the account's own files "
+                           "from a step; only GitHub proves no test depends on them", [])
+    home = os.path.realpath(account_home())
+    checkout = os.path.realpath(root)
+    if _within(home, checkout):
+        return AccountSeal([], "failed", f"the checkout {checkout} holds the whole account "
+                           "home, so the account's files cannot be hidden from it", [])
+    opened = _Opened(home)
+    opened.add(checkout)
+    essential = [checkout]
+    try:
+        stores = [common_git_dir(root)]
+    except (OSError, subprocess.CalledProcessError):
+        stores = []
+    for store in stores:
+        essential.append(str(store))
+        opened.add(store)
+        alternates = store / "objects" / "info" / "alternates"
+        if alternates.is_file():  # a clone that borrows objects from another
+            for line in alternates.read_text().splitlines():
+                if line.strip() and not line.startswith("#"):
+                    opened.add_found(store / "objects" / line.strip(), _object_store)
+    for pattern in ("node_modules", ".venv*", "*/node_modules", "*/.venv*", "*/*/node_modules"):
+        for borrowed in Path(checkout).glob(pattern):  # installs the checkout links to
+            if borrowed.is_symlink():
+                opened.add_found(borrowed, _installed_modules if borrowed.name == "node_modules"
+                                 else _python_venv)
+    # What this run made or is configured to hand its steps, and the interpreter running it.
+    for path in (scratch_root(), tempfile.gettempdir(), ctx.values.get("runner.temp"),
+                 getattr(ctx, "artifact_store", None), executables_root(environ, platform),
+                 host_browser_cache(environ, Path(home), platform),
+                 environ.get("ESTATE_TEST_LOG_DIR"), sys.prefix, sys.exec_prefix,
+                 sys.base_prefix, sys.base_exec_prefix):
+        if path:
+            opened.add(path)
+    opened.add(sys.executable, whole=False)
+    for pattern in TOOLCHAIN_HOME:
+        for tool in (_named_by(home, pattern) if "*" in pattern else [Path(home) / pattern]):
+            if os.path.lexists(tool):
+                opened.add(tool)
+                opened.toolchains.add(os.path.realpath(tool))
+    for folder in environ.get("PATH", "").split(os.pathsep):
+        if os.path.isabs(folder) and os.path.isdir(folder):
+            _open_path_folder(opened, folder)
+
+    params = [("HOME", home)]
+    rules = ['(version 1)(allow default)(deny file-read* (with errno 2) (subpath (param "HOME")))']
+    for tag, operation, kind, paths in (("T", "file-read*", "subpath", opened.trees),
+                                        ("F", "file-read*", "literal", opened.files),
+                                        ("N", "file-read-metadata", "literal", opened.names)):
+        named = []
+        for index, path in enumerate(sorted(paths)):
+            params.append((f"{tag}{index}", path))
+            named.append(f'({kind} (param "{tag}{index}"))')
+        if named:
+            rules.append(f"(allow {operation} {' '.join(named)})")
+    unsealed = " ".join(f'(literal "{program}")' for program in SEAL_UNSEALED)
+    rules.append(f"(allow process-exec {unsealed} (with no-sandbox))")
+    prefix = [SANDBOX_EXEC]
+    for key, value in params:
+        prefix += ["-D", f"{key}={value}"]
+    prefix += ["-p", "".join(rules)]
+    allowed = sorted(path for path in opened.trees if os.path.exists(path))
+
+    # Asked for whether or not this process can see them: a mirror started inside a sealed
+    # step sees none of them, and it too must prove the profile it is about to apply.
+    canaries = [home] + [path for path in (os.path.join(home, name) for name in SEAL_CANARIES)
+                         if not any(_within(path, top) for top in essential)]
+    try:
+        probe = subprocess.run([*prefix, sys.executable, "-I", "-c", SEAL_PROBE, checkout,
+                                *canaries], cwd=checkout, capture_output=True, text=True,
+                               timeout=60)
+        why = "" if probe.returncode == 0 and probe.stdout.strip() == "SEALED" else (
+            (probe.stderr or probe.stdout).strip() or f"the probe exited {probe.returncode}")
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        why = str(exc)
+    if why:
+        why = why.splitlines()[-1][:300]
+        return AccountSeal([], "failed", f"the seal over {home} did not hold: {why}. The steps "
+                           "ran able to read this account's files, so a test that depends on "
+                           "them is not caught here. Run the gate outside any other sandbox",
+                           allowed)
+    return AccountSeal(prefix, "sealed", f"steps cannot read {home} except what is listed",
+                       allowed)
+
+
 def playwright_browsers(environ: dict, home: Path, platform: str) -> str | None:
     """Where this machine's Playwright browsers already are, or None.
 
@@ -2928,7 +3217,9 @@ def run_step(step: dict, job: dict, wf: dict, root: Path, ctx: Ctx, job_env: dic
         shell_cmd = UNSPECIFIED_SHELL if shell is None else DEFAULT_SHELL
         cmd = [host_bash(), *shell_cmd[1:], fh.name]
     try:
-        child = spawn_contained(cmd, cwd, env, ctx.step_groups)
+        seal = getattr(ctx, "seal", None)
+        child = spawn_contained(cmd, cwd, env, ctx.step_groups,
+                                seal_prefix=seal.prefix if seal else ())
         try:
             out, err = child.communicate(timeout=timeout_s)
         except subprocess.TimeoutExpired:
@@ -3730,10 +4021,11 @@ def forget_if_empty(step_groups: list[StepGroup], group: StepGroup) -> None:
     step_groups[:] = [g for g in step_groups if g is not group]
 
 
-def spawn_contained(cmd, cwd, env, step_groups: list[StepGroup]):
+def spawn_contained(cmd, cwd, env, step_groups: list[StepGroup], seal_prefix=()):
     """Start `cmd` inside its own container and record it in `step_groups` before this
     returns, so no interrupt can leave a container nobody reaps. The record is also set
-    on the returned child as `step_group`."""
+    on the returned child as `step_group`. `seal_prefix` (account_seal, macOS only) goes in
+    front of the command; sandbox-exec replaces itself with it, so the group is unchanged."""
     if os.name == "nt":
         job = _win_new_job()
         try:
@@ -3766,6 +4058,12 @@ def spawn_contained(cmd, cwd, env, step_groups: list[StepGroup]):
     # Last, after every PATH writer (see SUDO_REFUSAL), and before signals are held, so
     # a failure to write the refusal cannot leave the caller's signals blocked.
     env = with_sudo_refused(env)
+    if seal_prefix:
+        # sandbox-exec reports a missing program as its own exit 71; callers expect the
+        # FileNotFoundError Popen raises. It still searches PATH itself, inside the seal.
+        if not shutil.which(cmd[0], path=env.get("PATH")):
+            raise FileNotFoundError(cmd[0])
+        cmd = [*seal_prefix, *cmd]
     held = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, *cleanup_signals()})
 
     def child_signals() -> None:
@@ -4549,6 +4847,11 @@ def _mirror(args, root: Path, head: str, out: Path) -> int:
     untracked_before = set(git(root, "ls-files", "--others", "--exclude-standard").splitlines())
     ignored_before = _ignored(root)
     results: list[dict] = []
+    ctx.seal = account_seal(root, ctx)
+    if ctx.seal.status == "failed":
+        # Never green: a test that reads this account's files would pass here (UNI-3794).
+        results.append({"workflow": "-", "job": "-", "step": "hide the build account's files",
+                        "status": "UNAVAILABLE-host", "detail": ctx.seal.detail, "seconds": 0})
     wf_dir = root / ".github" / "workflows"
     wf_files = sorted(list(wf_dir.glob("*.yml")) + list(wf_dir.glob("*.yaml"))) if wf_dir.is_dir() else []
     for path in wf_files:
@@ -4607,6 +4910,8 @@ def _mirror(args, root: Path, head: str, out: Path) -> int:
               "full_suite": full_suite_covered(results),
               "push_unmirrored": sum(r["status"] == "SKIP-trigger" for r in results),
               "host_unavailable": len(unavailable),
+              "account_files": {"status": ctx.seal.status, "detail": ctx.seal.detail,
+                                "readable_under_home": ctx.seal.allowed},
               "host": {"platform": sys.platform, "hostname": socket.gethostname()}}
     STATE.mkdir(parents=True, exist_ok=True)
     # The caller names the path; it does not have to have created the directory. Before
@@ -4629,7 +4934,8 @@ def _mirror(args, root: Path, head: str, out: Path) -> int:
               f"{r['workflow']} :: {r['job']} :: {r['step']}\n{r['detail']}")
     print(f"\nCI_MIRROR_{verdict} head={head} steps={len(results)} fails={len(fails)} "
           f"test_gaps={report['test_gaps']} push_unmirrored={report['push_unmirrored']} "
-          f"host_unavailable={report['host_unavailable']} report={out}")
+          f"host_unavailable={report['host_unavailable']} "
+          f"account_files={ctx.seal.status} report={out}")
     return 0 if verdict == "PASS" else 1
 
 

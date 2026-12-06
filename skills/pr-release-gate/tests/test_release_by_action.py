@@ -187,9 +187,10 @@ class OnlyOneReader(unittest.TestCase):
         repo = ROOT.parents[1]
         for path in (GATE, repo / "hooks" / "PreToolUse" / "supabase_write_gate.py"):
             tree = ast.parse(path.read_text(encoding="utf-8"))
-            # wsl_delegated_hook writes a payload for the gate inside WSL; it reads none.
+            # hook_payload writes the payload for a gate this gate hands a command to (inside WSL,
+            # or on a registered ssh host); it reads none, and it is the only writer.
             skip = {id(node) for f in ast.walk(tree) if isinstance(f, ast.FunctionDef)
-                    and f.name == "wsl_delegated_hook" for node in ast.walk(f)}
+                    and f.name == "hook_payload" for node in ast.walk(f)}
             raw = [node.lineno for node in ast.walk(tree) if id(node) not in skip and (
                 (isinstance(node, ast.Constant) and node.value == "tool_input")
                 or (isinstance(node, ast.Attribute) and node.attr in ("given", "_given")))]

@@ -7,8 +7,9 @@ description: Use before any mutation-capable project work, before claiming anyth
 
 This skill carries the Done gate for machines where `rules/done-gate.md` is not loaded,
 such as Cloudroom cloud sandboxes, which receive skills but not `~/.claude/rules/`. The
-rule below is a verbatim copy of `rules/done-gate.md`; when that file changes, this copy
-must change with it. Where both exist, they say the same thing.
+rule below matches `rules/done-gate.md`; when that file changes, this copy must change
+with it. One deliberate difference: the list of fixed Windows tool folders lives only
+here, and the rule file points to it. Do not copy the list back into the rule file.
 
 ## Using donectl
 
@@ -130,7 +131,8 @@ line. "Obviously fine" is the phrase that precedes the defects.
 
 A criterion recipe runs with a system PATH, never yours. On Windows a recipe may name its
 interpreter by absolute path; a bare name resolves only from the system directories plus
-the fixed node locations (`C:\Program Files\nodejs`, `C:\nvm\nodejs`).
+the fixed tool locations, appended last and only when present (`C:\Program Files\nodejs`,
+`C:\nvm\nodejs`, `C:\Program Files\Git\cmd`).
 
 ## What Done is not
 

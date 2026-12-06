@@ -579,6 +579,16 @@ def failure_report(output: str) -> list[str]:
 # caller's environment, decides: each suite gets a fresh folder on a whitespace-free path,
 # removed after a pass and kept after a failure so its leftovers can be read.
 TMP_FALLBACKS = ("/tmp", "/var/tmp")
+
+# The same fault in another form: the free disk of the machine running the suites. The
+# release gate and ci_mirror refuse to start below a floor (PR_RELEASE_GATE_MIN_FREE_GB,
+# CI_MIRROR_EXEC_MIN_FREE_GB). Suites that drive them saw "refused to start for lack of
+# disk" instead of the verdict they test whenever the runner was short of space
+# (skills-library #366: 3 failures on the MacBook runner at 4.8 GB free, a pass on the Mac
+# mini at the same commit). Eight suites each pasted their own setdefault; four did not.
+# One owner now: every suite starts with both floors off. A suite that tests a floor sets
+# its own value inside the suite, which this cannot override.
+HOST_NEUTRAL_ENV = {"PR_RELEASE_GATE_MIN_FREE_GB": "0", "CI_MIRROR_EXEC_MIN_FREE_GB": "0"}
 KEPT_TEMP: dict[str, str] = {}  # suite -> the temp folder kept because it failed
 
 
@@ -600,7 +610,7 @@ def run_suite(rel: str, base: str | None = None,
         default, suites, _ = load_limits()
         cap = cap_for(rel, default, suites)
     tmp = tempfile.mkdtemp(prefix="estate-suite-", dir=base or suite_temp_base())
-    env = dict(os.environ, TMPDIR=tmp, TMP=tmp, TEMP=tmp)
+    env = dict(os.environ, TMPDIR=tmp, TMP=tmp, TEMP=tmp, **HOST_NEUTRAL_ENV)
     # A HUNG run keeps what it printed before it stuck: the only clue to where. It fails the
     # build, and its last line says it is HUNG, not that the code is wrong.
     state, code, output = run_bounded([sys.executable, rel], cwd=str(ROOT), env=env, cap=cap)[:3]

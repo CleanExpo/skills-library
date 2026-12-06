@@ -345,8 +345,39 @@ def test_no_whitespace_free_temp_folder_fails_instead_of_falling_back(tmp):
     assert not os.path.exists(record), "the suite ran anyway"
 
 
+# ---------------------------------------------------------------- the machine's disk floors
+
+FLOOR_VARS = ("PR_RELEASE_GATE_MIN_FREE_GB", "CI_MIRROR_EXEC_MIN_FREE_GB")
+
+
+def test_a_suite_never_inherits_the_machines_disk_floor(tmp):
+    """The gate and the mirror refuse to start below a free-disk floor. A suite that drives
+    them must see the same verdict on a full runner as on an empty one: skills-library #366
+    failed 3 tests on the MacBook runner (4.8 GB free) and passed on the Mac mini. The
+    runner, not the caller, decides: it switches the floors off. A suite that tests a floor
+    sets its own value inside the suite."""
+    record = os.path.join(tmp, "floors.txt")
+    source = ("import os\n"
+              "open(%r, 'w').write(repr([os.environ.get(k) for k in %r]))\n" % (record, FLOOR_VARS))
+    saved = {k: os.environ.get(k) for k in FLOOR_VARS}
+    try:
+        for k in FLOOR_VARS:
+            os.environ[k] = "999999"  # a caller whose floor no machine could meet
+        code, out, _ = run_fake(tmp, source)
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    assert code == 0, out
+    with open(record) as fh:
+        assert fh.read() == repr(["0", "0"]), "suite saw the caller's floors"
+
+
 TESTS = [
     test_a_suite_never_sees_whitespace_in_its_temp_folder,
+    test_a_suite_never_inherits_the_machines_disk_floor,
     test_an_ordinary_caller_tmpdir_is_kept_as_the_base,
     test_the_ordinary_case_holds_when_the_test_folder_has_spaces,
     test_a_passing_suite_gets_a_fresh_folder_that_is_removed,

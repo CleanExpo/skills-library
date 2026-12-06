@@ -4796,14 +4796,14 @@ def _hook_command(command: str, tool: str, hook_cwd: str | None) -> int:
         for body in substitution_bodies(data_heredocs_removed(command)):
             reason = substitution_release_reason(body, hook_cwd)
             if reason:
-                sys.stderr.write(f"PR release gate BLOCKED: a shell substitution hides a release: {reason}\n")
+                sys.stderr.write(f"PR release gate BLOCKED: a shell substitution hides a release: {reason} Accepted form: run one git command per call, on one line, with the literal value; resolve any value in an earlier call.\n")
                 return 2
     visible = inert_text_removed(command)
     if ("\n" in visible or "\r" in visible) and RELEASE_INTENT.search(visible):
-        sys.stderr.write("PR release gate BLOCKED: multiline Git/PR commands are forbidden\n")
+        sys.stderr.write("PR release gate BLOCKED: multiline Git/PR commands are forbidden Accepted form: run one git command per call, on one line, with the literal value; resolve any value in an earlier call.\n")
         return 2
     if substitution_near_git(command):
-        sys.stderr.write("PR release gate BLOCKED: shell substitution around Git/PR commands is forbidden\n")
+        sys.stderr.write("PR release gate BLOCKED: shell substitution around Git/PR commands is forbidden Accepted form: run one git command per call, on one line, with the literal value; resolve any value in an earlier call.\n")
         return 2
     typed_command, command = command, normalised_command(command)
     # normalised_command flattens newlines, so heredoc structure must be read BEFORE it: the

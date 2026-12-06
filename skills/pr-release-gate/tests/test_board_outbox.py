@@ -75,10 +75,14 @@ class Case(unittest.TestCase):
     def setUp(self):
         self.home = Path(tempfile.mkdtemp(prefix="outbox-home-"))
         self.addCleanup(shutil.rmtree, self.home, True)
-        env = mock.patch.dict(os.environ, {"HOME": str(self.home)})
+        # BOARD_SSH_HOST forces the ssh route: on the board host the outbox would otherwise
+        # write the board beside it, past the faked ssh. BOARD points at the temp folder too.
+        env = mock.patch.dict(os.environ, {"HOME": str(self.home), "BOARD_SSH_HOST": "outbox-test.invalid"})
         env.start()
         self.addCleanup(env.stop)
+        os.environ.pop("PR_OWNER_STATE", None)
         self.ob = load_outbox()
+        self.ob.BOARD = str(self.home / "jobs.json")
 
     def queue(self, *cards):
         """Put cards in the outbox the way an offline board leaves them, in this order."""
@@ -93,15 +97,16 @@ class SshAnswers(Case):
     def ssh(self, answers):
         sent = []
 
-        def run(argv, **kwargs):
+        def run(argv, timeout, cwd=None):
+            self.assertEqual(argv[0], "ssh")
             cid = json.loads(shlex.split(argv[-2])[0])["id"]
             sent.append(cid)
             rc, err = answers.get(cid, (0, ""))
             if rc == "timeout":
-                raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
+                raise subprocess.TimeoutExpired(argv, timeout)
             return subprocess.CompletedProcess(argv, rc, "", err)
 
-        return sent, mock.patch.object(self.ob.subprocess, "run", side_effect=run)
+        return sent, mock.patch.object(self.ob, "_run", side_effect=run)
 
     def send(self, answers, new):
         sent, patch = self.ssh(answers)

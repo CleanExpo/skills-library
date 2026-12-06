@@ -35,7 +35,13 @@ PAUSED_TEXT = "2026-01-02T03:04:05Z"
 MARKER_SHEPHERD = (
     "import sys, os\nsys.path.insert(0, os.path.dirname(__file__))\nimport bot_receipt\n"
     "if __name__ == '__main__':\n"
-    "    open(os.environ['HOME'] + '/ran-' + sys.argv[2].replace('/', '_'), 'w').close()\n")
+    "    open(os.environ['HOME'] + '/ran-' + sys.argv[2].replace('/', '_'), 'w').close()\n"
+    # and the summary a real cycle leaves: without it the wrapper does not call a run clean
+    "    folder = os.environ['HOME'] + '/.local/state/pr-shepherd/cycle/' + os.environ['PR_OWNER_CYCLE']\n"
+    "    os.makedirs(folder, exist_ok=True)\n"
+    "    with open(folder + '/summary.json', 'w') as f:\n"
+    "        f.write('{\"complete\": true, \"repos_read\": [], \"repos_unknown\": [], \"repos_dropped\": [], '\n"
+    "                '\"unknown_prs\": [], \"lines\": []}')\n")
 
 
 class HomeCase(unittest.TestCase):
@@ -62,7 +68,7 @@ class PauseTest(HomeCase):
         env = {"HOME": str(self.home), "PATH": "/usr/bin:/bin", "TMPDIR": str(tmp),
                "SHEPHERD_SCRIPTS": str(self.scripts),
                "SHEPHERD_REPOS": "CleanExpo/A:/nowhere CleanExpo/B:/nowhere",
-               "BOARD_SSH_HOST": "shepherd-test.invalid"}
+               "BOARD_SSH_HOST": "shepherd-test.invalid", "JEV_WATCH_DRY": "1"}
         return subprocess.run(["/bin/bash", str(self.scripts / "pr_shepherd_all.sh")],
                               env=env, capture_output=True, text=True, timeout=120)
 

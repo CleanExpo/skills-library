@@ -36,12 +36,15 @@ on 28/11/2026 the shepherd's own copy called two PRs with open threads merge-rea
 """
 import argparse
 import json
+import os
+import signal
 import subprocess
 import sys
 import time
 
-from receipt_autopublish import CONTEXT as RECEIPT_CONTEXT, RECEIPT_DESCRIPTION, publisher_id
+from receipt_autopublish import CONTEXT as RECEIPT_CONTEXT, RECEIPT_DESCRIPTION, publisher_id, whole_list
 
+READ_TIMEOUT = 60  # seconds for one gh call; a call that never answers is a failed read
 GREEN = {"success", "skipped", "neutral"}
 IGNORED_STATUSES = {"CodeRabbit"}  # founder, 16/11/2026: stop using CodeRabbit
 IGNORED_CHECK_APPS = {"cursor"}  # founder, 18/11/2026: Cursor GitHub app is not a lane we use; its checks never finish.
@@ -64,8 +67,32 @@ class ReadError(Exception):
 UNREADABLE = (ReadError, RuntimeError, ValueError, KeyError, TypeError, AttributeError)
 
 
+def run_limited(argv, timeout):
+    """subprocess.run with a limit that also ends the child's own children: one of them still
+    holding the pipe would otherwise keep the read waiting for ever."""
+    group = hasattr(os, "killpg")
+    p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                         encoding="utf-8", start_new_session=group)
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except BaseException:  # the time limit, or the caller being stopped
+        try:
+            os.killpg(p.pid, signal.SIGKILL) if group else p.kill()
+        except OSError:
+            pass
+        try:
+            p.communicate(timeout=5)
+        except (subprocess.TimeoutExpired, ValueError, OSError):
+            pass
+        raise
+    return subprocess.CompletedProcess(argv, p.returncode, out, err)
+
+
 def gh(args):
-    p = subprocess.run(["gh", *args], capture_output=True, text=True, encoding="utf-8")
+    try:
+        p = run_limited(["gh", *args], READ_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise ReadError(f"gh {' '.join(args[:2])} did not answer in {READ_TIMEOUT:g} s and was stopped") from None
     if p.returncode != 0:
         raise ReadError(f"gh {' '.join(args[:2])} exit {p.returncode}: {p.stderr.strip()[:300]}")
     return json.loads(p.stdout)
@@ -84,9 +111,7 @@ def fetch(repo, pr, publisher=None):
         raise ReadError(f"PR {repo}#{pr} not readable: {json.dumps(data)[:300]}")
     sha = p["headRefOid"]
     # Newest first. The list (unlike the combined status) carries each status's creator.
-    listed = gh(["api", f"repos/{repo}/commits/{sha}/statuses?per_page=100"])
-    if not isinstance(listed, list):
-        raise ReadError(f"status list for {sha[:8]} is not a list: {json.dumps(listed)[:200]}")
+    listed = whole_list(gh, f"repos/{repo}/commits/{sha}/statuses?per_page=100", ReadError)
     p["receiptStatuses"] = [s for s in listed if s.get("context") == RECEIPT_CONTEXT]
     p["publisherId"] = publisher_id() if publisher is None else publisher
     return (p, *read_checks(repo, sha))
@@ -108,10 +133,15 @@ def read_checks(repo, sha, call=None):
                                                            for s in statuses):
         raise ReadError(f"combined status on {sha[:8]} is {status['state']} but no status failed; not trusted")
     wf = page(call(["api", f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100"]), "workflow_runs", sha)
-    by_suite = {w["check_suite_id"]: {"id": w["workflow_id"], "created_at": w["created_at"]} for w in wf}
+    with_workflows(runs, wf)
+    return runs, statuses, wf
+
+
+def with_workflows(runs, workflow_runs):
+    """Say on each check run which workflow it came from, so a superseded one can be told."""
+    by_suite = {w["check_suite_id"]: {"id": w["workflow_id"], "created_at": w["created_at"]} for w in workflow_runs}
     for r in runs:
         r["workflow"] = by_suite.get((r.get("check_suite") or {}).get("id"))
-    return runs, statuses, wf
 
 
 def page(answer, key, sha):
@@ -124,6 +154,32 @@ def page(answer, key, sha):
         raise ReadError(f"{key} on {sha[:8]}: total_count {answer['total_count']} but {len(answer[key])} read; "
                         "not all were read")
     return answer[key]
+
+
+def pages(call, url, key, sha):
+    """Every page of a counted GitHub list ({total_count, <key>}); `url` ends ?per_page=100.
+    A count that moves, a page that ends the list early or an item answered twice raises
+    ReadError, and the whole is then judged by page()."""
+    def read(number):
+        answer = call(["api", url if number == 1 else f"{url}&page={number}"])
+        if not isinstance(answer, dict) or not isinstance(answer.get(key), list) \
+                or not isinstance(answer.get("total_count"), int):
+            raise ReadError(f"{key} answer for {sha[:8]} is not the expected shape: {json.dumps(answer)[:200]}")
+        return answer["total_count"], answer[key]
+    total, found = read(1)
+    found, number = list(found), 1
+    while len(found) < total:
+        number += 1
+        counted, more = read(number)
+        if counted != total:
+            raise ReadError(f"{key} on {sha[:8]}: total_count moved from {total} to {counted} while it was read")
+        if not more or number > 50:
+            break
+        found += more
+    ids = [x["id"] for x in found if isinstance(x, dict) and "id" in x]
+    if len(ids) != len(set(ids)):
+        raise ReadError(f"{key} on {sha[:8]}: an item was answered twice; not all were read")
+    return page({"total_count": total, key: found}, key, sha)
 
 
 def superseded(r, runs):
@@ -259,9 +315,10 @@ def evaluate(p, runs, statuses, want_head=None, *, workflow_runs):
     return hard, pending
 
 
-def verdict(repo, pr, want_head=None):
+def verdict(repo, pr, want_head=None, read=None):
     """Return (state, head, blockers): one read of the rule, as one word, for a caller that
     reports on many PRs. The only place that word is worked out, so no caller keeps its own copy.
+    `read` is a fetch() answer the caller already holds, judged instead of reading again.
 
       "ready"       evaluate() found nothing wrong: ready for the founder to press Merge.
       "draft_only"  being a draft is the ONLY thing evaluate() found, and the merge state is
@@ -274,7 +331,7 @@ def verdict(repo, pr, want_head=None):
     evaluate() does not judge the merge state once something else blocks, so for a draft it
     is judged here: a draft that conflicts with main is not "only a draft"."""
     try:
-        p, runs, statuses, workflow_runs = fetch(repo, pr)
+        p, runs, statuses, workflow_runs = fetch(repo, pr) if read is None else read
         hard, pending = evaluate(p, runs, statuses, want_head, workflow_runs=workflow_runs)
         head, merge_state = p["headRefOid"], p["mergeStateStatus"]
     except UNREADABLE as e:

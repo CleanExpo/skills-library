@@ -25,6 +25,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -112,6 +113,25 @@ SKIP_DIRS = {"Library", "node_modules", ".git", ".venv", "venv", ".Trash", "Appl
              ".npm", ".cache", "site-packages", ".next", "dist", "build", ".pnpm-store"}
 
 
+# Paths relative to the walked base that the env-file walk skips. Measured 06/12/2026 on the
+# Windows PC (warm cache, os.walk depth 6, whole walk 67 s): each holds many files and ZERO
+# .env files, so skipping them cannot lose a credential. The folder names are app caches, not
+# Windows-shaped guesses; AppData itself is NOT skipped (AppData/Local/hermes/.env holds a
+# real OpenRouter key). Re-measure before adding a path: skip only what holds no .env.
+SKIP_PATHS = {
+    "AppData/Local/claude-cli-nodejs",  # 13.3 s, 358,898 files, 0 .env
+    "AppData/Local/pnpm",               # 1.1 s, 376,526 files, 0 .env
+    "AppData/Local/npm-cache",          # 1.0 s, 8,750 files, 0 .env
+}
+# Walked last, so a spent budget loses the least useful folder (156 .env files, mostly
+# throwaway test fixtures, 16 s). Never skipped: it can hold a real file.
+WALK_LAST = {"AppData/Local/Temp"}
+ENV_WALK_BUDGET = 60.0  # seconds; --env-budget overrides
+# A source returns this prefix when the store does not exist on this OS. It is reported,
+# never counted as searched and never as a failure.
+NOT_APPLICABLE = "N/A: "
+
+
 def resolve(service: str) -> str | None:
     s = service.lower().replace("-", "").replace("_", "")
     for name, spec in SERVICES.items():
@@ -168,16 +188,77 @@ def src_environment(spec) -> tuple[list, str]:
     return hits, ""
 
 
+def _rel(base, p) -> str:
+    """Path of p under base, '/'-separated. A string slice, not os.path.relpath: relpath
+    raises ValueError on a Windows reserved-name entry such as a stray `nul` file in the
+    home dir, which killed the whole env-file source in the 06/12/2026 end-to-end run."""
+    prefix, p = str(base).rstrip("\/"), str(p)
+    return p[len(prefix):].lstrip("\/").replace(os.sep, "/") if p.startswith(prefix) else p
+
+
+def env_files_budgeted(base: Path = HOME, budget: float | None = None,
+                      clock=time.monotonic, walker=os.walk) -> tuple[list[Path], list[str]]:
+    """Walk base one top-level folder at a time under a time budget. Returns
+    (files, unsearched). unsearched lists every top-level folder that was not finished
+    (the one running when the budget ran out, plus those never started). A non-empty
+    unsearched means the result is PARTIAL - the caller must say INCOMPLETE."""
+    found: list[Path] = []
+    deadline = None if budget is None else clock() + budget
+    base_depth = str(base).count(os.sep)
+
+    def rel(p) -> str:
+        return _rel(base, p)
+
+    try:
+        entries = sorted(os.scandir(base), key=lambda e: (rel(e.path) in WALK_LAST, e.name))
+    except OSError as exc:
+        return found, [f"{base} ({exc})"]
+    tops = []
+    for e in entries:
+        try:
+            is_dir = e.is_dir(follow_symlinks=False)
+        except OSError:
+            continue
+        if is_dir:
+            if e.name not in SKIP_DIRS and not e.name.startswith(".vscode") \
+                    and rel(e.path) not in SKIP_PATHS:
+                tops.append(Path(e.path))
+        elif e.name.startswith(".env") or e.name.endswith(".env"):
+            found.append(Path(e.path))
+    # AppData/Local/Temp is a grandchild: promote it to its own last-walked unit so the
+    # rest of AppData finishes first.
+    last = [base / p for p in WALK_LAST if (base / p).is_dir()]
+    for i, top in enumerate(tops):
+        if deadline is not None and clock() > deadline:
+            return found, [str(t) for t in tops[i:]] + [str(l) for l in last]
+        for root, dirs, files in walker(top):
+            dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".vscode")
+                       and rel(os.path.join(root, d)) not in SKIP_PATHS
+                       and rel(os.path.join(root, d)) not in WALK_LAST]
+            if root.count(os.sep) - base_depth > 6:
+                dirs[:] = []
+            for f in files:
+                if f.startswith(".env") or f.endswith(".env"):
+                    found.append(Path(root) / f)
+            if deadline is not None and clock() > deadline:
+                return found, [str(t) for t in tops[i:]] + [str(l) for l in last]
+    for j, top in enumerate(last):
+        if deadline is not None and clock() > deadline:
+            return found, [str(t) for t in last[j:]]
+        for root, dirs, files in walker(top):
+            dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".vscode")]
+            if root.count(os.sep) - base_depth > 6:
+                dirs[:] = []
+            for f in files:
+                if f.startswith(".env") or f.endswith(".env"):
+                    found.append(Path(root) / f)
+            if deadline is not None and clock() > deadline:
+                return found, [str(t) for t in last[j:]]
+    return found, []
+
+
 def env_files(base: Path = HOME) -> list[Path]:
-    found = []
-    for root, dirs, files in os.walk(base):
-        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".vscode")]
-        if root.count(os.sep) - str(base).count(os.sep) > 6:
-            dirs[:] = []
-        for f in files:
-            if f.startswith(".env") or f.endswith(".env"):
-                found.append(Path(root) / f)
-    return found
+    return env_files_budgeted(base)[0]
 
 
 # A credential is named like one. Without this the sweep reports prose and model
@@ -188,9 +269,31 @@ EXAMPLE_FILE = re.compile(r"\.(example|sample|template|dist)$|\.env\.(example|sa
 SAFE_STORAGE = re.compile(r"Safe Storage$|Encryption$", re.I)
 
 
-def src_env_files(spec, base: Path = HOME) -> tuple[list, str]:
+def is_cloud_only(path: Path) -> bool:
+    """True for an iCloud/OneDrive placeholder (Windows RECALL_ON_DATA_ACCESS 0x400000,
+    RECALL_ON_OPEN 0x40000, OFFLINE 0x1000). Reading one DOWNLOADS it: a single iCloudDrive
+    .env.example held the whole sweep for ~9 minutes (measured 06/12/2026)."""
+    try:
+        return bool(getattr(os.stat(path), "st_file_attributes", 0) & 0x441000)
+    except OSError:
+        return False
+
+
+def src_env_files(spec, base: Path = HOME, budget: float | None = None,
+                  clock=time.monotonic, walker=os.walk,
+                  is_cloud_only=is_cloud_only) -> tuple[list, str]:
     hits, errors = [], 0
-    for path in env_files(base):
+    budget = ENV_WALK_BUDGET if budget is None else budget
+    started = clock()
+    files, unsearched = env_files_budgeted(base, budget, clock, walker)
+    cloud, unread = [], []
+    for n, path in enumerate(files):
+        if clock() - started > budget:
+            unread = files[n:]
+            break
+        if is_cloud_only(path):
+            cloud.append(str(path))
+            continue
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
@@ -208,7 +311,21 @@ def src_env_files(spec, base: Path = HOME) -> tuple[list, str]:
             if matches(key, spec["tokens"]):
                 state = "EXAMPLE-ONLY" if example else state_of(val)
                 hits.append(("file", str(path), key, state))
-    return hits, (f"{errors} files unreadable" if errors else "")
+    problems = []
+    if unsearched:
+        shown = ", ".join(unsearched[:12]) + (f" (+{len(unsearched) - 12} more)" if len(unsearched) > 12 else "")
+        problems.append(f"INCOMPLETE: time budget spent, NOT searched: {shown} "
+                        f"(re-run with --env-budget <seconds> to search them)")
+    if cloud:
+        problems.append(f"INCOMPLETE: {len(cloud)} cloud-only placeholder file(s) not read "
+                        f"(reading would download them): {', '.join(cloud[:6])}"
+                        + (f" (+{len(cloud) - 6} more)" if len(cloud) > 6 else ""))
+    if unread:
+        problems.append(f"INCOMPLETE: time budget spent, {len(unread)} env file(s) found but "
+                        f"not read: {', '.join(map(str, unread[:6]))}")
+    if errors:
+        problems.append(f"{errors} files unreadable")
+    return hits, "; ".join(problems)
 
 
 def src_onepassword(spec) -> tuple[list, str]:
@@ -260,6 +377,9 @@ def src_onepassword(spec) -> tuple[list, str]:
 
 
 def src_keychain(spec) -> tuple[list, str]:
+    if sys.platform != "darwin":
+        return [], (NOT_APPLICABLE + f"not available on this OS ({sys.platform}); "
+                    "the macOS `security` keychain does not exist here")
     p = subprocess.run(["security", "dump-keychain"], capture_output=True, text=True, timeout=60)
     if p.returncode:
         return [], f"security dump-keychain failed: {p.stderr.strip()[:80]}"
@@ -572,6 +692,7 @@ def selftest() -> int:
 
 
 def main(argv=None) -> int:
+    global ENV_WALK_BUDGET
     ap = argparse.ArgumentParser(description="Sweep every credential store for one service.")
     ap.add_argument("service", nargs="?", help="grok, anthropic, openai, deepseek ...")
     ap.add_argument("--selftest", action="store_true",
@@ -580,7 +701,12 @@ def main(argv=None) -> int:
     ap.add_argument("--json", action="store_true", help="machine-readable output")
     ap.add_argument("--all", action="store_true", help="include empty and example-only rows")
     ap.add_argument("--list", action="store_true", help="list known services")
+    ap.add_argument("--env-budget", type=float, default=None, metavar="SECONDS",
+                    help=f"time budget for the env-file walk (default {ENV_WALK_BUDGET:g}s); "
+                         "when spent the sweep reports INCOMPLETE and names what was skipped")
     args = ap.parse_args(argv)
+    if args.env_budget is not None:
+        ENV_WALK_BUDGET = args.env_budget
 
     if args.selftest:
         return selftest()
@@ -597,7 +723,7 @@ def main(argv=None) -> int:
         return 2
     spec = {**SERVICES[service], "_service": service}
 
-    all_hits, failures = [], []
+    all_hits, failures, not_applicable = [], [], {}
     for label, fn in SOURCES:
         try:
             hits, status = fn(spec)
@@ -606,7 +732,9 @@ def main(argv=None) -> int:
         for hit in hits:
             if hit not in all_hits:  # the same key copied across 40 worktrees is one fact
                 all_hits.append(hit)
-        if status:
+        if status.startswith(NOT_APPLICABLE):
+            not_applicable[label] = status[len(NOT_APPLICABLE):]
+        elif status:
             failures.append((label, status))
 
     live = run_liveness(service, all_hits) if args.live else {}
@@ -616,7 +744,8 @@ def main(argv=None) -> int:
                           "hits": [dict(zip(("store", "location", "name", "state"), h))
                                    for h in all_hits],
                           "liveness": live,
-                          "failed_sources": dict(failures)}, indent=2))
+                          "failed_sources": dict(failures),
+                          "not_applicable": not_applicable}, indent=2))
         return 2 if failures else 0
 
     real = [h for h in all_hits if h[3].startswith("POPULATED")]
@@ -625,7 +754,8 @@ def main(argv=None) -> int:
     other = [h for h in all_hits if h not in real and h not in example and h not in blank]
     shown = real + other + (example + blank if args.all else [])
 
-    print(f"\n  {service.upper()} - searched {len(SOURCES)} stores")
+    searched = len(SOURCES) - len(not_applicable)
+    print(f"\n  {service.upper()} - searched {searched} stores")
     print(f"  {len(real)} real · {len(example)} example-only · {len(blank)} empty/placeholder"
           + ("" if args.all else "   (--all to see them)") + "\n")
     if shown:
@@ -639,13 +769,15 @@ def main(argv=None) -> int:
     else:
         print("  nothing real - only examples and blanks (--all to list them)")
 
+    for label, why in not_applicable.items():
+        print(f"\n  not applicable: {label} - {why}")
     if failures:
         print(f"\n  INCOMPLETE - {len(failures)} store(s) could NOT be searched:")
         for label, status in failures:
             print(f"    {label}: {status}")
         print("  Do not read this as 'the key does not exist'.")
         return 2
-    print(f"\n  COMPLETE - all {len(SOURCES)} stores searched. "
+    print(f"\n  COMPLETE - all {searched} stores searched. "
           f"{len(real)} location(s) hold a real {service} credential.")
     return 0
 

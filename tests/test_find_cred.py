@@ -350,3 +350,146 @@ def test_selftest_covers_the_linear_probe(monkeypatch, capsys):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+# ---------------------------------------------------------------- speed + budget (06/12/2026)
+# The env-file walk took ~10 min on the Windows PC, so agents that waited 2 min called
+# credentials missing. The walk now has a time budget; running out must read INCOMPLETE
+# and name what was not searched, never an empty clean result.
+
+class FakeClock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+
+def _slow_walker(clock, seconds_per_dir, tree):
+    """os.walk stand-in: each directory costs clock time. tree: {top_path: [(root, dirs, files)]}"""
+    def walker(top):
+        for item in tree[str(top)]:
+            clock.now += seconds_per_dir
+            yield item
+    return walker
+
+
+def test_budget_exhaustion_is_incomplete_and_names_unsearched_folders(tmp_path):
+    for name in ("aaa", "bbb", "ccc"):
+        (tmp_path / name).mkdir()
+    clock = FakeClock()
+    tree = {str(tmp_path / n): [(str(tmp_path / n), [], [".env"])] * 5 for n in ("aaa", "bbb", "ccc")}
+    walker = _slow_walker(clock, 10.0, tree)
+    files, unsearched = fc.env_files_budgeted(tmp_path, budget=15, clock=clock, walker=walker)
+    assert unsearched, "budget ran out but nothing was reported as unsearched"
+    names = {Path(u).name for u in unsearched}
+    assert "ccc" in names and "bbb" in names
+    clock2 = FakeClock()
+    hits, status = fc.src_env_files(fc.SERVICES["xai"], tmp_path, budget=15, clock=clock2,
+                                    walker=_slow_walker(clock2, 10.0, tree))
+    assert status.startswith("INCOMPLETE") or "budget" in status
+    assert "ccc" in status
+
+
+def test_a_walk_inside_budget_reports_clean(tmp_path):
+    (tmp_path / "proj").mkdir()
+    (tmp_path / "proj" / ".env").write_text("XAI_API_KEY=abcdefghij\n")
+    hits, status = fc.src_env_files(fc.SERVICES["xai"], tmp_path, budget=60)
+    assert status == "" and len(hits) == 1
+
+
+def test_env_in_appdata_local_app_is_still_found(tmp_path):
+    d = tmp_path / "AppData" / "Local" / "hermes"
+    d.mkdir(parents=True)
+    (d / ".env").write_text("OPENROUTER_API_KEY=abcdefghij\n")
+    hits, status = fc.src_env_files(fc.SERVICES["openrouter"], tmp_path, budget=60)
+    assert status == ""
+    assert any(str(d / ".env") == h[1] for h in hits)
+
+
+def test_proven_empty_cache_dirs_are_not_walked(tmp_path):
+    for rel in fc.SKIP_PATHS:
+        p = tmp_path / rel
+        p.mkdir(parents=True)
+        (p / ".env").write_text("XAI_API_KEY=abcdefghij\n")
+    assert len(fc.SKIP_PATHS) >= 3
+    files, unsearched = fc.env_files_budgeted(tmp_path, budget=60)
+    assert files == [] and unsearched == []
+    visited = []
+    real = __import__("os").walk
+
+    def spy(top):
+        for item in real(top):
+            visited.append(item[0])
+            yield item
+    fc.env_files_budgeted(tmp_path, budget=60, walker=spy)
+    assert not any("pnpm" in v or "claude-cli-nodejs" in v for v in visited)
+
+
+def test_keychain_on_a_non_mac_os_is_unavailable_not_a_crash(monkeypatch):
+    monkeypatch.setattr(fc.sys, "platform", "win32")
+    hits, status = fc.src_keychain(fc.SERVICES["xai"])
+    assert hits == []
+    assert status.startswith(fc.NOT_APPLICABLE)
+    assert "not available on this OS" in status
+
+
+def test_not_applicable_store_is_reported_but_does_not_fail_the_sweep(monkeypatch, capsys):
+    monkeypatch.setattr(fc, "SOURCES", [("keychain", lambda spec: ([], fc.NOT_APPLICABLE + "not available on this OS")),
+                                        ("environment", lambda spec: ([], ""))])
+    code = fc.main(["xai", "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert code == 0 and payload["complete"] is True
+    assert "keychain" in payload["not_applicable"]
+    assert payload["failed_sources"] == {}
+
+
+def test_rel_survives_a_windows_reserved_name_entry(tmp_path):
+    """A stray `nul` file in the home dir made os.path.relpath raise ValueError and the whole
+    env-file source died (found in the 06/12/2026 end-to-end run)."""
+    assert fc._rel(tmp_path, "\\.\nul") == "\\.\nul"
+    assert fc._rel(tmp_path, tmp_path / "AppData" / "Local" / "pnpm") == "AppData/Local/pnpm"
+
+
+def test_cloud_only_placeholder_files_are_not_read_and_are_reported(tmp_path):
+    """Reading an iCloud/OneDrive placeholder downloads it and blocked the sweep for ~9 minutes
+    (06/12/2026 measurement: iCloudDrive .env.example, attrs 0x400000). Skip the read, say so."""
+    (tmp_path / "ok").mkdir()
+    (tmp_path / "ok" / ".env").write_text("XAI_API_KEY=abcdefghij\n")
+    (tmp_path / "cloud").mkdir()
+    cloud = tmp_path / "cloud" / ".env"
+    cloud.write_text("XAI_API_KEY=abcdefghij\n")
+    reads = []
+    real_read = Path.read_text
+
+    def spy(self, *a, **k):
+        reads.append(self)
+        return real_read(self, *a, **k)
+    Path.read_text = spy
+    try:
+        hits, status = fc.src_env_files(fc.SERVICES["xai"], tmp_path, budget=60,
+                                        is_cloud_only=lambda p: p == cloud)
+    finally:
+        Path.read_text = real_read
+    assert cloud not in reads
+    assert len(hits) == 1
+    assert "INCOMPLETE" in status and "cloud-only" in status and str(cloud) in status
+
+
+def test_slow_reads_spend_the_same_budget_and_are_reported(tmp_path):
+    for n in ("a", "b", "c"):
+        (tmp_path / n).mkdir()
+        (tmp_path / n / ".env").write_text("XAI_API_KEY=abcdefghij\n")
+    clock = FakeClock()
+    real_read = Path.read_text
+
+    def slow(self, *a, **k):
+        clock.now += 40
+        return real_read(self, *a, **k)
+    Path.read_text = slow
+    try:
+        hits, status = fc.src_env_files(fc.SERVICES["xai"], tmp_path, budget=60, clock=clock)
+    finally:
+        Path.read_text = real_read
+    assert len(hits) < 3
+    assert "INCOMPLETE" in status and "not read" in status

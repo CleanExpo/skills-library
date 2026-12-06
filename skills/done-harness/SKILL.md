@@ -7,8 +7,9 @@ description: Use before any mutation-capable project work, before claiming anyth
 
 This skill carries the Done gate for machines where `rules/done-gate.md` is not loaded,
 such as Cloudroom cloud sandboxes, which receive skills but not `~/.claude/rules/`. The
-rule below is a verbatim copy of `rules/done-gate.md`; when that file changes, this copy
-must change with it. Where both exist, they say the same thing.
+rule below matches `rules/done-gate.md`; when that file changes, this copy must change
+with it. One deliberate difference: the list of fixed Windows tool folders lives only
+here, and the rule file points to it. Do not copy the list back into the rule file.
 
 ## Using donectl
 

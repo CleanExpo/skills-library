@@ -72,6 +72,44 @@ class PrefilterTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(self.exit_code(command), 2, command)
 
+    # One test per finding class of the Codex review of f8c34f95. Each command is untokenisable
+    # (the stray quote is a comment to cmd after `rem`) and was passed by the deny-list version.
+    def blocked(self, commands):
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertEqual(self.exit_code(command), 2, command)
+
+    def test_cmd_caret_spellings_stay_blocked(self):
+        self.blocked(['cmd.exe /c p^s^q^l -c "DROP TABLE x" & rem \'',
+                      'cmd.exe /c p^sql -c DROP & rem "'])
+
+    def test_cmd_percent_and_delayed_expansion_stay_blocked(self):
+        self.blocked(['cmd.exe /c %DBCMD% & rem "', 'cmd.exe /V:ON /c !DBCMD! & rem "',
+                      'echo %DBCMD% "unterminated', 'echo !DBCMD! "unterminated'])
+
+    def test_cmd_c_stays_blocked(self):
+        self.blocked(['cmd.exe /c echo hi & rem "', 'cmd /c dir & rem "',
+                      "\"C:/Program Files/Git/bin/bash.exe\" -c 'cmd.exe /c x & rem \"'"])
+
+    def test_first_word_outside_the_allow_list_stays_blocked(self):
+        self.blocked(['find . -exec rm {} ; "unterminated', 'rg --pre ./x a "unterminated',
+                      'npx something "unterminated', 'curl http://example.com/x "unterminated',
+                      'git status "unterminated'])
+
+    def test_metacharacters_anywhere_stay_blocked(self):
+        self.blocked(['echo hi; rm x "unterminated', 'echo hi && ls "unterminated',
+                      'echo hi | cat "unterminated', 'echo hi > out.txt "unterminated',
+                      'echo (hi) "unterminated', 'echo {a,b} "unterminated',
+                      "echo a\\ b \"unterminated", 'echo hi\nls "unterminated'])
+
+    def test_named_executable_and_directory_changed_script_stay_blocked(self):
+        base = Path(self.tmp.name)
+        (base / "writer.exe").write_bytes(b"MZ")
+        (base / "sub").mkdir()
+        (base / "sub" / "run").write_text("#!/bin/sh\nnpx supabase db push\n", encoding="utf-8")
+        self.blocked(['cmd.exe /c writer.exe & rem "', 'writer.exe "unterminated',
+                      'cmd.exe /c cd sub & run & rem "', 'echo x.sh "unterminated'])
+
     def test_a_script_naming_a_database_stays_blocked(self):
         script = Path(self.tmp.name) / "run it.txt"
         script.write_text("#!/bin/bash\nnpx supabase db push\n", encoding="utf-8")

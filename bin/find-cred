@@ -20,11 +20,13 @@ from __future__ import annotations
 import argparse
 import concurrent.futures as cf
 import json
+import math
 import os
 import re
 import shutil
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -112,6 +114,31 @@ SKIP_DIRS = {"Library", "node_modules", ".git", ".venv", "venv", ".Trash", "Appl
              ".npm", ".cache", "site-packages", ".next", "dist", "build", ".pnpm-store"}
 
 
+# No path is skipped for speed. An earlier version skipped three app caches measured empty
+# once; a cache that later holds a .env then read as a clean NOT FOUND (review of bed6e694,
+# P1). Speed comes from the time budget instead: a slow folder is reported, never hidden.
+# The only exclusions are SKIP_DIRS and the depth cap, which predate the budget.
+# Walked last, so a spent budget loses the least useful folder (156 .env files, mostly
+# throwaway test fixtures, 16 s). Never skipped: it can hold a real file.
+WALK_LAST = {"AppData/Local/Temp"}
+ENV_WALK_BUDGET = 60.0  # seconds; --env-budget overrides
+MAX_DEPTH = 6  # folders deeper than this below the base are listed but not descended
+
+
+def check_budget(budget) -> float | None:
+    """None, or a finite number of seconds above zero. NaN and infinity compare false
+    against every clock reading, so either one silently switched the budget off."""
+    if budget is None:
+        return None
+    if isinstance(budget, bool) or not isinstance(budget, (int, float)) \
+            or not math.isfinite(budget) or budget <= 0:
+        raise ValueError(f"env budget must be a finite number of seconds above 0, got {budget!r}")
+    return float(budget)
+# A source returns this prefix when the store does not exist on this OS. It is reported,
+# never counted as searched and never as a failure.
+NOT_APPLICABLE = "N/A: "
+
+
 def resolve(service: str) -> str | None:
     s = service.lower().replace("-", "").replace("_", "")
     for name, spec in SERVICES.items():
@@ -168,16 +195,98 @@ def src_environment(spec) -> tuple[list, str]:
     return hits, ""
 
 
+def _rel(base, p) -> str:
+    """Path of p under base, '/'-separated. A string slice, not os.path.relpath: relpath
+    raises ValueError on a Windows reserved-name entry such as a stray `nul` file in the
+    home dir, which killed the whole env-file source in the 06/12/2026 end-to-end run."""
+    prefix, p = str(base).rstrip("\\/"), str(p)
+    return p[len(prefix):].lstrip("\\/").replace(os.sep, "/") if p.startswith(prefix) else p
+
+
+BUDGET_TAG = "(time budget spent)"
+UNREADABLE_TAG = "(unreadable: "
+
+
+def env_files_budgeted(base: Path = HOME, budget: float | None = None,
+                      clock=time.monotonic, scandir=None) -> tuple[list[Path], list[str]]:
+    """Find .env files under base within a time budget. Returns (files, unsearched).
+
+    This walk is the ONE owner of traversal, so it is the one place a folder can be left
+    out. Every way that happens writes a ledger entry: a folder that cannot be listed, an
+    entry whose type cannot be read (at any depth: os.walk swallowed those without calling
+    onerror), and every folder still queued when the budget runs out. An empty unsearched
+    list therefore means every folder in scope was listed. SKIP_DIRS and MAX_DEPTH are the
+    only exclusions, and they are fixed scope, not failures."""
+    budget = check_budget(budget)
+    scandir = scandir or os.scandir  # read at call time, so a patched os.scandir is seen
+    found: list[Path] = []
+    unsearched: list[str] = []
+    deadline = None if budget is None else clock() + budget
+    base_depth = str(base).rstrip("\\/").count(os.sep)
+
+    def unreadable(path, exc) -> None:
+        unsearched.append(f"{path} {UNREADABLE_TAG}{getattr(exc, 'strerror', None) or exc})")
+
+    def listing(d) -> list | None:
+        """[(DirEntry, is_dir)] for d, or None when d cannot be listed (recorded)."""
+        try:
+            it = scandir(d)
+            try:
+                entries = list(it)
+            finally:
+                getattr(it, "close", lambda: None)()
+        except OSError as exc:
+            unreadable(d, exc)
+            return None
+        out = []
+        for e in entries:
+            try:
+                out.append((e, e.is_dir(follow_symlinks=False)))
+            except OSError as exc:
+                unreadable(e.path, exc)
+        return out
+
+    def in_scope(e) -> bool:
+        return e.name not in SKIP_DIRS and not e.name.startswith(".vscode")
+
+    top = listing(base)
+    if top is None:
+        return found, unsearched
+    top.sort(key=lambda pair: pair[0].name)
+    queue: list[str] = []
+    for e, is_dir in top:
+        if is_dir:
+            if in_scope(e):
+                queue.append(e.path)
+        elif e.name.startswith(".env") or e.name.endswith(".env"):
+            found.append(Path(e.path))
+    # AppData/Local/Temp is a grandchild: it is skipped where it is met and walked as its own
+    # last unit, so a spent budget loses it rather than the rest of AppData.
+    last = [str(base / p) for p in sorted(WALK_LAST) if (base / p).is_dir()]
+    units = queue + last
+    for n, unit in enumerate(units):
+        stack = [unit]
+        while stack:
+            if deadline is not None and clock() > deadline:
+                # Every folder queued in this unit, and every unit not started.
+                unsearched.extend(f"{d} {BUDGET_TAG}" for d in stack + units[n + 1:])
+                return found, unsearched
+            d = stack.pop()
+            entries = listing(d)
+            if entries is None:
+                continue
+            deep = str(d).rstrip("\\/").count(os.sep) - base_depth > MAX_DEPTH
+            for e, is_dir in entries:
+                if is_dir:
+                    if not deep and in_scope(e) and _rel(base, e.path) not in WALK_LAST:
+                        stack.append(e.path)
+                elif e.name.startswith(".env") or e.name.endswith(".env"):
+                    found.append(Path(e.path))
+    return found, unsearched
+
+
 def env_files(base: Path = HOME) -> list[Path]:
-    found = []
-    for root, dirs, files in os.walk(base):
-        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".vscode")]
-        if root.count(os.sep) - str(base).count(os.sep) > 6:
-            dirs[:] = []
-        for f in files:
-            if f.startswith(".env") or f.endswith(".env"):
-                found.append(Path(root) / f)
-    return found
+    return env_files_budgeted(base)[0]
 
 
 # A credential is named like one. Without this the sweep reports prose and model
@@ -188,13 +297,35 @@ EXAMPLE_FILE = re.compile(r"\.(example|sample|template|dist)$|\.env\.(example|sa
 SAFE_STORAGE = re.compile(r"Safe Storage$|Encryption$", re.I)
 
 
-def src_env_files(spec, base: Path = HOME) -> tuple[list, str]:
-    hits, errors = [], 0
-    for path in env_files(base):
+def is_cloud_only(path: Path) -> bool:
+    """True for an iCloud/OneDrive placeholder (Windows RECALL_ON_DATA_ACCESS 0x400000,
+    RECALL_ON_OPEN 0x40000, OFFLINE 0x1000). Reading one DOWNLOADS it: a single iCloudDrive
+    .env.example held the whole sweep for ~9 minutes (measured 06/12/2026)."""
+    try:
+        return bool(getattr(os.stat(path), "st_file_attributes", 0) & 0x441000)
+    except OSError:
+        return False
+
+
+def src_env_files(spec, base: Path = HOME, budget: float | None = None,
+                  clock=time.monotonic, scandir=None,
+                  is_cloud_only=is_cloud_only) -> tuple[list, str]:
+    hits, unreadable_files = [], []
+    budget = check_budget(ENV_WALK_BUDGET if budget is None else budget)
+    started = clock()
+    files, unsearched = env_files_budgeted(base, budget, clock, scandir)
+    cloud, unread = [], []
+    for n, path in enumerate(files):
+        if clock() - started > budget:
+            unread = files[n:]
+            break
+        if is_cloud_only(path):
+            cloud.append(str(path))
+            continue
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            errors += 1
+        except OSError as exc:
+            unreadable_files.append(f"{path} ({getattr(exc, 'strerror', None) or exc})")
             continue
         example = bool(EXAMPLE_FILE.search(path.name))
         for line in text.splitlines():
@@ -208,7 +339,38 @@ def src_env_files(spec, base: Path = HOME) -> tuple[list, str]:
             if matches(key, spec["tokens"]):
                 state = "EXAMPLE-ONLY" if example else state_of(val)
                 hits.append(("file", str(path), key, state))
-    return hits, (f"{errors} files unreadable" if errors else "")
+    # Every list is reported WHOLE. A display cap once dropped the 13th folder and the 7th
+    # cloud file from the only record of what was not searched.
+    problems = []
+    budget_left = [u for u in unsearched if u.endswith(BUDGET_TAG)]
+    unlisted = [u for u in unsearched if not u.endswith(BUDGET_TAG)]
+    if unlisted:
+        problems.append(f"INCOMPLETE: {len(unlisted)} folder(s) or entries could not be read, "
+                        f"NOT searched: {', '.join(unlisted)}")
+    if budget_left:
+        problems.append(f"INCOMPLETE: time budget spent, {len(budget_left)} folder(s) NOT "
+                        f"searched: {', '.join(budget_left)} "
+                        f"(re-run with --env-budget <seconds> to search them)")
+    if cloud:
+        problems.append(f"INCOMPLETE: {len(cloud)} cloud-only placeholder file(s) not read "
+                        f"(reading would download them): {', '.join(cloud)}")
+    if unread:
+        problems.append(f"INCOMPLETE: time budget spent, {len(unread)} env file(s) found but "
+                        f"not read: {', '.join(map(str, unread))}")
+    # ONE end-of-sweep check owns budget overrun. Two review rounds each found one more step
+    # (a last file read, then a last folder listing) that could finish past the budget with no
+    # check after it. Checking after chosen steps can always miss the next step; checking the
+    # whole elapsed time once, after all work, covers every step there is.
+    # NAMED LIMIT: this reports an overrun, it does not stop a single blocking listing or read
+    # mid-call; the budget is a reporting cap, not a hard wall-clock timeout.
+    elapsed = clock() - started
+    if elapsed > budget and not budget_left and not unread:
+        problems.append(f"INCOMPLETE: time budget overrun ({elapsed:.1f}s > {budget:.1f}s); "
+                        f"the last listing or read ran past it, re-run with a larger --env-budget")
+    if unreadable_files:
+        problems.append(f"INCOMPLETE: {len(unreadable_files)} env file(s) unreadable: "
+                        f"{', '.join(unreadable_files)}")
+    return hits, "; ".join(problems)
 
 
 def src_onepassword(spec) -> tuple[list, str]:
@@ -260,6 +422,9 @@ def src_onepassword(spec) -> tuple[list, str]:
 
 
 def src_keychain(spec) -> tuple[list, str]:
+    if sys.platform != "darwin":
+        return [], (NOT_APPLICABLE + f"not available on this OS ({sys.platform}); "
+                    "the macOS `security` keychain does not exist here")
     p = subprocess.run(["security", "dump-keychain"], capture_output=True, text=True, timeout=60)
     if p.returncode:
         return [], f"security dump-keychain failed: {p.stderr.strip()[:80]}"
@@ -571,7 +736,15 @@ def selftest() -> int:
     return 1 if broken else 0
 
 
+def _budget_arg(text: str) -> float:
+    try:
+        return check_budget(float(text))
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
+
+
 def main(argv=None) -> int:
+    global ENV_WALK_BUDGET
     ap = argparse.ArgumentParser(description="Sweep every credential store for one service.")
     ap.add_argument("service", nargs="?", help="grok, anthropic, openai, deepseek ...")
     ap.add_argument("--selftest", action="store_true",
@@ -580,7 +753,12 @@ def main(argv=None) -> int:
     ap.add_argument("--json", action="store_true", help="machine-readable output")
     ap.add_argument("--all", action="store_true", help="include empty and example-only rows")
     ap.add_argument("--list", action="store_true", help="list known services")
+    ap.add_argument("--env-budget", type=_budget_arg, default=None, metavar="SECONDS",
+                    help=f"time budget for the env-file walk (default {ENV_WALK_BUDGET:g}s); "
+                         "when spent the sweep reports INCOMPLETE and names what was skipped")
     args = ap.parse_args(argv)
+    if args.env_budget is not None:
+        ENV_WALK_BUDGET = args.env_budget
 
     if args.selftest:
         return selftest()
@@ -597,7 +775,7 @@ def main(argv=None) -> int:
         return 2
     spec = {**SERVICES[service], "_service": service}
 
-    all_hits, failures = [], []
+    all_hits, failures, not_applicable = [], [], {}
     for label, fn in SOURCES:
         try:
             hits, status = fn(spec)
@@ -606,7 +784,9 @@ def main(argv=None) -> int:
         for hit in hits:
             if hit not in all_hits:  # the same key copied across 40 worktrees is one fact
                 all_hits.append(hit)
-        if status:
+        if status.startswith(NOT_APPLICABLE):
+            not_applicable[label] = status[len(NOT_APPLICABLE):]
+        elif status:
             failures.append((label, status))
 
     live = run_liveness(service, all_hits) if args.live else {}
@@ -616,7 +796,8 @@ def main(argv=None) -> int:
                           "hits": [dict(zip(("store", "location", "name", "state"), h))
                                    for h in all_hits],
                           "liveness": live,
-                          "failed_sources": dict(failures)}, indent=2))
+                          "failed_sources": dict(failures),
+                          "not_applicable": not_applicable}, indent=2))
         return 2 if failures else 0
 
     real = [h for h in all_hits if h[3].startswith("POPULATED")]
@@ -625,7 +806,8 @@ def main(argv=None) -> int:
     other = [h for h in all_hits if h not in real and h not in example and h not in blank]
     shown = real + other + (example + blank if args.all else [])
 
-    print(f"\n  {service.upper()} - searched {len(SOURCES)} stores")
+    searched = len(SOURCES) - len(not_applicable)
+    print(f"\n  {service.upper()} - searched {searched} stores")
     print(f"  {len(real)} real · {len(example)} example-only · {len(blank)} empty/placeholder"
           + ("" if args.all else "   (--all to see them)") + "\n")
     if shown:
@@ -639,13 +821,15 @@ def main(argv=None) -> int:
     else:
         print("  nothing real - only examples and blanks (--all to list them)")
 
+    for label, why in not_applicable.items():
+        print(f"\n  not applicable: {label} - {why}")
     if failures:
         print(f"\n  INCOMPLETE - {len(failures)} store(s) could NOT be searched:")
         for label, status in failures:
             print(f"    {label}: {status}")
         print("  Do not read this as 'the key does not exist'.")
         return 2
-    print(f"\n  COMPLETE - all {len(SOURCES)} stores searched. "
+    print(f"\n  COMPLETE - all {searched} stores searched. "
           f"{len(real)} location(s) hold a real {service} credential.")
     return 0
 

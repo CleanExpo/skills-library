@@ -350,3 +350,295 @@ def test_selftest_covers_the_linear_probe(monkeypatch, capsys):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+# ---------------------------------------------------------------- speed + budget (06/12/2026)
+# The env-file walk took ~10 min on the Windows PC, so agents that waited 2 min called
+# credentials missing. The walk now has a time budget; running out must read INCOMPLETE
+# and name what was not searched, never an empty clean result.
+
+class FakeClock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+
+def _costly_listing(monkeypatch, clock, seconds):
+    """Every folder listing costs clock time. Patches os.scandir itself, so any walk built on
+    it (os.walk included) pays the same cost."""
+    import os as _os
+    real = _os.scandir
+
+    def scandir(path="."):
+        clock.now += seconds
+        return real(path)
+    monkeypatch.setattr(_os, "scandir", scandir)
+
+
+def test_budget_exhaustion_is_incomplete_and_names_unsearched_folders(tmp_path, monkeypatch):
+    for name in ("aaa", "bbb", "ccc"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / ".env").write_text("XAI_API_KEY=abcdefghij\n")
+    clock = FakeClock()
+    _costly_listing(monkeypatch, clock, 10.0)
+    hits, status = fc.src_env_files(fc.SERVICES["xai"], tmp_path, budget=15, clock=clock)
+    assert status.startswith("INCOMPLETE") and "budget" in status, status
+    assert "bbb" in status and "ccc" in status, status
+
+
+def test_a_walk_inside_budget_reports_clean(tmp_path):
+    (tmp_path / "proj").mkdir()
+    (tmp_path / "proj" / ".env").write_text("XAI_API_KEY=abcdefghij\n")
+    hits, status = fc.src_env_files(fc.SERVICES["xai"], tmp_path, budget=60)
+    assert status == "" and len(hits) == 1
+
+
+def test_env_in_appdata_local_app_is_still_found(tmp_path):
+    d = tmp_path / "AppData" / "Local" / "hermes"
+    d.mkdir(parents=True)
+    (d / ".env").write_text("OPENROUTER_API_KEY=abcdefghij\n")
+    hits, status = fc.src_env_files(fc.SERVICES["openrouter"], tmp_path, budget=60)
+    assert status == ""
+    assert any(str(d / ".env") == h[1] for h in hits)
+
+
+def test_app_cache_folders_are_searched_not_skipped(tmp_path):
+    """Review of bed6e694 (P1): three caches measured empty once were skipped, so a .env
+    placed there later read as a clean NOT FOUND. Nothing is skipped for speed now."""
+    caches = ("AppData/Local/claude-cli-nodejs", "AppData/Local/pnpm", "AppData/Local/npm-cache")
+    for rel in caches:
+        p = tmp_path / rel
+        p.mkdir(parents=True)
+        (p / ".env").write_text("XAI_API_KEY=abcdefghij\n")
+    hits, status = fc.src_env_files(fc.SERVICES["xai"], tmp_path, budget=60)
+    assert status == "", status
+    assert sorted(Path(h[1]).parent.name for h in hits) == sorted(Path(c).name for c in caches)
+
+
+def test_keychain_on_a_non_mac_os_is_unavailable_not_a_crash(monkeypatch):
+    monkeypatch.setattr(fc.sys, "platform", "win32")
+    hits, status = fc.src_keychain(fc.SERVICES["xai"])
+    assert hits == []
+    assert status.startswith(fc.NOT_APPLICABLE)
+    assert "not available on this OS" in status
+
+
+def test_not_applicable_store_is_reported_but_does_not_fail_the_sweep(monkeypatch, capsys):
+    monkeypatch.setattr(fc, "SOURCES", [("keychain", lambda spec: ([], fc.NOT_APPLICABLE + "not available on this OS")),
+                                        ("environment", lambda spec: ([], ""))])
+    code = fc.main(["xai", "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert code == 0 and payload["complete"] is True
+    assert "keychain" in payload["not_applicable"]
+    assert payload["failed_sources"] == {}
+
+
+def test_rel_survives_a_windows_reserved_name_entry(tmp_path):
+    """A stray `nul` file in the home dir made os.path.relpath raise ValueError and the whole
+    env-file source died (found in the 06/12/2026 end-to-end run)."""
+    assert fc._rel(tmp_path, "\\.\nul") == "\\.\nul"
+    assert fc._rel(tmp_path, tmp_path / "AppData" / "Local" / "pnpm") == "AppData/Local/pnpm"
+
+
+def test_cloud_only_placeholder_files_are_not_read_and_are_reported(tmp_path):
+    """Reading an iCloud/OneDrive placeholder downloads it and blocked the sweep for ~9 minutes
+    (06/12/2026 measurement: iCloudDrive .env.example, attrs 0x400000). Skip the read, say so."""
+    (tmp_path / "ok").mkdir()
+    (tmp_path / "ok" / ".env").write_text("XAI_API_KEY=abcdefghij\n")
+    (tmp_path / "cloud").mkdir()
+    cloud = tmp_path / "cloud" / ".env"
+    cloud.write_text("XAI_API_KEY=abcdefghij\n")
+    reads = []
+    real_read = Path.read_text
+
+    def spy(self, *a, **k):
+        reads.append(self)
+        return real_read(self, *a, **k)
+    Path.read_text = spy
+    try:
+        hits, status = fc.src_env_files(fc.SERVICES["xai"], tmp_path, budget=60,
+                                        is_cloud_only=lambda p: p == cloud)
+    finally:
+        Path.read_text = real_read
+    assert cloud not in reads
+    assert len(hits) == 1
+    assert "INCOMPLETE" in status and "cloud-only" in status and str(cloud) in status
+
+
+def test_slow_reads_spend_the_same_budget_and_are_reported(tmp_path):
+    for n in ("a", "b", "c"):
+        (tmp_path / n).mkdir()
+        (tmp_path / n / ".env").write_text("XAI_API_KEY=abcdefghij\n")
+    clock = FakeClock()
+    real_read = Path.read_text
+
+    def slow(self, *a, **k):
+        clock.now += 40
+        return real_read(self, *a, **k)
+    Path.read_text = slow
+    try:
+        hits, status = fc.src_env_files(fc.SERVICES["xai"], tmp_path, budget=60, clock=clock)
+    finally:
+        Path.read_text = real_read
+    assert len(hits) < 3
+    assert "INCOMPLETE" in status and "not read" in status
+
+
+def _deny(monkeypatch, *, list_name=None, type_name=None):
+    """Real traversal, with one folder that cannot be listed (list_name) or one entry whose
+    type cannot be read (type_name). Patches os.scandir, so os.walk sees it too."""
+    import os as _os
+    real = _os.scandir
+
+    class Entry:
+        def __init__(self, e):
+            self._e, self.name, self.path = e, e.name, e.path
+
+        def is_dir(self, follow_symlinks=True):
+            if self.name == type_name:
+                raise PermissionError(13, "Permission denied", self.path)
+            return self._e.is_dir(follow_symlinks=follow_symlinks)
+
+        def is_file(self, follow_symlinks=True):
+            return self._e.is_file(follow_symlinks=follow_symlinks)
+
+        def is_symlink(self):
+            return self._e.is_symlink()
+
+    class Listing:
+        def __init__(self, it):
+            self._it = it
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            return Entry(next(self._it))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            self.close()
+
+        def close(self):
+            self._it.close()
+
+    def scandir(path="."):
+        if list_name and Path(path).name == list_name:
+            raise PermissionError(13, "Permission denied", str(path))
+        return Listing(real(path))
+    monkeypatch.setattr(_os, "scandir", scandir)
+
+
+def test_an_unreadable_subfolder_is_reported_not_dropped(tmp_path, monkeypatch):
+    """A folder that cannot be listed vanished from the search, so the sweep could say NOT
+    FOUND for a place it never looked."""
+    (tmp_path / "proj" / "locked").mkdir(parents=True)
+    (tmp_path / "proj" / "locked" / ".env").write_text("XAI_API_KEY=abcdefghij\n")
+    _deny(monkeypatch, list_name="locked")
+    hits, status = fc.src_env_files(fc.SERVICES["xai"], tmp_path, budget=60)
+    assert status.startswith("INCOMPLETE") and "locked" in status, status
+
+
+def test_a_nested_entry_whose_type_cannot_be_read_is_reported(tmp_path, monkeypatch):
+    """Review of 01f12db8 (P1): os.walk catches an is_dir() error on a nested entry itself
+    and never calls onerror, so that folder was dropped and the result read clean."""
+    (tmp_path / "proj" / "locked").mkdir(parents=True)
+    (tmp_path / "proj" / "locked" / ".env").write_text("XAI_API_KEY=abcdefghij\n")
+    _deny(monkeypatch, type_name="locked")
+    hits, status = fc.src_env_files(fc.SERVICES["xai"], tmp_path, budget=60)
+    assert status.startswith("INCOMPLETE") and "locked" in status, status
+
+
+def test_one_slow_final_read_past_the_budget_is_incomplete(tmp_path):
+    """Review of 01f12db8 (P1): the budget was checked only before each read, so a single
+    slow last read finished past the budget and the sweep still returned clean."""
+    (tmp_path / "proj").mkdir()
+    (tmp_path / "proj" / ".env").write_text("XAI_API_KEY=abcdefghij\n")
+    clock = FakeClock()
+    real_read = Path.read_text
+
+    def slow(self, *a, **k):
+        clock.now += 100
+        return real_read(self, *a, **k)
+    Path.read_text = slow
+    try:
+        hits, status = fc.src_env_files(fc.SERVICES["xai"], tmp_path, budget=60, clock=clock)
+    finally:
+        Path.read_text = real_read
+    assert status.startswith("INCOMPLETE") and "budget" in status, status
+
+
+def _slow_listing_of(monkeypatch, clock, path, seconds):
+    """Listing `path` (and only it) costs `seconds` of clock time."""
+    import os as _os
+    real = _os.scandir
+
+    def scandir(p="."):
+        if Path(p) == Path(path):
+            clock.now += seconds
+        return real(p)
+    monkeypatch.setattr(_os, "scandir", scandir)
+
+
+@pytest.mark.parametrize("which", ["final-folder", "home"])
+def test_one_slow_listing_past_the_budget_is_incomplete(tmp_path, monkeypatch, capsys, which):
+    """Review of d689b629 (P1): a slow LAST folder listing, or a slow listing of the home folder
+    itself, ran past the budget and the sweep still returned clean, so the CLI could exit 0."""
+    # Nothing is left queued after the slow listing, so only an overrun check can catch it.
+    if which == "final-folder":
+        (tmp_path / "proj").mkdir()
+    slow = tmp_path / "proj" if which == "final-folder" else tmp_path
+    clock = FakeClock()
+    _slow_listing_of(monkeypatch, clock, slow, 70)
+    hits, status = fc.src_env_files(fc.SERVICES["xai"], tmp_path, budget=60, clock=clock)
+    assert status.startswith("INCOMPLETE") and "overrun" in status, status
+    clock.now = 0.0
+    monkeypatch.setattr(fc, "SOURCES", [("env files", lambda spec: fc.src_env_files(
+        spec, tmp_path, budget=60, clock=clock))])
+    assert fc.main(["xai"]) == 2
+    capsys.readouterr()
+
+
+@pytest.mark.parametrize("bad", ["nan", "inf", "-inf", "0", "-1"])
+def test_a_budget_that_is_not_a_finite_positive_number_is_refused(tmp_path, bad):
+    """Review of 01f12db8 (P2): --env-budget nan made every 'elapsed > budget' false, which
+    switched the time guard off."""
+    with pytest.raises(ValueError):
+        fc.src_env_files(fc.SERVICES["xai"], tmp_path, budget=float(bad))
+    with pytest.raises(SystemExit) as exit_info:
+        fc.main(["xai", "--env-budget", bad])
+    assert exit_info.value.code == 2
+
+
+def test_every_place_not_searched_is_named_in_full(tmp_path, monkeypatch):
+    """Review of 01f12db8 (P1): the report showed 12 folders and '(+1 more)', and 6 cloud
+    files and '(+1 more)', so the only record of what was skipped lost names."""
+    names = [f"dir{i:02d}" for i in range(13)]
+    for n in names:
+        (tmp_path / n).mkdir()
+    clock = FakeClock()
+    _costly_listing(monkeypatch, clock, 10.0)
+    hits, status = fc.src_env_files(fc.SERVICES["xai"], tmp_path, budget=5, clock=clock)
+    missing = [n for n in names if n not in status]
+    assert missing == [], f"not named: {missing}"
+    monkeypatch.undo()
+    (tmp_path / "cloud").mkdir()
+    cloud = [tmp_path / "cloud" / f"{i}.env" for i in range(7)]
+    for c in cloud:
+        c.write_text("XAI_API_KEY=abcdefghij\n")
+    hits, status = fc.src_env_files(fc.SERVICES["xai"], tmp_path, budget=60,
+                                    is_cloud_only=lambda p: p in cloud)
+    missing = [str(c) for c in cloud if str(c) not in status]
+    assert missing == [], f"not named: {missing}"
+
+
+def test_an_unlistable_home_is_incomplete_not_clean(tmp_path):
+    missing = tmp_path / "does-not-exist"
+    files, unsearched = fc.env_files_budgeted(missing, budget=60)
+    assert files == [] and unsearched and str(missing) in unsearched[0]
+    hits, status = fc.src_env_files(fc.SERVICES["xai"], missing, budget=60)
+    assert status.startswith("INCOMPLETE"), status

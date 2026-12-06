@@ -4537,6 +4537,17 @@ def wsl_release_parts(command: str) -> tuple[str | None, str | None, list[str]] 
     return distro, cd, inner
 
 
+def hook_payload(command: str, cwd: str | None = None) -> str:
+    """The one place a hook payload is written for a gate this gate hands a command to
+    (inside WSL, or on a registered ssh host). It reads no input."""
+    tool_input: dict = {"command": command}
+    payload: dict = {"tool_name": "Bash", "tool_input": tool_input}
+    if cwd:
+        tool_input["cwd"] = cwd
+        payload["cwd"] = cwd
+    return json.dumps(payload)
+
+
 def wsl_delegated_hook(distro: str | None, cd: str | None, inner: list[str],
                        start_dir: str | None = None, runner=subprocess.run) -> int:
     """Ask the gate installed inside WSL about `inner`; refuse unless it allows.
@@ -4545,16 +4556,12 @@ def wsl_delegated_hook(distro: str | None, cd: str | None, inner: list[str],
     the caller's folder (`start_dir`), which wsl.exe translates exactly as it will for the
     command. Forcing `~` made the gate check a different repository (Codex P1, 14/11/2026).
     """
-    tool_input = {"command": shlex.join(inner)}
-    payload: dict = {"tool_name": "Bash", "tool_input": tool_input}
-    if cd:
-        tool_input["cwd"] = cd
-        payload["cwd"] = cd
+    payload = hook_payload(shlex.join(inner), cd)
     args = ["wsl.exe", *(["-d", distro] if distro else []), *(["--cd", cd] if cd else []),
             "--", "bash", "-lc", WSL_GATE]
     try:
         stdin_bytes = _stdin_bytes()
-        proc = stdin_bytes.run(args, json.dumps(payload), runner=runner, capture_output=True,
+        proc = stdin_bytes.run(args, payload, runner=runner, capture_output=True,
                                timeout=1800, cwd=None if cd else start_dir)
     except (OSError, subprocess.SubprocessError, ImportError) as exc:  # no helper: fail closed
         sys.stderr.write(f"PR release gate BLOCKED: the release gate inside WSL could not run ({exc})\n")
@@ -4645,11 +4652,11 @@ def ssh_release_parts(command: str, hosts: set[str] | None = None) -> tuple[str,
 
 def ssh_delegated_hook(host: str, inner: str, runner=subprocess.run) -> int:
     """Ask the gate installed on `host` about `inner`; refuse unless it allows."""
-    payload = {"tool_name": "Bash", "tool_input": {"command": inner}}
+    payload = hook_payload(inner)
     args = ["ssh", "-o", "BatchMode=yes", host, SSH_GATE]
     try:
         stdin_bytes = _stdin_bytes()
-        proc = stdin_bytes.run(args, json.dumps(payload), runner=runner, capture_output=True,
+        proc = stdin_bytes.run(args, payload, runner=runner, capture_output=True,
                                timeout=1800, cwd=None)
     except (OSError, subprocess.SubprocessError, ImportError) as exc:  # no answer: fail closed
         sys.stderr.write(f"PR release gate BLOCKED: the release gate on {host} could not run ({exc})\n")
@@ -4945,7 +4952,14 @@ def _hook_command(command: str, tool: str, hook_cwd: str | None) -> int:
             sys.stderr.write(f"PR release gate BLOCKED: `{tool}` runs its own shell; run the ssh "
                              "release in the session's own shell\n")
             return 2
-        if agent_forbidden_refusal(literal_gh_pr_actions(ssh[1])):
+        inner_actions = literal_gh_pr_actions(ssh[1])
+        if agent_forbidden_refusal(inner_actions):
+            return 2
+        # Creating a PR is not handed over ssh: the draft is opened with
+        # `pr_release_gate.py pr-create` from the session's own shell.
+        if "create" in inner_actions:
+            sys.stderr.write("PR release gate BLOCKED: a PR is not created over ssh; open the draft "
+                             "with `pr_release_gate.py pr-create` from the session's own shell\n")
             return 2
         return ssh_delegated_hook(*ssh)
     # Decided on shell-semantics words (dequoted), never on the blanked text alone.

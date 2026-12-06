@@ -165,6 +165,14 @@ class SshHookIntegrationTests(unittest.TestCase):
         self.assertEqual(code, 2)
         delegated.assert_not_called()
 
+    def test_pr_creation_over_ssh_refused_before_delegation(self):
+        for command in ("ssh mini 'gh pr create --draft --title x --body y'", "ssh mini 'gh pr create'"):
+            with self.subTest(command=command):
+                code, delegated, err = self._run(command)
+                self.assertEqual(code, 2)
+                delegated.assert_not_called()
+                self.assertIn("not created over ssh", err)
+
     def test_nested_gh_pr_update_and_view_reach_the_remote_gate(self):
         for action in ("update-branch 7", "view 7"):
             with self.subTest(action=action):

@@ -186,9 +186,6 @@ class SshHookIntegrationTests(unittest.TestCase):
         delegated.assert_not_called()
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class HookAttestTests(unittest.TestCase):
     """`hook --attest` prints the allow line after an allow, and nothing like it after a refusal."""
@@ -210,3 +207,7 @@ class HookAttestTests(unittest.TestCase):
         code, out = self._hook("git push --no-verify origin x")
         self.assertEqual(code, 2)
         self.assertNotIn(gate.HOOK_ALLOW_MARK, out)
+
+
+if __name__ == "__main__":
+    unittest.main()

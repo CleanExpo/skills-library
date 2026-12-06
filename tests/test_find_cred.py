@@ -572,6 +572,37 @@ def test_one_slow_final_read_past_the_budget_is_incomplete(tmp_path):
     assert status.startswith("INCOMPLETE") and "budget" in status, status
 
 
+def _slow_listing_of(monkeypatch, clock, path, seconds):
+    """Listing `path` (and only it) costs `seconds` of clock time."""
+    import os as _os
+    real = _os.scandir
+
+    def scandir(p="."):
+        if Path(p) == Path(path):
+            clock.now += seconds
+        return real(p)
+    monkeypatch.setattr(_os, "scandir", scandir)
+
+
+@pytest.mark.parametrize("which", ["final-folder", "home"])
+def test_one_slow_listing_past_the_budget_is_incomplete(tmp_path, monkeypatch, capsys, which):
+    """Review of d689b629 (P1): a slow LAST folder listing, or a slow listing of the home folder
+    itself, ran past the budget and the sweep still returned clean, so the CLI could exit 0."""
+    # Nothing is left queued after the slow listing, so only an overrun check can catch it.
+    if which == "final-folder":
+        (tmp_path / "proj").mkdir()
+    slow = tmp_path / "proj" if which == "final-folder" else tmp_path
+    clock = FakeClock()
+    _slow_listing_of(monkeypatch, clock, slow, 70)
+    hits, status = fc.src_env_files(fc.SERVICES["xai"], tmp_path, budget=60, clock=clock)
+    assert status.startswith("INCOMPLETE") and "overrun" in status, status
+    clock.now = 0.0
+    monkeypatch.setattr(fc, "SOURCES", [("env files", lambda spec: fc.src_env_files(
+        spec, tmp_path, budget=60, clock=clock))])
+    assert fc.main(["xai"]) == 2
+    capsys.readouterr()
+
+
 @pytest.mark.parametrize("bad", ["nan", "inf", "-inf", "0", "-1"])
 def test_a_budget_that_is_not_a_finite_positive_number_is_refused(tmp_path, bad):
     """Review of 01f12db8 (P2): --env-budget nan made every 'elapsed > budget' false, which

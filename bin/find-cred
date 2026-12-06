@@ -314,7 +314,7 @@ def src_env_files(spec, base: Path = HOME, budget: float | None = None,
     budget = check_budget(ENV_WALK_BUDGET if budget is None else budget)
     started = clock()
     files, unsearched = env_files_budgeted(base, budget, clock, scandir)
-    cloud, unread, overrun = [], [], None
+    cloud, unread = [], []
     for n, path in enumerate(files):
         if clock() - started > budget:
             unread = files[n:]
@@ -327,11 +327,6 @@ def src_env_files(spec, base: Path = HOME, budget: float | None = None,
         except OSError as exc:
             unreadable_files.append(f"{path} ({getattr(exc, 'strerror', None) or exc})")
             continue
-        finally:
-            # Checked after EVERY read, the last one included: a single slow final read
-            # used to finish past the budget and still return clean.
-            if overrun is None and clock() - started > budget:
-                overrun = (str(path), clock() - started)
         example = bool(EXAMPLE_FILE.search(path.name))
         for line in text.splitlines():
             line = line.strip()
@@ -362,9 +357,16 @@ def src_env_files(spec, base: Path = HOME, budget: float | None = None,
     if unread:
         problems.append(f"INCOMPLETE: time budget spent, {len(unread)} env file(s) found but "
                         f"not read: {', '.join(map(str, unread))}")
-    if overrun and not unread:
-        problems.append(f"INCOMPLETE: time budget overrun ({overrun[1]:.1f}s > {budget:.1f}s) "
-                        f"while reading {overrun[0]}; re-run with a larger --env-budget")
+    # ONE end-of-sweep check owns budget overrun. Two review rounds each found one more step
+    # (a last file read, then a last folder listing) that could finish past the budget with no
+    # check after it. Checking after chosen steps can always miss the next step; checking the
+    # whole elapsed time once, after all work, covers every step there is.
+    # NAMED LIMIT: this reports an overrun, it does not stop a single blocking listing or read
+    # mid-call; the budget is a reporting cap, not a hard wall-clock timeout.
+    elapsed = clock() - started
+    if elapsed > budget and not budget_left and not unread:
+        problems.append(f"INCOMPLETE: time budget overrun ({elapsed:.1f}s > {budget:.1f}s); "
+                        f"the last listing or read ran past it, re-run with a larger --env-budget")
     if unreadable_files:
         problems.append(f"INCOMPLETE: {len(unreadable_files)} env file(s) unreadable: "
                         f"{', '.join(unreadable_files)}")

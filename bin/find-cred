@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures as cf
 import json
+import math
 import os
 import re
 import shutil
@@ -113,20 +114,26 @@ SKIP_DIRS = {"Library", "node_modules", ".git", ".venv", "venv", ".Trash", "Appl
              ".npm", ".cache", "site-packages", ".next", "dist", "build", ".pnpm-store"}
 
 
-# Paths relative to the walked base that the env-file walk skips. Measured 06/12/2026 on the
-# Windows PC (warm cache, os.walk depth 6, whole walk 67 s): each holds many files and ZERO
-# .env files, so skipping them cannot lose a credential. The folder names are app caches, not
-# Windows-shaped guesses; AppData itself is NOT skipped (AppData/Local/hermes/.env holds a
-# real OpenRouter key). Re-measure before adding a path: skip only what holds no .env.
-SKIP_PATHS = {
-    "AppData/Local/claude-cli-nodejs",  # 13.3 s, 358,898 files, 0 .env
-    "AppData/Local/pnpm",               # 1.1 s, 376,526 files, 0 .env
-    "AppData/Local/npm-cache",          # 1.0 s, 8,750 files, 0 .env
-}
+# No path is skipped for speed. An earlier version skipped three app caches measured empty
+# once; a cache that later holds a .env then read as a clean NOT FOUND (review of bed6e694,
+# P1). Speed comes from the time budget instead: a slow folder is reported, never hidden.
+# The only exclusions are SKIP_DIRS and the depth cap, which predate the budget.
 # Walked last, so a spent budget loses the least useful folder (156 .env files, mostly
 # throwaway test fixtures, 16 s). Never skipped: it can hold a real file.
 WALK_LAST = {"AppData/Local/Temp"}
 ENV_WALK_BUDGET = 60.0  # seconds; --env-budget overrides
+MAX_DEPTH = 6  # folders deeper than this below the base are listed but not descended
+
+
+def check_budget(budget) -> float | None:
+    """None, or a finite number of seconds above zero. NaN and infinity compare false
+    against every clock reading, so either one silently switched the budget off."""
+    if budget is None:
+        return None
+    if isinstance(budget, bool) or not isinstance(budget, (int, float)) \
+            or not math.isfinite(budget) or budget <= 0:
+        raise ValueError(f"env budget must be a finite number of seconds above 0, got {budget!r}")
+    return float(budget)
 # A source returns this prefix when the store does not exist on this OS. It is reported,
 # never counted as searched and never as a failure.
 NOT_APPLICABLE = "N/A: "
@@ -196,72 +203,86 @@ def _rel(base, p) -> str:
     return p[len(prefix):].lstrip("\\/").replace(os.sep, "/") if p.startswith(prefix) else p
 
 
+BUDGET_TAG = "(time budget spent)"
+UNREADABLE_TAG = "(unreadable: "
+
+
 def env_files_budgeted(base: Path = HOME, budget: float | None = None,
-                      clock=time.monotonic, walker=os.walk) -> tuple[list[Path], list[str]]:
-    """Walk base one top-level folder at a time under a time budget. Returns
-    (files, unsearched). unsearched lists every top-level folder that was not finished
-    (the one running when the budget ran out, plus those never started). A non-empty
-    unsearched means the result is PARTIAL - the caller must say INCOMPLETE."""
+                      clock=time.monotonic, scandir=None) -> tuple[list[Path], list[str]]:
+    """Find .env files under base within a time budget. Returns (files, unsearched).
+
+    This walk is the ONE owner of traversal, so it is the one place a folder can be left
+    out. Every way that happens writes a ledger entry: a folder that cannot be listed, an
+    entry whose type cannot be read (at any depth: os.walk swallowed those without calling
+    onerror), and every folder still queued when the budget runs out. An empty unsearched
+    list therefore means every folder in scope was listed. SKIP_DIRS and MAX_DEPTH are the
+    only exclusions, and they are fixed scope, not failures."""
+    budget = check_budget(budget)
+    scandir = scandir or os.scandir  # read at call time, so a patched os.scandir is seen
     found: list[Path] = []
-    # Folders or entries that could not be read. A walk that drops an unreadable folder
-    # without saying so reports NOT FOUND for a search that never looked there.
-    failed: list[str] = []
+    unsearched: list[str] = []
     deadline = None if budget is None else clock() + budget
-    base_depth = str(base).count(os.sep)
+    base_depth = str(base).rstrip("\\/").count(os.sep)
 
-    def on_error(exc: OSError) -> None:
-        failed.append(f"{getattr(exc, 'filename', None) or exc} (unreadable: {exc.strerror or exc})")
+    def unreadable(path, exc) -> None:
+        unsearched.append(f"{path} {UNREADABLE_TAG}{getattr(exc, 'strerror', None) or exc})")
 
-    def rel(p) -> str:
-        return _rel(base, p)
-
-    try:
-        entries = sorted(os.scandir(base), key=lambda e: (rel(e.path) in WALK_LAST, e.name))
-    except OSError as exc:
-        return found, [f"{base} ({exc})"]
-    tops = []
-    for e in entries:
+    def listing(d) -> list | None:
+        """[(DirEntry, is_dir)] for d, or None when d cannot be listed (recorded)."""
         try:
-            is_dir = e.is_dir(follow_symlinks=False)
+            it = scandir(d)
+            try:
+                entries = list(it)
+            finally:
+                getattr(it, "close", lambda: None)()
         except OSError as exc:
-            failed.append(f"{e.path} (unreadable: {exc.strerror or exc})")
-            continue
+            unreadable(d, exc)
+            return None
+        out = []
+        for e in entries:
+            try:
+                out.append((e, e.is_dir(follow_symlinks=False)))
+            except OSError as exc:
+                unreadable(e.path, exc)
+        return out
+
+    def in_scope(e) -> bool:
+        return e.name not in SKIP_DIRS and not e.name.startswith(".vscode")
+
+    top = listing(base)
+    if top is None:
+        return found, unsearched
+    top.sort(key=lambda pair: pair[0].name)
+    queue: list[str] = []
+    for e, is_dir in top:
         if is_dir:
-            if e.name not in SKIP_DIRS and not e.name.startswith(".vscode") \
-                    and rel(e.path) not in SKIP_PATHS:
-                tops.append(Path(e.path))
+            if in_scope(e):
+                queue.append(e.path)
         elif e.name.startswith(".env") or e.name.endswith(".env"):
             found.append(Path(e.path))
-    # AppData/Local/Temp is a grandchild: promote it to its own last-walked unit so the
-    # rest of AppData finishes first.
-    last = [base / p for p in WALK_LAST if (base / p).is_dir()]
-    for i, top in enumerate(tops):
-        if deadline is not None and clock() > deadline:
-            return found, failed + [str(t) for t in tops[i:]] + [str(l) for l in last]
-        for root, dirs, files in walker(top, onerror=on_error):
-            dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".vscode")
-                       and rel(os.path.join(root, d)) not in SKIP_PATHS
-                       and rel(os.path.join(root, d)) not in WALK_LAST]
-            if root.count(os.sep) - base_depth > 6:
-                dirs[:] = []
-            for f in files:
-                if f.startswith(".env") or f.endswith(".env"):
-                    found.append(Path(root) / f)
+    # AppData/Local/Temp is a grandchild: it is skipped where it is met and walked as its own
+    # last unit, so a spent budget loses it rather than the rest of AppData.
+    last = [str(base / p) for p in sorted(WALK_LAST) if (base / p).is_dir()]
+    units = queue + last
+    for n, unit in enumerate(units):
+        stack = [unit]
+        while stack:
             if deadline is not None and clock() > deadline:
-                return found, failed + [str(t) for t in tops[i:]] + [str(l) for l in last]
-    for j, top in enumerate(last):
-        if deadline is not None and clock() > deadline:
-            return found, failed + [str(t) for t in last[j:]]
-        for root, dirs, files in walker(top, onerror=on_error):
-            dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".vscode")]
-            if root.count(os.sep) - base_depth > 6:
-                dirs[:] = []
-            for f in files:
-                if f.startswith(".env") or f.endswith(".env"):
-                    found.append(Path(root) / f)
-            if deadline is not None and clock() > deadline:
-                return found, failed + [str(t) for t in last[j:]]
-    return found, failed
+                # Every folder queued in this unit, and every unit not started.
+                unsearched.extend(f"{d} {BUDGET_TAG}" for d in stack + units[n + 1:])
+                return found, unsearched
+            d = stack.pop()
+            entries = listing(d)
+            if entries is None:
+                continue
+            deep = str(d).rstrip("\\/").count(os.sep) - base_depth > MAX_DEPTH
+            for e, is_dir in entries:
+                if is_dir:
+                    if not deep and in_scope(e) and _rel(base, e.path) not in WALK_LAST:
+                        stack.append(e.path)
+                elif e.name.startswith(".env") or e.name.endswith(".env"):
+                    found.append(Path(e.path))
+    return found, unsearched
 
 
 def env_files(base: Path = HOME) -> list[Path]:
@@ -287,13 +308,13 @@ def is_cloud_only(path: Path) -> bool:
 
 
 def src_env_files(spec, base: Path = HOME, budget: float | None = None,
-                  clock=time.monotonic, walker=os.walk,
+                  clock=time.monotonic, scandir=None,
                   is_cloud_only=is_cloud_only) -> tuple[list, str]:
-    hits, errors = [], 0
-    budget = ENV_WALK_BUDGET if budget is None else budget
+    hits, unreadable_files = [], []
+    budget = check_budget(ENV_WALK_BUDGET if budget is None else budget)
     started = clock()
-    files, unsearched = env_files_budgeted(base, budget, clock, walker)
-    cloud, unread = [], []
+    files, unsearched = env_files_budgeted(base, budget, clock, scandir)
+    cloud, unread, overrun = [], [], None
     for n, path in enumerate(files):
         if clock() - started > budget:
             unread = files[n:]
@@ -303,9 +324,14 @@ def src_env_files(spec, base: Path = HOME, budget: float | None = None,
             continue
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            errors += 1
+        except OSError as exc:
+            unreadable_files.append(f"{path} ({getattr(exc, 'strerror', None) or exc})")
             continue
+        finally:
+            # Checked after EVERY read, the last one included: a single slow final read
+            # used to finish past the budget and still return clean.
+            if overrun is None and clock() - started > budget:
+                overrun = (str(path), clock() - started)
         example = bool(EXAMPLE_FILE.search(path.name))
         for line in text.splitlines():
             line = line.strip()
@@ -318,20 +344,30 @@ def src_env_files(spec, base: Path = HOME, budget: float | None = None,
             if matches(key, spec["tokens"]):
                 state = "EXAMPLE-ONLY" if example else state_of(val)
                 hits.append(("file", str(path), key, state))
+    # Every list is reported WHOLE. A display cap once dropped the 13th folder and the 7th
+    # cloud file from the only record of what was not searched.
     problems = []
-    if unsearched:
-        shown = ", ".join(unsearched[:12]) + (f" (+{len(unsearched) - 12} more)" if len(unsearched) > 12 else "")
-        problems.append(f"INCOMPLETE: time budget spent, NOT searched: {shown} "
+    budget_left = [u for u in unsearched if u.endswith(BUDGET_TAG)]
+    unlisted = [u for u in unsearched if not u.endswith(BUDGET_TAG)]
+    if unlisted:
+        problems.append(f"INCOMPLETE: {len(unlisted)} folder(s) or entries could not be read, "
+                        f"NOT searched: {', '.join(unlisted)}")
+    if budget_left:
+        problems.append(f"INCOMPLETE: time budget spent, {len(budget_left)} folder(s) NOT "
+                        f"searched: {', '.join(budget_left)} "
                         f"(re-run with --env-budget <seconds> to search them)")
     if cloud:
         problems.append(f"INCOMPLETE: {len(cloud)} cloud-only placeholder file(s) not read "
-                        f"(reading would download them): {', '.join(cloud[:6])}"
-                        + (f" (+{len(cloud) - 6} more)" if len(cloud) > 6 else ""))
+                        f"(reading would download them): {', '.join(cloud)}")
     if unread:
         problems.append(f"INCOMPLETE: time budget spent, {len(unread)} env file(s) found but "
-                        f"not read: {', '.join(map(str, unread[:6]))}")
-    if errors:
-        problems.append(f"{errors} files unreadable")
+                        f"not read: {', '.join(map(str, unread))}")
+    if overrun and not unread:
+        problems.append(f"INCOMPLETE: time budget overrun ({overrun[1]:.1f}s > {budget:.1f}s) "
+                        f"while reading {overrun[0]}; re-run with a larger --env-budget")
+    if unreadable_files:
+        problems.append(f"INCOMPLETE: {len(unreadable_files)} env file(s) unreadable: "
+                        f"{', '.join(unreadable_files)}")
     return hits, "; ".join(problems)
 
 
@@ -698,6 +734,13 @@ def selftest() -> int:
     return 1 if broken else 0
 
 
+def _budget_arg(text: str) -> float:
+    try:
+        return check_budget(float(text))
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
+
+
 def main(argv=None) -> int:
     global ENV_WALK_BUDGET
     ap = argparse.ArgumentParser(description="Sweep every credential store for one service.")
@@ -708,7 +751,7 @@ def main(argv=None) -> int:
     ap.add_argument("--json", action="store_true", help="machine-readable output")
     ap.add_argument("--all", action="store_true", help="include empty and example-only rows")
     ap.add_argument("--list", action="store_true", help="list known services")
-    ap.add_argument("--env-budget", type=float, default=None, metavar="SECONDS",
+    ap.add_argument("--env-budget", type=_budget_arg, default=None, metavar="SECONDS",
                     help=f"time budget for the env-file walk (default {ENV_WALK_BUDGET:g}s); "
                          "when spent the sweep reports INCOMPLETE and names what was skipped")
     args = ap.parse_args(argv)

@@ -2469,7 +2469,9 @@ def with_sudo_refused(env: dict) -> dict:
 # with (checkout, its git folder, scratch, temp, runner temp, artifacts, browser caches and
 # copies, ESTATE_TEST_LOG_DIR, the interpreter running it). A step that runs sandbox-exec
 # leaves this seal for its own profile, because macOS lets no sealed process apply a second
-# one. Other setuid programs than ps stay refused, though a runner could run them.
+# one. Other setuid programs than ps stay refused, though a runner could run them. A seal
+# built inside a sealed step cannot list a folder a toolchain wildcard names, nor re-read the
+# marker beside a borrowed install or object store, so it hides those: less open, never more.
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 # Run outside the seal: sandbox-exec (see above), and ps, which is setuid, so macOS refuses
 # it in any sandbox at all.
@@ -2580,6 +2582,16 @@ def _object_store(folder: str) -> bool:
         os.path.join(os.path.dirname(folder), "HEAD"))
 
 
+def _named_by(home: str, pattern: str) -> list:
+    """What a wildcard under the home names. A folder that cannot be listed names nothing: a
+    seal built inside another seal is refused there (Python before 3.13 raises it), and what
+    a seal builder cannot see it does not open."""
+    try:
+        return list(Path(home).glob(pattern))
+    except OSError:
+        return []
+
+
 def _compiled_program(path: str) -> bool:
     try:
         with open(path, "rb") as handle:
@@ -2668,7 +2680,7 @@ def account_seal(root: Path, ctx: "Ctx", environ: dict | None = None,
             opened.add(path)
     opened.add(sys.executable, whole=False)
     for pattern in TOOLCHAIN_HOME:
-        for tool in (Path(home).glob(pattern) if "*" in pattern else [Path(home) / pattern]):
+        for tool in (_named_by(home, pattern) if "*" in pattern else [Path(home) / pattern]):
             if os.path.lexists(tool):
                 opened.add(tool)
                 opened.toolchains.add(os.path.realpath(tool))

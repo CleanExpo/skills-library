@@ -685,6 +685,61 @@ class AccountFileSealTests(unittest.TestCase):
                               capture_output=True, text=True, timeout=120)
         self.assertTrue(done.stdout.startswith("sealed True True"), done.stdout + done.stderr)
 
+    def test_a_home_folder_that_cannot_be_listed_holds_nothing_to_open(self):
+        # Python before 3.13 raises from a wildcard in a folder it may not list; the seal
+        # builder met that inside an outer seal and took the whole mirror down with it
+        real = Path.glob
+
+        def glob(path, pattern, *args, **kwargs):
+            if path != self.home:
+                return real(path, pattern, *args, **kwargs)
+
+            def refused():
+                raise FileNotFoundError(str(path))
+                yield
+
+            return refused()
+
+        root = self._root("true")
+        with mock.patch.object(Path, "glob", glob):
+            seal = mirror.account_seal(root, SimpleNamespace(values={}, artifact_store=None))
+        self.assertEqual(seal.status, "sealed", seal.detail)
+
+    def test_a_seal_built_inside_a_sealed_step_never_opens_more_than_the_outer_one(self):
+        import json
+        import subprocess
+        listed = self.home / ".local" / "opt"
+        by_wildcard = self.home / ".local" / "node-v1"
+        install = self.home / "project"
+        for folder in (listed / "tool", by_wildcard / "bin", install / "node_modules"):
+            folder.mkdir(parents=True)
+        (install / "package.json").write_text("{}")
+        root = self._root("true")
+        (root / "node_modules").symlink_to(install / "node_modules")
+        outer = mirror.account_seal(root, SimpleNamespace(values={}, artifact_store=None))
+        self.assertEqual(outer.status, "sealed", outer.detail)
+        inner = ("import json, sys; from pathlib import Path; from types import SimpleNamespace\n"
+                 f"sys.path.insert(0, {str(SCRIPTS)!r})\n"
+                 "import ci_mirror as m\n"
+                 f"m.account_home = lambda: Path({str(self.home)!r})\n"
+                 f"s = m.account_seal(Path({str(root)!r}),"
+                 " SimpleNamespace(values={}, artifact_store=None))\n"
+                 "print(json.dumps([s.status, s.detail, s.allowed]))\n")
+        done = subprocess.run([*outer.prefix, sys.executable, "-c", inner],
+                              capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        status, detail, allowed = json.loads(done.stdout)
+        self.assertEqual(status, "sealed", detail)
+
+        def under_home(paths):
+            return {p for p in paths if p.startswith(str(self.home) + os.sep)}
+
+        wide, narrow = under_home(outer.allowed), under_home(allowed)
+        self.assertEqual(narrow - wide, set())
+        # the stated limit: it cannot list the folder a wildcard names, nor re-read the
+        # manifest beside a borrowed install, so it hides both
+        self.assertEqual(wide - narrow, {str(by_wildcard), str(install / "node_modules")})
+
     def test_a_home_that_only_refuses_to_be_listed_is_not_taken_as_hidden(self):
         # a listing that says "no such file" proves nothing about the files under it
         import subprocess

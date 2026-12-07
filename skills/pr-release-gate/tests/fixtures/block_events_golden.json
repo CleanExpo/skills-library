@@ -1,0 +1,130 @@
+{
+ "backtick-release": {
+  "code": 2,
+  "stderr": "PR release gate BLOCKED: a shell substitution hides a release: it runs git push\n"
+ },
+ "draft-undo": {
+  "code": 0,
+  "stderr": "PR release gate: `ready --undo` returns a PR to draft; allowed\n"
+ },
+ "empty-command": {
+  "code": 2,
+  "stderr": "PR release gate BLOCKED: missing hook command\n"
+ },
+ "env-before-push": {
+  "code": 2,
+  "stderr": "PR release gate BLOCKED: a release must be a plain git or gh command (git -C <repo> names the repository); `env` in front of it can change where or how it runs\n"
+ },
+ "force-push": {
+  "code": 2,
+  "stderr": "PR release gate BLOCKED: bypass/force flags are agent-forbidden\n"
+ },
+ "git-alias": {
+  "code": 2,
+  "stderr": "PR release gate BLOCKED: git alias definitions can hide a push\n"
+ },
+ "git-dir": {
+  "code": 2,
+  "stderr": "PR release gate BLOCKED: Git target-directory overrides are forbidden\n"
+ },
+ "git-status": {
+  "code": 0,
+  "stderr": ""
+ },
+ "ls": {
+  "code": 0,
+  "stderr": ""
+ },
+ "multiline": {
+  "code": 2,
+  "stderr": "PR release gate BLOCKED: multiline Git/PR commands are forbidden\n"
+ },
+ "no-input": {
+  "code": 2,
+  "stderr": "PR release gate BLOCKED: missing hook tool_input schema\n"
+ },
+ "no-verify": {
+  "code": 2,
+  "stderr": "PR release gate BLOCKED: bypass/force flags are agent-forbidden\n"
+ },
+ "not-json": {
+  "code": 2,
+  "stderr": "PR release gate BLOCKED: malformed hook payload\n"
+ },
+ "pr-create-not-draft": {
+  "code": 2,
+  "stderr": "PR release gate BLOCKED: an agent opens a PR only as a draft: it carries no --draft, or a --draft gh reads as false. Run `gh pr create --draft ...`. Tier 2 auto-merge would merge a ready PR without Phill clicking Ready.\n"
+ },
+ "pr-lookalike": {
+  "code": 2,
+  "stderr": "PR release gate BLOCKED: gh pr action must be a literal recognised subcommand\n"
+ },
+ "pr-merge": {
+  "code": 2,
+  "stderr": "PR release gate BLOCKED: `gh pr merge` is never run by an agent. Leave the PR as a draft with its receipt published; the tier2-auto-merge workflow enables auto-merge for Tier 2, and Phill readies or merges everything else.\n"
+ },
+ "pr-no-action": {
+  "code": 2,
+  "stderr": "PR release gate BLOCKED: gh pr action must be a literal recognised subcommand\n"
+ },
+ "pr-nonliteral": {
+  "code": 2,
+  "stderr": "PR release gate BLOCKED: gh pr action must be a literal recognised subcommand\n"
+ },
+ "pr-ready": {
+  "code": 2,
+  "stderr": "PR release gate BLOCKED: `gh pr ready` is never run by an agent. Leave the PR as a draft with its receipt published; the tier2-auto-merge workflow enables auto-merge for Tier 2, and Phill readies or merges everything else.\n"
+ },
+ "pr-repo-flag": {
+  "code": 2,
+  "stderr": "PR release gate BLOCKED: run gh PR actions from the target repo, not --repo\n"
+ },
+ "push-note-in-heredoc": {
+  "code": 0,
+  "stderr": ""
+ },
+ "served-shell": {
+  "code": 2,
+  "stderr": "PR release gate BLOCKED: `mcp__x__run_shell` runs its own shell, and this gate cannot tell which folder that shell is in. Run the release command in the session's own shell.\n"
+ },
+ "service-merge": {
+  "code": 2,
+  "stderr": "PR release gate BLOCKED: `mcp__github__merge_pull_request` carries no release receipt, so this gate cannot check what it would publish. Push with git and open the draft with `pr_release_gate.py pr-create`, from the session's own shell. Ready and merge are Phill's.\n"
+ },
+ "substitution-near": {
+  "code": 2,
+  "stderr": "PR release gate BLOCKED: shell substitution around Git/PR commands is forbidden\n"
+ },
+ "substitution-release": {
+  "code": 2,
+  "stderr": "PR release gate BLOCKED: a shell substitution hides a release: it runs git push\n"
+ },
+ "two-folders": {
+  "code": 2,
+  "stderr": "PR release gate BLOCKED: the call names two folders: <TMP>/repox and <TMP>/repoy\n"
+ },
+ "update-branch-rebase": {
+  "code": 2,
+  "stderr": "PR release gate BLOCKED: update-branch --rebase rewrites the reviewed commits; only GitHub's merge of main can carry a receipt (drop --rebase)\n"
+ },
+ "wsl-bad-flag": {
+  "code": 2,
+  "stderr": "PR release gate BLOCKED: wsl.exe release command must be `wsl.exe [-d <distro>] [--cd /absolute/path] -- <command>`; got '--bogus'\n"
+ },
+ "wsl-behind-env": {
+  "code": 2,
+  "stderr": "PR release gate BLOCKED: a command run through WSL must be one unchained command starting with wsl.exe, as `wsl.exe [-d <distro>] [--cd /absolute/path] -- <command>`\n"
+ },
+ "wsl-create": {
+  "code": 2,
+  "stderr": "PR release gate BLOCKED: an agent opens a PR only as a draft: it carries no --draft, or a --draft gh reads as false. Run `gh pr create --draft ...`. Tier 2 auto-merge would merge a ready PR without Phill clicking Ready.\n"
+ },
+ "wsl-env-push": {
+  "code": 2,
+  "stderr": "PR release gate BLOCKED: a release must be a plain git or gh command (git -C <repo> names the repository); `env` in front of it can change where or how it runs\n"
+ },
+ "wsl-merge": {
+  "code": 2,
+  "stderr": "PR release gate BLOCKED: `gh pr merge` is never run by an agent. Leave the PR as a draft with its receipt published; the tier2-auto-merge workflow enables auto-merge for Tier 2, and Phill readies or merges everything else.\n"
+ }
+}

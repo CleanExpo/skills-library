@@ -674,6 +674,7 @@
   ],
   "not_hooks": {
     "hooks/lib/block_log.py": "shared block-log writer",
+    "hooks/lib/hook_block_events.py": "shared writer of one constants-only block event per refusal (state/hook-blocks), called by the release gate and the database gate at the moment they refuse",
     "hooks/lib/tool_call.py": "shared rule for which tools the write gates see and what a call carries (UNI-3634)",
     "hooks/lib/hook_entry.py": "shared rule installers use to decide a hook entry is installed",
     "hooks/phone/_common.py": "library for the phone hooks",

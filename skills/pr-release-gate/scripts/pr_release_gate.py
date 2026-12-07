@@ -1422,9 +1422,8 @@ def _segment_may_release(tokens: list[str], depth: int = 0, wsl_only: bool = Fal
 def _release_is_plain(command: str) -> bool:
     word = release_not_plain(command)
     if word:
-        sys.stderr.write(
-            f"PR release gate BLOCKED: a release must be a plain git or gh command (git -C <repo> "
-            f"names the repository); `{word}` in front of it can change where or how it runs\n")
+        refuse("release-not-plain", f"a release must be a plain git or gh command (git -C <repo> "
+               f"names the repository); `{word}` in front of it can change where or how it runs")
     return not word
 
 
@@ -4564,14 +4563,11 @@ def wsl_delegated_hook(distro: str | None, cd: str | None, inner: list[str],
         proc = stdin_bytes.run(args, payload, runner=runner, capture_output=True,
                                timeout=1800, cwd=None if cd else start_dir)
     except (OSError, subprocess.SubprocessError, ImportError) as exc:  # no helper: fail closed
-        sys.stderr.write(f"PR release gate BLOCKED: the release gate inside WSL could not run ({exc})\n")
-        return 2
+        return refuse("wsl-delegate-unrunnable", f"the release gate inside WSL could not run ({exc})")
     sys.stdout.write(proc.stdout or "")
     sys.stderr.write(proc.stderr or "")
     if proc.returncode != 0:
-        sys.stderr.write(
-            f"PR release gate BLOCKED: the release gate inside WSL refused (exit {proc.returncode})\n")
-        return 2
+        return refuse("wsl-delegate-refused", f"the release gate inside WSL refused (exit {proc.returncode})")
     sys.stderr.write("PR release gate: allowed by the release gate inside WSL\n")
     return 0
 
@@ -4659,21 +4655,16 @@ def ssh_delegated_hook(host: str, inner: str, runner=subprocess.run) -> int:
         proc = stdin_bytes.run(args, payload, runner=runner, capture_output=True,
                                timeout=1800, cwd=None)
     except (OSError, subprocess.SubprocessError, ImportError) as exc:  # no answer: fail closed
-        sys.stderr.write(f"PR release gate BLOCKED: the release gate on {host} could not run ({exc})\n")
-        return 2
+        return refuse("ssh-gate-unavailable", f"the release gate on {host} could not run ({exc})")
     stdout = proc.stdout or ""
     sys.stdout.write(stdout)
     sys.stderr.write(proc.stderr or "")
     if proc.returncode != 0:
-        sys.stderr.write(
-            f"PR release gate BLOCKED: the release gate on {host} refused (exit {proc.returncode})\n")
-        return 2
+        return refuse("ssh-gate-refused", f"the release gate on {host} refused (exit {proc.returncode})")
     lines = [line.strip() for line in stdout.splitlines() if line.strip()]
     if not lines or lines[-1] != hook_allow_line([inner]):
-        sys.stderr.write(
-            f"PR release gate BLOCKED: the release gate on {host} gave no allow answer for this "
-            "command (expected its attested allow line as the last line of output)\n")
-        return 2
+        return refuse("ssh-gate-no-allow", f"the release gate on {host} gave no allow answer for this "
+                      "command (expected its attested allow line as the last line of output)")
     sys.stderr.write(f"PR release gate: allowed by the release gate on {host}\n")
     return 0
 
@@ -4689,10 +4680,9 @@ def agent_forbidden_refusal(gh_actions: list) -> bool:
     forbidden = sorted({a for a in gh_actions if a in AGENT_FORBIDDEN_ACTIONS})
     if not forbidden:
         return False
-    sys.stderr.write(
-        f"PR release gate BLOCKED: `gh pr {forbidden[0]}` is never run by an agent. Leave the "
-        "PR as a draft with its receipt published; the tier2-auto-merge workflow enables "
-        "auto-merge for Tier 2, and Phill readies or merges everything else.\n")
+    refuse("gh-pr-agent-forbidden", f"`gh pr {forbidden[0]}` is never run by an agent. Leave the "
+           "PR as a draft with its receipt published; the tier2-auto-merge workflow enables "
+           "auto-merge for Tier 2, and Phill readies or merges everything else.")
     return True
 
 
@@ -4728,10 +4718,9 @@ def non_draft_create_refusal(gh_actions: list, segments: list[list[str]]) -> boo
             break
     if not problem:
         return False
-    sys.stderr.write(
-        f"PR release gate BLOCKED: an agent opens a PR only as a draft: {problem}. Run "
-        "`gh pr create --draft ...`. Tier 2 auto-merge would merge a ready PR without Phill "
-        "clicking Ready.\n")
+    refuse("pr-create-not-draft", f"an agent opens a PR only as a draft: {problem}. Run "
+           "`gh pr create --draft ...`. Tier 2 auto-merge would merge a ready PR without Phill "
+           "clicking Ready.")
     return True
 
 
@@ -4823,6 +4812,55 @@ def _tool_call():
     return tool_call
 
 
+HOOK_ID = "pr-release-gate"
+
+
+def _block_events():
+    """hooks/lib/hook_block_events.py, or None when it is not installed beside this gate."""
+    try:
+        lib = str(Path(__file__).resolve().parents[3] / "hooks" / "lib")
+        if lib not in sys.path:
+            sys.path.append(lib)
+        import hook_block_events
+        return hook_block_events
+    except Exception:  # noqa: BLE001 - logging is never a reason to change a decision
+        return None
+
+
+def record_block(reason_id: str) -> None:
+    """Write one block event (constants only); never raises, never changes the decision."""
+    try:
+        events = _block_events()
+        if events is not None:
+            events.record(HOOK_ID, reason_id)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def refuse(reason_id: str, text: str) -> int:
+    """THE ONE WAY this gate refuses a hook call: log the block event, write the message, return 2.
+
+    Every refusal in hook mode goes through here (the test walks the code to prove it), so a
+    refusal with no event cannot be written. `reason_id` is a fixed constant of the call site,
+    never text from the command."""
+    record_block(reason_id)
+    try:
+        sys.stderr.write(f"PR release gate BLOCKED: {text}\n")
+    except BaseException:  # noqa: BLE001 - a broken stderr must not turn a refusal into a crash
+        pass
+    return 2
+
+
+def _hook_recorded() -> int:
+    """_hook, plus a catch-all: a non-zero exit that wrote no event is still counted."""
+    events = _block_events()
+    before = events.events_recorded() if events is not None else 0
+    code = _hook()
+    if code != 0 and events is not None and events.events_recorded() == before:
+        record_block("unclassified-refusal")
+    return code
+
+
 _HOOK_COMMANDS: list[str] = []
 
 
@@ -4832,7 +4870,7 @@ def hook(attest: bool = False) -> int:
     With `attest` (the ssh hand-off, see SSH_GATE) an allow also prints hook_allow_line for
     the commands judged, so the caller can tell a decision from a silent exit 0."""
     _HOOK_COMMANDS.clear()
-    code = run_logged("pr_release_gate", _hook)
+    code = run_logged("pr_release_gate", _hook_recorded)
     if attest and code == 0 and _HOOK_COMMANDS:
         sys.stdout.write(hook_allow_line(_HOOK_COMMANDS) + "\n")
     return code
@@ -4842,35 +4880,32 @@ def _hook() -> int:
     try:
         payload = json.load(sys.stdin)
     except Exception:
-        sys.stderr.write("PR release gate BLOCKED: malformed hook payload\n")
-        return 2
+        return refuse("malformed-payload", "malformed hook payload")
+    events = _block_events()
+    if events is not None:
+        events.note_payload(payload)
     call = _tool_call().Call(payload) if isinstance(payload, dict) else None
     if call is None or not call.has_input:
-        sys.stderr.write("PR release gate BLOCKED: missing hook tool_input schema\n")
-        return 2
+        return refuse("missing-tool-input", "missing hook tool_input schema")
     tool = call.tool
     commands = call.commands()
     if not commands and tool in ("", "Bash", "PowerShell"):
-        sys.stderr.write("PR release gate BLOCKED: missing hook command\n")
-        return 2
+        return refuse("missing-command", "missing hook command")
     # A server's own shell runs in a folder this hook cannot know, so a release there is refused
     # below. Every other check on the command's text is the same for every shell.
     served = tool.startswith("mcp__")
     if served and service_releases(call):
-        sys.stderr.write(
-            f"PR release gate BLOCKED: `{tool}` carries no release receipt, so this gate cannot "
+        return refuse("service-release", f"`{tool}` carries no release receipt, so this gate cannot "
             "check what it would publish. Push with git and open the draft with "
             "`pr_release_gate.py pr-create`, from the session's own shell. Ready and merge "
-            "are Phill's.\n")
-        return 2
+            "are Phill's.")
     if not commands:
         return 0
     _HOOK_COMMANDS[:] = list(commands)
     try:
         folder = call.folder()
     except ValueError as exc:
-        sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
-        return 2
+        return refuse("folder-invalid", f"{exc}")
     # Which of two commands a tool runs is not known, so each is judged, and the first refusal stands.
     for command in commands[1:]:
         refused = _hook_command(command, tool, folder)
@@ -4900,31 +4935,24 @@ def _hook_command(command: str, tool: str, hook_cwd: str | None) -> int:
     try:
         wsl = wsl_release_parts(command)
     except ValueError as exc:
-        sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
-        return 2
+        return refuse("wsl-shape", f"{exc}")
     if wsl is None and wsl_runs_a_command(data_heredocs_removed(command)):
-        sys.stderr.write(
-            f"PR release gate BLOCKED: a command run through WSL must be one unchained command "
-            f"starting with wsl.exe, as `{WSL_SHAPE}`\n")
-        return 2
+        return refuse("wsl-unchained", f"a command run through WSL must be one unchained command "
+            f"starting with wsl.exe, as `{WSL_SHAPE}`")
     if wsl is None:
         reason = (hidden_release_reason(command, hook_cwd)
                   or hidden_release_reason(normalised_command(command), hook_cwd))
         if reason:
-            sys.stderr.write(f"PR release gate BLOCKED: {reason}\n")
-            return 2
+            return refuse("hidden-release", f"{reason}")
         for body in substitution_bodies(data_heredocs_removed(command)):
             reason = substitution_release_reason(body, hook_cwd)
             if reason:
-                sys.stderr.write(f"PR release gate BLOCKED: a shell substitution hides a release: {reason}\n")
-                return 2
+                return refuse("substitution-hides-release", f"a shell substitution hides a release: {reason}")
     visible = inert_text_removed(command)
     if ("\n" in visible or "\r" in visible) and RELEASE_INTENT.search(visible):
-        sys.stderr.write("PR release gate BLOCKED: multiline Git/PR commands are forbidden\n")
-        return 2
+        return refuse("multiline-git", "multiline Git/PR commands are forbidden")
     if substitution_near_git(command):
-        sys.stderr.write("PR release gate BLOCKED: shell substitution around Git/PR commands is forbidden\n")
-        return 2
+        return refuse("shell-substitution-near-git", "shell substitution around Git/PR commands is forbidden")
     typed_command, command = command, normalised_command(command)
     # normalised_command flattens newlines, so heredoc structure must be read BEFORE it: the
     # release decision below sees the command with proven-data heredoc bodies removed.
@@ -4932,47 +4960,40 @@ def _hook_command(command: str, tool: str, hook_cwd: str | None) -> int:
     visible = inert_text_removed(release_view)
     git_run, deq = invokes(command, "git"), dequoted_text(command)
     if git_run and (NO_VERIFY.search(command) or NO_VERIFY.search(deq)):
-        sys.stderr.write("PR release gate BLOCKED: bypass/force flags are agent-forbidden\n")
-        return 2
+        return refuse("no-verify-flag", "bypass/force flags are agent-forbidden")
     if git_run and (FORCE.search(command) or FORCE.search(deq)) and (
         PUSH_INTENT.search(command) or PUSH_INTENT.search(deq)
     ):
-        sys.stderr.write("PR release gate BLOCKED: bypass/force flags are agent-forbidden\n")
-        return 2
+        return refuse("force-push-flag", "bypass/force flags are agent-forbidden")
     # After the force / --no-verify refusals above, which read the whole typed command, and
     # before the gh pr literal parser below: that parser reads the quoted inner command as a
     # lookalike. The inner command's gh pr actions are judged here and by the remote gate.
     try:
         ssh = ssh_release_parts(data_heredocs_removed(typed_command))
     except ValueError as exc:
-        sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
-        return 2
+        return refuse("ssh-release-unparsed", str(exc))
     if ssh is not None:
         if served:
-            sys.stderr.write(f"PR release gate BLOCKED: `{tool}` runs its own shell; run the ssh "
-                             "release in the session's own shell\n")
-            return 2
+            return refuse("ssh-release-served-shell", f"`{tool}` runs its own shell; run the ssh "
+                          "release in the session's own shell")
         inner_actions = literal_gh_pr_actions(ssh[1])
         if agent_forbidden_refusal(inner_actions):
             return 2
         # Creating a PR is not handed over ssh: the draft is opened with
         # `pr_release_gate.py pr-create` from the session's own shell.
         if "create" in inner_actions:
-            sys.stderr.write("PR release gate BLOCKED: a PR is not created over ssh; open the draft "
-                             "with `pr_release_gate.py pr-create` from the session's own shell\n")
-            return 2
+            return refuse("ssh-pr-create", "a PR is not created over ssh; open the draft "
+                          "with `pr_release_gate.py pr-create` from the session's own shell")
         return ssh_delegated_hook(*ssh)
     # Decided on shell-semantics words (dequoted), never on the blanked text alone.
     gh_actions = literal_gh_pr_actions(visible)
     if gh_pr_lookalike(visible):
-        sys.stderr.write("PR release gate BLOCKED: gh pr action must be a literal recognised subcommand\n")
-        return 2
+        return refuse("gh-pr-lookalike", "gh pr action must be a literal recognised subcommand")
     if (GH_PR_ANY.search(visible) or GH_PR_ANY.search(dequoted_text(visible)) or gh_actions) and (
         not gh_actions or any(action not in RELEASE_ACTIONS | NONRELEASE_ACTIONS | UPDATE_ACTIONS
                               for action in gh_actions)
     ):
-        sys.stderr.write("PR release gate BLOCKED: gh pr action must be a literal recognised subcommand\n")
-        return 2
+        return refuse("gh-pr-nonliteral", "gh pr action must be a literal recognised subcommand")
     # `gh pr ready --undo` puts a PR BACK to draft. It releases nothing, so it needs no
     # receipt and no green checks (25/09/2026: the gate refused it on a red PR, the one
     # moment it was needed).
@@ -4983,10 +5004,8 @@ def _hook_command(command: str, tool: str, hook_cwd: str | None) -> int:
                    or any(action in RELEASE_ACTIONS | UPDATE_ACTIONS for action in gh_actions)
                    or (wsl is not None and not _release_is_plain(shlex.join(wsl[2])))
                    or (wsl is not None and is_push_invocation(shlex.join(wsl[2])))):
-        sys.stderr.write(
-            f"PR release gate BLOCKED: `{tool}` runs its own shell, and this gate cannot tell "
-            "which folder that shell is in. Run the release command in the session's own shell.\n")
-        return 2
+        return refuse("served-shell-release", f"`{tool}` runs its own shell, and this gate cannot tell "
+            "which folder that shell is in. Run the release command in the session's own shell.")
     if wsl is not None:
         # The command inside an admitted wsl.exe call is held to the plain-release rule (see
         # release_not_plain) here, before WSL is asked, whatever gate version WSL has.
@@ -5018,14 +5037,12 @@ def _hook_command(command: str, tool: str, hook_cwd: str | None) -> int:
         gh_names_repo(command) or GH_REPO_ASSIGN.search(command)
         or GH_REPO_ASSIGN.search(typed_command) or os.environ.get("GH_REPO")
     ):
-        sys.stderr.write("PR release gate BLOCKED: run gh PR actions from the target repo, not --repo\n")
-        return 2
+        return refuse("gh-repo-flag", "run gh PR actions from the target repo, not --repo")
     if is_push and (
         GIT_TARGET_OVERRIDE.search(command) or GIT_TARGET_OVERRIDE.search(typed_command)
         or os.environ.get("GIT_DIR") or os.environ.get("GIT_WORK_TREE")
     ):
-        sys.stderr.write("PR release gate BLOCKED: Git target-directory overrides are forbidden\n")
-        return 2
+        return refuse("git-target-override", "Git target-directory overrides are forbidden")
     # Deliberately LAST of the refusals: force, --no-verify and target-directory overrides are
     # all rejected above and unconditionally, so this can only ever waive the RECEIPT, never
     # another check. It announces, because a silent `return 0` is indistinguishable from a pass
@@ -5076,10 +5093,11 @@ def _hook_command(command: str, tool: str, hook_cwd: str | None) -> int:
             if problems:
                 raise ValueError("ready refused until every GitHub check on this head is green: "
                                  + "; ".join(problems[:8]))
+        if status != 0:  # publication refused: its own message is already written
+            record_block("receipt-publish-refused")
         return status
     except Exception as exc:
-        sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
-        return 2
+        return refuse("receipt-check-refused", f"{exc}")
 
 
 SHA40 = re.compile(r"[0-9a-f]{40}")
@@ -5154,8 +5172,7 @@ def update_branch_hook(command: str, typed_command: str, release_view: str,
             f"resign-after-update --repo-path {shlex.quote(str(Path(target).resolve()))}\n")
         return 0
     except Exception as exc:
-        sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
-        return 2
+        return refuse("update-branch-refused", f"{exc}")
 
 
 def content_patch_id(root: Path, base: str, head: str) -> str:
@@ -6124,7 +6141,42 @@ except ImportError:  # not installed beside this hook: decide exactly as before,
         return fn()
 
 
+def _hook_entry() -> None:
+    """Hook mode's ONE exit: 0 allows, everything else is exactly 2, whatever the streams do.
+
+    Claude Code treats only exit 2 as a block. With stderr broken, writing the refusal message
+    raised, and interpreter shutdown then failed to flush the stream and turned exit 2 into 120,
+    so a refused call could proceed (review of a97c929c, P1; main 00a54fac does the same). The
+    database gate already decides this way: run under a guard, write under a guard, flush under
+    a guard, then os._exit, which skips the shutdown flush that changed the status."""
+    code = None
+    events = _block_events()
+    if events is not None:
+        events.guard_streams()  # no write from here on can raise, so none can change the decision
+    run_before = events.events_recorded() if events is not None else 0
+    try:
+        code = main()
+    except BaseException as exc:  # noqa: BLE001 - a hook that could not decide has refused
+        code = exc.code if isinstance(exc, SystemExit) else None
+        # One run, one event: only when this run recorded nothing yet.
+        if code != 0 and (events is None or events.events_recorded() == run_before):
+            record_block("gate-crashed")
+            try:
+                sys.stderr.write(f"PR release gate BLOCKED: {type(exc).__name__}: {exc}\n")
+            except BaseException:  # noqa: BLE001 - a gate that cannot explain itself still blocks
+                pass
+    status = 0 if code == 0 else 2
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except BaseException:  # noqa: BLE001
+            pass
+    os._exit(status)
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["hook"]:
+        _hook_entry()
     try:
         raise SystemExit(main())
     except Exception as exc:

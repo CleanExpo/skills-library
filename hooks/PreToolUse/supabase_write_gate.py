@@ -90,11 +90,63 @@ try:
     from tool_call import Call
 except BaseException:  # noqa: BLE001 - a gate that cannot load has not consented
     try:
+        sys.path.append(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+        import hook_block_events as _load_events
+        _load_events.record("supabase-write-gate", "gate-load-failed")
+    except BaseException:  # noqa: BLE001 - the event is best effort; the refusal below is not
+        pass
+    try:
         sys.stderr.write("supabase-write-gate: BLOCKED - a dependency failed to import, "
                           "so the gate could not load. That is not consent.\n")
     except BaseException:
         pass
     os._exit(2)
+
+try:  # one event per refusal (hooks/lib/hook_block_events.py); never part of a decision
+    import hook_block_events as _events
+except BaseException:  # noqa: BLE001
+    _events = None
+
+HOOK_ID = "supabase-write-gate"
+
+
+def _record(reason_id: str) -> None:
+    """Write one block event (constants only); never raises, never changes the decision."""
+    try:
+        if _events is not None:
+            _events.record(HOOK_ID, reason_id)
+    except BaseException:  # noqa: BLE001
+        pass
+
+
+def refuse(reason_id: str, text: str) -> int:
+    """THE ONE WAY this gate refuses a call: log the block event, write the message, return 2.
+
+    `reason_id` is a fixed constant of the call site, never text from the command. Every refusal
+    in main() goes through here, directly or through block(); the test walks the code to prove it."""
+    _record(reason_id)
+    try:
+        sys.stderr.write(text)
+    except BaseException:  # noqa: BLE001 - a broken stderr must not turn a refusal into a crash
+        pass
+    return 2
+
+
+class _Reason(str):
+    """A refusal reason that carries the fixed id of the rule that produced it. It is the same
+    text as before (a str), so every message is unchanged."""
+    rid = "unclassified"
+
+
+def why(reason_id: str, text: str) -> _Reason:
+    reason = _Reason(text)
+    reason.rid = reason_id
+    return reason
+
+
+def inner(prefix: str, reason: str) -> _Reason:
+    """`prefix` + a nested reason, keeping the nested rule's id (the rule that actually refused)."""
+    return why(getattr(reason, "rid", "unclassified"), f"{prefix}{reason}")
 
 # Read-only Supabase MCP tools. Anything not named here is denied.
 READ_TOOLS = frozenset({
@@ -1083,9 +1135,9 @@ def _script_reason(path: str, kind: str, depth: int, here: tuple[str, ...]) -> s
     if unread:
         return unread
     nested = (bash_reason(body, depth + 1, here) if kind == "shell" else
-              ("a program reaches a database and contains a write statement"
+              (why("program-script-write", "a program reaches a database and contains a write statement")
                if _foreign_body_writes(body) else None))
-    return f"in {path}: {nested}" if nested else None
+    return inner(f"in {path}: ", nested) if nested else None
 
 
 def _ends_case_arm(token: str) -> bool:
@@ -1693,12 +1745,12 @@ def _named_script_body(path: str, depth: int) -> tuple[str | None, str | None]:
     cannot see what will run, so it must not permit (security review of 59ad0e9).
     """
     if depth >= 3:
-        return None, (f"in {path}: nested deeper than this gate reads, so a write "
-                      "inside cannot be classified")
+        return None, why("nested-too-deep-script", f"in {path}: nested deeper than this gate reads, so a write "
+                         "inside cannot be classified")
     body = _read_script(path)
     if body is None:
-        return None, (f"in {path}: a named script this gate cannot read "
-                      f"(unreadable or larger than {_SCRIPT_MAX_BYTES} bytes)")
+        return None, why("script-unreadable", f"in {path}: a named script this gate cannot read "
+                         f"(unreadable or larger than {_SCRIPT_MAX_BYTES} bytes)")
     return body, None
 
 
@@ -2220,13 +2272,13 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
     # present, so a still-untokenisable command fails closed.
     segments, foreign_bodies = _walk(command, bases)
     if segments is None:
-        return ("the command cannot be tokenised (unbalanced quoting, a trailing escape, "
-                "or a `case` inside a quoted, heredoc or backtick substitution), so this "
-                "gate cannot tell a read from a write -- refusing rather than guessing")
+        return why("untokenisable", "the command cannot be tokenised (unbalanced quoting, a trailing escape, "
+                   "or a `case` inside a quoted, heredoc or backtick substitution), so this "
+                   "gate cannot tell a read from a write -- refusing rather than guessing")
     for body in foreign_bodies:
         if _foreign_body_writes(body):
-            return ("an inline program reaches a database and contains a write "
-                    "statement")
+            return why("inline-program-writes", "an inline program reaches a database and contains a write "
+                       "statement")
     # Segments, folders and programs come from _walk, the reader the early pass uses too.
     for seg in segments:
         seg_tokens, segment, here = seg.tokens, seg.text, seg.here
@@ -2236,11 +2288,11 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
                 _http_call_writes(segment)
                 or FOREIGN_HTTP_WRITE.search(segment)
                 or re.search(r"/rest/v1/rpc/", segment, re.IGNORECASE)):
-            return "an HTTP call writes to a Supabase project through the REST API"
+            return why("rest-api-write", "an HTTP call writes to a Supabase project through the REST API")
         if SUPABASE_MGMT.search(segment) and (
                 _http_call_writes(segment) or FOREIGN_HTTP_WRITE.search(segment)):
-            return ("an HTTP call changes a Supabase project through the "
-                    "Management API")
+            return why("management-api-write", "an HTTP call changes a Supabase project through the "
+                       "Management API")
         name, tokens = seg.name, seg.rest
         # The PowerShell *tool* can send `-EncodedCommand <b64>` with no `powershell`
         # word: the tool already is the interpreter, so no branch below would read
@@ -2250,14 +2302,14 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
         # the rest of the segment is still classified -- `psql -e -h prod -c DROP`
         # must reach the psql rules below.
         if seg.unread:
-            return ("part of this command cannot be read by this gate (an encoded PowerShell "
-                    "command, or eval nested deeper than it reads), so a read cannot be told "
-                    "from a write")
+            return why("unreadable-segment", "part of this command cannot be read by this gate (an encoded PowerShell "
+                       "command, or eval nested deeper than it reads), so a read cannot be told "
+                       "from a write")
         encoded = _encoded_payloads(seg_tokens)
         if encoded:
             if depth >= 3:
-                return ("nested deeper than this gate reads, so a write inside "
-                        "an encoded payload cannot be classified")
+                return why("nested-too-deep-encoded", "nested deeper than this gate reads, so a write inside "
+                           "an encoded payload cannot be classified")
             for payload in encoded:
                 nested = bash_reason(payload, depth + 1, here)
                 if nested:
@@ -2290,17 +2342,17 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
             if _target_is_local(segment, tokens):
                 continue
             if name == "pg_restore":
-                return "pg_restore writes to a non-local database"
+                return why("pg-restore", "pg_restore writes to a non-local database")
             # An SQL client also reads statements from STDIN. `psql url -c "SELECT 1"
             # <<EOF DROP TABLE users EOF` passed because -c held a read and the
             # heredoc body was never classified -- psql runs both.
             if "<<" in segment:
-                return (f"`{name}` is fed statements on stdin that this gate cannot "
-                        "classify")
+                return why("client-fed-stdin", f"`{name}` is fed statements on stdin that this gate cannot "
+                           "classify")
             statements = _inline_sqls(tokens)
             if not statements:
-                return (f"`{name}` opens a non-local database session this gate cannot "
-                        "inspect (no -c statement)")
+                return why("client-no-statement", f"`{name}` opens a non-local database session this gate cannot "
+                           "inspect (no -c statement)")
             # EVERY payload, not just the first. A leading `-c "SELECT 1"` used to
             # shield every later -c/--command/-f in the same invocation.
             for sql in statements:
@@ -2308,14 +2360,14 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
                 if (scan is None or WRITE_ANYWHERE.search(scan)
                         or STATEMENT_LEAD.search(scan) or VOLATILE_FUNCTION.search(scan)
                         or not READ_STATEMENT.match(scan)):
-                    return f"`{name} -c` runs a statement that does not parse as a read"
+                    return why("client-write-statement", f"`{name} -c` runs a statement that does not parse as a read")
             continue
         # `bash -c "psql ... DROP ..."` hid the client inside a single quoted token.
         # The payload IS a command, so classify it as one.
         if name in OPAQUE_EXECUTORS:
             # `CMD='psql ... DROP ...'; eval "$CMD"` — the string this gate would have to
             # read is built at run time and does not exist yet at decision time.
-            return (f"`{name}` runs text this gate cannot read before it executes")
+            return why("opaque-executor", f"`{name}` runs text this gate cannot read before it executes")
         if name in REMOTE_SHELLS:
             # The command runs on another host, but the payload IS readable: it is the
             # last argument. Classify it rather than shrug -- `ssh box 'psql ... DROP'`
@@ -2323,15 +2375,15 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
             remote = [t for t in tokens if not t.startswith("-")]
             if len(remote) >= 2:
                 if depth >= 3:
-                    return ("over ssh: nested deeper than this gate reads, so a "
-                            "write in the remote command cannot be classified")
+                    return why("nested-too-deep-ssh", "over ssh: nested deeper than this gate reads, so a "
+                               "write in the remote command cannot be classified")
                 nested = bash_reason(remote[-1], depth + 1, here)
                 if nested:
-                    return f"over ssh: {nested}"
+                    return inner("over ssh: ", nested)
             continue
         if name in INLINE_RUNNERS:
             if any(map(_inline_program_writes, _inline_programs(name, tokens))):
-                return f"`{name}` runs an inline program containing a write statement"
+                return why("inline-runner-write", f"`{name}` runs an inline program containing a write statement")
             continue
         if name in SHELL_INTERPRETERS:
             if _shell_runs_nothing(name, tokens, seg_tokens):
@@ -2340,8 +2392,8 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
             payloads = _inline_sqls(tokens) + _encoded_payloads([name, *tokens])
             for payload in payloads:
                 if SUBSTITUTION.search(payload):
-                    return (f"`{name}` is given a command built by substitution; what "
-                            "runs is not what this gate can read")
+                    return why("shell-substitution-payload", f"`{name}` is given a command built by substitution; what "
+                               "runs is not what this gate can read")
             if not payloads:
                 # A shell with nothing inspectable in argv is being fed from stdin, a
                 # pipe, or a file. `bash -c '...'` was read because the payload sat in
@@ -2368,11 +2420,11 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
                         return unread
                     nested = bash_reason(body, depth + 1, here)
                     if nested:
-                        return f"in {script}: {nested}"
+                        return inner(f"in {script}: ", nested)
                     continue
                 if depth == 0:
-                    return (f"`{name}` is fed a command this gate cannot read "
-                            "(stdin or pipe, with no readable script file named)")
+                    return why("shell-stdin-unreadable", f"`{name}` is fed a command this gate cannot read "
+                               "(stdin or pipe, with no readable script file named)")
                 # Inside a script we are already reading, an unreadable inner shell is
                 # not a reason to refuse the OUTER command. Applying this recursively
                 # blocked `bash scripts/handoff-loop.sh` -- the repo's own gate runner --
@@ -2392,8 +2444,8 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
                         return unread
                     nested = bash_reason(body, depth + 1, here)
                 elif depth >= 3:
-                    return ("nested deeper than this gate reads, so a write in an "
-                            "inline payload cannot be classified")
+                    return why("nested-too-deep-payload", "nested deeper than this gate reads, so a write in an "
+                               "inline payload cannot be classified")
                 else:
                     nested = bash_reason(payload, depth + 1, here)
                 if nested:
@@ -2408,29 +2460,30 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
                 if unread:
                     return unread
                 if _foreign_body_writes(body):
-                    return (f"in {script}: a program reaches a database and contains "
-                            "a write statement")
+                    return why("interpreter-script-write", f"in {script}: a program reaches a database and contains "
+                               "a write statement")
             for payload in _inline_sqls(tokens):
                 if DECODE_THEN_EXECUTE.search(payload) and EXECUTES.search(payload):
-                    return ("an inline program decodes text and then executes it; what "
-                            "runs is not what this gate can read")
+                    return why("decode-then-execute", "an inline program decodes text and then executes it; what "
+                               "runs is not what this gate can read")
                 if _foreign_body_writes(payload):
-                    return ("an inline program reaches a database and contains a write "
-                            "statement")
+                    return why("interpreter-inline-write", "an inline program reaches a database and contains a write "
+                               "statement")
             continue
 
         read_set = CLI_READ_SUBCOMMANDS.get(name)
         if read_set is not None:
             words = [t for t in tokens if not t.startswith("-")] or tokens
             if not words or not (set(tokens) & read_set):
-                return (f"`{name} {' '.join(tokens[:2])}`".rstrip() +
-                        " is not a known read-only subcommand")
+                return why("non-readonly-subcommand", f"`{name} {' '.join(tokens[:2])}`".rstrip() +
+                           " is not a known read-only subcommand")
             continue
     return None
 
 def block(reason: str, tool: str, project: str) -> int:
     audit({"decision": "BLOCK", "tool": tool, "project_id": project, "reason": reason})
-    sys.stderr.write(
+    return refuse(
+        getattr(reason, "rid", "unclassified"),
         f"Supabase write gate BLOCKED: {reason}\n"
         f"  tool: {tool}\n"
         f"  project: {project or '(unspecified)'}\n\n"
@@ -2439,29 +2492,28 @@ def block(reason: str, tool: str, project: str) -> int:
         "SHA and a PR_RELEASE_GATE_PASS receipt. That path leaves an artifact; this one\n"
         "does not. See ~/.claude/skills/supabase-write-gate/SKILL.md\n"
     )
-    return 2
 
 
 def sql_refusal(query: str) -> str | None:
     """Why this execute_sql statement is refused, or None when it is a read."""
     if not query.strip():
-        return "execute_sql with an empty statement"
+        return why("sql-empty", "execute_sql with an empty statement")
     # Every check below reads the LEXED statement, never the raw text: a keyword
     # sitting in a string literal is a row of data, not a construct.
     scan = _sql_scan_text(query)
     if scan is None:
-        return ("execute_sql statement cannot be lexed (an unterminated string "
-                "literal or block comment), so a read cannot be told from a write")
+        return why("sql-unlexable", "execute_sql statement cannot be lexed (an unterminated string "
+                   "literal or block comment), so a read cannot be told from a write")
     if WRITE_ANYWHERE.search(scan):
-        return "execute_sql statement contains a mutating or privileged construct"
+        return why("sql-write-construct", "execute_sql statement contains a mutating or privileged construct")
     if STATEMENT_LEAD.search(scan):
-        return ("execute_sql opens a non-read statement; only the FIRST statement is "
-                "anchored by the read check, so a later one is checked here")
+        return why("sql-statement-lead", "execute_sql opens a non-read statement; only the FIRST statement is "
+                   "anchored by the read check, so a later one is checked here")
     if VOLATILE_FUNCTION.search(scan):
-        return ("execute_sql calls a volatile or data-modifying function; a leading "
-                "SELECT does not make the statement a read")
+        return why("sql-volatile-function", "execute_sql calls a volatile or data-modifying function; a leading "
+                   "SELECT does not make the statement a read")
     if not READ_STATEMENT.match(scan):
-        return "execute_sql statement does not parse as a read"
+        return why("sql-not-a-read", "execute_sql statement does not parse as a read")
     return None
 
 
@@ -2477,9 +2529,10 @@ def main() -> int:
     try:
         payload = json.load(sys.stdin)
     except (json.JSONDecodeError, ValueError):
-        sys.stderr.write("Supabase write gate BLOCKED: malformed hook payload\n")
-        return 2
+        return refuse("malformed-payload", "Supabase write gate BLOCKED: malformed hook payload\n")
 
+    if _events is not None:
+        _events.note_payload(payload)
     call = Call(payload)
     tool = call.tool
 
@@ -2510,13 +2563,14 @@ def main() -> int:
                 db_adjacent = True
             audit({"decision": "GATE_ERROR", "tool": tool, "error": repr(exc),
                    "db_adjacent": db_adjacent})
-            sys.stderr.write(
-                "Supabase write gate DID NOT RUN on this shell command "
-                f"({type(exc).__name__}). "
-                + ("Blocking because it touches a database.\n" if db_adjacent
-                   else "Permitting: it does not reference a database.\n")
-            )
-            return 2 if db_adjacent else 0
+            message = ("Supabase write gate DID NOT RUN on this shell command "
+                       f"({type(exc).__name__}). "
+                       + ("Blocking because it touches a database.\n" if db_adjacent
+                          else "Permitting: it does not reference a database.\n"))
+            if db_adjacent:
+                return refuse("gate-error-db-adjacent", message)
+            sys.stderr.write(message)
+            return 0
         if reason:
             return block(reason, tool, "(direct database access)")
         if tool in SHELL_TOOLS:
@@ -2552,7 +2606,7 @@ def main() -> int:
         return 0
 
     bare = tool.rsplit("__", 1)[-1]
-    return block(f"`{bare}` is not a read-only Supabase tool", tool, project)
+    return block(why("non-read-tool", f"`{bare}` is not a read-only Supabase tool"), tool, project)
 
 
 # ONE GUARD FOR THE CLASS. Claude Code blocks a PreToolUse call on exit 2 and treats
@@ -2578,11 +2632,27 @@ except ImportError:  # not installed beside this hook: decide exactly as before,
         return fn()
 
 
+def _main_recorded() -> int:
+    """main, plus a catch-all: a refusal that wrote no event is still counted."""
+    _before = _events.events_recorded() if _events is not None else 0
+    _result = main()
+    if _result != 0 and _events is not None and _events.events_recorded() == _before:
+        _record("unclassified-refusal")
+    return _result
+
+
 if __name__ == "__main__":
+    if _events is not None:
+        _events.guard_streams()  # no write from here on can raise, so none can change the decision
+    # One run, one event: gate-crashed is recorded only when this run recorded nothing yet
+    # (review of 6f72ff10: a refusal followed by a crash was counted twice).
+    _run_before = _events.events_recorded() if _events is not None else 0
     try:
-        _code = run_logged("supabase_write_gate", main)
+        _code = run_logged("supabase_write_gate", _main_recorded)
     except BaseException as _exc:  # noqa: BLE001 - deliberate, see above
         _code = _exc.code if isinstance(_exc, SystemExit) else None
+        if _code != 0 and (_events is None or _events.events_recorded() == _run_before):
+            _record("gate-crashed")
         try:
             sys.stderr.write(
                 "supabase-write-gate: BLOCKED - the gate failed to run ("

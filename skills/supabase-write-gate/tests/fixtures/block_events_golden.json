@@ -1,0 +1,138 @@
+{
+ "bun-eval-write": {
+  "code": 2,
+  "stderr": "Supabase write gate BLOCKED: `bun` runs an inline program containing a write statement\n  tool: Bash\n  project: (direct database access)\n\nSchema and data changes to a Supabase project go through the repo: a Prisma\nmigration, on a branch, in a PR, with an independent review bound to the exact\nSHA and a PR_RELEASE_GATE_PASS receipt. That path leaves an artifact; this one\ndoes not. See ~/.claude/skills/supabase-write-gate/SKILL.md\n"
+ },
+ "cli-write-subcommand": {
+  "code": 2,
+  "stderr": "Supabase write gate BLOCKED: `supabase db push` is not a known read-only subcommand\n  tool: Bash\n  project: (direct database access)\n\nSchema and data changes to a Supabase project go through the repo: a Prisma\nmigration, on a branch, in a PR, with an independent review bound to the exact\nSHA and a PR_RELEASE_GATE_PASS receipt. That path leaves an artifact; this one\ndoes not. See ~/.claude/skills/supabase-write-gate/SKILL.md\n"
+ },
+ "client-no-statement": {
+  "code": 2,
+  "stderr": "Supabase write gate BLOCKED: `psql` opens a non-local database session this gate cannot inspect (no -c statement)\n  tool: Bash\n  project: (direct database access)\n\nSchema and data changes to a Supabase project go through the repo: a Prisma\nmigration, on a branch, in a PR, with an independent review bound to the exact\nSHA and a PR_RELEASE_GATE_PASS receipt. That path leaves an artifact; this one\ndoes not. See ~/.claude/skills/supabase-write-gate/SKILL.md\n"
+ },
+ "client-stdin": {
+  "code": 2,
+  "stderr": "Supabase write gate BLOCKED: `psql` is fed statements on stdin that this gate cannot classify\n  tool: Bash\n  project: (direct database access)\n\nSchema and data changes to a Supabase project go through the repo: a Prisma\nmigration, on a branch, in a PR, with an independent review bound to the exact\nSHA and a PR_RELEASE_GATE_PASS receipt. That path leaves an artifact; this one\ndoes not. See ~/.claude/skills/supabase-write-gate/SKILL.md\n"
+ },
+ "client-write-statement": {
+  "code": 2,
+  "stderr": "Supabase write gate BLOCKED: `psql -c` runs a statement that does not parse as a read\n  tool: Bash\n  project: (direct database access)\n\nSchema and data changes to a Supabase project go through the repo: a Prisma\nmigration, on a branch, in a PR, with an independent review bound to the exact\nSHA and a PR_RELEASE_GATE_PASS receipt. That path leaves an artifact; this one\ndoes not. See ~/.claude/skills/supabase-write-gate/SKILL.md\n"
+ },
+ "eval": {
+  "code": 2,
+  "stderr": "Supabase write gate BLOCKED: `eval` runs text this gate cannot read before it executes\n  tool: Bash\n  project: (direct database access)\n\nSchema and data changes to a Supabase project go through the repo: a Prisma\nmigration, on a branch, in a PR, with an independent review bound to the exact\nSHA and a PR_RELEASE_GATE_PASS receipt. That path leaves an artifact; this one\ndoes not. See ~/.claude/skills/supabase-write-gate/SKILL.md\n"
+ },
+ "heredoc-program-writes": {
+  "code": 2,
+  "stderr": "Supabase write gate BLOCKED: an inline program reaches a database and contains a write statement\n  tool: Bash\n  project: (direct database access)\n\nSchema and data changes to a Supabase project go through the repo: a Prisma\nmigration, on a branch, in a PR, with an independent review bound to the exact\nSHA and a PR_RELEASE_GATE_PASS receipt. That path leaves an artifact; this one\ndoes not. See ~/.claude/skills/supabase-write-gate/SKILL.md\n"
+ },
+ "mcp-apply-migration": {
+  "code": 2,
+  "stderr": "Supabase write gate BLOCKED: `apply_migration` is not a read-only Supabase tool\n  tool: mcp__claude_ai_Supabase__apply_migration\n  project: abcdefghijklmnopqrst\n\nSchema and data changes to a Supabase project go through the repo: a Prisma\nmigration, on a branch, in a PR, with an independent review bound to the exact\nSHA and a PR_RELEASE_GATE_PASS receipt. That path leaves an artifact; this one\ndoes not. See ~/.claude/skills/supabase-write-gate/SKILL.md\n"
+ },
+ "mcp-create-project": {
+  "code": 2,
+  "stderr": "Supabase write gate BLOCKED: `create_project` is not a read-only Supabase tool\n  tool: mcp__claude_ai_Supabase__create_project\n  project: (unspecified)\n\nSchema and data changes to a Supabase project go through the repo: a Prisma\nmigration, on a branch, in a PR, with an independent review bound to the exact\nSHA and a PR_RELEASE_GATE_PASS receipt. That path leaves an artifact; this one\ndoes not. See ~/.claude/skills/supabase-write-gate/SKILL.md\n"
+ },
+ "mcp-list-tables": {
+  "code": 0,
+  "stderr": ""
+ },
+ "mcp-sql-empty": {
+  "code": 2,
+  "stderr": "Supabase write gate BLOCKED: execute_sql with an empty statement\n  tool: mcp__claude_ai_Supabase__execute_sql\n  project: abcdefghijklmnopqrst\n\nSchema and data changes to a Supabase project go through the repo: a Prisma\nmigration, on a branch, in a PR, with an independent review bound to the exact\nSHA and a PR_RELEASE_GATE_PASS receipt. That path leaves an artifact; this one\ndoes not. See ~/.claude/skills/supabase-write-gate/SKILL.md\n"
+ },
+ "mcp-sql-not-a-read": {
+  "code": 2,
+  "stderr": "Supabase write gate BLOCKED: execute_sql statement does not parse as a read\n  tool: mcp__claude_ai_Supabase__execute_sql\n  project: abcdefghijklmnopqrst\n\nSchema and data changes to a Supabase project go through the repo: a Prisma\nmigration, on a branch, in a PR, with an independent review bound to the exact\nSHA and a PR_RELEASE_GATE_PASS receipt. That path leaves an artifact; this one\ndoes not. See ~/.claude/skills/supabase-write-gate/SKILL.md\n"
+ },
+ "mcp-sql-read": {
+  "code": 0,
+  "stderr": ""
+ },
+ "mcp-sql-second-statement": {
+  "code": 2,
+  "stderr": "Supabase write gate BLOCKED: execute_sql opens a non-read statement; only the FIRST statement is anchored by the read check, so a later one is checked here\n  tool: mcp__claude_ai_Supabase__execute_sql\n  project: abcdefghijklmnopqrst\n\nSchema and data changes to a Supabase project go through the repo: a Prisma\nmigration, on a branch, in a PR, with an independent review bound to the exact\nSHA and a PR_RELEASE_GATE_PASS receipt. That path leaves an artifact; this one\ndoes not. See ~/.claude/skills/supabase-write-gate/SKILL.md\n"
+ },
+ "mcp-sql-unlexable": {
+  "code": 2,
+  "stderr": "Supabase write gate BLOCKED: execute_sql statement cannot be lexed (an unterminated string literal or block comment), so a read cannot be told from a write\n  tool: mcp__claude_ai_Supabase__execute_sql\n  project: abcdefghijklmnopqrst\n\nSchema and data changes to a Supabase project go through the repo: a Prisma\nmigration, on a branch, in a PR, with an independent review bound to the exact\nSHA and a PR_RELEASE_GATE_PASS receipt. That path leaves an artifact; this one\ndoes not. See ~/.claude/skills/supabase-write-gate/SKILL.md\n"
+ },
+ "mcp-sql-volatile": {
+  "code": 2,
+  "stderr": "Supabase write gate BLOCKED: execute_sql calls a volatile or data-modifying function; a leading SELECT does not make the statement a read\n  tool: mcp__claude_ai_Supabase__execute_sql\n  project: abcdefghijklmnopqrst\n\nSchema and data changes to a Supabase project go through the repo: a Prisma\nmigration, on a branch, in a PR, with an independent review bound to the exact\nSHA and a PR_RELEASE_GATE_PASS receipt. That path leaves an artifact; this one\ndoes not. See ~/.claude/skills/supabase-write-gate/SKILL.md\n"
+ },
+ "mcp-sql-write": {
+  "code": 2,
+  "stderr": "Supabase write gate BLOCKED: execute_sql statement contains a mutating or privileged construct\n  tool: mcp__claude_ai_Supabase__execute_sql\n  project: abcdefghijklmnopqrst\n\nSchema and data changes to a Supabase project go through the repo: a Prisma\nmigration, on a branch, in a PR, with an independent review bound to the exact\nSHA and a PR_RELEASE_GATE_PASS receipt. That path leaves an artifact; this one\ndoes not. See ~/.claude/skills/supabase-write-gate/SKILL.md\n"
+ },
+ "nested-payload": {
+  "code": 2,
+  "stderr": "Supabase write gate BLOCKED: nested deeper than this gate reads, so a write in an inline payload cannot be classified\n  tool: Bash\n  project: (direct database access)\n\nSchema and data changes to a Supabase project go through the repo: a Prisma\nmigration, on a branch, in a PR, with an independent review bound to the exact\nSHA and a PR_RELEASE_GATE_PASS receipt. That path leaves an artifact; this one\ndoes not. See ~/.claude/skills/supabase-write-gate/SKILL.md\n"
+ },
+ "nested-scripts": {
+  "code": 2,
+  "stderr": "Supabase write gate BLOCKED: in <TMP>/s0.sh: in <TMP>/s1.sh: in <TMP>/s2.sh: in <TMP>/s3.sh: nested deeper than this gate reads, so a write inside cannot be classified\n  tool: Bash\n  project: (direct database access)\n\nSchema and data changes to a Supabase project go through the repo: a Prisma\nmigration, on a branch, in a PR, with an independent review bound to the exact\nSHA and a PR_RELEASE_GATE_PASS receipt. That path leaves an artifact; this one\ndoes not. See ~/.claude/skills/supabase-write-gate/SKILL.md\n"
+ },
+ "nested-ssh": {
+  "code": 2,
+  "stderr": "Supabase write gate BLOCKED: over ssh: over ssh: over ssh: over ssh: nested deeper than this gate reads, so a write in the remote command cannot be classified\n  tool: Bash\n  project: (direct database access)\n\nSchema and data changes to a Supabase project go through the repo: a Prisma\nmigration, on a branch, in a PR, with an independent review bound to the exact\nSHA and a PR_RELEASE_GATE_PASS receipt. That path leaves an artifact; this one\ndoes not. See ~/.claude/skills/supabase-write-gate/SKILL.md\n"
+ },
+ "not-a-database": {
+  "code": 0,
+  "stderr": ""
+ },
+ "not-json": {
+  "code": 2,
+  "stderr": "Supabase write gate BLOCKED: malformed hook payload\n"
+ },
+ "other-tool": {
+  "code": 0,
+  "stderr": ""
+ },
+ "pg-restore": {
+  "code": 2,
+  "stderr": "Supabase write gate BLOCKED: pg_restore writes to a non-local database\n  tool: Bash\n  project: (direct database access)\n\nSchema and data changes to a Supabase project go through the repo: a Prisma\nmigration, on a branch, in a PR, with an independent review bound to the exact\nSHA and a PR_RELEASE_GATE_PASS receipt. That path leaves an artifact; this one\ndoes not. See ~/.claude/skills/supabase-write-gate/SKILL.md\n"
+ },
+ "psql-read": {
+  "code": 0,
+  "stderr": ""
+ },
+ "python-decode-exec": {
+  "code": 2,
+  "stderr": "Supabase write gate BLOCKED: an inline program decodes text and then executes it; what runs is not what this gate can read\n  tool: Bash\n  project: (direct database access)\n\nSchema and data changes to a Supabase project go through the repo: a Prisma\nmigration, on a branch, in a PR, with an independent review bound to the exact\nSHA and a PR_RELEASE_GATE_PASS receipt. That path leaves an artifact; this one\ndoes not. See ~/.claude/skills/supabase-write-gate/SKILL.md\n"
+ },
+ "python-inline-write": {
+  "code": 2,
+  "stderr": "Supabase write gate BLOCKED: an inline program reaches a database and contains a write statement\n  tool: Bash\n  project: (direct database access)\n\nSchema and data changes to a Supabase project go through the repo: a Prisma\nmigration, on a branch, in a PR, with an independent review bound to the exact\nSHA and a PR_RELEASE_GATE_PASS receipt. That path leaves an artifact; this one\ndoes not. See ~/.claude/skills/supabase-write-gate/SKILL.md\n"
+ },
+ "rest-write": {
+  "code": 2,
+  "stderr": "Supabase write gate BLOCKED: an HTTP call writes to a Supabase project through the REST API\n  tool: Bash\n  project: (direct database access)\n\nSchema and data changes to a Supabase project go through the repo: a Prisma\nmigration, on a branch, in a PR, with an independent review bound to the exact\nSHA and a PR_RELEASE_GATE_PASS receipt. That path leaves an artifact; this one\ndoes not. See ~/.claude/skills/supabase-write-gate/SKILL.md\n"
+ },
+ "script-oversize": {
+  "code": 2,
+  "stderr": "Supabase write gate BLOCKED: in <TMP>/big.sh: a named script this gate cannot read (unreadable or larger than 1000000 bytes)\n  tool: Bash\n  project: (direct database access)\n\nSchema and data changes to a Supabase project go through the repo: a Prisma\nmigration, on a branch, in a PR, with an independent review bound to the exact\nSHA and a PR_RELEASE_GATE_PASS receipt. That path leaves an artifact; this one\ndoes not. See ~/.claude/skills/supabase-write-gate/SKILL.md\n"
+ },
+ "script-writes": {
+  "code": 2,
+  "stderr": "Supabase write gate BLOCKED: in <TMP>/write.sh: `psql -c` runs a statement that does not parse as a read\n  tool: Bash\n  project: (direct database access)\n\nSchema and data changes to a Supabase project go through the repo: a Prisma\nmigration, on a branch, in a PR, with an independent review bound to the exact\nSHA and a PR_RELEASE_GATE_PASS receipt. That path leaves an artifact; this one\ndoes not. See ~/.claude/skills/supabase-write-gate/SKILL.md\n"
+ },
+ "shell-stdin": {
+  "code": 2,
+  "stderr": "Supabase write gate BLOCKED: `bash` is fed a command this gate cannot read (stdin or pipe, with no readable script file named)\n  tool: Bash\n  project: (direct database access)\n\nSchema and data changes to a Supabase project go through the repo: a Prisma\nmigration, on a branch, in a PR, with an independent review bound to the exact\nSHA and a PR_RELEASE_GATE_PASS receipt. That path leaves an artifact; this one\ndoes not. See ~/.claude/skills/supabase-write-gate/SKILL.md\n"
+ },
+ "shell-substitution": {
+  "code": 2,
+  "stderr": "Supabase write gate BLOCKED: `bash` is given a command built by substitution; what runs is not what this gate can read\n  tool: Bash\n  project: (direct database access)\n\nSchema and data changes to a Supabase project go through the repo: a Prisma\nmigration, on a branch, in a PR, with an independent review bound to the exact\nSHA and a PR_RELEASE_GATE_PASS receipt. That path leaves an artifact; this one\ndoes not. See ~/.claude/skills/supabase-write-gate/SKILL.md\n"
+ },
+ "ssh-write": {
+  "code": 2,
+  "stderr": "Supabase write gate BLOCKED: over ssh: `psql -c` runs a statement that does not parse as a read\n  tool: Bash\n  project: (direct database access)\n\nSchema and data changes to a Supabase project go through the repo: a Prisma\nmigration, on a branch, in a PR, with an independent review bound to the exact\nSHA and a PR_RELEASE_GATE_PASS receipt. That path leaves an artifact; this one\ndoes not. See ~/.claude/skills/supabase-write-gate/SKILL.md\n"
+ },
+ "untokenisable": {
+  "code": 2,
+  "stderr": "Supabase write gate BLOCKED: the command cannot be tokenised (unbalanced quoting, a trailing escape, or a `case` inside a quoted, heredoc or backtick substitution), so this gate cannot tell a read from a write -- refusing rather than guessing\n  tool: Bash\n  project: (direct database access)\n\nSchema and data changes to a Supabase project go through the repo: a Prisma\nmigration, on a branch, in a PR, with an independent review bound to the exact\nSHA and a PR_RELEASE_GATE_PASS receipt. That path leaves an artifact; this one\ndoes not. See ~/.claude/skills/supabase-write-gate/SKILL.md\n"
+ }
+}

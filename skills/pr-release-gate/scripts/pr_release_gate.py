@@ -4537,6 +4537,17 @@ def wsl_release_parts(command: str) -> tuple[str | None, str | None, list[str]] 
     return distro, cd, inner
 
 
+def hook_payload(command: str, cwd: str | None = None) -> str:
+    """The one place a hook payload is written for a gate this gate hands a command to
+    (inside WSL, or on a registered ssh host). It reads no input."""
+    tool_input: dict = {"command": command}
+    payload: dict = {"tool_name": "Bash", "tool_input": tool_input}
+    if cwd:
+        tool_input["cwd"] = cwd
+        payload["cwd"] = cwd
+    return json.dumps(payload)
+
+
 def wsl_delegated_hook(distro: str | None, cd: str | None, inner: list[str],
                        start_dir: str | None = None, runner=subprocess.run) -> int:
     """Ask the gate installed inside WSL about `inner`; refuse unless it allows.
@@ -4545,16 +4556,12 @@ def wsl_delegated_hook(distro: str | None, cd: str | None, inner: list[str],
     the caller's folder (`start_dir`), which wsl.exe translates exactly as it will for the
     command. Forcing `~` made the gate check a different repository (Codex P1, 14/11/2026).
     """
-    tool_input = {"command": shlex.join(inner)}
-    payload: dict = {"tool_name": "Bash", "tool_input": tool_input}
-    if cd:
-        tool_input["cwd"] = cd
-        payload["cwd"] = cd
+    payload = hook_payload(shlex.join(inner), cd)
     args = ["wsl.exe", *(["-d", distro] if distro else []), *(["--cd", cd] if cd else []),
             "--", "bash", "-lc", WSL_GATE]
     try:
         stdin_bytes = _stdin_bytes()
-        proc = stdin_bytes.run(args, json.dumps(payload), runner=runner, capture_output=True,
+        proc = stdin_bytes.run(args, payload, runner=runner, capture_output=True,
                                timeout=1800, cwd=None if cd else start_dir)
     except (OSError, subprocess.SubprocessError, ImportError) as exc:  # no helper: fail closed
         sys.stderr.write(f"PR release gate BLOCKED: the release gate inside WSL could not run ({exc})\n")
@@ -4566,6 +4573,108 @@ def wsl_delegated_hook(distro: str | None, cd: str | None, inner: list[str],
             f"PR release gate BLOCKED: the release gate inside WSL refused (exit {proc.returncode})\n")
         return 2
     sys.stderr.write("PR release gate: allowed by the release gate inside WSL\n")
+    return 0
+
+
+# A RELEASE RUN ON A REGISTERED HOST OVER SSH is decided by the gate installed on that host
+# (founder approval 06/12/2026, "approve 1-3", item 3: the agent pushes its own branch after the
+# exact-commit gate passes). Mirror of the WSL hand-off above: this gate cannot read the remote
+# repository, its receipt or its git aliases, so the same gate installed there is called, never
+# copied, and its refusal is a refusal. The host's own pre-push hook runs the gate again when the
+# push happens. Allow-list, not a model of ssh: exactly `ssh <host> '<one command>'`, no ssh
+# options, a host listed in remote-gate-hosts.json, and an inner command made only of characters
+# that bash and zsh read the same way, so the remote gate decides the exact text the remote shell
+# runs. Any other ssh command that may release is refused.
+SSH_SHAPE = "ssh <registered host> '<one plain command>'"
+SSH_GATE = 'exec python3 "$HOME/.claude/skills/pr-release-gate/scripts/pr_release_gate.py" hook --attest'
+# `hook --attest` prints this line, with the sha256 of the commands it allowed, after an allow
+# and never after a refusal. Exit 0 alone is not an answer: a remote that exits 0 without
+# deciding (an old gate, a wrapper, a broken install) must not read as approval.
+HOOK_ALLOW_MARK = "PR_RELEASE_GATE_HOOK_ALLOW"
+
+
+def hook_allow_line(commands: list[str]) -> str:
+    digest = hashlib.sha256("\n".join(commands).encode("utf-8")).hexdigest()
+    return f"{HOOK_ALLOW_MARK} sha256={digest}"
+REMOTE_GATE_HOSTS_FILE = Path(__file__).resolve().parent.parent / "remote-gate-hosts.json"
+_SSH_HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+_SSH_PLAIN_INNER = re.compile(r"[A-Za-z0-9 \t\"'/._:@,=+-]+")
+
+
+def remote_gate_hosts(path: Path | None = None) -> set[str]:
+    """Hosts whose installed gate decides a release sent to them; empty when unreadable."""
+    try:
+        data = json.loads(Path(path or REMOTE_GATE_HOSTS_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    hosts = data.get("hosts") if isinstance(data, dict) else None
+    if not isinstance(hosts, list):
+        return set()
+    return {h for h in hosts if isinstance(h, str) and _SSH_HOST.fullmatch(h)}
+
+
+def _is_ssh_word(word: str) -> bool:
+    name = re.sub(r"['\"\\]", "", word).replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return name in ("ssh", "ssh.exe")
+
+
+def _text_may_release(text: str) -> bool:
+    return bool(is_push_invocation(text) or literal_gh_pr_actions(text) or GH_PR_ANY.search(text)
+                or PUSH_INTENT.search(text))
+
+
+def ssh_release_parts(command: str, hosts: set[str] | None = None) -> tuple[str, str] | None:
+    """(host, inner command text) for an admitted ssh release; None when the command is not
+    ssh or sends nothing that may release.
+
+    Raises ValueError for an ssh command that may release but is outside the admitted shape.
+    """
+    segments = shell_segments(command)
+    if len(segments) != 1 or not segments[0] or not _is_ssh_word(segments[0][0]):
+        return None
+    tokens = segments[0]
+    if not _text_may_release(" ".join(tokens[1:])):
+        return None
+    if len(tokens) != 3 or tokens[1].startswith("-") or not _SSH_HOST.fullmatch(tokens[1]):
+        raise ValueError(f"an ssh release must be `{SSH_SHAPE}`, with no ssh options")
+    host, inner = tokens[1], tokens[2]
+    if host not in (remote_gate_hosts() if hosts is None else hosts):
+        raise ValueError(f"ssh host {host!r} is not in remote-gate-hosts.json, so no installed "
+                         "gate there can decide this release")
+    if "\n" in inner or "\r" in inner or not _SSH_PLAIN_INNER.fullmatch(inner):
+        raise ValueError("the command sent over ssh must be one plain command: letters, digits, "
+                         "spaces, quotes and / . _ : @ , = + - only")
+    inner_segments = shell_segments(inner)
+    if len(inner_segments) != 1 or not inner_segments[0]:
+        raise ValueError(f"an ssh release must be `{SSH_SHAPE}`: one unchained command")
+    return host, inner
+
+
+def ssh_delegated_hook(host: str, inner: str, runner=subprocess.run) -> int:
+    """Ask the gate installed on `host` about `inner`; refuse unless it allows."""
+    payload = hook_payload(inner)
+    args = ["ssh", "-o", "BatchMode=yes", host, SSH_GATE]
+    try:
+        stdin_bytes = _stdin_bytes()
+        proc = stdin_bytes.run(args, payload, runner=runner, capture_output=True,
+                               timeout=1800, cwd=None)
+    except (OSError, subprocess.SubprocessError, ImportError) as exc:  # no answer: fail closed
+        sys.stderr.write(f"PR release gate BLOCKED: the release gate on {host} could not run ({exc})\n")
+        return 2
+    stdout = proc.stdout or ""
+    sys.stdout.write(stdout)
+    sys.stderr.write(proc.stderr or "")
+    if proc.returncode != 0:
+        sys.stderr.write(
+            f"PR release gate BLOCKED: the release gate on {host} refused (exit {proc.returncode})\n")
+        return 2
+    lines = [line.strip() for line in stdout.splitlines() if line.strip()]
+    if not lines or lines[-1] != hook_allow_line([inner]):
+        sys.stderr.write(
+            f"PR release gate BLOCKED: the release gate on {host} gave no allow answer for this "
+            "command (expected its attested allow line as the last line of output)\n")
+        return 2
+    sys.stderr.write(f"PR release gate: allowed by the release gate on {host}\n")
     return 0
 
 
@@ -4714,9 +4823,19 @@ def _tool_call():
     return tool_call
 
 
-def hook() -> int:
-    """The PreToolUse hook; every refusal is written to the shared block log."""
-    return run_logged("pr_release_gate", _hook)
+_HOOK_COMMANDS: list[str] = []
+
+
+def hook(attest: bool = False) -> int:
+    """The PreToolUse hook; every refusal is written to the shared block log.
+
+    With `attest` (the ssh hand-off, see SSH_GATE) an allow also prints hook_allow_line for
+    the commands judged, so the caller can tell a decision from a silent exit 0."""
+    _HOOK_COMMANDS.clear()
+    code = run_logged("pr_release_gate", _hook)
+    if attest and code == 0 and _HOOK_COMMANDS:
+        sys.stdout.write(hook_allow_line(_HOOK_COMMANDS) + "\n")
+    return code
 
 
 def _hook() -> int:
@@ -4746,6 +4865,7 @@ def _hook() -> int:
         return 2
     if not commands:
         return 0
+    _HOOK_COMMANDS[:] = list(commands)
     try:
         folder = call.folder()
     except ValueError as exc:
@@ -4819,6 +4939,29 @@ def _hook_command(command: str, tool: str, hook_cwd: str | None) -> int:
     ):
         sys.stderr.write("PR release gate BLOCKED: bypass/force flags are agent-forbidden\n")
         return 2
+    # After the force / --no-verify refusals above, which read the whole typed command, and
+    # before the gh pr literal parser below: that parser reads the quoted inner command as a
+    # lookalike. The inner command's gh pr actions are judged here and by the remote gate.
+    try:
+        ssh = ssh_release_parts(data_heredocs_removed(typed_command))
+    except ValueError as exc:
+        sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
+        return 2
+    if ssh is not None:
+        if served:
+            sys.stderr.write(f"PR release gate BLOCKED: `{tool}` runs its own shell; run the ssh "
+                             "release in the session's own shell\n")
+            return 2
+        inner_actions = literal_gh_pr_actions(ssh[1])
+        if agent_forbidden_refusal(inner_actions):
+            return 2
+        # Creating a PR is not handed over ssh: the draft is opened with
+        # `pr_release_gate.py pr-create` from the session's own shell.
+        if "create" in inner_actions:
+            sys.stderr.write("PR release gate BLOCKED: a PR is not created over ssh; open the draft "
+                             "with `pr_release_gate.py pr-create` from the session's own shell\n")
+            return 2
+        return ssh_delegated_hook(*ssh)
     # Decided on shell-semantics words (dequoted), never on the blanked text alone.
     gh_actions = literal_gh_pr_actions(visible)
     if gh_pr_lookalike(visible):
@@ -5919,7 +6062,8 @@ def main() -> int:
     # git's pre-push hook passes the ref lines it was handed (UNI-3381).
     verify_parser.add_argument("--pre-push-refs", default=None)
     verify_parser.add_argument("--pre-push-remote", default=None)
-    sub.add_parser("hook")
+    hook_parser = sub.add_parser("hook")
+    hook_parser.add_argument("--attest", action="store_true")
     provision_parser = sub.add_parser("provision")
     provision_parser.add_argument("--repo-path", default=None)
     create_parser = sub.add_parser("pr-create")
@@ -5968,7 +6112,7 @@ def main() -> int:
         return attest(args)
     if args.action == "publish":
         return publish(args)
-    return hook()
+    return hook(attest=bool(getattr(args, "attest", False)))
 
 
 try:  # one block-log format for every blocking hook: hooks/lib/block_log.py

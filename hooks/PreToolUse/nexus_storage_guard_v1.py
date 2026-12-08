@@ -120,7 +120,7 @@ def check_bash(command, cwd):
         if not targets:
             return hold("Cannot tell where this clone/worktree goes.")
         if not all(on_ssd(t, cwd) for t in targets):
-            return hold("Clone/worktree target is not on the external SSD.")
+            return hold("Clone/worktree target is not on the SSD (Mac: external SSD; PC: C:).")
     problem = ssd_ok()
     return hold(problem) if problem else 0
 

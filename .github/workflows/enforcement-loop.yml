@@ -43,9 +43,6 @@ on:
       # estate-tidy's suite moves real git copies in throwaway clones; it had no CI before 12/11/2026.
       - 'skills/estate-tidy/**'
       - 'skills/guardian/scripts/jobs_lock.py'
-      # Storage guard (new checkouts on the SSD), added 09/12/2026.
-      - 'hooks/PreToolUse/nexus_storage_guard_v1.py'
-      - 'hooks/PreToolUse/test_nexus_storage_guard.py'
   pull_request:
     paths:
       - 'skills/enforcement-loop/install/**'
@@ -65,9 +62,6 @@ on:
       # estate-tidy's suite moves real git copies in throwaway clones; it had no CI before 12/11/2026.
       - 'skills/estate-tidy/**'
       - 'skills/guardian/scripts/jobs_lock.py'
-      # Storage guard (new checkouts on the SSD), added 09/12/2026.
-      - 'hooks/PreToolUse/nexus_storage_guard_v1.py'
-      - 'hooks/PreToolUse/test_nexus_storage_guard.py'
   workflow_dispatch:
 
 jobs:

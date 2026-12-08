@@ -111,6 +111,10 @@
   "code": 2,
   "stderr": "Supabase write gate BLOCKED: an HTTP call writes to a Supabase project through the REST API\n  tool: Bash\n  project: (direct database access)\n\nSchema and data changes to a Supabase project go through the repo: a Prisma\nmigration, on a branch, in a PR, with an independent review bound to the exact\nSHA and a PR_RELEASE_GATE_PASS receipt. That path leaves an artifact; this one\ndoes not. See ~/.claude/skills/supabase-write-gate/SKILL.md\n"
  },
+ "script-forwards-migration": {
+  "code": 2,
+  "stderr": "Supabase write gate BLOCKED: a script is handed `prisma migrate deploy`, which is not a known read-only subcommand; only the throwaway-database launcher (skills/supabase-write-gate/scripts/throwaway_db.py) may run a migration\n  tool: Bash\n  project: (direct database access)\n\nSchema and data changes to a Supabase project go through the repo: a Prisma\nmigration, on a branch, in a PR, with an independent review bound to the exact\nSHA and a PR_RELEASE_GATE_PASS receipt. That path leaves an artifact; this one\ndoes not. See ~/.claude/skills/supabase-write-gate/SKILL.md\n"
+ },
  "script-oversize": {
   "code": 2,
   "stderr": "Supabase write gate BLOCKED: in <TMP>/big.sh: a named script this gate cannot read (unreadable or larger than 1000000 bytes)\n  tool: Bash\n  project: (direct database access)\n\nSchema and data changes to a Supabase project go through the repo: a Prisma\nmigration, on a branch, in a PR, with an independent review bound to the exact\nSHA and a PR_RELEASE_GATE_PASS receipt. That path leaves an artifact; this one\ndoes not. See ~/.claude/skills/supabase-write-gate/SKILL.md\n"

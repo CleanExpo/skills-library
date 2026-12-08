@@ -115,6 +115,39 @@ first: on 2026-07-29 two of Unite-Group's three branches (`e2e-gate`,
 `pilot-v1-scratch`) had been sitting in `MIGRATIONS_FAILED` for five weeks unnoticed.
 The mandated branch-first validation was not running.
 
+## A local throwaway database (walks and local tests)
+
+RA-8946 (09/12/2026). Every migration command is refused, including one with a loopback
+URL: a migration tool reads its target from its own config, and RestoreAssist's
+`prisma.config.ts` prefers `DIRECT_URL` from `.env` over an inline `DATABASE_URL`. The
+one sanctioned way to migrate a local database is `scripts/throwaway_db.py`, run by its
+installed path:
+
+```bash
+L=~/.claude/skills/supabase-write-gate/scripts/throwaway_db.py
+python3 $L up --dir <new folder>          # prints postgresql://walk:walk@127.0.0.1:<port>/walk
+python3 $L run --dir <folder> -- npx --no-install prisma migrate deploy
+python3 $L url --dir <folder>             # the connection string for the local app server
+python3 $L down --dir <folder>            # removes the container and the folder
+```
+
+`up` starts its own Docker container (`pgvector/pgvector:pg16`, the image RestoreAssist CI
+uses) published on 127.0.0.1 only, labelled with a random token kept in the folder. `run`
+checks that the container is still that one, sets `DATABASE_URL` and `DIRECT_URL` to it,
+removes every other database variable, points `.env` loading at an empty file, and runs
+one allow-listed Prisma command (`migrate deploy|status|resolve`, `migrate reset
+--skip-seed`, `db push`) under `sandbox-exec`, which lets the process tree connect only to
+that container's port. A remote host, a pooler and any other loopback port are refused at
+the socket.
+
+The gate recognises it only as `python3 [-I] <absolute or ~ path>` resolving to this file
+beside the gate. A copy elsewhere, a relative path, or a variable or wrapper in front is an
+ordinary script, and a script handed a migration tool's write subcommand is refused.
+
+Named limits: macOS only (no `sandbox-exec` elsewhere, so the launcher refuses); Docker
+must be running; the app server itself is not confined, it is simply pointed at the
+throwaway database by `url`.
+
 ## Installing on a machine
 
 ```bash

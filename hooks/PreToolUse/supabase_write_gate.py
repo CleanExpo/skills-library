@@ -2264,6 +2264,64 @@ def _tokenisable(command: str) -> bool:
         return False
 
 
+# RA-8946 (09/12/2026): the one sanctioned migration path. A walk needs a migrated local
+# database, and every migration command was refused because the text cannot prove where it
+# lands: RestoreAssist's prisma.config.ts prefers DIRECT_URL from .env over an inline
+# DATABASE_URL, so `DATABASE_URL=<loopback> prisma migrate deploy` can still migrate
+# production, and a loopback port can be a tunnel. That stays refused. The launcher below
+# starts its own container on 127.0.0.1, proves it is still that container, and runs one
+# allow-listed migration under sandbox-exec confined to that port. It is recognised only at
+# its installed path beside this hook, written as an absolute (or ~) path, run directly by
+# python with no wrapper or variable in front: a copy anywhere else is an ordinary script.
+LAUNCHER_PARTS = ("skills", "supabase-write-gate", "scripts", "throwaway_db.py")
+
+
+def _launcher() -> str:
+    """The launcher's real path, anchored to this hook's own real location."""
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+    return os.path.realpath(os.path.join(root, *LAUNCHER_PARTS))
+
+
+def _runs_launcher(seg_tokens: list[str]) -> bool:
+    """True when this segment is exactly `python3 [-I] <LAUNCHER> ...`."""
+    words = list(seg_tokens)
+    if not words or words[0] not in ("python3", "python"):
+        return False
+    words = words[1:]
+    if words[:1] == ["-I"]:
+        words = words[1:]
+    if not words:
+        return False
+    path = os.path.expanduser(words[0])
+    if not os.path.isabs(path):
+        return False
+    try:
+        launcher = _launcher()
+        return os.path.isfile(launcher) and os.path.realpath(path) == launcher
+    except (OSError, ValueError):
+        return False
+
+
+def _forwarded_tool_write(words: list[str]) -> str | None:
+    """Why handing a migration tool's write subcommand to a script is refused, or None.
+
+    `python3 run.py npx prisma migrate deploy` was judged by run.py's body alone, so a script
+    that runs its arguments migrated whatever it was given. A decoy copy of the launcher is
+    exactly that script. The same read-only allow-list as a direct call decides.
+    """
+    for index, word in enumerate(words):
+        tool = _cmd_name(word)
+        read_set = CLI_READ_SUBCOMMANDS.get(tool)
+        if read_set is None:
+            continue
+        after = words[index + 1:]
+        if not (set(after) & read_set):
+            return why("forwarded-migration", f"a script is handed `{tool} {' '.join(after[:2])}`".rstrip()
+                       + ", which is not a known read-only subcommand; only the throwaway-database "
+                       "launcher (skills/supabase-write-gate/scripts/throwaway_db.py) may run a migration")
+    return None
+
+
 def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> str | None:
     """The reason this Bash command must be blocked, or None to permit."""
     # Split heredocs BEFORE the tokenisability check: a quoted data body (commit
@@ -2318,10 +2376,19 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
         # is its contents, read FIRST: its arguments cannot hide it (`./write.sh python3`),
         # and a clean read grants nothing -- every rule below still applies, so
         # `./node_modules/.bin/prisma migrate deploy` is still judged by its subcommand.
-        for path, kind in _scripts_run(seg_tokens, here):
+        # The sanctioned launcher enforces its own target (see _launcher). Only this segment
+        # is exempt: every other segment of the same command is still judged below.
+        if _runs_launcher(seg_tokens):
+            continue
+        direct = _scripts_run(seg_tokens, here)
+        for path, kind in direct:
             refusal = _script_reason(path, kind, depth, here)
             if refusal:
                 return refusal
+        if direct and name not in CLI_READ_SUBCOMMANDS:
+            forwarded = _forwarded_tool_write(tokens)
+            if forwarded:
+                return forwarded
         if not name:
             continue
         if name in READ_CLIENTS:
@@ -2336,7 +2403,12 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
         # classified -- `cat dump.sql | psql <remote>` still blocks.
         if name in DATA_CONSUMERS:
             continue
-        if name in SQL_CLIENTS or (DB_URL.search(segment) and name not in WRAPPERS):
+        # A migration tool is never judged by a URL in its command (RA-8946): it may read
+        # its target from a config file or .env, which wins over the inline one, so
+        # `DATABASE_URL=<loopback> prisma migrate deploy` read as local and could migrate
+        # production through DIRECT_URL. It falls through to its read-only allow-list.
+        if name in SQL_CLIENTS or (DB_URL.search(segment) and name not in WRAPPERS
+                                   and name not in CLI_READ_SUBCOMMANDS):
             if name not in SQL_CLIENTS and not DB_URL.search(segment):
                 continue
             if _target_is_local(segment, tokens):
@@ -2421,6 +2493,9 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
                     nested = bash_reason(body, depth + 1, here)
                     if nested:
                         return inner(f"in {script}: ", nested)
+                    forwarded = _forwarded_tool_write(tokens[tokens.index(first) + 1:])
+                    if forwarded:
+                        return forwarded
                     continue
                 if depth == 0:
                     return why("shell-stdin-unreadable", f"`{name}` is fed a command this gate cannot read "
@@ -2462,6 +2537,9 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
                 if _foreign_body_writes(body):
                     return why("interpreter-script-write", f"in {script}: a program reaches a database and contains "
                                "a write statement")
+                forwarded = _forwarded_tool_write(tokens[tokens.index(first) + 1:])
+                if forwarded:
+                    return forwarded
             for payload in _inline_sqls(tokens):
                 if DECODE_THEN_EXECUTE.search(payload) and EXECUTES.search(payload):
                     return why("decode-then-execute", "an inline program decodes text and then executes it; what "

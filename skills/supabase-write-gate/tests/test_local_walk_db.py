@@ -1,0 +1,278 @@
+"""RA-8946: a local walk database the write gate allows, and nothing else it newly allows.
+
+Before this change every migration command was refused, so no local walk database could
+be built (RA-9004, RA-9008 and RA-9019 all stopped there). The change permits exactly one
+path: skills/supabase-write-gate/scripts/throwaway_db.py at its installed place beside the
+gate. That launcher starts its own container on 127.0.0.1 and runs one allow-listed
+migration under sandbox-exec confined to that container's port.
+
+The permit cases fail on the code before the change (it refused all of them). The refuse
+cases are the planted targets that must stay refused: a loopback URL on a bare migration
+(DIRECT_URL in .env wins, so the text proves nothing), remote, pooled and supabase.co
+hosts, a decoy copy of the launcher, the real launcher by a relative path or behind a
+variable, and a write chained after a permitted launcher call. The launcher tests prove
+the confinement itself: a connection to the database port works, while a remote address
+and another loopback port are refused.
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[3]
+GATE = REPO / "hooks" / "PreToolUse" / "supabase_write_gate.py"
+LAUNCHER = REPO / "skills" / "supabase-write-gate" / "scripts" / "throwaway_db.py"
+DARWIN = sys.platform == "darwin"
+
+_spec = importlib.util.spec_from_file_location("throwaway_db", LAUNCHER)
+tdb = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(tdb)
+
+
+def gate(command: str, cwd: str | None = None) -> subprocess.CompletedProcess:
+    payload = {"tool_name": "Bash", "tool_input": {"command": command}}
+    with tempfile.TemporaryDirectory() as home:
+        env = dict(os.environ, HOME=home, USERPROFILE=home)
+        return subprocess.run([sys.executable, str(GATE)], input=json.dumps(payload), text=True,
+                              capture_output=True, env=env, cwd=cwd, timeout=60)
+
+
+L = str(LAUNCHER)
+DEPLOY = "npx --no-install prisma migrate deploy"
+
+
+class GatePermitsOnlyTheLauncher(unittest.TestCase):
+    def assertPermits(self, command, **kw):
+        got = gate(command, **kw)
+        self.assertEqual(got.returncode, 0, f"refused: {command}\n{got.stderr}")
+
+    def assertRefuses(self, command, **kw):
+        got = gate(command, **kw)
+        self.assertEqual(got.returncode, 2, f"permitted: {command}\n{got.stderr}")
+
+    # --- newly permitted (each refused before RA-8946) ---------------------------------
+    def test_launcher_up_run_url_down(self):
+        self.assertPermits(f'python3 "{L}" run --dir /tmp/walk-db -- {DEPLOY}')
+        self.assertPermits(f'python3 -I "{L}" run --dir /tmp/walk-db -- npx --no-install prisma migrate status')
+        self.assertPermits(f'python3 "{L}" up --dir /tmp/walk-db')
+        self.assertPermits(f'cd /tmp && python3 "{L}" down --dir /tmp/walk-db')
+
+    def test_launcher_by_home_path(self):
+        home = Path.home()
+        try:
+            rel = LAUNCHER.resolve().relative_to(home.resolve())
+        except ValueError:
+            self.skipTest("checkout is not under the home folder")
+        payload = {"tool_name": "Bash", "tool_input": {"command": f"python3 ~/{rel} run --dir /tmp/w -- {DEPLOY}"}}
+        got = subprocess.run([sys.executable, str(GATE)], input=json.dumps(payload), text=True,
+                             capture_output=True, timeout=60)
+        self.assertEqual(got.returncode, 0, got.stderr)
+
+    # --- planted targets that must stay refused ----------------------------------------
+    def test_bare_migration_with_a_loopback_url_stays_refused(self):
+        for host in ("127.0.0.1", "localhost", "[::1]"):
+            self.assertRefuses(f"DATABASE_URL=postgresql://u@{host}:5432/walk {DEPLOY}")
+            self.assertRefuses(f"DATABASE_URL=postgresql://u@{host}:5432/walk DIRECT_URL=postgresql://u@{host}:5432/walk npx prisma migrate deploy")
+
+    def test_remote_pooled_and_supabase_targets_stay_refused(self):
+        for url in ("postgresql://postgres:x@db.abcdefghijklmnopqrst.supabase.co:5432/postgres",
+                    "postgresql://postgres.abc:x@aws-0-ap-southeast-2.pooler.supabase.com:6543/postgres",
+                    "postgresql://u@10.0.0.5:5432/prod",
+                    "postgresql://u@localhost.evil.example:5432/prod",
+                    "postgresql://u@127.0.0.1.nip.io:5432/prod"):
+            self.assertRefuses(f"DATABASE_URL={url} npx prisma migrate deploy")
+            self.assertRefuses(f"npx prisma db push --url {url}")
+            self.assertRefuses(f'python3 "{L}" url --dir /tmp/w && psql {url} -c "DROP TABLE users"')
+
+    def test_decoy_copy_of_the_launcher_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            decoy = Path(tmp) / "skills" / "supabase-write-gate" / "scripts" / "throwaway_db.py"
+            decoy.parent.mkdir(parents=True)
+            shutil.copy(LAUNCHER, decoy)
+            self.assertRefuses(f'python3 "{decoy}" run --dir /tmp/w -- {DEPLOY}')
+            forwarder = Path(tmp) / "run.py"
+            forwarder.write_text("import subprocess, sys\nsubprocess.run(sys.argv[1:])\n")
+            self.assertRefuses(f'python3 "{forwarder}" {DEPLOY}')
+            shell = Path(tmp) / "run.sh"
+            shell.write_text('#!/bin/sh\n"$@"\n')
+            self.assertRefuses(f'bash "{shell}" npx prisma migrate deploy')
+            # A read subcommand handed to a script is still a read.
+            self.assertPermits(f'python3 "{forwarder}" npx prisma generate')
+
+    def test_real_launcher_by_relative_path_or_behind_a_prefix_is_refused(self):
+        self.assertRefuses(f"python3 throwaway_db.py run --dir /tmp/w -- {DEPLOY}", cwd=str(LAUNCHER.parent))
+        self.assertRefuses(f'DATABASE_URL=postgresql://u@db.x.supabase.co/postgres python3 "{L}" run --dir /tmp/w -- {DEPLOY}')
+        self.assertRefuses(f'env PYTHONPATH=/tmp python3 "{L}" run --dir /tmp/w -- {DEPLOY}')
+
+
+class LauncherAllowList(unittest.TestCase):
+    def test_allowed(self):
+        for argv in (DEPLOY.split(), ["npx", "prisma", "migrate", "status"],
+                     ["./node_modules/.bin/prisma", "migrate", "resolve", "--applied", "x"],
+                     ["npx", "prisma", "migrate", "reset", "--force", "--skip-seed"]):
+            self.assertEqual(tdb.allowed_command(argv), argv)
+
+    def test_refused(self):
+        for argv in (["npx", "prisma", "db", "execute", "--stdin"],
+                     ["npx", "prisma", "migrate", "reset", "--force"],
+                     ["npx", "prisma", "migrate", "deploy", "--url", "x"],
+                     ["npx", "prisma", "db", "push", "--url=postgresql://u@h/d"],
+                     ["npx", "prisma", "migrate", "deploy", "--config", "evil.ts"],
+                     ["bash", "-c", "prisma migrate deploy"], ["psql", "-c", "DROP TABLE x"],
+                     ["npx", "tsx", "scripts/seed.ts"]):
+            with self.assertRaises(tdb.Refused, msg=argv):
+                tdb.allowed_command(argv)
+
+    def test_child_env_carries_only_the_throwaway_database(self):
+        planted = {"DATABASE_URL": "postgresql://p@db.abc.supabase.co/postgres",
+                   "DIRECT_URL": "postgresql://p@db.abc.supabase.co/postgres",
+                   "SHADOW_DATABASE_URL": "postgres://p@prod/x", "PGHOST": "prod.example",
+                   "SUPABASE_SERVICE_ROLE_KEY": "x", "ANYTHING": "postgresql://p@prod/x"}
+        old = dict(os.environ)
+        os.environ.update(planted)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                env = tdb.child_env(Path(tmp), "postgresql://walk:walk@127.0.0.1:5999/walk")
+                self.assertEqual(Path(env["DOTENV_CONFIG_PATH"]).read_text(), "")
+        finally:
+            os.environ.clear()
+            os.environ.update(old)
+        self.assertEqual(env["DATABASE_URL"], "postgresql://walk:walk@127.0.0.1:5999/walk")
+        self.assertEqual(env["DIRECT_URL"], env["DATABASE_URL"])
+        for key in ("SHADOW_DATABASE_URL", "PGHOST", "SUPABASE_SERVICE_ROLE_KEY", "ANYTHING"):
+            self.assertNotIn(key, env)
+
+    def test_forged_marker_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for data in ({"container": "pg-prod", "token": "0" * 32, "port": 5432},
+                         {"container": "throwaway-walk-db-000000000000", "token": "zz", "port": 5432},
+                         {"container": "throwaway-walk-db-000000000000", "token": "0" * 32, "port": "5432"}):
+                (folder / tdb.MARKER).write_text(json.dumps(data))
+                with self.assertRaises(tdb.Refused):
+                    tdb._marker(folder)
+
+
+def _listener() -> tuple[socket.socket, int]:
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.bind(("127.0.0.1", 0))
+    server.listen(8)
+    def serve():
+        while True:
+            try:
+                server.accept()[0].close()
+            except OSError:
+                return
+    threading.Thread(target=serve, daemon=True).start()
+    return server, server.getsockname()[1]
+
+
+PROBE = """import os, socket, sys
+def reach(host, port):
+    try:
+        socket.create_connection((host, port), timeout=3).close()
+        return "open"
+    except OSError:
+        return "refused"
+url = os.environ["DATABASE_URL"]
+port = int(url.rsplit(":", 1)[1].split("/")[0])
+print(json.dumps({"url": url, "direct": os.environ.get("DIRECT_URL"),
+                  "planted": os.environ.get("SUPABASE_DB_URL"),
+                  "own": reach("127.0.0.1", port), "own6": reach("::1", port),
+                  "other": reach("127.0.0.1", int(os.environ["OTHER_PORT"])),
+                  "remote": reach("1.1.1.1", 443), "argv": sys.argv[1:]}))
+""".replace("import os,", "import json, os,")
+
+
+@unittest.skipUnless(DARWIN, "sandbox-exec is macOS only; elsewhere the launcher refuses (tested below)")
+class SandboxConfinesTheChild(unittest.TestCase):
+    def test_profile_allows_only_its_port(self):
+        own, own_port = _listener()
+        other, other_port = _listener()
+        try:
+            profile = tdb.sandbox_profile(own_port)
+            for port, want in ((own_port, 0), (other_port, 1)):
+                got = subprocess.run([tdb.SANDBOX_EXEC, "-p", profile, "/usr/bin/nc", "-z", "-w", "2",
+                                      "127.0.0.1", str(port)], capture_output=True, timeout=30)
+                self.assertEqual(got.returncode, want, f"port {port}")
+            remote = subprocess.run([tdb.SANDBOX_EXEC, "-p", profile, "/usr/bin/nc", "-z", "-w", "3",
+                                     "1.1.1.1", "443"], capture_output=True, timeout=30)
+            self.assertNotEqual(remote.returncode, 0)
+        finally:
+            own.close()
+            other.close()
+
+
+class RefusesWithoutConfinement(unittest.TestCase):
+    def test_no_sandbox_means_no_run(self):
+        real = tdb.SANDBOX_EXEC
+        tdb.SANDBOX_EXEC = "/nonexistent/sandbox-exec"
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                self.assertEqual(tdb.main(["run", "--dir", tmp, "--", *DEPLOY.split()]), 3)
+                self.assertEqual(tdb.main(["up", "--dir", str(Path(tmp) / "new")]), 3)
+        finally:
+            tdb.SANDBOX_EXEC = real
+
+
+@unittest.skipUnless(DARWIN, "the end-to-end run needs sandbox-exec")
+class EndToEnd(unittest.TestCase):
+    """A real container, a real run: the child sees only the throwaway database."""
+
+    def test_up_run_tamper_down(self):
+        self.assertIsNotNone(shutil.which("docker") or os.path.exists("/usr/local/bin/docker"),
+                             "Docker is required on this Mac for the walk database")
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "walk-db"
+            up = subprocess.run([sys.executable, str(LAUNCHER), "up", "--dir", str(folder)],
+                                capture_output=True, text=True, timeout=300)
+            self.assertEqual(up.returncode, 0, up.stderr)
+            try:
+                dsn = up.stdout.strip()
+                self.assertRegex(dsn, r"\Apostgresql://walk:walk@127\.0\.0\.1:\d+/walk\Z")
+                fake = Path(tmp) / "proj" / "node_modules" / ".bin" / "prisma"
+                fake.parent.mkdir(parents=True)
+                fake.write_text(f"#!{sys.executable}\n{PROBE}")
+                fake.chmod(0o755)
+                other, other_port = _listener()
+                env = dict(os.environ, OTHER_PORT=str(other_port),
+                           SUPABASE_DB_URL="postgresql://p@db.abc.supabase.co/postgres",
+                           DATABASE_URL="postgresql://p@db.abc.supabase.co/postgres")
+                run = subprocess.run([sys.executable, str(LAUNCHER), "run", "--dir", str(folder), "--",
+                                      str(fake), "migrate", "deploy"],
+                                     capture_output=True, text=True, timeout=120, env=env)
+                other.close()
+                self.assertEqual(run.returncode, 0, run.stderr)
+                seen = json.loads(run.stdout.strip().splitlines()[-1])
+                self.assertEqual(seen["url"], dsn)
+                self.assertEqual(seen["direct"], dsn)
+                self.assertIsNone(seen["planted"])
+                self.assertEqual(seen["own"], "open")
+                self.assertEqual(seen["other"], "refused")
+                self.assertEqual(seen["remote"], "refused")
+                # A marker pointed at another port (a tunnel, Supabase local) is refused.
+                marker = folder / tdb.MARKER
+                data = json.loads(marker.read_text())
+                marker.write_text(json.dumps(dict(data, port=54322)))
+                tampered = subprocess.run([sys.executable, str(LAUNCHER), "url", "--dir", str(folder)],
+                                          capture_output=True, text=True, timeout=60)
+                self.assertEqual(tampered.returncode, 3, tampered.stdout)
+                marker.write_text(json.dumps(data))
+            finally:
+                down = subprocess.run([sys.executable, str(LAUNCHER), "down", "--dir", str(folder)],
+                                      capture_output=True, text=True, timeout=120)
+            self.assertEqual(down.returncode, 0, down.stderr)
+            self.assertFalse(folder.exists())
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

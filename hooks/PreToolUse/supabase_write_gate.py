@@ -2271,9 +2271,15 @@ def _tokenisable(command: str) -> bool:
 # production, and a loopback port can be a tunnel. That stays refused. The launcher below
 # starts its own container on 127.0.0.1, proves it is still that container, and runs one
 # allow-listed migration under sandbox-exec confined to that port. It is recognised only at
-# its installed path beside this hook, written as an absolute (or ~) path, run directly by
-# python with no wrapper or variable in front: a copy anywhere else is an ordinary script.
+# its installed path beside this hook, run by a trusted interpreter as
+# `<absolute python3> -I -S <absolute or ~ path to the launcher>`: -I ignores PYTHON* variables
+# and the current folder, -S skips site (sitecustomize), so no code of the caller's runs before
+# the launcher confines its child (Codex discovery round 1, RA-8946). A copy anywhere else, a
+# bare `python3` found on PATH, or a command that sets PATH, PYTHON*, DYLD_* or LD_* anywhere
+# is an ordinary script.
 LAUNCHER_PARTS = ("skills", "supabase-write-gate", "scripts", "throwaway_db.py")
+TRUSTED_PYTHONS = ("/usr/bin/python3", "/opt/homebrew/bin/python3", "/usr/local/bin/python3")
+STARTUP_ENV = re.compile(r"\A(?:PATH|PYTHON\w*|DYLD_\w+|LD_\w+)=")
 
 
 def _launcher() -> str:
@@ -2282,24 +2288,45 @@ def _launcher() -> str:
     return os.path.realpath(os.path.join(root, *LAUNCHER_PARTS))
 
 
+def _sets_startup_env(segments: list) -> bool:
+    """True when any segment assigns or exports a variable that changes how a program starts."""
+    return any(STARTUP_ENV.match(token) for seg in segments for token in seg.tokens)
+
+
 def _runs_launcher(seg_tokens: list[str]) -> bool:
-    """True when this segment is exactly `python3 [-I] <LAUNCHER> ...`."""
+    """True when this segment is exactly `<trusted python3> -I -S <LAUNCHER> ...`."""
     words = list(seg_tokens)
-    if not words or words[0] not in ("python3", "python"):
+    if len(words) < 4 or words[0] not in TRUSTED_PYTHONS or words[1:3] != ["-I", "-S"]:
         return False
-    words = words[1:]
-    if words[:1] == ["-I"]:
-        words = words[1:]
-    if not words:
-        return False
-    path = os.path.expanduser(words[0])
+    path = os.path.expanduser(words[3])
     if not os.path.isabs(path):
         return False
     try:
         launcher = _launcher()
-        return os.path.isfile(launcher) and os.path.realpath(path) == launcher
+        return (os.path.isfile(words[0]) and os.path.isfile(launcher)
+                and os.path.realpath(path) == launcher)
     except (OSError, ValueError):
         return False
+
+
+def _cli_reads(tool: str, args: list[str]) -> bool:
+    """True when `tool args` is a read: THE one reader of a migration tool's subcommand.
+
+    The subcommand is read where the tool reads it, at the front, never anywhere in argv:
+    `prisma db push --schema generate` had `generate` (a file name) stand for the command
+    and passed as a read (Codex discovery round 1, RA-8946). A read word counts only as the
+    first argument, as the first two joined (`schema inspect`), or as the second after a
+    plain noun (`supabase projects list`). An option first counts only if it is itself a
+    read (`--help`, `--version`). Anything else is a write, including a shape nobody listed.
+    """
+    read_set = CLI_READ_SUBCOMMANDS[tool]
+    if not args:
+        return False
+    if args[0].startswith("-"):
+        return args[0] in read_set
+    if args[0] in read_set or " ".join(args[:2]) in read_set:
+        return True
+    return len(args) >= 2 and not args[1].startswith("-") and args[1] in read_set
 
 
 def _forwarded_tool_write(words: list[str]) -> str | None:
@@ -2307,15 +2334,14 @@ def _forwarded_tool_write(words: list[str]) -> str | None:
 
     `python3 run.py npx prisma migrate deploy` was judged by run.py's body alone, so a script
     that runs its arguments migrated whatever it was given. A decoy copy of the launcher is
-    exactly that script. The same read-only allow-list as a direct call decides.
+    exactly that script. The same reader as a direct call (_cli_reads) decides.
     """
     for index, word in enumerate(words):
         tool = _cmd_name(word)
-        read_set = CLI_READ_SUBCOMMANDS.get(tool)
-        if read_set is None:
+        if tool not in CLI_READ_SUBCOMMANDS:
             continue
         after = words[index + 1:]
-        if not (set(after) & read_set):
+        if not _cli_reads(tool, after):
             return why("forwarded-migration", f"a script is handed `{tool} {' '.join(after[:2])}`".rstrip()
                        + ", which is not a known read-only subcommand; only the throwaway-database "
                        "launcher (skills/supabase-write-gate/scripts/throwaway_db.py) may run a migration")
@@ -2338,6 +2364,7 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
             return why("inline-program-writes", "an inline program reaches a database and contains a write "
                        "statement")
     # Segments, folders and programs come from _walk, the reader the early pass uses too.
+    startup_env_set = _sets_startup_env(segments)
     for seg in segments:
         seg_tokens, segment, here = seg.tokens, seg.text, seg.here
         # Supabase answers writes over HTTPS too. A GET is a read; anything else,
@@ -2378,7 +2405,7 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
         # `./node_modules/.bin/prisma migrate deploy` is still judged by its subcommand.
         # The sanctioned launcher enforces its own target (see _launcher). Only this segment
         # is exempt: every other segment of the same command is still judged below.
-        if _runs_launcher(seg_tokens):
+        if depth == 0 and _runs_launcher(seg_tokens) and not startup_env_set:
             continue
         direct = _scripts_run(seg_tokens, here)
         for path, kind in direct:
@@ -2460,6 +2487,11 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
         if name in SHELL_INTERPRETERS:
             if _shell_runs_nothing(name, tokens, seg_tokens):
                 continue  # syntax check only: nothing in the operand executes
+            # Every argument, whether or not a script resolves: `bash -c '"$@"' _ npx prisma
+            # migrate deploy` and a script this gate cannot find both run what they are given.
+            forwarded = _forwarded_tool_write(tokens)
+            if forwarded:
+                return forwarded
             # _encoded_payloads needs the whole segment to know PowerShell runs it.
             payloads = _inline_sqls(tokens) + _encoded_payloads([name, *tokens])
             for payload in payloads:
@@ -2493,9 +2525,6 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
                     nested = bash_reason(body, depth + 1, here)
                     if nested:
                         return inner(f"in {script}: ", nested)
-                    forwarded = _forwarded_tool_write(tokens[tokens.index(first) + 1:])
-                    if forwarded:
-                        return forwarded
                     continue
                 if depth == 0:
                     return why("shell-stdin-unreadable", f"`{name}` is fed a command this gate cannot read "
@@ -2537,9 +2566,11 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
                 if _foreign_body_writes(body):
                     return why("interpreter-script-write", f"in {script}: a program reaches a database and contains "
                                "a write statement")
-                forwarded = _forwarded_tool_write(tokens[tokens.index(first) + 1:])
-                if forwarded:
-                    return forwarded
+            # Every argument, whether or not the script resolves: `python3 -m mod ...`,
+            # `python3 -c '...' ...` and a script this gate cannot find all receive them.
+            forwarded = _forwarded_tool_write(tokens)
+            if forwarded:
+                return forwarded
             for payload in _inline_sqls(tokens):
                 if DECODE_THEN_EXECUTE.search(payload) and EXECUTES.search(payload):
                     return why("decode-then-execute", "an inline program decodes text and then executes it; what "
@@ -2549,10 +2580,8 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
                                "statement")
             continue
 
-        read_set = CLI_READ_SUBCOMMANDS.get(name)
-        if read_set is not None:
-            words = [t for t in tokens if not t.startswith("-")] or tokens
-            if not words or not (set(tokens) & read_set):
+        if name in CLI_READ_SUBCOMMANDS:
+            if not _cli_reads(name, tokens):
                 return why("non-readonly-subcommand", f"`{name} {' '.join(tokens[:2])}`".rstrip() +
                            " is not a known read-only subcommand")
             continue

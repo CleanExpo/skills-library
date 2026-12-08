@@ -24,15 +24,15 @@ So this launcher does not trust what a command says. It enforces where it can go
   url   prints the connection string, for the app's own local server.
   down  removes the container and --dir.
 
-The gate permits `python3 <this file> ...` only at this exact installed path, next to the
+The gate permits `<absolute python3> -I -S <this file> ...` only at this exact installed path, next to the
 gate itself; a copy elsewhere is judged like any other script. Without sandbox-exec
 (Linux, Windows) or Docker, it refuses: there is no confinement to rely on.
 
 Usage:
-  python3 ~/.claude/skills/supabase-write-gate/scripts/throwaway_db.py up --dir <new folder>
-  python3 ~/.claude/skills/supabase-write-gate/scripts/throwaway_db.py run --dir <folder> -- npx --no-install prisma migrate deploy
-  python3 ~/.claude/skills/supabase-write-gate/scripts/throwaway_db.py url --dir <folder>
-  python3 ~/.claude/skills/supabase-write-gate/scripts/throwaway_db.py down --dir <folder>
+  /opt/homebrew/bin/python3 -I -S ~/.claude/skills/supabase-write-gate/scripts/throwaway_db.py up --dir <new folder>
+  /opt/homebrew/bin/python3 -I -S ~/.claude/skills/supabase-write-gate/scripts/throwaway_db.py run --dir <folder> -- npx --no-install prisma migrate deploy
+  /opt/homebrew/bin/python3 -I -S ~/.claude/skills/supabase-write-gate/scripts/throwaway_db.py url --dir <folder>
+  /opt/homebrew/bin/python3 -I -S ~/.claude/skills/supabase-write-gate/scripts/throwaway_db.py down --dir <folder>
 """
 from __future__ import annotations
 
@@ -210,9 +210,33 @@ def cmd_url(folder: Path) -> int:
 
 
 def cmd_down(folder: Path) -> int:
+    """Remove the container this folder's marker names, then only the launcher's own files.
+
+    Ownership is proven before anything is removed (the container carries the marker's
+    token), the container is confirmed gone before the marker goes (the marker is the only
+    handle to a container left running), and the folder is removed only once it is empty:
+    a caller's other files are never deleted (Codex discovery round 1, RA-8946).
+    """
     data = _marker(folder)
-    _sh([_docker(), "rm", "-f", "-v", data["container"]])
-    shutil.rmtree(folder)
+    docker = _docker()
+    seen = _sh([docker, "inspect", data["container"]])
+    if seen.returncode == 0:
+        info = json.loads(seen.stdout)[0]
+        if (info.get("Config", {}).get("Labels") or {}).get(LABEL) != data["token"]:
+            raise Refused("the container's label does not match the token in the marker; nothing removed")
+        removed = _sh([docker, "rm", "-f", "-v", data["container"]])
+        if removed.returncode != 0 or _sh([docker, "inspect", data["container"]]).returncode == 0:
+            raise Refused(f"docker could not remove {data['container']}; the marker is kept so `down` "
+                          f"can be run again ({removed.stderr.strip()[:200]})")
+    elif "no such" not in (seen.stderr + seen.stdout).lower():
+        raise Refused(f"docker could not be asked about {data['container']}; nothing removed "
+                      f"({seen.stderr.strip()[:200]})")
+    for name in (MARKER, "empty.env"):
+        (folder / name).unlink(missing_ok=True)
+    try:
+        folder.rmdir()
+    except OSError:
+        print(f"throwaway_db: {folder} still holds other files; left in place", file=sys.stderr)
     return 0
 
 

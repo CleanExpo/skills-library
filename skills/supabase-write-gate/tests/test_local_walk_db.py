@@ -48,6 +48,9 @@ def gate(command: str, cwd: str | None = None) -> subprocess.CompletedProcess:
 
 L = str(LAUNCHER)
 DEPLOY = "npx --no-install prisma migrate deploy"
+TRUSTED = ("/usr/bin/python3", "/opt/homebrew/bin/python3", "/usr/local/bin/python3")
+PY = next((p for p in TRUSTED if os.path.exists(p)), TRUSTED[0])
+RUN = f'{PY} -I -S "{L}"'
 
 
 class GatePermitsOnlyTheLauncher(unittest.TestCase):
@@ -61,10 +64,10 @@ class GatePermitsOnlyTheLauncher(unittest.TestCase):
 
     # --- newly permitted (each refused before RA-8946) ---------------------------------
     def test_launcher_up_run_url_down(self):
-        self.assertPermits(f'python3 "{L}" run --dir /tmp/walk-db -- {DEPLOY}')
-        self.assertPermits(f'python3 -I "{L}" run --dir /tmp/walk-db -- npx --no-install prisma migrate status')
-        self.assertPermits(f'python3 "{L}" up --dir /tmp/walk-db')
-        self.assertPermits(f'cd /tmp && python3 "{L}" down --dir /tmp/walk-db')
+        self.assertPermits(f"{RUN} run --dir /tmp/walk-db -- {DEPLOY}")
+        self.assertPermits(f"{RUN} run --dir /tmp/walk-db -- npx --no-install prisma migrate status")
+        self.assertPermits(f"{RUN} up --dir /tmp/walk-db")
+        self.assertPermits(f"cd /tmp && {RUN} down --dir /tmp/walk-db")
 
     def test_launcher_by_home_path(self):
         home = Path.home()
@@ -72,10 +75,51 @@ class GatePermitsOnlyTheLauncher(unittest.TestCase):
             rel = LAUNCHER.resolve().relative_to(home.resolve())
         except ValueError:
             self.skipTest("checkout is not under the home folder")
-        payload = {"tool_name": "Bash", "tool_input": {"command": f"python3 ~/{rel} run --dir /tmp/w -- {DEPLOY}"}}
+        payload = {"tool_name": "Bash", "tool_input": {"command": f"{PY} -I -S ~/{rel} run --dir /tmp/w -- {DEPLOY}"}}
         got = subprocess.run([sys.executable, str(GATE)], input=json.dumps(payload), text=True,
                              capture_output=True, timeout=60)
         self.assertEqual(got.returncode, 0, got.stderr)
+
+    # --- code that would run before the launcher confines its child (round 1) ----------
+    def test_launcher_without_isolated_startup_is_refused(self):
+        for prefix in ("python3", f"{PY}", f"{PY} -I", f"{PY} -S", "/tmp/python3 -I -S",
+                       "/usr/bin/env python3 -I -S"):
+            self.assertRefuses(f'{prefix} "{L}" run --dir /tmp/w -- {DEPLOY}')
+
+    def test_startup_environment_anywhere_is_refused(self):
+        for setup in ("export PYTHONPATH=/tmp/evil; ", "PYTHONSTARTUP=/tmp/x.py ", "PATH=/tmp/bin:/usr/bin ",
+                      "DYLD_INSERT_LIBRARIES=/tmp/x.dylib ", "export LD_PRELOAD=/tmp/x.so && ",
+                      "env PYTHONPATH=/tmp "):
+            self.assertRefuses(f"{setup}{RUN} run --dir /tmp/w -- {DEPLOY}")
+
+    def test_launcher_nested_in_a_shell_is_refused(self):
+        self.assertRefuses(f"bash -c '{RUN} run --dir /tmp/w -- {DEPLOY}'")
+        self.assertRefuses(f'sh -c "{PY} -I -S {L} run --dir /tmp/w -- {DEPLOY}"')
+
+    # --- a read word later in the arguments does not make a write a read (round 1) -----
+    def test_read_word_after_a_write_subcommand_is_refused(self):
+        for cmd in ("npx prisma db push --schema generate", "npx prisma migrate deploy --schema validate",
+                    "npx prisma migrate deploy generate", "npx prisma db execute --file version"):
+            self.assertRefuses(cmd)
+        with tempfile.TemporaryDirectory() as tmp:
+            forwarder = Path(tmp) / "run.py"
+            forwarder.write_text("import subprocess, sys\nsubprocess.run(sys.argv[1:])\n")
+            self.assertRefuses(f'python3 "{forwarder}" npx prisma db push --schema generate')
+            self.assertRefuses(f'python3 "{forwarder}" npx prisma migrate deploy --schema validate')
+
+    def test_arguments_are_judged_when_the_script_does_not_resolve(self):
+        for cmd in ("python3 -m mymod npx prisma migrate deploy",
+                    "python3 /nonexistent/x.py npx prisma migrate deploy",
+                    "python3 -c 'import sys' npx prisma db push",
+                    "bash -c '\"$@\"' _ npx prisma migrate deploy",
+                    "bash -c 'bash ./nonexistent.sh npx prisma migrate deploy'"):
+            self.assertRefuses(cmd)
+
+    def test_reads_stay_permitted(self):
+        for cmd in ("npx prisma generate", "npx prisma validate --schema prisma/schema.prisma",
+                    "npx prisma version", "supabase --version", "supabase projects list",
+                    "python3 -m pytest tests -k generate"):
+            self.assertPermits(cmd)
 
     # --- planted targets that must stay refused ----------------------------------------
     def test_bare_migration_with_a_loopback_url_stays_refused(self):
@@ -91,14 +135,14 @@ class GatePermitsOnlyTheLauncher(unittest.TestCase):
                     "postgresql://u@127.0.0.1.nip.io:5432/prod"):
             self.assertRefuses(f"DATABASE_URL={url} npx prisma migrate deploy")
             self.assertRefuses(f"npx prisma db push --url {url}")
-            self.assertRefuses(f'python3 "{L}" url --dir /tmp/w && psql {url} -c "DROP TABLE users"')
+            self.assertRefuses(f'{RUN} url --dir /tmp/w && psql {url} -c "DROP TABLE users"')
 
     def test_decoy_copy_of_the_launcher_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
             decoy = Path(tmp) / "skills" / "supabase-write-gate" / "scripts" / "throwaway_db.py"
             decoy.parent.mkdir(parents=True)
             shutil.copy(LAUNCHER, decoy)
-            self.assertRefuses(f'python3 "{decoy}" run --dir /tmp/w -- {DEPLOY}')
+            self.assertRefuses(f'{PY} -I -S "{decoy}" run --dir /tmp/w -- {DEPLOY}')
             forwarder = Path(tmp) / "run.py"
             forwarder.write_text("import subprocess, sys\nsubprocess.run(sys.argv[1:])\n")
             self.assertRefuses(f'python3 "{forwarder}" {DEPLOY}')
@@ -109,9 +153,8 @@ class GatePermitsOnlyTheLauncher(unittest.TestCase):
             self.assertPermits(f'python3 "{forwarder}" npx prisma generate')
 
     def test_real_launcher_by_relative_path_or_behind_a_prefix_is_refused(self):
-        self.assertRefuses(f"python3 throwaway_db.py run --dir /tmp/w -- {DEPLOY}", cwd=str(LAUNCHER.parent))
-        self.assertRefuses(f'DATABASE_URL=postgresql://u@db.x.supabase.co/postgres python3 "{L}" run --dir /tmp/w -- {DEPLOY}')
-        self.assertRefuses(f'env PYTHONPATH=/tmp python3 "{L}" run --dir /tmp/w -- {DEPLOY}')
+        self.assertRefuses(f"{PY} -I -S throwaway_db.py run --dir /tmp/w -- {DEPLOY}", cwd=str(LAUNCHER.parent))
+        self.assertRefuses(f'DATABASE_URL=postgresql://u@db.x.supabase.co/postgres {RUN} run --dir /tmp/w -- {DEPLOY}')
 
 
 class LauncherAllowList(unittest.TestCase):
@@ -160,6 +203,86 @@ class LauncherAllowList(unittest.TestCase):
                 (folder / tdb.MARKER).write_text(json.dumps(data))
                 with self.assertRaises(tdb.Refused):
                     tdb._marker(folder)
+
+
+class DownProvesOwnership(unittest.TestCase):
+    """`down` removes only what `up` made, and keeps the marker until the container is gone."""
+    TOKEN = "0" * 32
+    NAME = f"{tdb.LABEL}-{TOKEN[:12]}"
+
+    def _folder(self, tmp):
+        folder = Path(tmp) / "walk-db"
+        folder.mkdir()
+        (folder / tdb.MARKER).write_text(json.dumps({"container": self.NAME, "token": self.TOKEN,
+                                                     "port": 5999, "image": "x"}))
+        (folder / "empty.env").write_text("")
+        return folder
+
+    def _run(self, folder, replies):
+        calls = []
+        def fake_sh(args, **kw):
+            calls.append(args[1:])
+            code, out, err = replies.pop(0)
+            return subprocess.CompletedProcess(args, code, out, err)
+        real_sh, real_docker = tdb._sh, tdb._docker
+        tdb._sh, tdb._docker = fake_sh, (lambda: "docker")
+        try:
+            return tdb.cmd_down(folder), calls
+        finally:
+            tdb._sh, tdb._docker = real_sh, real_docker
+
+    def _inspect(self, label):
+        return (0, json.dumps([{"Config": {"Labels": {tdb.LABEL: label}}}]), "")
+
+    def test_foreign_container_is_not_removed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = self._folder(tmp)
+            (folder / "keep.txt").write_text("caller's file")
+            with self.assertRaises(tdb.Refused):
+                self._run(folder, [self._inspect("f" * 32)])
+            self.assertTrue((folder / tdb.MARKER).exists())
+            self.assertTrue((folder / "keep.txt").exists())
+
+    def test_failed_removal_keeps_the_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = self._folder(tmp)
+            with self.assertRaises(tdb.Refused):
+                self._run(folder, [self._inspect(self.TOKEN), (1, "", "daemon error"), self._inspect(self.TOKEN)])
+            self.assertTrue((folder / tdb.MARKER).exists())
+
+    def test_removal_reported_but_container_still_there_keeps_the_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = self._folder(tmp)
+            with self.assertRaises(tdb.Refused):
+                self._run(folder, [self._inspect(self.TOKEN), (0, self.NAME, ""), self._inspect(self.TOKEN)])
+            self.assertTrue((folder / tdb.MARKER).exists())
+
+    def test_docker_unreachable_removes_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = self._folder(tmp)
+            with self.assertRaises(tdb.Refused):
+                self._run(folder, [(1, "", "Cannot connect to the Docker daemon")])
+            self.assertTrue((folder / tdb.MARKER).exists())
+
+    def test_own_container_removed_then_only_own_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = self._folder(tmp)
+            (folder / "keep.txt").write_text("caller's file")
+            code, calls = self._run(folder, [self._inspect(self.TOKEN), (0, self.NAME, ""),
+                                             (1, "", "Error: No such object")])
+            self.assertEqual(code, 0)
+            self.assertIn(["rm", "-f", "-v", self.NAME], calls)
+            self.assertFalse((folder / tdb.MARKER).exists())
+            self.assertFalse((folder / "empty.env").exists())
+            self.assertTrue((folder / "keep.txt").exists())
+
+    def test_container_already_gone_clears_the_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = self._folder(tmp)
+            code, calls = self._run(folder, [(1, "", "Error: No such object: x")])
+            self.assertEqual(code, 0)
+            self.assertFalse(folder.exists())
+            self.assertEqual(len(calls), 1)
 
 
 def _listener() -> tuple[socket.socket, int]:

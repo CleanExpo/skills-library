@@ -124,12 +124,16 @@ one sanctioned way to migrate a local database is `scripts/throwaway_db.py`, run
 installed path:
 
 ```bash
-L=~/.claude/skills/supabase-write-gate/scripts/throwaway_db.py
-python3 $L up --dir <new folder>          # prints postgresql://walk:walk@127.0.0.1:<port>/walk
-python3 $L run --dir <folder> -- npx --no-install prisma migrate deploy
-python3 $L url --dir <folder>             # the connection string for the local app server
-python3 $L down --dir <folder>            # removes the container and the folder
+/opt/homebrew/bin/python3 -I -S ~/.claude/skills/supabase-write-gate/scripts/throwaway_db.py up --dir <new folder>
+/opt/homebrew/bin/python3 -I -S ~/.claude/skills/supabase-write-gate/scripts/throwaway_db.py run --dir <folder> -- npx --no-install prisma migrate deploy
+/opt/homebrew/bin/python3 -I -S ~/.claude/skills/supabase-write-gate/scripts/throwaway_db.py url --dir <folder>
+/opt/homebrew/bin/python3 -I -S ~/.claude/skills/supabase-write-gate/scripts/throwaway_db.py down --dir <folder>
 ```
+
+`up` prints `postgresql://walk:walk@127.0.0.1:<port>/walk`; `url` prints it again for the
+local app server; `down` removes the container, then the launcher's own files, and the
+folder only if nothing else is in it. Write the interpreter and the launcher path in full:
+the gate reads the command text, so a `$VAR` standing for either is not recognised.
 
 `up` starts its own Docker container (`pgvector/pgvector:pg16`, the image RestoreAssist CI
 uses) published on 127.0.0.1 only, labelled with a random token kept in the folder. `run`
@@ -140,9 +144,14 @@ one allow-listed Prisma command (`migrate deploy|status|resolve`, `migrate reset
 that container's port. A remote host, a pooler and any other loopback port are refused at
 the socket.
 
-The gate recognises it only as `python3 [-I] <absolute or ~ path>` resolving to this file
-beside the gate. A copy elsewhere, a relative path, or a variable or wrapper in front is an
-ordinary script, and a script handed a migration tool's write subcommand is refused.
+The gate recognises it only as `<python3 at /usr/bin, /opt/homebrew/bin or /usr/local/bin>
+-I -S <absolute or ~ path>` resolving to this file beside the gate, as a top-level command
+that sets no `PATH`, `PYTHON*`, `DYLD_*` or `LD_*` variable anywhere. `-I -S` keeps any code
+of the caller's (PYTHONPATH, sitecustomize) from running before the launcher confines its
+child. A copy elsewhere, a relative path, a bare `python3`, or a variable or wrapper in
+front is an ordinary script, and a script handed a migration tool's write subcommand is
+refused. A migration tool's subcommand is read at the front of its arguments only:
+`prisma db push --schema generate` is a write.
 
 Named limits: macOS only (no `sandbox-exec` elsewhere, so the launcher refuses); Docker
 must be running; the app server itself is not confined, it is simply pointed at the

@@ -92,6 +92,27 @@ class GatePermitsOnlyTheLauncher(unittest.TestCase):
                       "env PYTHONPATH=/tmp "):
             self.assertRefuses(f"{setup}{RUN} run --dir /tmp/w -- {DEPLOY}")
 
+    def test_launcher_with_anything_but_a_plain_cd_around_it_is_refused(self):
+        # The launcher's words must mean the launcher: a function, alias or sourced file
+        # defined in the same command could run instead (pre-review probe, round 2).
+        for around in (f"{PY}() {{ shift 7; \"$@\"; }}; ", "alias python3=bash; ", "source /tmp/x.sh; ",
+                       ". /tmp/x.sh && ", "cd $HOME && ", "cd ~ && ", "echo ok; "):
+            self.assertRefuses(f"{around}{RUN} run --dir /tmp/w -- {DEPLOY}")
+        self.assertPermits(f"cd /tmp && {RUN} url --dir /tmp/walk-db && cd /")
+
+    def test_program_text_that_runs_a_migration_is_refused(self):
+        for cmd in ("env -S 'npx prisma migrate deploy'", "env --split-string='npx prisma db push'",
+                    "node -e 'require(\"child_process\").execSync(\"npx prisma migrate deploy\")'",
+                    "python3 -c 'import os; os.system(\"npx prisma migrate deploy\")'",
+                    "ruby -e 'system(\"npx prisma db push\")'",
+                    "python3 -c 'import subprocess; subprocess.run([\"npx\", \"prisma\", \"migrate\", \"deploy\"])'"):
+            self.assertRefuses(cmd)
+        # Prose and paths that mention a tool are not commands.
+        self.assertPermits("python3 -c 'import os; os.system(\"ls\"); print(\"repoint supabase links\")'")
+        for cmd in ("node -e 'require(\"child_process\").execSync(\"npx prisma generate\")'",
+                    "node -e 'console.log(1)'", "env -S 'npx prisma generate'"):
+            self.assertPermits(cmd)
+
     def test_launcher_nested_in_a_shell_is_refused(self):
         self.assertRefuses(f"bash -c '{RUN} run --dir /tmp/w -- {DEPLOY}'")
         self.assertRefuses(f'sh -c "{PY} -I -S {L} run --dir /tmp/w -- {DEPLOY}"')

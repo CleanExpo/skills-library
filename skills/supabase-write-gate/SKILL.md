@@ -145,8 +145,9 @@ that container's port. A remote host, a pooler and any other loopback port are r
 the socket.
 
 The gate recognises it only as `<python3 at /usr/bin, /opt/homebrew/bin or /usr/local/bin>
--I -S <absolute or ~ path>` resolving to this file beside the gate, as a top-level command
-that sets no `PATH`, `PYTHON*`, `DYLD_*` or `LD_*` variable anywhere. `-I -S` keeps any code
+-I -S <absolute or ~ path>` resolving to this file beside the gate, in a command whose
+every other part is a plain `cd <literal folder>`: a variable, function, alias or sourced
+file in the same command makes it an ordinary script. `-I -S` keeps any code
 of the caller's (PYTHONPATH, sitecustomize) from running before the launcher confines its
 child. A copy elsewhere, a relative path, a bare `python3`, or a variable or wrapper in
 front is an ordinary script, and a script handed a migration tool's write subcommand is

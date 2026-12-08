@@ -39,6 +39,7 @@ run  hooks/unite-loop-breaker/test_failure_records.py
 run  hooks/Stop/test_05_worktree_scan.py
 run  hooks/Stop/test_05_remote_sha.py
 run  hooks/Stop/test_05_remote_path.py
+run  hooks/PreToolUse/test_nexus_storage_guard.py
 run  hooks/Stop/test_05_wsl_and_hashes.py
 run  hooks/SessionStart/test_20_context_handoff_resume.py
 run  hooks/test_context_read_guard.py

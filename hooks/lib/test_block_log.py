@@ -97,8 +97,9 @@ class EveryWiredHookLogsItsRefusals(Box):
             return bash("git push origin HEAD")
         if name == "unite_loop_breaker":
             return bash("git push origin $(git branch --show-current)", cwd=str(self.tmp))
-        if name == "nexus_storage_guard":  # a new checkout aimed at the internal drive is held
-            return bash("git clo" + "ne https://example.test/r.git " + str(self.tmp / "r"), cwd=str(self.tmp),
+        if name == "nexus_storage_guard":  # a new checkout aimed off the SSD is held (Mac internal drive; PC D:)
+            target = "D:/blocklog-probe/r" if os.name == "nt" else str(self.tmp / "r")
+            return bash("git clo" + "ne https://example.test/r.git " + target, cwd=str(self.tmp),
                         hook_event_name="PreToolUse")  # it serves two events and reads the name
         if name in ("standards_claim_egress_gate", "phone_pretooluse_gate"):
             return "not json"  # both fail closed on it

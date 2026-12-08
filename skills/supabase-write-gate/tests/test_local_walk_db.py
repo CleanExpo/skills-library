@@ -305,7 +305,7 @@ class DownProvesOwnership(unittest.TestCase):
     def _folder(self, tmp):
         folder = Path(tmp) / "walk-db"
         folder.mkdir()
-        (folder / tdb.MARKER).write_text(tdb._marker_text(self.NAME, self.TOKEN, 5999))
+        (folder / tdb.MARKER).write_text(tdb._marker_text(folder, self.NAME, self.TOKEN, 5999))
         (folder / tdb.EMPTY_ENV).write_text("")
         return folder
 
@@ -413,6 +413,60 @@ class DownProvesOwnership(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertFalse(folder.exists())
             self.assertEqual(len(calls), 1)
+
+    def test_a_marker_copied_into_another_folder_acts_on_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            original = Path(tmp) / "walk-db"
+            original.mkdir()
+            copy = Path(tmp) / "copy"
+            copy.mkdir()
+            text = json.dumps({"container": self.NAME, "token": self.TOKEN, "port": 5999,
+                               "image": tdb.IMAGE, "folder": str(original)}, indent=2) + "\n"
+            (copy / tdb.MARKER).write_text(text)
+            (copy / tdb.EMPTY_ENV).write_text("")
+            calls = []
+            with self.assertRaises(tdb.Refused):
+                calls = self._run(copy, [self._inspect(self.TOKEN), (0, self.NAME, ""), self.GONE])[1]
+            self.assertEqual(calls, [])
+            self.assertTrue((copy / tdb.MARKER).exists())
+
+
+class UpLeavesNothingBehindOnFailure(unittest.TestCase):
+    """Until `up` writes its marker nothing can find the container, so `up` cleans up itself."""
+
+    def _up(self, folder, fake_sh):
+        calls = []
+        def recording(args, **kw):
+            calls.append(args[1:])
+            return fake_sh(args)
+        real = (tdb._sh, tdb._docker, tdb._require_sandbox)
+        tdb._sh, tdb._docker, tdb._require_sandbox = recording, (lambda: "docker"), (lambda: None)
+        try:
+            tdb.cmd_up(folder)
+        finally:
+            tdb._sh, tdb._docker, tdb._require_sandbox = real
+            self.calls = calls
+
+    def test_never_creates_parent_folders(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "missing" / "walk-db"
+            with self.assertRaises(tdb.Refused):
+                self._up(folder, lambda args: subprocess.CompletedProcess(args, 0, "", ""))
+            self.assertFalse((Path(tmp) / "missing").exists())
+            self.assertEqual(self.calls, [])
+
+    def test_interrupt_before_the_marker_removes_the_container_and_folder(self):
+        def fake_sh(args):
+            if args[1] == "exec":
+                raise KeyboardInterrupt
+            return subprocess.CompletedProcess(args, 0, "", "")
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "walk-db"
+            with self.assertRaises(KeyboardInterrupt):
+                self._up(folder, fake_sh)
+            self.assertFalse(folder.exists())
+        name = next(c[c.index("--name") + 1] for c in self.calls if c[0] == "run")
+        self.assertIn(["rm", "-f", "-v", name], self.calls)
 
 
 def _listener() -> tuple[socket.socket, int]:

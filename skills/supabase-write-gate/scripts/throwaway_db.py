@@ -13,9 +13,10 @@ listen on 127.0.0.1.
 
 So this launcher does not trust what a command says. It enforces where it can go:
 
-  up    creates --dir (it must not exist) and starts its OWN database: a Docker container
-        (the image CI uses, pinned by digest) published on 127.0.0.1 only, on a free port,
-        labelled with a random token kept in --dir.
+  up    creates --dir (it must not exist; its parent must) and starts its OWN database: a
+        Docker container (the image CI uses, pinned by digest) published on 127.0.0.1 only,
+        on a free port, labelled with a random token kept in --dir with the folder's own path.
+        Until that marker is written, any failure or interrupt removes the container and --dir.
   run   checks that the container in --dir is still the one it started (label, running,
         published on 127.0.0.1 at the recorded port), then runs ONE allow-listed migration
         command with DATABASE_URL and DIRECT_URL set to that database, every other
@@ -152,6 +153,9 @@ def _marker(folder: Path) -> dict:
             and re.fullmatch(r"[0-9a-f]{32}", str(data.get("token", "")))
             and data.get("container") == f"{LABEL}-{str(data.get('token'))[:12]}"):
         raise Refused(f"{path} is not a marker this launcher wrote")
+    # A marker copied into another folder must not act on the original's container.
+    if data.get("folder") != str(folder):
+        raise Refused(f"{path} was written for {data.get('folder')!r}, not this folder")
     return data
 
 
@@ -217,9 +221,10 @@ def _write_new(path: Path, text: str) -> None:
         out.write(text)
 
 
-def _marker_text(name: str, token: str, port: int) -> str:
+def _marker_text(folder: Path, name: str, token: str, port: int) -> str:
     """The marker's exact bytes; `down` removes the marker only if they are unchanged."""
-    return json.dumps({"container": name, "token": token, "port": port, "image": IMAGE}, indent=2) + "\n"
+    return json.dumps({"container": name, "token": token, "port": port, "image": IMAGE,
+                       "folder": str(folder)}, indent=2) + "\n"
 
 
 def cmd_up(folder: Path) -> int:
@@ -227,27 +232,34 @@ def cmd_up(folder: Path) -> int:
     docker = _docker()
     if folder.exists() or folder.is_symlink():
         raise Refused(f"{folder} already exists; give a new folder, which `up` creates")
-    folder.parent.mkdir(parents=True, exist_ok=True)
+    if not folder.parent.is_dir():
+        raise Refused(f"{folder.parent} does not exist; `up` creates only the last folder")
     folder.mkdir(mode=0o700)
     token = secrets.token_hex(16)
     name = f"{LABEL}-{token[:12]}"
-    port = _free_port()
-    started = _sh([docker, "run", "-d", "--name", name, "--label", f"{LABEL}={token}",
-                   "-e", f"POSTGRES_USER={USER}", "-e", f"POSTGRES_PASSWORD={PASSWORD}",
-                   "-e", f"POSTGRES_DB={DBNAME}", "-p", f"127.0.0.1:{port}:5432", IMAGE])
-    if started.returncode != 0:
-        folder.rmdir()
-        raise Refused(f"docker run failed: {started.stderr.strip()[:400]}")
-    for _ in range(90):
-        ready = _sh([docker, "exec", name, "pg_isready", "-U", USER, "-d", DBNAME, "-h", "127.0.0.1"])
-        if ready.returncode == 0:
-            break
-        time.sleep(1)
-    else:
-        _sh([docker, "rm", "-f", "-v", name])
-        folder.rmdir()
-        raise Refused("the database did not become ready within 90 seconds")
-    _write_new(folder / MARKER, _marker_text(name, token, port))
+    marked = False
+    try:
+        port = _free_port()
+        started = _sh([docker, "run", "-d", "--name", name, "--label", f"{LABEL}={token}",
+                       "-e", f"POSTGRES_USER={USER}", "-e", f"POSTGRES_PASSWORD={PASSWORD}",
+                       "-e", f"POSTGRES_DB={DBNAME}", "-p", f"127.0.0.1:{port}:5432", IMAGE])
+        if started.returncode != 0:
+            raise Refused(f"docker run failed: {started.stderr.strip()[:400]}")
+        for _ in range(90):
+            ready = _sh([docker, "exec", name, "pg_isready", "-U", USER, "-d", DBNAME, "-h", "127.0.0.1"])
+            if ready.returncode == 0:
+                break
+            time.sleep(1)
+        else:
+            raise Refused("the database did not become ready within 90 seconds")
+        _write_new(folder / MARKER, _marker_text(folder, name, token, port))
+        marked = True
+    finally:
+        # Until the marker exists nothing else can find this container: any failure or
+        # interrupt before then removes it (its name holds a fresh random token) and the folder.
+        if not marked:
+            _sh([docker, "rm", "-f", "-v", name])
+            folder.rmdir()
     _write_new(folder / EMPTY_ENV, "")
     data = verify(folder)
     print(dsn(data))
@@ -287,7 +299,7 @@ def cmd_down(folder: Path) -> int:
             raise Refused(f"docker did not remove {data['container']}; the marker is kept so `down` "
                           f"can be run again ({removed.stderr.strip()[:200]})")
     kept = [name for name, expected in
-            ((MARKER, _marker_text(data["container"], data["token"], data["port"]).encode()),
+            ((MARKER, _marker_text(folder, data["container"], data["token"], data["port"]).encode()),
              (EMPTY_ENV, b""))
             if (folder / name).exists() and not _remove_own_file(folder / name, expected)]
     for name in kept:

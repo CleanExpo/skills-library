@@ -205,6 +205,7 @@ class LauncherAllowList(unittest.TestCase):
         os.environ.update(planted)
         try:
             with tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / tdb.EMPTY_ENV).write_text("")
                 env = tdb.child_env(Path(tmp), "postgresql://walk:walk@127.0.0.1:5999/walk")
                 self.assertEqual(Path(env["DOTENV_CONFIG_PATH"]).read_text(), "")
         finally:
@@ -214,6 +215,76 @@ class LauncherAllowList(unittest.TestCase):
         self.assertEqual(env["DIRECT_URL"], env["DATABASE_URL"])
         for key in ("SHADOW_DATABASE_URL", "PGHOST", "SUPABASE_SERVICE_ROLE_KEY", "ANYTHING"):
             self.assertNotIn(key, env)
+
+    def test_run_never_overwrites_a_file_it_did_not_make(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            empty = Path(tmp) / tdb.EMPTY_ENV
+            empty.write_text("caller data")
+            with self.assertRaises(tdb.Refused):
+                tdb.child_env(Path(tmp), "postgresql://walk:walk@127.0.0.1:5999/walk")
+            self.assertEqual(empty.read_text(), "caller data")
+
+
+class NothingTheCallerChoosesRunsOutsideTheSandbox(unittest.TestCase):
+    """Docker runs outside sandbox-exec, so nothing about it is the caller's choice (round 2)."""
+
+    def test_no_image_option_and_no_abbreviations(self):
+        for extra in (["--image", "example/untrusted:latest"], ["--im", "x"], ["--imag=x"]):
+            with self.assertRaises(SystemExit) as stop, open(os.devnull, "w") as quiet:
+                real, sys.stderr = sys.stderr, quiet
+                try:
+                    tdb.main(["up", "--dir", "/nonexistent/walk-db", *extra])
+                finally:
+                    sys.stderr = real
+            self.assertEqual(stop.exception.code, 2, extra)
+
+    def test_up_runs_only_the_pinned_image_in_a_folder_it_creates(self):
+        calls = []
+        def fake_sh(args, **kw):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 1, "", "stop here")
+        real = (tdb._sh, tdb._docker, tdb._require_sandbox)
+        tdb._sh, tdb._docker, tdb._require_sandbox = fake_sh, (lambda: "docker"), (lambda: None)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                with self.assertRaises(tdb.Refused):
+                    tdb.cmd_up(Path(tmp))           # exists: refused before docker runs
+                self.assertEqual(calls, [])
+                with self.assertRaises(tdb.Refused):
+                    tdb.cmd_up(Path(tmp) / "walk-db")
+                self.assertFalse((Path(tmp) / "walk-db").exists())
+        finally:
+            tdb._sh, tdb._docker, tdb._require_sandbox = real
+        self.assertEqual(calls[0][-1], tdb.IMAGE)
+        self.assertRegex(tdb.IMAGE, r"@sha256:[0-9a-f]{64}\Z")
+
+    def test_docker_does_not_see_the_callers_environment(self):
+        old = dict(os.environ)
+        os.environ.update(DOCKER_HOST="tcp://10.0.0.5:2375", DOCKER_CONTEXT="remote", PATH="/tmp/evil")
+        try:
+            seen = tdb._sh(["/usr/bin/env"]).stdout
+        finally:
+            os.environ.clear()
+            os.environ.update(old)
+        self.assertNotIn("DOCKER_HOST", seen)
+        self.assertNotIn("DOCKER_CONTEXT", seen)
+        self.assertNotIn("/tmp/evil", seen)
+
+    def test_docker_binary_is_never_taken_from_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "docker"
+            fake.write_text("#!/bin/sh\n")
+            fake.chmod(0o755)
+            old = os.environ.get("PATH", "")
+            os.environ["PATH"] = f"{tmp}:{old}"
+            try:
+                try:
+                    chosen = tdb._docker()
+                except tdb.Refused:
+                    chosen = None
+            finally:
+                os.environ["PATH"] = old
+        self.assertNotEqual(chosen, str(fake))
 
     def test_forged_marker_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -234,10 +305,48 @@ class DownProvesOwnership(unittest.TestCase):
     def _folder(self, tmp):
         folder = Path(tmp) / "walk-db"
         folder.mkdir()
-        (folder / tdb.MARKER).write_text(json.dumps({"container": self.NAME, "token": self.TOKEN,
-                                                     "port": 5999, "image": "x"}))
-        (folder / "empty.env").write_text("")
+        (folder / tdb.MARKER).write_text(tdb._marker_text(self.NAME, self.TOKEN, 5999))
+        (folder / tdb.EMPTY_ENV).write_text("")
         return folder
+
+    GONE = (1, "", "Error: No such object: x")
+
+    def test_inconclusive_check_after_removal_keeps_the_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = self._folder(tmp)
+            with self.assertRaises(tdb.Refused):
+                self._run(folder, [self._inspect(self.TOKEN), (0, self.NAME, ""),
+                                   (1, "", "Cannot connect to the Docker daemon")])
+            self.assertTrue((folder / tdb.MARKER).exists())
+
+    def test_callers_files_under_the_launchers_names_are_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = self._folder(tmp)
+            (folder / tdb.EMPTY_ENV).write_text("caller data")
+            code, _ = self._run(folder, [self.GONE])
+            self.assertEqual(code, 0)
+            self.assertEqual((folder / tdb.EMPTY_ENV).read_text(), "caller data")
+            self.assertFalse((folder / tdb.MARKER).exists())
+
+    def test_edited_marker_is_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = self._folder(tmp)
+            marker = folder / tdb.MARKER
+            marker.write_text(marker.read_text() + " ")
+            code, _ = self._run(folder, [self.GONE])
+            self.assertEqual(code, 0)
+            self.assertTrue(marker.exists())
+
+    def test_a_link_under_the_launchers_name_is_not_followed_or_removed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = self._folder(tmp)
+            target = Path(tmp) / "elsewhere.env"
+            target.write_text("")
+            (folder / tdb.EMPTY_ENV).unlink()
+            (folder / tdb.EMPTY_ENV).symlink_to(target)
+            self._run(folder, [self.GONE])
+            self.assertTrue(target.exists())
+            self.assertTrue((folder / tdb.EMPTY_ENV).is_symlink())
 
     def _run(self, folder, replies):
         calls = []
@@ -355,6 +464,20 @@ class SandboxConfinesTheChild(unittest.TestCase):
             own.close()
             other.close()
 
+    def test_the_child_cannot_reach_docker(self):
+        # Docker could start a container with full network access, so the confined
+        # process must not reach the Docker socket (unix socket, not an IP).
+        try:
+            docker = tdb._docker()
+        except tdb.Refused:
+            self.skipTest("Docker is not installed")
+        outside = tdb._sh([docker, "ps", "-q"])
+        if outside.returncode != 0:
+            self.skipTest("the Docker daemon is not running, so there is nothing to refuse")
+        inside = subprocess.run([tdb.SANDBOX_EXEC, "-p", tdb.sandbox_profile(5999), docker, "ps", "-q"],
+                                capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(inside.returncode, 0, inside.stdout)
+
 
 class RefusesWithoutConfinement(unittest.TestCase):
     def test_no_sandbox_means_no_run(self):
@@ -405,12 +528,13 @@ class EndToEnd(unittest.TestCase):
                 self.assertEqual(seen["remote"], "refused")
                 # A marker pointed at another port (a tunnel, Supabase local) is refused.
                 marker = folder / tdb.MARKER
-                data = json.loads(marker.read_text())
+                original = marker.read_bytes()
+                data = json.loads(original)
                 marker.write_text(json.dumps(dict(data, port=54322)))
                 tampered = subprocess.run([sys.executable, str(LAUNCHER), "url", "--dir", str(folder)],
                                           capture_output=True, text=True, timeout=60)
                 self.assertEqual(tampered.returncode, 3, tampered.stdout)
-                marker.write_text(json.dumps(data))
+                marker.write_bytes(original)
             finally:
                 down = subprocess.run([sys.executable, str(LAUNCHER), "down", "--dir", str(folder)],
                                       capture_output=True, text=True, timeout=120)

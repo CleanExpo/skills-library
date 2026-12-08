@@ -13,8 +13,9 @@ listen on 127.0.0.1.
 
 So this launcher does not trust what a command says. It enforces where it can go:
 
-  up    starts its OWN database: a Docker container (the image CI uses) published on
-        127.0.0.1 only, on a free port, labelled with a random token kept in --dir.
+  up    creates --dir (it must not exist) and starts its OWN database: a Docker container
+        (the image CI uses, pinned by digest) published on 127.0.0.1 only, on a free port,
+        labelled with a random token kept in --dir.
   run   checks that the container in --dir is still the one it started (label, running,
         published on 127.0.0.1 at the recorded port), then runs ONE allow-listed migration
         command with DATABASE_URL and DIRECT_URL set to that database, every other
@@ -22,7 +23,7 @@ So this launcher does not trust what a command says. It enforces where it can go
         process tree confined by macOS sandbox-exec to outbound connections to that one
         port. Whatever the project's config reads, the only database it can reach is this one.
   url   prints the connection string, for the app's own local server.
-  down  removes the container and --dir.
+  down  removes the container, then only the files `up` wrote, then --dir if it is empty.
 
 The gate permits `<absolute python3> -I -S <this file> ...` only at this exact installed path, next to the
 gate itself; a copy elsewhere is judged like any other script. Without sandbox-exec
@@ -41,16 +42,25 @@ import json
 import os
 import re
 import secrets
-import shutil
 import socket
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-DEFAULT_IMAGE = "pgvector/pgvector:pg16"  # the image RestoreAssist's sketch-e2e CI runs
+# NOTHING THE CALLER CHOOSES RUNS OUTSIDE THE SANDBOX (Codex rounds 1 and 2, RA-8946).
+# Docker runs outside sandbox-exec, so every docker argument is fixed here: the image is
+# pinned by digest (the pg16 image RestoreAssist's sketch-e2e CI runs, digest observed
+# 09/12/2026), there is no --image option, and docker gets a fixed environment, so a
+# caller's DOCKER_HOST or PATH cannot pick another daemon or binary. The caller chooses
+# only the folder and the command `run` confines.
+IMAGE = ("pgvector/pgvector:pg16@sha256:"
+         "484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f")
+DOCKER_ENV_KEEP = ("HOME", "USER", "LOGNAME", "TMPDIR")
+SYSTEM_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 MARKER = "throwaway-db.json"
+EMPTY_ENV = "empty.env"
 LABEL = "throwaway-walk-db"
 USER = PASSWORD = DBNAME = "walk"
 
@@ -74,9 +84,10 @@ class Refused(Exception):
 
 
 def _docker() -> str:
-    for candidate in (shutil.which("docker"), "/usr/local/bin/docker", "/opt/homebrew/bin/docker",
-                      "/Applications/Docker.app/Contents/Resources/bin/docker"):
-        if candidate and os.access(candidate, os.X_OK):
+    # Fixed install locations only, never the caller's PATH: docker runs outside the sandbox.
+    for candidate in ("/Applications/Docker.app/Contents/Resources/bin/docker", "/usr/local/bin/docker",
+                      "/opt/homebrew/bin/docker"):
+        if os.access(candidate, os.X_OK):
             return candidate
     raise Refused("Docker is not installed or not on PATH; the throwaway database runs in a container")
 
@@ -94,7 +105,41 @@ def _free_port() -> int:
 
 
 def _sh(args: list[str], **kw) -> subprocess.CompletedProcess:
-    return subprocess.run(args, text=True, capture_output=True, **kw)
+    """Run docker with a fixed environment: the caller's variables cannot steer it."""
+    env = {k: os.environ[k] for k in DOCKER_ENV_KEEP if k in os.environ}
+    env["PATH"] = f"{os.path.dirname(args[0])}:{SYSTEM_PATH}"
+    return subprocess.run(args, text=True, capture_output=True, env=env, **kw)
+
+
+# REMOVE ONLY WHAT IS PROVABLY OURS; ON ANY DOUBT, KEEP IT (Codex rounds 1 and 2, RA-8946).
+# Two readers own every cleanup decision: _container_state for the container and
+# _remove_own_file for a file. Nothing else deletes.
+def _container_state(docker: str, name: str) -> dict | None:
+    """The container's inspect record, or None only when docker says it does not exist.
+
+    Any other failure (the daemon is down, a timeout, unreadable output) proves nothing,
+    so it is Refused rather than read as "gone".
+    """
+    seen = _sh([docker, "inspect", name])
+    if seen.returncode == 0:
+        try:
+            return json.loads(seen.stdout)[0]
+        except (ValueError, IndexError, KeyError) as exc:
+            raise Refused(f"docker inspect {name} gave unreadable output; nothing removed") from exc
+    if re.search(r"\bno such (?:object|container)\b", seen.stderr + seen.stdout, re.I):
+        return None
+    raise Refused(f"docker could not be asked about {name}; nothing removed ({seen.stderr.strip()[:200]})")
+
+
+def _remove_own_file(path: Path, expected: bytes) -> bool:
+    """Delete path only if it is a plain file (not a link) holding exactly what we wrote."""
+    try:
+        if not path.is_file() or path.is_symlink() or path.read_bytes() != expected:
+            return False
+    except OSError:
+        return False
+    path.unlink()
+    return True
 
 
 def _marker(folder: Path) -> dict:
@@ -113,10 +158,9 @@ def _marker(folder: Path) -> dict:
 def verify(folder: Path) -> dict:
     """The marker, once the container it names is proven to be ours and loopback-only."""
     data = _marker(folder)
-    got = _sh([_docker(), "inspect", data["container"]])
-    if got.returncode != 0:
+    info = _container_state(_docker(), data["container"])
+    if info is None:
         raise Refused(f"container {data['container']} does not exist; run `up` again")
-    info = json.loads(got.stdout)[0]
     if (info.get("Config", {}).get("Labels") or {}).get(LABEL) != data["token"]:
         raise Refused("the container's label does not match the token in the marker")
     if not info.get("State", {}).get("Running"):
@@ -153,8 +197,10 @@ def allowed_command(argv: list[str]) -> list[str]:
 def child_env(folder: Path, url: str) -> dict:
     env = {k: v for k, v in os.environ.items()
            if not DB_ENV_NAME.search(k) and not DB_ENV_VALUE.search(v)}
-    empty = folder / "empty.env"
-    empty.write_text("")
+    empty = folder / EMPTY_ENV
+    # `up` made it empty; never overwrite or trust a file that is no longer that.
+    if not empty.is_file() or empty.is_symlink() or empty.read_bytes() != b"":
+        raise Refused(f"{empty} is not the empty file `up` wrote; run `up` in a new folder")
     env.update(DATABASE_URL=url, DIRECT_URL=url, DOTENV_CONFIG_PATH=str(empty),
                CHECKPOINT_DISABLE="1", PRISMA_HIDE_UPDATE_MESSAGE="1")
     return env
@@ -165,18 +211,32 @@ def sandbox_profile(port: int) -> str:
             f'(allow network-outbound (remote ip "localhost:{port}"))')
 
 
-def cmd_up(folder: Path, image: str) -> int:
+def _write_new(path: Path, text: str) -> None:
+    """Create path; never overwrite. Only files made this way are ever removed by `down`."""
+    with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "w") as out:
+        out.write(text)
+
+
+def _marker_text(name: str, token: str, port: int) -> str:
+    """The marker's exact bytes; `down` removes the marker only if they are unchanged."""
+    return json.dumps({"container": name, "token": token, "port": port, "image": IMAGE}, indent=2) + "\n"
+
+
+def cmd_up(folder: Path) -> int:
     _require_sandbox()
     docker = _docker()
-    if folder.exists() and any(folder.iterdir()):
-        raise Refused(f"{folder} exists and is not empty; give a new folder")
+    if folder.exists() or folder.is_symlink():
+        raise Refused(f"{folder} already exists; give a new folder, which `up` creates")
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    folder.mkdir(mode=0o700)
     token = secrets.token_hex(16)
     name = f"{LABEL}-{token[:12]}"
     port = _free_port()
     started = _sh([docker, "run", "-d", "--name", name, "--label", f"{LABEL}={token}",
                    "-e", f"POSTGRES_USER={USER}", "-e", f"POSTGRES_PASSWORD={PASSWORD}",
-                   "-e", f"POSTGRES_DB={DBNAME}", "-p", f"127.0.0.1:{port}:5432", image])
+                   "-e", f"POSTGRES_DB={DBNAME}", "-p", f"127.0.0.1:{port}:5432", IMAGE])
     if started.returncode != 0:
+        folder.rmdir()
         raise Refused(f"docker run failed: {started.stderr.strip()[:400]}")
     for _ in range(90):
         ready = _sh([docker, "exec", name, "pg_isready", "-U", USER, "-d", DBNAME, "-h", "127.0.0.1"])
@@ -185,12 +245,10 @@ def cmd_up(folder: Path, image: str) -> int:
         time.sleep(1)
     else:
         _sh([docker, "rm", "-f", "-v", name])
+        folder.rmdir()
         raise Refused("the database did not become ready within 90 seconds")
-    folder.mkdir(parents=True, exist_ok=True)
-    marker = folder / MARKER
-    marker.write_text(json.dumps({"container": name, "token": token, "port": port,
-                                  "image": image}, indent=2) + "\n")
-    marker.chmod(0o600)
+    _write_new(folder / MARKER, _marker_text(name, token, port))
+    _write_new(folder / EMPTY_ENV, "")
     data = verify(folder)
     print(dsn(data))
     return 0
@@ -212,27 +270,28 @@ def cmd_url(folder: Path) -> int:
 def cmd_down(folder: Path) -> int:
     """Remove the container this folder's marker names, then only the launcher's own files.
 
-    Ownership is proven before anything is removed (the container carries the marker's
-    token), the container is confirmed gone before the marker goes (the marker is the only
-    handle to a container left running), and the folder is removed only once it is empty:
-    a caller's other files are never deleted (Codex discovery round 1, RA-8946).
+    Every step needs proof, and doubt keeps things (Codex rounds 1 and 2, RA-8946):
+    the container must carry the marker's token before it is removed; it must then be
+    reported absent by docker itself (_container_state) before the marker goes, because
+    the marker is the only handle to a container left running; each file goes only if
+    it is still exactly what `up` wrote (_remove_own_file); the folder only once empty.
     """
     data = _marker(folder)
     docker = _docker()
-    seen = _sh([docker, "inspect", data["container"]])
-    if seen.returncode == 0:
-        info = json.loads(seen.stdout)[0]
+    info = _container_state(docker, data["container"])
+    if info is not None:
         if (info.get("Config", {}).get("Labels") or {}).get(LABEL) != data["token"]:
             raise Refused("the container's label does not match the token in the marker; nothing removed")
         removed = _sh([docker, "rm", "-f", "-v", data["container"]])
-        if removed.returncode != 0 or _sh([docker, "inspect", data["container"]]).returncode == 0:
-            raise Refused(f"docker could not remove {data['container']}; the marker is kept so `down` "
+        if _container_state(docker, data["container"]) is not None:
+            raise Refused(f"docker did not remove {data['container']}; the marker is kept so `down` "
                           f"can be run again ({removed.stderr.strip()[:200]})")
-    elif "no such" not in (seen.stderr + seen.stdout).lower():
-        raise Refused(f"docker could not be asked about {data['container']}; nothing removed "
-                      f"({seen.stderr.strip()[:200]})")
-    for name in (MARKER, "empty.env"):
-        (folder / name).unlink(missing_ok=True)
+    kept = [name for name, expected in
+            ((MARKER, _marker_text(data["container"], data["token"], data["port"]).encode()),
+             (EMPTY_ENV, b""))
+            if (folder / name).exists() and not _remove_own_file(folder / name, expected)]
+    for name in kept:
+        print(f"throwaway_db: {folder / name} is not the file `up` wrote; left in place", file=sys.stderr)
     try:
         folder.rmdir()
     except OSError:
@@ -246,15 +305,15 @@ def main(argv: list[str] | None = None) -> int:
     if "--" in argv:
         cut = argv.index("--")
         argv, rest = argv[:cut], argv[cut + 1:]
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    # No abbreviations and no option but --dir: nothing else the caller types reaches docker.
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], allow_abbrev=False)
     parser.add_argument("action", choices=("up", "run", "url", "down"))
     parser.add_argument("--dir", required=True, type=Path)
-    parser.add_argument("--image", default=DEFAULT_IMAGE)
     args = parser.parse_args(argv)
     folder = args.dir.expanduser().resolve()
     try:
         if args.action == "up":
-            return cmd_up(folder, args.image)
+            return cmd_up(folder)
         if args.action == "run":
             if not rest:
                 raise Refused("give the command after `--`")

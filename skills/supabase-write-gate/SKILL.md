@@ -131,12 +131,17 @@ installed path:
 ```
 
 `up` prints `postgresql://walk:walk@127.0.0.1:<port>/walk`; `url` prints it again for the
-local app server; `down` removes the container, then the launcher's own files, and the
-folder only if nothing else is in it. Write the interpreter and the launcher path in full:
-the gate reads the command text, so a `$VAR` standing for either is not recognised.
+local app server; `down` removes the container, then each file only if it is still exactly
+what `up` wrote, and the folder only if nothing else is in it. On any doubt (Docker cannot
+be asked, a file was changed) it keeps things and says so. Write the interpreter and the
+launcher path in full: the gate reads the command text, so a `$VAR` standing for either is
+not recognised.
 
-`up` starts its own Docker container (`pgvector/pgvector:pg16`, the image RestoreAssist CI
-uses) published on 127.0.0.1 only, labelled with a random token kept in the folder. `run`
+`up` creates the folder (it must not exist yet) and starts its own Docker container
+(`pgvector/pgvector:pg16` pinned by digest, the image RestoreAssist CI uses) published on
+127.0.0.1 only, labelled with a random token kept in the folder. Docker runs outside the
+sandbox, so nothing about it is the caller's choice: there is no image option, and Docker
+is run from its install location with a fixed environment. `run`
 checks that the container is still that one, sets `DATABASE_URL` and `DIRECT_URL` to it,
 removes every other database variable, points `.env` loading at an empty file, and runs
 one allow-listed Prisma command (`migrate deploy|status|resolve`, `migrate reset

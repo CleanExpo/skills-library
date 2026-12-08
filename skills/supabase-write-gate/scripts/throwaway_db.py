@@ -15,8 +15,9 @@ So this launcher does not trust what a command says. It enforces where it can go
 
   up    creates --dir (it must not exist; its parent must) and starts its OWN database: a
         Docker container (the image CI uses, pinned by digest) published on 127.0.0.1 only,
-        on a free port, labelled with a random token kept in --dir with the folder's own path.
-        Until that marker is written, any failure or interrupt removes the container and --dir.
+        on a free port, labelled with a random token. The marker (token, port, the folder's
+        own path) is written BEFORE the container starts; a failed or interrupted `up` goes
+        through the same proven teardown as `down` and keeps the marker on any doubt.
   run   checks that the container in --dir is still the one it started (label, running,
         published on 127.0.0.1 at the recorded port), then runs ONE allow-listed migration
         command with DATABASE_URL and DIRECT_URL set to that database, every other
@@ -236,13 +237,21 @@ def cmd_up(folder: Path) -> int:
         raise Refused(f"{folder.parent} does not exist; `up` creates only the last folder")
     folder.mkdir(mode=0o700)
     token = secrets.token_hex(16)
-    name = f"{LABEL}-{token[:12]}"
-    marked = False
+    data = {"container": f"{LABEL}-{token[:12]}", "token": token, "port": _free_port()}
+    # The marker is written BEFORE the container exists, so there is never a container
+    # nothing records. Any failure or interrupt after this point goes through _teardown,
+    # the same proven removal `down` uses; on doubt it keeps the marker for `down`.
     try:
-        port = _free_port()
+        _write_new(folder / MARKER, _marker_text(folder, data["container"], token, data["port"]))
+        _write_new(folder / EMPTY_ENV, "")
+    except BaseException:
+        _teardown(folder, data, docker, container_started=False)
+        raise
+    name = data["container"]
+    try:
         started = _sh([docker, "run", "-d", "--name", name, "--label", f"{LABEL}={token}",
                        "-e", f"POSTGRES_USER={USER}", "-e", f"POSTGRES_PASSWORD={PASSWORD}",
-                       "-e", f"POSTGRES_DB={DBNAME}", "-p", f"127.0.0.1:{port}:5432", IMAGE])
+                       "-e", f"POSTGRES_DB={DBNAME}", "-p", f"127.0.0.1:{data['port']}:5432", IMAGE])
         if started.returncode != 0:
             raise Refused(f"docker run failed: {started.stderr.strip()[:400]}")
         for _ in range(90):
@@ -252,15 +261,13 @@ def cmd_up(folder: Path) -> int:
             time.sleep(1)
         else:
             raise Refused("the database did not become ready within 90 seconds")
-        _write_new(folder / MARKER, _marker_text(folder, name, token, port))
-        marked = True
-    finally:
-        # Until the marker exists nothing else can find this container: any failure or
-        # interrupt before then removes it (its name holds a fresh random token) and the folder.
-        if not marked:
-            _sh([docker, "rm", "-f", "-v", name])
-            folder.rmdir()
-    _write_new(folder / EMPTY_ENV, "")
+    except BaseException:
+        try:
+            _teardown(folder, data, docker)
+        except Refused as why:
+            print(f"throwaway_db: could not prove {name} is gone, so {folder} is kept; "
+                  f"run `down` on it ({why})", file=sys.stderr)
+        raise
     data = verify(folder)
     print(dsn(data))
     return 0
@@ -288,9 +295,13 @@ def cmd_down(folder: Path) -> int:
     the marker is the only handle to a container left running; each file goes only if
     it is still exactly what `up` wrote (_remove_own_file); the folder only once empty.
     """
-    data = _marker(folder)
-    docker = _docker()
-    info = _container_state(docker, data["container"])
+    _teardown(folder, _marker(folder), _docker())
+    return 0
+
+
+def _teardown(folder: Path, data: dict, docker: str, container_started: bool = True) -> None:
+    """The one removal path, for `down` and for a failed `up`. Refused on any doubt."""
+    info = _container_state(docker, data["container"]) if container_started else None
     if info is not None:
         if (info.get("Config", {}).get("Labels") or {}).get(LABEL) != data["token"]:
             raise Refused("the container's label does not match the token in the marker; nothing removed")
@@ -308,7 +319,6 @@ def cmd_down(folder: Path) -> int:
         folder.rmdir()
     except OSError:
         print(f"throwaway_db: {folder} still holds other files; left in place", file=sys.stderr)
-    return 0
 
 
 def main(argv: list[str] | None = None) -> int:

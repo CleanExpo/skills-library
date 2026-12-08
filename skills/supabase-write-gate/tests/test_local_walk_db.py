@@ -117,6 +117,13 @@ class GatePermitsOnlyTheLauncher(unittest.TestCase):
         self.assertRefuses(f"bash -c '{RUN} run --dir /tmp/w -- {DEPLOY}'")
         self.assertRefuses(f'sh -c "{PY} -I -S {L} run --dir /tmp/w -- {DEPLOY}"')
 
+    def test_substitution_in_the_launchers_own_arguments_is_still_judged(self):
+        self.assertPermits(f"{RUN} url --dir /tmp/w")
+        for arg in ('"$(npx prisma migrate deploy)"', "`npx prisma migrate deploy`",
+                    "<(npx prisma migrate deploy)", "/tmp/x$(npx prisma db push)"):
+            self.assertRefuses(f"{RUN} url --dir {arg}")
+        self.assertRefuses(f"{RUN} up --dir /tmp/w > >(npx prisma migrate deploy)")
+
     # --- a read word later in the arguments does not make a write a read (round 1) -----
     def test_read_word_after_a_write_subcommand_is_refused(self):
         for cmd in ("npx prisma db push --schema generate", "npx prisma migrate deploy --schema validate",
@@ -242,6 +249,8 @@ class NothingTheCallerChoosesRunsOutsideTheSandbox(unittest.TestCase):
         calls = []
         def fake_sh(args, **kw):
             calls.append(args)
+            if args[1] == "inspect":
+                return subprocess.CompletedProcess(args, 1, "", "Error: No such object: x")
             return subprocess.CompletedProcess(args, 1, "", "stop here")
         real = (tdb._sh, tdb._docker, tdb._require_sandbox)
         tdb._sh, tdb._docker, tdb._require_sandbox = fake_sh, (lambda: "docker"), (lambda: None)
@@ -424,15 +433,40 @@ class DownProvesOwnership(unittest.TestCase):
                                "image": tdb.IMAGE, "folder": str(original)}, indent=2) + "\n"
             (copy / tdb.MARKER).write_text(text)
             (copy / tdb.EMPTY_ENV).write_text("")
-            calls = []
+            replies = [self._inspect(self.TOKEN), (0, self.NAME, ""), self.GONE]
             with self.assertRaises(tdb.Refused):
-                calls = self._run(copy, [self._inspect(self.TOKEN), (0, self.NAME, ""), self.GONE])[1]
-            self.assertEqual(calls, [])
+                self._run(copy, replies)
+            self.assertEqual(len(replies), 3, "docker was asked something for a copied marker")
             self.assertTrue((copy / tdb.MARKER).exists())
 
 
 class UpLeavesNothingBehindOnFailure(unittest.TestCase):
-    """Until `up` writes its marker nothing can find the container, so `up` cleans up itself."""
+    """`up` writes its marker before the container exists, and a failed `up` removes things
+    only through the same proven teardown as `down`: on doubt the marker stays for `down`."""
+
+    @staticmethod
+    def _docker_world(inspect_error=None):
+        """A fake docker: `run` makes the container, `exec` is interrupted, `rm` removes it."""
+        state = {"label": None}
+        def fake_sh(args):
+            verb = args[1]
+            if verb == "run":
+                state["label"] = args[args.index("--label") + 1].split("=", 1)[1]
+                return subprocess.CompletedProcess(args, 0, "id", "")
+            if verb == "exec":
+                raise KeyboardInterrupt
+            if verb == "inspect":
+                if inspect_error:
+                    return subprocess.CompletedProcess(args, 1, "", inspect_error)
+                if state["label"] is None:
+                    return subprocess.CompletedProcess(args, 1, "", "Error: No such object: x")
+                return subprocess.CompletedProcess(
+                    args, 0, json.dumps([{"Config": {"Labels": {tdb.LABEL: state["label"]}}}]), "")
+            if verb == "rm":
+                state["label"] = None
+                return subprocess.CompletedProcess(args, 0, "", "")
+            raise AssertionError(args)
+        return fake_sh
 
     def _up(self, folder, fake_sh):
         calls = []
@@ -455,18 +489,40 @@ class UpLeavesNothingBehindOnFailure(unittest.TestCase):
             self.assertFalse((Path(tmp) / "missing").exists())
             self.assertEqual(self.calls, [])
 
-    def test_interrupt_before_the_marker_removes_the_container_and_folder(self):
+    def test_the_marker_exists_before_the_container_does(self):
+        seen = []
         def fake_sh(args):
-            if args[1] == "exec":
-                raise KeyboardInterrupt
-            return subprocess.CompletedProcess(args, 0, "", "")
+            if args[1] == "run":
+                seen.append(sorted(p.name for p in folder.iterdir()))
+            return self._docker_world()(args) if args[1] != "run" else \
+                subprocess.CompletedProcess(args, 1, "", "stop here")
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "walk-db"
+            with self.assertRaises(tdb.Refused):
+                self._up(folder, fake_sh)
+        self.assertEqual(seen, [[tdb.EMPTY_ENV, tdb.MARKER]])
+
+    def test_interrupted_up_removes_its_container_then_its_folder(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp) / "walk-db"
             with self.assertRaises(KeyboardInterrupt):
-                self._up(folder, fake_sh)
+                self._up(folder, self._docker_world())
             self.assertFalse(folder.exists())
         name = next(c[c.index("--name") + 1] for c in self.calls if c[0] == "run")
         self.assertIn(["rm", "-f", "-v", name], self.calls)
+
+    def test_interrupted_up_keeps_the_marker_when_docker_cannot_be_asked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "walk-db"
+            with self.assertRaises(KeyboardInterrupt), open(os.devnull, "w") as quiet:
+                real, sys.stderr = sys.stderr, quiet
+                try:
+                    self._up(folder, self._docker_world("Cannot connect to the Docker daemon"))
+                finally:
+                    sys.stderr = real
+            self.assertTrue((folder / tdb.MARKER).exists())
+            self.assertEqual(tdb._marker(folder)["container"],
+                             next(c[c.index("--name") + 1] for c in self.calls if c[0] == "run"))
 
 
 def _listener() -> tuple[socket.socket, int]:

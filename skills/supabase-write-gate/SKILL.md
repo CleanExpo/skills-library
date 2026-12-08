@@ -140,8 +140,10 @@ not recognised.
 `up` creates the folder (it must not exist yet; its parent must) and starts its own Docker container
 (`pgvector/pgvector:pg16` pinned by digest, the image RestoreAssist CI uses) published on
 127.0.0.1 only, labelled with a random token kept in the folder. The marker also records the folder it was
-written for, so a copy in another folder acts on nothing; if `up` fails or is interrupted
-before the marker is written, it removes its container and the folder. Docker runs outside the
+written for, so a copy in another folder acts on nothing. `up` writes the marker before the
+container exists, so no container is ever left that nothing records; if `up` fails or is
+interrupted it removes things only through the same proven teardown as `down`, and on any
+doubt it keeps the folder and tells you to run `down`. Docker runs outside the
 sandbox, so nothing about it is the caller's choice: there is no image option, and Docker
 is run from its install location with a fixed environment. `run`
 checks that the container is still that one, sets `DATABASE_URL` and `DIRECT_URL` to it,
@@ -168,13 +170,14 @@ refuses a literal address, so `[::1]:<port>` is reachable too; the connection st
 container's only published address are 127.0.0.1, so this matters only if something else
 listens on that port over IPv6.
 
-Named limit of the gate (RA-8946 round 3): it decides from command text, so a migration
-command the text does not spell out is not seen. That covers a command assembled when it runs
+Named limit of the gate (RA-8946 round 3): it decides from command text by known routes, so
+two kinds of migration command are not seen. One is a command assembled only when it runs
 (`"pri"+"sma"`, a value from argv or a variable, `os.execvp`, `awk system()`, `lua -e`,
-`tsx -e`) and carriers the gate does not parse (`trap`, `fish -c`, `osascript`, `tmux`, a
-tool run by its `node_modules` path). Every one of these was already let through before this
-change, which closes none and opens none. Adding words does not close the kind; the lock is the
-read-only database login above, which leaves nothing for such a command to write with.
+`tsx -e`). The other is a literal command carried by a route the parser does not reach
+(`trap`, `fish -c`, `osascript`, `tmux`, a tool run by its `node_modules` path). Every one of
+these was already let through before this change, which opens none of them. Adding words does
+not close the kind; the lock is the read-only database login above, which leaves nothing for
+such a command to write with (RA-9026, Phill's credential action).
 
 ## Installing on a machine
 

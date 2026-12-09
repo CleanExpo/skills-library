@@ -141,7 +141,7 @@ not recognised.
 
 `up` creates the folder (it must not exist yet; its parent must) and starts its own Docker container
 (`pgvector/pgvector:pg16` pinned by digest, the image RestoreAssist CI uses) published on
-127.0.0.1 only, labelled with a random token kept in the folder. The marker also records the folder it was
+the two loopback addresses only (127.0.0.1 and `[::1]`, one port), labelled with a random token kept in the folder. The marker also records the folder it was
 written for, so a copy in another folder acts on nothing. `up` writes the marker before the
 container exists, so no container is ever left that nothing records; if `up` fails or is
 interrupted it removes its container only through the same proven teardown as `down`; the
@@ -149,7 +149,8 @@ folder always stays, and if the container's removal cannot be proven it tells yo
 `down`. Docker runs outside the
 sandbox, so nothing about it is the caller's choice: there is no image option, and Docker
 is run from its install location with a fixed environment. `run`
-checks that the container is still that one, sets `DATABASE_URL` and `DIRECT_URL` to it,
+checks that the container is still that one and that only its database answers on either
+loopback address at the walk port (see below), sets `DATABASE_URL` and `DIRECT_URL` to it,
 removes every other database variable, points `.env` loading at an empty file, and runs
 one allow-listed Prisma command (`migrate deploy|status|resolve`, `migrate reset
 --skip-seed`, `db push`) under `sandbox-exec`, which lets the process tree connect only to
@@ -168,10 +169,19 @@ refused. A migration tool's subcommand is read at the front of its arguments onl
 
 Named limits: macOS only (no `sandbox-exec` elsewhere, so the launcher refuses); Docker
 must be running; the app server itself is not confined, it is simply pointed at the
-throwaway database by `url`. The sandbox rule names `localhost:<port>` because `sandbox-exec`
-refuses a literal address, so `[::1]:<port>` is reachable too; the connection string and the
-container's only published address are 127.0.0.1, so this matters only if something else
-listens on that port over IPv6.
+throwaway database by `url`.
+
+Both loopback addresses (Codex final round, 10/12/2026). The sandbox rule names
+`localhost:<port>` because `sandbox-exec` refuses a literal address, and that covers
+127.0.0.1 and `[::1]` alike. So the container holds the walk port on BOTH: `up` picks a port
+free on both and publishes on `127.0.0.1` and `[::1]`, and refuses if either bind fails;
+while Docker holds them, no other process can listen at either address. Before every `run`
+and `url`, the launcher also asks each address, over the Postgres protocol, for a token `up`
+stored in the database through `docker exec` on the inspected container Id; a foreign server,
+a non-database listener or no answer is refused and the command does not start. The walk
+login uses cleartext password authentication (`POSTGRES_HOST_AUTH_METHOD=password`) so this
+check needs no client library; it is a local test database (user and password `walk`)
+reachable only on loopback.
 
 Named limit of the gate (RA-8946 round 3): it decides from command text by known routes, so
 two kinds of migration command are not seen. One is a command assembled only when it runs

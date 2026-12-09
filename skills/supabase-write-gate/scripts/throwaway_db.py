@@ -14,17 +14,20 @@ listen on 127.0.0.1.
 So this launcher does not trust what a command says. It enforces where it can go:
 
   up    creates --dir (it must not exist; its parent must) and starts its OWN database: a
-        Docker container (the image CI uses, pinned by digest) published on 127.0.0.1 only,
-        on a free port, labelled with a random token. The marker (token, port, the folder's
+        Docker container (the image CI uses, pinned by digest) published on both loopback
+        addresses only, 127.0.0.1 and [::1], at one free port, labelled with a random
+        token; if either address cannot be bound, `up` refuses. The marker (token, port, the folder's
         own path) is written BEFORE the container starts; a failed or interrupted `up` goes
         through the same proven teardown as `down`.
   run   checks that the container in --dir is still the one it started (label, running,
-        published on 127.0.0.1 at the recorded port), then runs ONE allow-listed migration
+        published on 127.0.0.1 and [::1] at the recorded port, and whatever answers on each
+        address is that container's database: it returns the token `up` stored in it through
+        `docker exec` on the inspected Id), then runs ONE allow-listed migration
         command with DATABASE_URL and DIRECT_URL set to that database, every other
         database variable removed, .env loading pointed at an empty file, and the
         process tree confined by macOS sandbox-exec to outbound connections to that one
         port. Whatever the project's config reads, the only database it can reach is this one.
-  url   prints the connection string, for the app's own local server.
+  url   prints the connection string after the same checks, for the app's own local server.
   down  stops and removes the container this folder's marker names, once it is proven to
         be ours, and nothing else. It never deletes a file or a folder: --dir and the
         marker are left in place for you to remove when you no longer need them.
@@ -47,6 +50,7 @@ import os
 import re
 import secrets
 import socket
+import struct
 import subprocess
 import sys
 import time
@@ -103,9 +107,18 @@ def _require_sandbox() -> None:
 
 
 def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+    """A port free on BOTH loopbacks: the container must hold it on 127.0.0.1 and [::1]."""
+    for _ in range(20):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        try:
+            with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as probe6:
+                probe6.bind(("::1", port))
+        except OSError:
+            continue
+        return port
+    raise Refused("no port is free on both 127.0.0.1 and [::1]")
 
 
 def _sh(args: list[str], **kw) -> subprocess.CompletedProcess:
@@ -154,8 +167,17 @@ def _marker(folder: Path) -> dict:
     return data
 
 
+LOOPBACKS = ("127.0.0.1", "::1")
+
+
 def verify(folder: Path) -> dict:
-    """The marker, once the container it names is proven to be ours and loopback-only."""
+    """The marker, once the container it names is proven to be ours and loopback-only.
+
+    The container must hold the walk port on BOTH loopbacks (Codex final round, RA-8946):
+    the sandbox rule names localhost:<port>, which covers 127.0.0.1 and [::1], so while
+    the container holds both, no other server can listen at either address. Returns the
+    marker plus "cid", the Id from this same inspect record.
+    """
     data = _marker(folder)
     info = _container_state(_docker(), data["container"])
     if info is None:
@@ -164,10 +186,82 @@ def verify(folder: Path) -> dict:
         raise Refused("the container's label does not match the token in the marker")
     if not info.get("State", {}).get("Running"):
         raise Refused("the throwaway database container is not running")
+    cid = info.get("Id")
+    if not (isinstance(cid, str) and re.fullmatch(r"[0-9a-f]{64}", cid)):
+        raise Refused(f"docker inspect {data['container']} gave no container Id")
     bindings = (info.get("NetworkSettings", {}).get("Ports") or {}).get("5432/tcp") or []
-    if bindings != [{"HostIp": "127.0.0.1", "HostPort": str(data["port"])}]:
-        raise Refused(f"the container is not published on 127.0.0.1:{data['port']} only: {bindings}")
-    return data
+    want = [{"HostIp": host, "HostPort": str(data["port"])} for host in LOOPBACKS]
+    if sorted(bindings, key=json.dumps) != sorted(want, key=json.dumps):
+        raise Refused(f"the container is not published on 127.0.0.1 and [::1] at {data['port']} "
+                      f"only: {bindings}")
+    return dict(data, cid=cid)
+
+
+# WHO ANSWERS IS PROVEN, NOT ASSUMED (Codex final round, RA-8946). Before `run` and `url`,
+# each loopback address at the walk port is asked, over the Postgres protocol, for the
+# token `up` stored in the database through `docker exec` on the inspected Id. Only that
+# container's database can return it; a foreign server, a non-database listener or no
+# answer at all is Refused, and the migration does not start.
+def _pg_message(sock: socket.socket) -> tuple[bytes, bytes]:
+    def exactly(n: int) -> bytes:
+        got = b""
+        while len(got) < n:
+            chunk = sock.recv(n - len(got))
+            if not chunk:
+                raise Refused("the server closed the connection")
+            got += chunk
+        return got
+    head = exactly(5)
+    size = struct.unpack("!I", head[1:])[0]
+    if not 4 <= size <= 1 << 20:
+        raise Refused("the server sent a malformed message")
+    return head[:1], exactly(size - 4)
+
+
+def _token_at(host: str, port: int) -> str | None:
+    """The walk token the database at host:port returns, using the walk login."""
+    with socket.create_connection((host, port), timeout=5) as sock:
+        sock.settimeout(5)
+        body = struct.pack("!I", 196608) + f"user\0{USER}\0database\0{DBNAME}\0\0".encode()
+        sock.sendall(struct.pack("!I", len(body) + 4) + body)
+        while True:
+            kind, payload = _pg_message(sock)
+            if kind == b"R":
+                code = struct.unpack("!I", payload[:4])[0]
+                if code == 3:            # cleartext password: what `up` configures
+                    secret = PASSWORD.encode() + b"\0"
+                    sock.sendall(b"p" + struct.pack("!I", len(secret) + 4) + secret)
+                elif code != 0:
+                    raise Refused(f"{host}:{port} asked for an authentication `up` never sets ({code})")
+            elif kind == b"E":
+                raise Refused(f"{host}:{port} refused the walk login")
+            elif kind == b"Z":
+                break
+        query = b"SELECT current_setting('walk.token', true)\0"
+        sock.sendall(b"Q" + struct.pack("!I", len(query) + 4) + query)
+        value = None
+        while True:
+            kind, payload = _pg_message(sock)
+            if kind == b"D" and struct.unpack("!H", payload[:2])[0] == 1:
+                size = struct.unpack("!i", payload[2:6])[0]
+                value = payload[6:6 + size].decode() if size >= 0 else None
+            elif kind == b"E":
+                raise Refused(f"{host}:{port} could not answer the token query")
+            elif kind == b"Z":
+                break
+        sock.sendall(b"X" + struct.pack("!I", 4))
+        return value
+
+
+def prove_listeners(data: dict) -> None:
+    """Refused unless the database answering on BOTH loopbacks returns our token."""
+    for host in LOOPBACKS:
+        try:
+            token = _token_at(host, data["port"])
+        except (OSError, ValueError, struct.error) as exc:
+            raise Refused(f"[{host}]:{data['port']} did not answer as the walk database ({exc})") from exc
+        if token != data["token"]:
+            raise Refused(f"something other than the walk container answers on [{host}]:{data['port']}")
 
 
 def dsn(data: dict) -> str:
@@ -245,8 +339,11 @@ def cmd_up(folder: Path) -> int:
     try:
         started = _sh([docker, "run", "-d", "--name", name, "--label", f"{LABEL}={token}",
                        "-e", f"POSTGRES_USER={USER}", "-e", f"POSTGRES_PASSWORD={PASSWORD}",
-                       "-e", f"POSTGRES_DB={DBNAME}", "-p", f"127.0.0.1:{data['port']}:5432", IMAGE])
+                       "-e", f"POSTGRES_DB={DBNAME}", "-e", "POSTGRES_HOST_AUTH_METHOD=password",
+                       "-p", f"127.0.0.1:{data['port']}:5432", "-p", f"[::1]:{data['port']}:5432", IMAGE])
         if started.returncode != 0:
+            # Includes a port that cannot be bound on either loopback: refuse rather than
+            # start a database that holds only one of them.
             raise Refused(f"docker run failed: {started.stderr.strip()[:400]}")
         for _ in range(90):
             ready = _sh([docker, "exec", name, "pg_isready", "-U", USER, "-d", DBNAME, "-h", "127.0.0.1"])
@@ -256,6 +353,13 @@ def cmd_up(folder: Path) -> int:
         else:
             raise Refused("the database did not become ready within 90 seconds")
         checked = verify(folder)   # inside: a container that fails its check is torn down too
+        # The token goes into the database through the inspected Id, never the name, so
+        # only this container's database can return it to prove_listeners.
+        stored = _sh([docker, "exec", checked["cid"], "psql", "-U", USER, "-d", DBNAME, "-v",
+                      "ON_ERROR_STOP=1", "-c", f"ALTER DATABASE {DBNAME} SET walk.token = '{token}'"])
+        if stored.returncode != 0:
+            raise Refused(f"could not store the walk token: {stored.stderr.strip()[:300]}")
+        prove_listeners(checked)
     except BaseException:
         try:
             _teardown(folder, data, docker)
@@ -271,12 +375,15 @@ def cmd_run(folder: Path, argv: list[str]) -> int:
     _require_sandbox()
     command = allowed_command(argv)
     data = verify(folder)
+    prove_listeners(data)
     full = [SANDBOX_EXEC, "-p", sandbox_profile(data["port"]), *command]
     return subprocess.run(full, env=child_env(folder, dsn(data))).returncode
 
 
 def cmd_url(folder: Path) -> int:
-    print(dsn(verify(folder)))
+    data = verify(folder)
+    prove_listeners(data)
+    print(dsn(data))
     return 0
 
 

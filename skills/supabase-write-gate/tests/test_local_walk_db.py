@@ -21,10 +21,12 @@ import json
 import os
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -732,6 +734,187 @@ class UpCleansUpItsContainerOnFailure(unittest.TestCase):
                              next(c[c.index("--name") + 1] for c in self.calls if c[0] == "run"))
 
 
+def _fake_pg(family, host, token, auth=3, port=0):
+    """A minimal Postgres-protocol server: asks for `auth`, then answers the token query."""
+    server = socket.socket(family, socket.SOCK_STREAM)
+    server.bind((host, port))
+    server.listen(8)
+    def msg(conn):
+        head = b""
+        while len(head) < 5:
+            head += conn.recv(5 - len(head))
+        size = struct.unpack("!I", head[1:])[0]
+        body = b""
+        while len(body) < size - 4:
+            body += conn.recv(size - 4 - len(body))
+        return head[:1], body
+    def send(conn, kind, payload):
+        conn.sendall(kind + struct.pack("!I", len(payload) + 4) + payload)
+    def serve():
+        while True:
+            try:
+                conn = server.accept()[0]
+            except OSError:
+                return
+            try:
+                size = struct.unpack("!I", conn.recv(4))[0]
+                conn.recv(size - 4)
+                send(conn, b"R", struct.pack("!I", auth))
+                if auth == 3:
+                    msg(conn)
+                    send(conn, b"R", struct.pack("!I", 0))
+                elif auth != 0:
+                    continue
+                send(conn, b"Z", b"I")
+                msg(conn)
+                value = token.encode()
+                send(conn, b"D", struct.pack("!H", 1) + struct.pack("!i", len(value)) + value)
+                send(conn, b"C", b"SELECT 1\0")
+                send(conn, b"Z", b"I")
+            except OSError:
+                pass
+            finally:
+                conn.close()
+    threading.Thread(target=serve, daemon=True).start()
+    return server, server.getsockname()[1]
+
+
+class OnlyOurDatabaseAnswers(unittest.TestCase):
+    """Codex final round (RA-8946): the sandbox allows localhost:<port>, which is 127.0.0.1
+    AND [::1]. Before `run` (and `url`) each address must answer with the token `up` stored
+    in our container's database; anything else is refused before the migration starts."""
+    TOKEN = "0" * 32
+
+    def _both(self, token4, token6):
+        four, port = _fake_pg(socket.AF_INET, "127.0.0.1", token4)
+        try:
+            six, _ = _fake_pg(socket.AF_INET6, "::1", token6, port=port)
+        except OSError:
+            four.close()
+            self.skipTest("could not bind the same port on [::1]")
+        return four, six, port
+
+    def test_our_token_on_both_loopbacks_passes(self):   # positive control for the client
+        four, six, port = self._both(self.TOKEN, self.TOKEN)
+        try:
+            tdb.prove_listeners({"port": port, "token": self.TOKEN})
+        finally:
+            four.close()
+            six.close()
+
+    def test_a_foreign_database_on_ipv6_loopback_is_refused(self):
+        four, six, port = self._both(self.TOKEN, "f" * 32)
+        try:
+            with self.assertRaises(tdb.Refused):
+                tdb.prove_listeners({"port": port, "token": self.TOKEN})
+        finally:
+            four.close()
+            six.close()
+
+    def test_a_foreign_database_on_ipv4_loopback_is_refused(self):
+        four, six, port = self._both("f" * 32, self.TOKEN)
+        try:
+            with self.assertRaises(tdb.Refused):
+                tdb.prove_listeners({"port": port, "token": self.TOKEN})
+        finally:
+            four.close()
+            six.close()
+
+    def test_nothing_or_a_non_database_on_ipv6_is_refused(self):
+        four, port = _fake_pg(socket.AF_INET, "127.0.0.1", self.TOKEN)
+        try:
+            with self.assertRaises(tdb.Refused):     # nothing on [::1]
+                tdb.prove_listeners({"port": port, "token": self.TOKEN})
+            try:
+                plain = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+                plain.bind(("::1", port))
+            except OSError:
+                self.skipTest("could not bind the same port on [::1]")
+            plain.listen(8)
+            threading.Thread(target=lambda: plain.accept()[0].close(), daemon=True).start()
+            try:
+                with self.assertRaises(tdb.Refused):  # accepts, then closes: not a database
+                    tdb.prove_listeners({"port": port, "token": self.TOKEN})
+            finally:
+                plain.close()
+        finally:
+            four.close()
+
+    def test_an_authentication_up_never_sets_is_refused(self):
+        server, port = _fake_pg(socket.AF_INET, "127.0.0.1", self.TOKEN, auth=5)
+        try:
+            with self.assertRaises(tdb.Refused):
+                tdb._token_at("127.0.0.1", port)
+        finally:
+            server.close()
+
+    def test_run_checks_the_listeners_before_starting_the_child(self):
+        order = []
+        real = (tdb.verify, tdb.prove_listeners, tdb._require_sandbox, tdb.subprocess.run)
+        def refuse(data):
+            order.append("prove")
+            raise tdb.Refused("foreign")
+        tdb.verify = lambda folder: {"port": 5999, "token": self.TOKEN, "cid": "a" * 64}
+        tdb.prove_listeners, tdb._require_sandbox = refuse, (lambda: None)
+        tdb.subprocess.run = lambda *a, **k: order.append("child")
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                with self.assertRaises(tdb.Refused):
+                    tdb.cmd_run(Path(tmp), DEPLOY.split())
+                with self.assertRaises(tdb.Refused):
+                    tdb.cmd_url(Path(tmp))
+        finally:
+            tdb.verify, tdb.prove_listeners, tdb._require_sandbox, tdb.subprocess.run = real
+        self.assertEqual(order, ["prove", "prove"])
+
+    def test_verify_needs_the_port_held_on_both_loopbacks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            name = f"{tdb.LABEL}-{self.TOKEN[:12]}"
+            (folder / tdb.MARKER).write_text(tdb._marker_text(folder, name, self.TOKEN, 5999))
+            def world(bindings):
+                record = [{"Id": CID, "Config": {"Labels": {tdb.LABEL: self.TOKEN}},
+                           "State": {"Running": True},
+                           "NetworkSettings": {"Ports": {"5432/tcp": bindings}}}]
+                return lambda args, **kw: subprocess.CompletedProcess(args, 0, json.dumps(record), "")
+            v4 = {"HostIp": "127.0.0.1", "HostPort": "5999"}
+            v6 = {"HostIp": "::1", "HostPort": "5999"}
+            real = (tdb._sh, tdb._docker)
+            tdb._docker = lambda: "docker"
+            try:
+                for bindings in ([v4], [v6], [v4, v6, {"HostIp": "0.0.0.0", "HostPort": "5999"}]):
+                    tdb._sh = world(bindings)
+                    with self.assertRaises(tdb.Refused, msg=str(bindings)):
+                        tdb.verify(folder)
+                tdb._sh = world([v6, v4])
+                self.assertEqual(tdb.verify(folder)["cid"], CID)
+            finally:
+                tdb._sh, tdb._docker = real
+
+    def test_up_publishes_on_both_loopbacks(self):
+        calls = []
+        def fake_sh(args, **kw):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 1, "", "Error: No such object: x"
+                                               if args[1] == "inspect" else "stop here")
+        real = (tdb._sh, tdb._docker, tdb._require_sandbox)
+        tdb._sh, tdb._docker, tdb._require_sandbox = fake_sh, (lambda: "docker"), (lambda: None)
+        try:
+            with tempfile.TemporaryDirectory() as tmp, open(os.devnull, "w") as quiet:
+                real_err, sys.stderr = sys.stderr, quiet
+                try:
+                    with self.assertRaises(tdb.Refused):
+                        tdb.cmd_up(Path(tmp) / "walk-db")
+                finally:
+                    sys.stderr = real_err
+        finally:
+            tdb._sh, tdb._docker, tdb._require_sandbox = real
+        run = next(c for c in calls if c[1] == "run")
+        published = [run[i + 1] for i, a in enumerate(run) if a == "-p"]
+        port = published[0].split(":")[1]
+        self.assertEqual(published, [f"127.0.0.1:{port}:5432", f"[::1]:{port}:5432"])
+
+
 def _listener() -> tuple[socket.socket, int]:
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     server.bind(("127.0.0.1", 0))
@@ -841,6 +1024,7 @@ class EndToEnd(unittest.TestCase):
                 self.assertEqual(seen["direct"], dsn)
                 self.assertIsNone(seen["planted"])
                 self.assertEqual(seen["own"], "open")
+                self.assertEqual(seen["own6"], "open")
                 self.assertEqual(seen["other"], "refused")
                 self.assertEqual(seen["remote"], "refused")
                 # A marker pointed at another port (a tunnel, Supabase local) is refused.
@@ -861,6 +1045,55 @@ class EndToEnd(unittest.TestCase):
             gone = subprocess.run([tdb._docker(), "inspect", json.loads(original)["container"]],
                                   capture_output=True, text=True, timeout=60)
             self.assertNotEqual(gone.returncode, 0, "down left the container running")
+
+    def test_a_foreign_server_on_ipv6_loopback_never_receives_the_migration(self):
+        """Codex final round: a server planted on [::1] at the walk port. On eaa322ff the
+        container held only 127.0.0.1, the plant bound, `run` started and the child's
+        connection to [::1]:<port> reached the planted server. Now the container holds
+        [::1] too, so the plant cannot bind, and if it ever did, `run` would refuse."""
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "walk-db"
+            up = subprocess.run([sys.executable, str(LAUNCHER), "up", "--dir", str(folder)],
+                                capture_output=True, text=True, timeout=300)
+            self.assertEqual(up.returncode, 0, up.stderr)
+            accepted = []
+            planted = None
+            try:
+                port = tdb._marker(folder.resolve())["port"]
+                try:
+                    planted = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+                    planted.bind(("::1", port))
+                    planted.listen(8)
+                    def serve():
+                        while True:
+                            try:
+                                conn = planted.accept()[0]
+                            except OSError:
+                                return
+                            accepted.append(1)
+                            conn.close()
+                    threading.Thread(target=serve, daemon=True).start()
+                except OSError:
+                    planted.close()
+                    planted = None      # the walk container holds [::1]: the plant cannot bind
+                fake = Path(tmp) / "proj" / "node_modules" / ".bin" / "prisma"
+                fake.parent.mkdir(parents=True)
+                fake.write_text(f"#!{sys.executable}\n{PROBE}")
+                fake.chmod(0o755)
+                other, other_port = _listener()
+                run = subprocess.run([sys.executable, str(LAUNCHER), "run", "--dir", str(folder), "--",
+                                      str(fake), "migrate", "deploy"], capture_output=True, text=True,
+                                     timeout=120, env=dict(os.environ, OTHER_PORT=str(other_port)))
+                other.close()
+                time.sleep(0.5)
+                self.assertEqual(accepted, [], "the confined child reached the planted [::1] server")
+                if planted is not None:
+                    self.assertNotEqual(run.returncode, 0, "run started beside a foreign [::1] server")
+            finally:
+                if planted is not None:
+                    planted.close()
+                subprocess.run([sys.executable, str(LAUNCHER), "down", "--dir", str(folder)],
+                               capture_output=True, text=True, timeout=120)
 
 
 if __name__ == "__main__":

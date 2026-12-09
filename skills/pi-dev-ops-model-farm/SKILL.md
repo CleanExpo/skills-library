@@ -58,16 +58,18 @@ The `/nexus` skill dispatches to the farm via this decision table:
 
 | Skill | Gate Stakes | Default Worker | Fallback |
 |-------|-------------|----------------|----------|
-| `/judge` | Final approval | `claude-1` (Opus) | `claude-2` → OpenRouter |
-| `/boardroom` | Multi-model consensus | `claude-1`, `claude-2`, `codex-1` | Parallel OpenRouter |
+| `/judge` | Final approval | `claude-1` (Opus) | `claude-2` |
+| `/boardroom` | Multi-model consensus | `claude-1`, `claude-2`, `codex-1` | — |
 | `/tao-judge` | Loop termination | `claude-1` (Opus) | `claude-2` |
-| `/storm` | Deep multi-facet audit | `claude-2` (Sonnet) | OpenRouter |
-| `/spm` | Spec generation | `claude-3` | OpenRouter |
-| `/ceo-mode` | Board/strategic | `claude-3` (Sonnet) | OpenRouter |
-| `/cto` | Architecture decisions | `claude-2` | OpenRouter |
-| `/security-audit` | Security review | `claude-2` | OpenRouter |
+| `/storm` | Deep multi-facet audit | `claude-2` (Sonnet) | `claude-3` |
+| `/spm` | Spec generation | `claude-3` | `claude-2` |
+| `/ceo-mode` | Board/strategic | `claude-3` (Sonnet) | `claude-2` |
+| `/cto` | Architecture decisions | `claude-2` | `claude-3` |
+| `/security-audit` | Security review | `claude-2` | `claude-3` |
 | `/tao-loop` coding | Code generation | `codex-1` (o3) | `claude-2` |
 | Root `/tao` | Full autonomous mission | Farm round-robin | — |
+
+Every fallback is a subscription worker. When no worker in the row is available, stop and report; do not fall back to an API-key lane (CLAUDE.md, "Subscription accounts only").
 
 ## Operational Commands
 

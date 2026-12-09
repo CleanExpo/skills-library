@@ -36,7 +36,7 @@ Why: the vendor-routing register, 02-04/11/2026. Nine Codex rounds, about 50 fin
 
 ## Ownership, solo founder, Supabase and production identity: 20/11/2026
 
-Phill said these rules apply globally: every machine, every repo, every agent. They live in CLAUDE.md under "Ownership, Supabase and production identity" and, for the solo-founder and OpenRouter lines, under "Release and financial boundaries".
+Phill said these rules apply globally: every machine, every repo, every agent. Their binding text lives in CLAUDE.md under "Release and financial boundaries", directly after the subscription-only rule. This section keeps only the background.
 
 - Ownership: "without needing me to babysit you". "If something has a failure and it was merged, it's not on me, it's on you".
 - Solo founder: there is no second human. Asking for a second human approver stalls every PR; the second and third reviews are the independent model lanes, enforced by nexus/release-receipt.
@@ -44,9 +44,3 @@ Phill said these rules apply globally: every machine, every repo, every agent. T
 - Supabase: full authority, given six times on 20/11/2026. The supabase-write-gate break-glass file stays a hand-written founder file; that authority is exercised through reviewed migrations and the deploy pipeline, not by creating the file.
 - Production identity: a project named "prod" is not proof. `restoreassist-prod-2026` is the RestoreAssist sandbox; read the live app's configured project before acting.
 - Cheap checks first: "spend the time now to save 10x time later".
-
-## Binding text of the 20/11/2026 rules (moved out of CLAUDE.md for the byte budget; these still bind)
-
-- **Standing exception to the subscription-only rule: OpenRouter (founder, 19-20/11/2026).** Only `moonshotai/kimi-k3.1-pro` and `deepseek/deepseek-v4.1-flash-1017`: code review at $5/day, CARSI course research at $20/day. Corroboration only; never the independent shell-capable review. Every other OpenRouter use stays closed.
-- **Solo founder (20/11/2026):** Phill is the only human gate; never ask for a second human approver. Gates, receipt and Never self-certify are unchanged.
-- **Ownership, Supabase and production identity (20/11/2026):** own work from idea to shipped; ask Phill only for founder-only steps, in one list. Supabase authority is given: use reviewed migrations, never create the break-glass file. Prove production from the live app: `restoreassist-prod-2026` is the RestoreAssist sandbox.

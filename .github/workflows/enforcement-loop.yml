@@ -139,6 +139,10 @@ jobs:
       - name: estate-tidy safety suite
         run: python3 skills/estate-tidy/tests/test_estate_tidy.py
 
+      # New checkouts belong on the SSD (MacBook external SSD; PC C:, never the D: HDD).
+      - name: storage guard suite (Mac rules)
+        run: python3 hooks/PreToolUse/test_nexus_storage_guard.py
+
       # A suite that cannot fail is a green light wired to nothing. This
       # sabotages the code under test and REQUIRES each suite to go red — and
       # to go red via the specific test that owns that regression. If this step
@@ -195,3 +199,6 @@ jobs:
 
       - name: GREEN — native PowerShell estate-sync behaviour
         run: python skills/estate-sync/scripts/test_estate_sync.py
+
+      - name: storage guard suite (Windows rules, C allowed, D held)
+        run: python hooks/PreToolUse/test_nexus_storage_guard.py

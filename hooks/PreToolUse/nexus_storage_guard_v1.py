@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Storage guard for MacBook Claude Code worktrees and clones.
+"""Storage guard for Claude Code worktrees and clones.
 
-Rule: new checkouts live on the external SSD, never on the internal drive.
+Rule: new checkouts live on the SSD. MacBook: the external SSD, never the internal
+drive. Windows PC (09/12/2026): C: (Samsung SSD), never D: (a spinning HDD where
+deleting one node_modules took up to 2 hours). NEXUS_SSD overrides the root.
 
 - WorktreeCreate (Claude's own worktrees): this hook CREATES the git worktree
   under SSD_ROOT/claude-worktrees/<name> and prints its path, as the hook
   contract requires. SSD missing or too full -> exit 2 (creation fails).
-- PreToolUse/Bash: `git clone` / `git worktree add` is allowed only when every
-  target path resolves under SSD_ROOT. Unparseable or internal targets are held.
+- PreToolUse/Bash (and PowerShell on Windows): `git clone` / `git worktree add`
+  is allowed only when every target path resolves under SSD_ROOT. Unparseable or
+  off-SSD targets are held. Git Bash paths (/d/x) are read as drive paths (D:/x).
 
 Previous version (blocked everything) saved under
 ~/session-handoffs/backups/storage-guard-*/.
@@ -16,10 +19,12 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 
-SSD_ROOT = os.environ.get("NEXUS_SSD", "/Volumes/MacBook SSD EXT")
+WIN = os.name == "nt"
+SSD_ROOT = os.environ.get("NEXUS_SSD", "C:\\" if WIN else "/Volumes/MacBook SSD EXT")
 WT_ROOT = os.path.join(SSD_ROOT, "claude-worktrees")
 MIN_FREE_FRACTION = 0.10
 
@@ -41,23 +46,33 @@ VALUE_OPTS = {"-b", "-B", "--reason", "--orphan", "-o", "--origin", "--branch",
 def hold(reason):
     sys.stderr.write(
         "STORAGE GUARD HOLD: " + reason + " New checkouts must live on the "
-        "external SSD: pass an explicit target under '" + WT_ROOT + "/'.\n"
+        "SSD: pass an explicit target under '" + WT_ROOT + os.sep + "'.\n"
     )
     return 2
 
 
 def ssd_ok():
     if not os.path.ismount(SSD_ROOT):
-        return "External SSD " + SSD_ROOT + " is not mounted."
-    st = os.statvfs(SSD_ROOT)
-    if st.f_blocks == 0 or st.f_bavail / st.f_blocks < MIN_FREE_FRACTION:
-        return "External SSD has under 10% free."
+        return "SSD " + SSD_ROOT + " is not mounted."
+    du = shutil.disk_usage(SSD_ROOT)
+    if du.total == 0 or du.free / du.total < MIN_FREE_FRACTION:
+        return "SSD has under 10% free."
     return None
 
 
+MSYS_DRIVE = re.compile(r"^/([A-Za-z])(?=/|$)")
+
+
+def drive_path(path):
+    """Git Bash spells D:/x as /d/x; Windows Python would read that as C:/d/x."""
+    path = os.path.expanduser(path)
+    return MSYS_DRIVE.sub(lambda m: m.group(1) + ":", path) if WIN else path
+
+
 def on_ssd(path, cwd):
-    real = os.path.realpath(os.path.join(cwd, os.path.expanduser(path)))
-    return real.startswith(os.path.realpath(SSD_ROOT) + os.sep)
+    target = os.path.normcase(os.path.realpath(os.path.join(drive_path(cwd), drive_path(path))))
+    root = os.path.normcase(os.path.realpath(SSD_ROOT))
+    return target.startswith(root if root.endswith(os.sep) else root + os.sep)
 
 
 def positionals(tokens):
@@ -76,7 +91,11 @@ def positionals(tokens):
 
 def segment_targets(seg):
     """Return the target path(s) a create segment writes to, or None if unknown."""
-    tokens = shlex.split(seg)
+    if WIN:  # backslash is a path separator here, not an escape
+        tokens = [t[1:-1] if len(t) > 1 and t[0] == t[-1] and t[0] in "'\"" else t
+                  for t in shlex.split(seg, posix=False)]
+    else:
+        tokens = shlex.split(seg)
     low = [t.lower() for t in tokens]
     if "clone" in low:
         rest = positionals(tokens[low.index("clone") + 1:])
@@ -101,9 +120,16 @@ def check_bash(command, cwd):
         if not targets:
             return hold("Cannot tell where this clone/worktree goes.")
         if not all(on_ssd(t, cwd) for t in targets):
-            return hold("Clone/worktree target is not on the external SSD.")
+            return hold("Clone/worktree target is not on the SSD (Mac: external SSD; PC: C:).")
     problem = ssd_ok()
     return hold(problem) if problem else 0
+
+
+def check_tool(tool, command, cwd):
+    """Bash everywhere; PowerShell only on Windows, where it can run git too."""
+    if tool == "Bash" or (tool == "PowerShell" and WIN):
+        return check_bash(command, cwd)
+    return 0
 
 
 def git(args, cwd):
@@ -150,12 +176,13 @@ def main():
     if kind == "WorktreeCreate":
         return create_worktree(event)
     if kind == "PreToolUse":
-        if event.get("tool_name") != "Bash":
+        tool = event.get("tool_name")
+        if tool not in ("Bash", "PowerShell"):
             return 0
         tool_input = event.get("tool_input")
         if not isinstance(tool_input, dict) or not isinstance(tool_input.get("command"), str):
-            return hold("Bash tool lacks a readable command.")
-        return check_bash(tool_input["command"], event.get("cwd") or os.getcwd())
+            return hold(str(tool) + " tool lacks a readable command.")
+        return check_tool(tool, tool_input["command"], event.get("cwd") or os.getcwd())
     return 0
 
 

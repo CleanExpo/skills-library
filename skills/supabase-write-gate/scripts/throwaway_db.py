@@ -261,6 +261,7 @@ def cmd_up(folder: Path) -> int:
             time.sleep(1)
         else:
             raise Refused("the database did not become ready within 90 seconds")
+        checked = verify(folder)   # inside: a container that fails its check is torn down too
     except BaseException:
         try:
             _teardown(folder, data, docker)
@@ -268,8 +269,7 @@ def cmd_up(folder: Path) -> int:
             print(f"throwaway_db: could not prove {name} is gone, so {folder} is kept; "
                   f"run `down` on it ({why})", file=sys.stderr)
         raise
-    data = verify(folder)
-    print(dsn(data))
+    print(dsn(checked))
     return 0
 
 

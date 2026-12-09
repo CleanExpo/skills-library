@@ -511,6 +511,55 @@ class UpLeavesNothingBehindOnFailure(unittest.TestCase):
         name = next(c[c.index("--name") + 1] for c in self.calls if c[0] == "run")
         self.assertIn(["rm", "-f", "-v", name], self.calls)
 
+    @staticmethod
+    def _wide_binding_world(rm_unproven=False):
+        """Docker starts the container but publishes it on 0.0.0.0: `up`'s own check fails."""
+        state = {"label": None, "rm": False}
+        def fake_sh(args):
+            verb = args[1]
+            if verb == "run":
+                state["label"] = args[args.index("--label") + 1].split("=", 1)[1]
+                state["port"] = args[args.index("-p") + 1].split(":")[1]
+                return subprocess.CompletedProcess(args, 0, "id", "")
+            if verb == "exec":
+                return subprocess.CompletedProcess(args, 0, "", "")
+            if verb == "inspect":
+                if state["rm"] and rm_unproven:
+                    return subprocess.CompletedProcess(args, 1, "", "Cannot connect to the Docker daemon")
+                if state["label"] is None:
+                    return subprocess.CompletedProcess(args, 1, "", "Error: No such object: x")
+                return subprocess.CompletedProcess(args, 0, json.dumps([{
+                    "Config": {"Labels": {tdb.LABEL: state["label"]}}, "State": {"Running": True},
+                    "NetworkSettings": {"Ports": {"5432/tcp": [
+                        {"HostIp": "0.0.0.0", "HostPort": state["port"]}]}}}]), "")
+            if verb == "rm":
+                state["rm"] = True
+                state["label"] = None
+                return subprocess.CompletedProcess(args, 0, "", "")
+            raise AssertionError(args)
+        return fake_sh
+
+    def test_a_container_that_fails_ups_own_check_is_torn_down(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "walk-db"
+            with self.assertRaises(tdb.Refused):
+                self._up(folder, self._wide_binding_world())
+            self.assertFalse(folder.exists())
+        name = next(c[c.index("--name") + 1] for c in self.calls if c[0] == "run")
+        self.assertIn(["rm", "-f", "-v", name], self.calls)
+        self.assertEqual(self.calls[-1][0], "inspect")   # removal proven, not assumed
+
+    def test_a_failed_check_keeps_the_marker_when_removal_cannot_be_proven(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "walk-db"
+            with self.assertRaises(tdb.Refused), open(os.devnull, "w") as quiet:
+                real, sys.stderr = sys.stderr, quiet
+                try:
+                    self._up(folder, self._wide_binding_world(rm_unproven=True))
+                finally:
+                    sys.stderr = real
+            self.assertTrue((folder / tdb.MARKER).exists())
+
     def test_interrupted_up_keeps_the_marker_when_docker_cannot_be_asked(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp) / "walk-db"

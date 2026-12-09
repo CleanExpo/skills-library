@@ -59,11 +59,7 @@ Before git push, gh pr create, gh pr ready or gh pr merge, read and satisfy skil
 
 **Standing exception: TypeSafe Jev API is authorised (founder, 28/10/2026).** Agents may call TypeSafe Jev (`api.typesafe.ai`, model `jev-latest`) with `TYPESAFE_API_KEY` for triage of missing tests, enhancements, security and speed work, without asking again. Limits that still bind: $20/day cap with a hard `--max-usd` on every run; only files in a committed `.jev-approved.json` are sent; Jev answers are advisory and never clear or block an action; CCW code or data only with Toby's written approval. The key is read from its store at run time (Keychain item `typesafe-api-key`, or the Pi-Dev-Ops Vercel/GitHub secret) and is never written into code, prompts, logs or this file. This exception covers Jev only; every other API-key lane stays forbidden.
 
-**Standing exception to the subscription-only rule: OpenRouter (founder, 19-20/11/2026).** Only `moonshotai/kimi-k3.1-pro` and `deepseek/deepseek-v4.1-flash-1017`: code review at $5/day, CARSI course research at $20/day. Corroboration only; never the independent shell-capable review. Every other OpenRouter use stays closed.
-
-**Solo founder (20/11/2026):** Phill is the only human gate; never ask for a second human approver. Gates, receipt and Never self-certify are unchanged.
-
-**Ownership, Supabase and production identity (20/11/2026):** own work from idea to shipped; ask Phill only for founder-only steps, in one list. Supabase authority is given: use reviewed migrations, never create the break-glass file. Prove production from the live app: `restoreassist-prod-2026` is the RestoreAssist sandbox.
+20/11/2026 rules: see founder-rule-background.md
 
 Use current installed lane_registry.py to discover eligible review lanes. Diagnose the first unavailable lane and choose the next explicitly; exhaust authorized independent lanes before calling review unavailable. Do not repeatedly run a default chain into a metered lane. Free/included subscription capacity comes first; current zero-incremental-spend tasks prohibit metered fallback. Claude/ChatGPT subscription access has limits. Authentication status, a configured model, process exit zero, and a token estimate each prove only that observation. Inspect the actual complete report and current account/quota evidence. Never buy credits or switch subscription work to API-key billing to resolve a usage/authentication error.
 
@@ -204,7 +200,7 @@ Do not: start from an old checkout, an unpublished local dump, or remembered ins
 
 Phill explicitly requires agents to keep working within guardrails instead of repeatedly stopping to ask. Apply the existing user authorisation across turns and handoffs. Before asking, check whether the exact scope is already approved and whether an actual unsafe or unavailable action is next.
 
-- Inside a locked Done contract (without one, build the contract first), proceed with necessary read-only inspection, reversible local edits, tests, media edits using existing files, browser verification, and private review preparation. Do not ask permission for these routine steps.
+- Proceed with necessary read-only inspection, reversible local edits, tests, media edits using existing files, browser verification, and private review preparation. Do not ask permission for these routine steps.
 - Do not repeat an approval request while its scope, destination, allowance and risk remain unchanged. Keep observed usage and remaining allowance in the owning board card. Never interpret an approval as authorising new purchases, overages, upgrades or paid retries.
 - Scope a blocker to the affected action. Continue independent authorised work. Owner visual acceptance and release gates constrain final acceptance/publication, not local correction or private preview.
 - On a failure, inspect the actual cause, preserve evidence and make a bounded, discriminating repair under RELIABILITY-RULE.md. Its diagnostic counters constrain repeated failed strategies; they are not a quota on ordinary edits, successful tests or unrelated work. Do not reset counters, bypass refused tools, disable security or weaken release protections.

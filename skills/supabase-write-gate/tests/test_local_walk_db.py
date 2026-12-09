@@ -51,6 +51,8 @@ DEPLOY = "npx --no-install prisma migrate deploy"
 TRUSTED = ("/usr/bin/python3", "/opt/homebrew/bin/python3", "/usr/local/bin/python3")
 PY = next((p for p in TRUSTED if os.path.exists(p)), TRUSTED[0])
 RUN = f'{PY} -I -S "{L}"'
+# The Id docker reports for the walk container in the fakes; cleanup removes by Id.
+CID = "a" * 64
 
 
 class GatePermitsOnlyTheLauncher(unittest.TestCase):
@@ -371,7 +373,7 @@ class DownProvesOwnership(unittest.TestCase):
             tdb._sh, tdb._docker = real_sh, real_docker
 
     def _inspect(self, label):
-        return (0, json.dumps([{"Config": {"Labels": {tdb.LABEL: label}}}]), "")
+        return (0, json.dumps([{"Id": CID, "Config": {"Labels": {tdb.LABEL: label}}}]), "")
 
     def test_foreign_container_is_not_removed(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -410,7 +412,7 @@ class DownProvesOwnership(unittest.TestCase):
             code, calls = self._run(folder, [self._inspect(self.TOKEN), (0, self.NAME, ""),
                                              (1, "", "Error: No such object")])
             self.assertEqual(code, 0)
-            self.assertIn(["rm", "-f", "-v", self.NAME], calls)
+            self.assertIn(["rm", "-f", "-v", CID], calls)
             self.assertTrue((folder / tdb.MARKER).exists())
             self.assertTrue((folder / "empty.env").exists())
             self.assertTrue((folder / "keep.txt").exists())
@@ -422,6 +424,25 @@ class DownProvesOwnership(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual(sorted(p.name for p in folder.iterdir()), [tdb.EMPTY_ENV, tdb.MARKER])
             self.assertEqual(len(calls), 1)
+
+    def test_removal_targets_the_inspected_id_not_the_name(self):
+        # A container renamed into our name after the label check must not be the one removed.
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = self._folder(tmp)
+            code, calls = self._run(folder, [self._inspect(self.TOKEN), (0, CID, ""), self.GONE])
+            self.assertEqual(code, 0)
+            self.assertEqual(calls[1], ["rm", "-f", "-v", CID])
+            self.assertEqual(calls[2], ["inspect", CID])          # gone is proven for that Id
+            self.assertNotIn(["rm", "-f", "-v", self.NAME], calls)
+
+    def test_no_container_id_removes_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = self._folder(tmp)
+            no_id = (0, json.dumps([{"Config": {"Labels": {tdb.LABEL: self.TOKEN}}}]), "")
+            replies = [no_id, (0, "", ""), self.GONE]
+            with self.assertRaises(tdb.Refused):
+                self._run(folder, replies)
+            self.assertEqual(len(replies), 2, "docker rm ran without a container Id")
 
     def test_a_marker_copied_into_another_folder_acts_on_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -504,11 +525,11 @@ class CleanupNeverDeletesAFile(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             folder = self._folder(tmp)
             before = self._snapshot(folder)
-            inspect = (0, json.dumps([{"Config": {"Labels": {tdb.LABEL: self.TOKEN}}}]), "")
+            inspect = (0, json.dumps([{"Id": CID, "Config": {"Labels": {tdb.LABEL: self.TOKEN}}}]), "")
             (code, calls), deletes = self._guarded(
                 lambda: self._down(folder, [inspect, (0, self.NAME, ""), self.GONE]))
             self.assertEqual(code, 0)
-            self.assertIn(["rm", "-f", "-v", self.NAME], calls)
+            self.assertIn(["rm", "-f", "-v", CID], calls)
             self.assertEqual(deletes, [])
             self.assertTrue(folder.is_dir())
             self.assertEqual(self._snapshot(folder), before)
@@ -548,7 +569,7 @@ class CleanupNeverDeletesAFile(unittest.TestCase):
                 if state["label"] is None:
                     return subprocess.CompletedProcess(args, 1, "", "Error: No such object: x")
                 return subprocess.CompletedProcess(
-                    args, 0, json.dumps([{"Config": {"Labels": {tdb.LABEL: state["label"]}}}]), "")
+                    args, 0, json.dumps([{"Id": CID, "Config": {"Labels": {tdb.LABEL: state["label"]}}}]), "")
             if verb == "rm":
                 state["label"] = None
                 return subprocess.CompletedProcess(args, 0, "", "")
@@ -575,7 +596,7 @@ class CleanupNeverDeletesAFile(unittest.TestCase):
             self.assertFalse(word in source, f"launcher still contains {word}")
 
 
-class UpLeavesNothingBehindOnFailure(unittest.TestCase):
+class UpCleansUpItsContainerOnFailure(unittest.TestCase):
     """`up` writes its marker before the container exists, and a failed `up` removes its
     container only through the same proven teardown as `down`; the folder always stays."""
 
@@ -596,7 +617,7 @@ class UpLeavesNothingBehindOnFailure(unittest.TestCase):
                 if state["label"] is None:
                     return subprocess.CompletedProcess(args, 1, "", "Error: No such object: x")
                 return subprocess.CompletedProcess(
-                    args, 0, json.dumps([{"Config": {"Labels": {tdb.LABEL: state["label"]}}}]), "")
+                    args, 0, json.dumps([{"Id": CID, "Config": {"Labels": {tdb.LABEL: state["label"]}}}]), "")
             if verb == "rm":
                 state["label"] = None
                 return subprocess.CompletedProcess(args, 0, "", "")
@@ -644,7 +665,8 @@ class UpLeavesNothingBehindOnFailure(unittest.TestCase):
                 self._up(folder, self._docker_world())
             self.assertTrue((folder / tdb.MARKER).exists())
         name = next(c[c.index("--name") + 1] for c in self.calls if c[0] == "run")
-        self.assertIn(["rm", "-f", "-v", name], self.calls)
+        self.assertIn(["rm", "-f", "-v", CID], self.calls)
+        self.assertTrue(any(c[0] == "run" and name in c for c in self.calls))
 
     @staticmethod
     def _wide_binding_world(rm_unproven=False):
@@ -664,7 +686,7 @@ class UpLeavesNothingBehindOnFailure(unittest.TestCase):
                 if state["label"] is None:
                     return subprocess.CompletedProcess(args, 1, "", "Error: No such object: x")
                 return subprocess.CompletedProcess(args, 0, json.dumps([{
-                    "Config": {"Labels": {tdb.LABEL: state["label"]}}, "State": {"Running": True},
+                    "Id": CID, "Config": {"Labels": {tdb.LABEL: state["label"]}}, "State": {"Running": True},
                     "NetworkSettings": {"Ports": {"5432/tcp": [
                         {"HostIp": "0.0.0.0", "HostPort": state["port"]}]}}}]), "")
             if verb == "rm":
@@ -681,7 +703,8 @@ class UpLeavesNothingBehindOnFailure(unittest.TestCase):
                 self._up(folder, self._wide_binding_world())
             self.assertTrue((folder / tdb.MARKER).exists())
         name = next(c[c.index("--name") + 1] for c in self.calls if c[0] == "run")
-        self.assertIn(["rm", "-f", "-v", name], self.calls)
+        self.assertIn(["rm", "-f", "-v", CID], self.calls)
+        self.assertTrue(any(c[0] == "run" and name in c for c in self.calls))
         self.assertEqual(self.calls[-1][0], "inspect")   # removal proven, not assumed
 
     def test_a_failed_check_keeps_the_marker_when_removal_cannot_be_proven(self):

@@ -159,7 +159,7 @@ def verify(folder: Path) -> dict:
     data = _marker(folder)
     info = _container_state(_docker(), data["container"])
     if info is None:
-        raise Refused(f"container {data['container']} does not exist; run `up` again")
+        raise Refused(f"container {data['container']} does not exist; run `up` with a new folder")
     if (info.get("Config", {}).get("Labels") or {}).get(LABEL) != data["token"]:
         raise Refused("the container's label does not match the token in the marker")
     if not info.get("State", {}).get("Running"):
@@ -295,14 +295,20 @@ def _teardown(folder: Path, data: dict, docker: str, container_started: bool = T
     """The one removal path, for `down` and for a failed `up`: the container only.
 
     Refused on any doubt. Never deletes a file or a folder (Phill's ruling, 09/12/2026).
+    The container is removed by the Id from the same inspect record whose label was
+    checked, never by name: a container renamed into our name after the check is not the
+    one removed, and "gone" is then proven for that same Id.
     """
     info = _container_state(docker, data["container"]) if container_started else None
     if info is not None:
         if (info.get("Config", {}).get("Labels") or {}).get(LABEL) != data["token"]:
             raise Refused("the container's label does not match the token in the marker; nothing removed")
-        removed = _sh([docker, "rm", "-f", "-v", data["container"]])
-        if _container_state(docker, data["container"]) is not None:
-            raise Refused(f"docker did not remove {data['container']}; run `down` again "
+        cid = info.get("Id")
+        if not (isinstance(cid, str) and re.fullmatch(r"[0-9a-f]{64}", cid)):
+            raise Refused(f"docker inspect {data['container']} gave no container Id; nothing removed")
+        removed = _sh([docker, "rm", "-f", "-v", cid])
+        if _container_state(docker, cid) is not None:
+            raise Refused(f"docker did not remove {data['container']} ({cid[:12]}); run `down` again "
                           f"({removed.stderr.strip()[:200]})")
     print(f"throwaway_db: no walk database container is left for {folder}; the folder is left "
           f"in place, remove it yourself when you no longer need it", file=sys.stderr)
@@ -315,7 +321,11 @@ def main(argv: list[str] | None = None) -> int:
         cut = argv.index("--")
         argv, rest = argv[:cut], argv[cut + 1:]
     # No abbreviations and no option but --dir: nothing else the caller types reaches docker.
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], allow_abbrev=False)
+    parser = argparse.ArgumentParser(
+        description=__doc__.split("\n\n")[0], allow_abbrev=False,
+        epilog="up creates a new --dir and starts the walk database; run migrates it; url prints "
+               "its address; down stops and removes only the walk database container. Nothing "
+               "deletes a file or a folder: --dir is left in place for you to remove.")
     parser.add_argument("action", choices=("up", "run", "url", "down"))
     parser.add_argument("--dir", required=True, type=Path)
     args = parser.parse_args(argv)

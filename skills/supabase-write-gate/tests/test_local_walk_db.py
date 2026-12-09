@@ -19,6 +19,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shlex
 import shutil
 import socket
 import struct
@@ -946,6 +947,17 @@ print(json.dumps({"url": url, "direct": os.environ.get("DIRECT_URL"),
 """.replace("import os,", "import json, os,")
 
 
+def _write_fake_prisma(fake: Path) -> None:
+    """A stand-in prisma that runs PROBE. Started through /bin/sh with a quoted exec, never
+    a `#!<python>` line: a shebang cannot hold a space, and the CI runner's Python lives under
+    a drive path with spaces, where a `#!` line made the script impossible to start (rc 71)."""
+    fake.parent.mkdir(parents=True)
+    probe = fake.parent / "probe.py"
+    probe.write_text(PROBE)
+    fake.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(probe))} \"$@\"\n")
+    fake.chmod(0o755)
+
+
 @unittest.skipUnless(DARWIN, "sandbox-exec is macOS only; elsewhere the launcher refuses (tested below)")
 class SandboxConfinesTheChild(unittest.TestCase):
     def test_profile_allows_only_its_port(self):
@@ -1007,9 +1019,7 @@ class EndToEnd(unittest.TestCase):
                 dsn = up.stdout.strip()
                 self.assertRegex(dsn, r"\Apostgresql://walk:walk@127\.0\.0\.1:\d+/walk\Z")
                 fake = Path(tmp) / "proj" / "node_modules" / ".bin" / "prisma"
-                fake.parent.mkdir(parents=True)
-                fake.write_text(f"#!{sys.executable}\n{PROBE}")
-                fake.chmod(0o755)
+                _write_fake_prisma(fake)
                 other, other_port = _listener()
                 env = dict(os.environ, OTHER_PORT=str(other_port),
                            SUPABASE_DB_URL="postgresql://p@db.abc.supabase.co/postgres",
@@ -1077,9 +1087,7 @@ class EndToEnd(unittest.TestCase):
                     planted.close()
                     planted = None      # the walk container holds [::1]: the plant cannot bind
                 fake = Path(tmp) / "proj" / "node_modules" / ".bin" / "prisma"
-                fake.parent.mkdir(parents=True)
-                fake.write_text(f"#!{sys.executable}\n{PROBE}")
-                fake.chmod(0o755)
+                _write_fake_prisma(fake)
                 other, other_port = _listener()
                 run = subprocess.run([sys.executable, str(LAUNCHER), "run", "--dir", str(folder), "--",
                                       str(fake), "migrate", "deploy"], capture_output=True, text=True,
@@ -1089,6 +1097,12 @@ class EndToEnd(unittest.TestCase):
                 self.assertEqual(accepted, [], "the confined child reached the planted [::1] server")
                 if planted is not None:
                     self.assertNotEqual(run.returncode, 0, "run started beside a foreign [::1] server")
+                else:
+                    # Not vacuous: the confined child must actually have run and reached
+                    # [::1] at the walk port, which only our container can be holding.
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    seen = json.loads(run.stdout.strip().splitlines()[-1])
+                    self.assertEqual(seen["own6"], "open")
             finally:
                 if planted is not None:
                     planted.close()

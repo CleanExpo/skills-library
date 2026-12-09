@@ -131,9 +131,11 @@ installed path:
 ```
 
 `up` prints `postgresql://walk:walk@127.0.0.1:<port>/walk`; `url` prints it again for the
-local app server; `down` removes the container, then each file only if it is still exactly
-what `up` wrote, and the folder only if nothing else is in it. On any doubt (Docker cannot
-be asked, a file was changed) it keeps things and says so. Write the interpreter and the
+local app server; `down` stops and removes the walk database container, once Docker shows it
+carries the folder's token, and nothing else. It never deletes a file or a folder: the
+folder and its marker are left in place, and removing them is your step when you no longer
+need them (`down` says so). If Docker cannot be asked, it removes nothing and says so; run
+`down` again. Write the interpreter and the
 launcher path in full: the gate reads the command text, so a `$VAR` standing for either is
 not recognised.
 
@@ -142,8 +144,9 @@ not recognised.
 127.0.0.1 only, labelled with a random token kept in the folder. The marker also records the folder it was
 written for, so a copy in another folder acts on nothing. `up` writes the marker before the
 container exists, so no container is ever left that nothing records; if `up` fails or is
-interrupted it removes things only through the same proven teardown as `down`, and on any
-doubt it keeps the folder and tells you to run `down`. Docker runs outside the
+interrupted it removes its container only through the same proven teardown as `down`; the
+folder always stays, and if the container's removal cannot be proven it tells you to run
+`down`. Docker runs outside the
 sandbox, so nothing about it is the caller's choice: there is no image option, and Docker
 is run from its install location with a fixed environment. `run`
 checks that the container is still that one, sets `DATABASE_URL` and `DIRECT_URL` to it,

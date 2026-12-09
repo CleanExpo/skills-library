@@ -17,7 +17,7 @@ So this launcher does not trust what a command says. It enforces where it can go
         Docker container (the image CI uses, pinned by digest) published on 127.0.0.1 only,
         on a free port, labelled with a random token. The marker (token, port, the folder's
         own path) is written BEFORE the container starts; a failed or interrupted `up` goes
-        through the same proven teardown as `down` and keeps the marker on any doubt.
+        through the same proven teardown as `down`.
   run   checks that the container in --dir is still the one it started (label, running,
         published on 127.0.0.1 at the recorded port), then runs ONE allow-listed migration
         command with DATABASE_URL and DIRECT_URL set to that database, every other
@@ -25,7 +25,9 @@ So this launcher does not trust what a command says. It enforces where it can go
         process tree confined by macOS sandbox-exec to outbound connections to that one
         port. Whatever the project's config reads, the only database it can reach is this one.
   url   prints the connection string, for the app's own local server.
-  down  removes the container, then only the files `up` wrote, then --dir if it is empty.
+  down  stops and removes the container this folder's marker names, once it is proven to
+        be ours, and nothing else. It never deletes a file or a folder: --dir and the
+        marker are left in place for you to remove when you no longer need them.
 
 The gate permits `<absolute python3> -I -S <this file> ...` only at this exact installed path, next to the
 gate itself; a copy elsewhere is judged like any other script. Without sandbox-exec
@@ -113,9 +115,12 @@ def _sh(args: list[str], **kw) -> subprocess.CompletedProcess:
     return subprocess.run(args, text=True, capture_output=True, env=env, **kw)
 
 
-# REMOVE ONLY WHAT IS PROVABLY OURS; ON ANY DOUBT, KEEP IT (Codex rounds 1 and 2, RA-8946).
-# Two readers own every cleanup decision: _container_state for the container and
-# _remove_own_file for a file. Nothing else deletes.
+# CLEANUP REMOVES ONE THING: OUR OWN CONTAINER (Codex rounds 1 to 4, RA-8946; Phill's
+# ruling 09/12/2026). Every earlier finding against cleanup was a file deletion that could
+# not be fully proven safe (the last was a swap between the ownership read and the
+# delete). So the launcher deletes no file and no folder at all: _teardown removes only
+# the container, after _container_state proves it carries our token, and the folder is
+# left for the user. Nothing in this file deletes a file or a folder.
 def _container_state(docker: str, name: str) -> dict | None:
     """The container's inspect record, or None only when docker says it does not exist.
 
@@ -131,17 +136,6 @@ def _container_state(docker: str, name: str) -> dict | None:
     if re.search(r"\bno such (?:object|container)\b", seen.stderr + seen.stdout, re.I):
         return None
     raise Refused(f"docker could not be asked about {name}; nothing removed ({seen.stderr.strip()[:200]})")
-
-
-def _remove_own_file(path: Path, expected: bytes) -> bool:
-    """Delete path only if it is a plain file (not a link) holding exactly what we wrote."""
-    try:
-        if not path.is_file() or path.is_symlink() or path.read_bytes() != expected:
-            return False
-    except OSError:
-        return False
-    path.unlink()
-    return True
 
 
 def _marker(folder: Path) -> dict:
@@ -217,13 +211,13 @@ def sandbox_profile(port: int) -> str:
 
 
 def _write_new(path: Path, text: str) -> None:
-    """Create path; never overwrite. Only files made this way are ever removed by `down`."""
+    """Create path; never overwrite, never follow a link. Nothing here ever deletes it."""
     with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "w") as out:
         out.write(text)
 
 
 def _marker_text(folder: Path, name: str, token: str, port: int) -> str:
-    """The marker's exact bytes; `down` removes the marker only if they are unchanged."""
+    """The marker's exact bytes: the container it names, its token, port and folder."""
     return json.dumps({"container": name, "token": token, "port": port, "image": IMAGE,
                        "folder": str(folder)}, indent=2) + "\n"
 
@@ -240,7 +234,7 @@ def cmd_up(folder: Path) -> int:
     data = {"container": f"{LABEL}-{token[:12]}", "token": token, "port": _free_port()}
     # The marker is written BEFORE the container exists, so there is never a container
     # nothing records. Any failure or interrupt after this point goes through _teardown,
-    # the same proven removal `down` uses; on doubt it keeps the marker for `down`.
+    # the same container-only removal `down` uses; the folder and its files stay.
     try:
         _write_new(folder / MARKER, _marker_text(folder, data["container"], token, data["port"]))
         _write_new(folder / EMPTY_ENV, "")
@@ -266,8 +260,8 @@ def cmd_up(folder: Path) -> int:
         try:
             _teardown(folder, data, docker)
         except Refused as why:
-            print(f"throwaway_db: could not prove {name} is gone, so {folder} is kept; "
-                  f"run `down` on it ({why})", file=sys.stderr)
+            print(f"throwaway_db: could not prove {name} is gone; run `down` on {folder} "
+                  f"({why})", file=sys.stderr)
         raise
     print(dsn(checked))
     return 0
@@ -287,38 +281,31 @@ def cmd_url(folder: Path) -> int:
 
 
 def cmd_down(folder: Path) -> int:
-    """Remove the container this folder's marker names, then only the launcher's own files.
+    """Stop and remove the container this folder's marker names; delete nothing else.
 
-    Every step needs proof, and doubt keeps things (Codex rounds 1 and 2, RA-8946):
-    the container must carry the marker's token before it is removed; it must then be
-    reported absent by docker itself (_container_state) before the marker goes, because
-    the marker is the only handle to a container left running; each file goes only if
-    it is still exactly what `up` wrote (_remove_own_file); the folder only once empty.
+    The container must carry the marker's token before it is removed, and docker itself
+    must then report it absent (_container_state); any doubt is Refused. The folder, the
+    marker and every other file are left in place: removing them is the user's step.
     """
     _teardown(folder, _marker(folder), _docker())
     return 0
 
 
 def _teardown(folder: Path, data: dict, docker: str, container_started: bool = True) -> None:
-    """The one removal path, for `down` and for a failed `up`. Refused on any doubt."""
+    """The one removal path, for `down` and for a failed `up`: the container only.
+
+    Refused on any doubt. Never deletes a file or a folder (Phill's ruling, 09/12/2026).
+    """
     info = _container_state(docker, data["container"]) if container_started else None
     if info is not None:
         if (info.get("Config", {}).get("Labels") or {}).get(LABEL) != data["token"]:
             raise Refused("the container's label does not match the token in the marker; nothing removed")
         removed = _sh([docker, "rm", "-f", "-v", data["container"]])
         if _container_state(docker, data["container"]) is not None:
-            raise Refused(f"docker did not remove {data['container']}; the marker is kept so `down` "
-                          f"can be run again ({removed.stderr.strip()[:200]})")
-    kept = [name for name, expected in
-            ((MARKER, _marker_text(folder, data["container"], data["token"], data["port"]).encode()),
-             (EMPTY_ENV, b""))
-            if (folder / name).exists() and not _remove_own_file(folder / name, expected)]
-    for name in kept:
-        print(f"throwaway_db: {folder / name} is not the file `up` wrote; left in place", file=sys.stderr)
-    try:
-        folder.rmdir()
-    except OSError:
-        print(f"throwaway_db: {folder} still holds other files; left in place", file=sys.stderr)
+            raise Refused(f"docker did not remove {data['container']}; run `down` again "
+                          f"({removed.stderr.strip()[:200]})")
+    print(f"throwaway_db: no walk database container is left for {folder}; the folder is left "
+          f"in place, remove it yourself when you no longer need it", file=sys.stderr)
 
 
 def main(argv: list[str] | None = None) -> int:

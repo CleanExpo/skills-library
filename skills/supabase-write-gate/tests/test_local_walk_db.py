@@ -261,7 +261,7 @@ class NothingTheCallerChoosesRunsOutsideTheSandbox(unittest.TestCase):
                 self.assertEqual(calls, [])
                 with self.assertRaises(tdb.Refused):
                     tdb.cmd_up(Path(tmp) / "walk-db")
-                self.assertFalse((Path(tmp) / "walk-db").exists())
+                self.assertTrue((Path(tmp) / "walk-db" / tdb.MARKER).exists())   # left for the user
         finally:
             tdb._sh, tdb._docker, tdb._require_sandbox = real
         self.assertEqual(calls[0][-1], tdb.IMAGE)
@@ -307,7 +307,7 @@ class NothingTheCallerChoosesRunsOutsideTheSandbox(unittest.TestCase):
 
 
 class DownProvesOwnership(unittest.TestCase):
-    """`down` removes only what `up` made, and keeps the marker until the container is gone."""
+    """`down` removes only the container `up` made, on proof, and never a file."""
     TOKEN = "0" * 32
     NAME = f"{tdb.LABEL}-{TOKEN[:12]}"
 
@@ -335,7 +335,7 @@ class DownProvesOwnership(unittest.TestCase):
             code, _ = self._run(folder, [self.GONE])
             self.assertEqual(code, 0)
             self.assertEqual((folder / tdb.EMPTY_ENV).read_text(), "caller data")
-            self.assertFalse((folder / tdb.MARKER).exists())
+            self.assertTrue((folder / tdb.MARKER).exists())
 
     def test_edited_marker_is_kept(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -403,7 +403,7 @@ class DownProvesOwnership(unittest.TestCase):
                 self._run(folder, [(1, "", "Cannot connect to the Docker daemon")])
             self.assertTrue((folder / tdb.MARKER).exists())
 
-    def test_own_container_removed_then_only_own_files(self):
+    def test_own_container_removed_and_every_file_left(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = self._folder(tmp)
             (folder / "keep.txt").write_text("caller's file")
@@ -411,16 +411,16 @@ class DownProvesOwnership(unittest.TestCase):
                                              (1, "", "Error: No such object")])
             self.assertEqual(code, 0)
             self.assertIn(["rm", "-f", "-v", self.NAME], calls)
-            self.assertFalse((folder / tdb.MARKER).exists())
-            self.assertFalse((folder / "empty.env").exists())
+            self.assertTrue((folder / tdb.MARKER).exists())
+            self.assertTrue((folder / "empty.env").exists())
             self.assertTrue((folder / "keep.txt").exists())
 
-    def test_container_already_gone_clears_the_folder(self):
+    def test_container_already_gone_leaves_the_folder(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = self._folder(tmp)
             code, calls = self._run(folder, [(1, "", "Error: No such object: x")])
             self.assertEqual(code, 0)
-            self.assertFalse(folder.exists())
+            self.assertEqual(sorted(p.name for p in folder.iterdir()), [tdb.EMPTY_ENV, tdb.MARKER])
             self.assertEqual(len(calls), 1)
 
     def test_a_marker_copied_into_another_folder_acts_on_nothing(self):
@@ -440,9 +440,144 @@ class DownProvesOwnership(unittest.TestCase):
             self.assertTrue((copy / tdb.MARKER).exists())
 
 
+class CleanupNeverDeletesAFile(unittest.TestCase):
+    """RA-8946 round 4 (Phill's ruling, 09/12/2026): `down` and a failed `up` remove the
+    launcher's own container and nothing else. Every file and the folder stay, so there is
+    no read-then-delete window for a swapped-in file to fall into.
+
+    On 5d54976c this fails: `down` deleted the marker and empty.env (including a file the
+    caller swapped in with identical bytes) and then the folder."""
+    TOKEN = "0" * 32
+    NAME = f"{tdb.LABEL}-{TOKEN[:12]}"
+    GONE = (1, "", "Error: No such object: x")
+
+    @staticmethod
+    def _snapshot(folder):
+        return {p.name: (p.is_symlink(), p.read_bytes() if p.is_file() else None)
+                for p in sorted(folder.iterdir())}
+
+    def _guarded(self, action):
+        """Run action with every delete primitive replaced by one that records and refuses."""
+        deletes = []
+        def refuse(name):
+            def deny(*args, **kwargs):
+                deletes.append((name, args))
+                raise AssertionError(f"cleanup called {name}{args}")
+            return deny
+        saved = [(Path, "unlink", Path.unlink), (Path, "rmdir", Path.rmdir),
+                 (os, "unlink", os.unlink), (os, "remove", os.remove), (os, "rmdir", os.rmdir),
+                 (shutil, "rmtree", shutil.rmtree)]
+        for owner, attr, _ in saved:
+            setattr(owner, attr, refuse(f"{getattr(owner, '__name__', owner)}.{attr}"))
+        try:
+            with open(os.devnull, "w") as quiet:
+                real, sys.stderr = sys.stderr, quiet
+                try:
+                    return action(), deletes
+                finally:
+                    sys.stderr = real
+        finally:
+            for owner, attr, original in saved:
+                setattr(owner, attr, original)
+
+    def _down(self, folder, replies):
+        calls = []
+        def fake_sh(args, **kw):
+            calls.append(args[1:])
+            code, out, err = replies.pop(0)
+            return subprocess.CompletedProcess(args, code, out, err)
+        real_sh, real_docker = tdb._sh, tdb._docker
+        tdb._sh, tdb._docker = fake_sh, (lambda: "docker")
+        try:
+            return tdb.cmd_down(folder), calls
+        finally:
+            tdb._sh, tdb._docker = real_sh, real_docker
+
+    def _folder(self, tmp):
+        folder = Path(tmp) / "walk-db"
+        folder.mkdir()
+        (folder / tdb.MARKER).write_text(tdb._marker_text(folder, self.NAME, self.TOKEN, 5999))
+        (folder / tdb.EMPTY_ENV).write_text("")
+        return folder
+
+    def test_down_removes_the_container_and_leaves_every_file_and_the_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = self._folder(tmp)
+            before = self._snapshot(folder)
+            inspect = (0, json.dumps([{"Config": {"Labels": {tdb.LABEL: self.TOKEN}}}]), "")
+            (code, calls), deletes = self._guarded(
+                lambda: self._down(folder, [inspect, (0, self.NAME, ""), self.GONE]))
+            self.assertEqual(code, 0)
+            self.assertIn(["rm", "-f", "-v", self.NAME], calls)
+            self.assertEqual(deletes, [])
+            self.assertTrue(folder.is_dir())
+            self.assertEqual(self._snapshot(folder), before)
+
+    def test_a_file_swapped_in_with_identical_bytes_is_never_deleted(self):
+        # The round-4 race: a different file with exactly the bytes `up` wrote.
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = self._folder(tmp)
+            swapped = folder / tdb.EMPTY_ENV
+            swapped.write_bytes(b"")
+            inode = swapped.stat().st_ino
+            (code, _), deletes = self._guarded(lambda: self._down(folder, [self.GONE]))
+            self.assertEqual(code, 0)
+            self.assertEqual(deletes, [])
+            self.assertEqual(swapped.stat().st_ino, inode)
+            self.assertTrue((folder / tdb.MARKER).exists())
+
+    def test_down_twice_is_harmless_and_still_deletes_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = self._folder(tmp)
+            before = self._snapshot(folder)
+            for _ in range(2):
+                (code, calls), deletes = self._guarded(lambda: self._down(folder, [self.GONE]))
+                self.assertEqual((code, deletes, len(calls)), (0, [], 1))
+            self.assertEqual(self._snapshot(folder), before)
+
+    def test_a_failed_up_removes_its_container_and_leaves_the_folder(self):
+        state = {"label": None}
+        def fake_sh(args, **kw):
+            verb = args[1]
+            if verb == "run":
+                state["label"] = args[args.index("--label") + 1].split("=", 1)[1]
+                return subprocess.CompletedProcess(args, 0, "id", "")
+            if verb == "exec":
+                return subprocess.CompletedProcess(args, 1, "", "not ready")
+            if verb == "inspect":
+                if state["label"] is None:
+                    return subprocess.CompletedProcess(args, 1, "", "Error: No such object: x")
+                return subprocess.CompletedProcess(
+                    args, 0, json.dumps([{"Config": {"Labels": {tdb.LABEL: state["label"]}}}]), "")
+            if verb == "rm":
+                state["label"] = None
+                return subprocess.CompletedProcess(args, 0, "", "")
+            raise AssertionError(args)
+        real = (tdb._sh, tdb._docker, tdb._require_sandbox, tdb.time.sleep)
+        tdb._sh, tdb._docker, tdb._require_sandbox = fake_sh, (lambda: "docker"), (lambda: None)
+        tdb.time.sleep = lambda s: None
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp) / "walk-db"
+                def up():
+                    with self.assertRaises(tdb.Refused):
+                        tdb.cmd_up(folder)
+                _, deletes = self._guarded(up)
+                self.assertEqual(deletes, [])
+                self.assertIsNone(state["label"], "the container was not removed")
+                self.assertEqual(sorted(p.name for p in folder.iterdir()), [tdb.EMPTY_ENV, tdb.MARKER])
+        finally:
+            tdb._sh, tdb._docker, tdb._require_sandbox, tdb.time.sleep = real
+
+    def test_the_launcher_has_no_delete_call(self):
+        source = LAUNCHER.read_text()
+        for word in (".unlink(", "os.remove(", ".rmdir(", "rmtree", "_remove_own_file"):
+            self.assertFalse(word in source, f"launcher still contains {word}")
+
+
 class UpLeavesNothingBehindOnFailure(unittest.TestCase):
-    """`up` writes its marker before the container exists, and a failed `up` removes things
-    only through the same proven teardown as `down`: on doubt the marker stays for `down`."""
+    """`up` writes its marker before the container exists, and a failed `up` removes its
+    container only through the same proven teardown as `down`; the folder always stays."""
 
     @staticmethod
     def _docker_world(inspect_error=None):
@@ -502,12 +637,12 @@ class UpLeavesNothingBehindOnFailure(unittest.TestCase):
                 self._up(folder, fake_sh)
         self.assertEqual(seen, [[tdb.EMPTY_ENV, tdb.MARKER]])
 
-    def test_interrupted_up_removes_its_container_then_its_folder(self):
+    def test_interrupted_up_removes_its_container_and_leaves_its_folder(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp) / "walk-db"
             with self.assertRaises(KeyboardInterrupt):
                 self._up(folder, self._docker_world())
-            self.assertFalse(folder.exists())
+            self.assertTrue((folder / tdb.MARKER).exists())
         name = next(c[c.index("--name") + 1] for c in self.calls if c[0] == "run")
         self.assertIn(["rm", "-f", "-v", name], self.calls)
 
@@ -544,7 +679,7 @@ class UpLeavesNothingBehindOnFailure(unittest.TestCase):
             folder = Path(tmp) / "walk-db"
             with self.assertRaises(tdb.Refused):
                 self._up(folder, self._wide_binding_world())
-            self.assertFalse(folder.exists())
+            self.assertTrue((folder / tdb.MARKER).exists())
         name = next(c[c.index("--name") + 1] for c in self.calls if c[0] == "run")
         self.assertIn(["rm", "-f", "-v", name], self.calls)
         self.assertEqual(self.calls[-1][0], "inspect")   # removal proven, not assumed
@@ -698,7 +833,11 @@ class EndToEnd(unittest.TestCase):
                 down = subprocess.run([sys.executable, str(LAUNCHER), "down", "--dir", str(folder)],
                                       capture_output=True, text=True, timeout=120)
             self.assertEqual(down.returncode, 0, down.stderr)
-            self.assertFalse(folder.exists())
+            self.assertIn("left in place", down.stderr)
+            self.assertTrue((folder / tdb.MARKER).exists())   # down never deletes a file
+            gone = subprocess.run([tdb._docker(), "inspect", json.loads(original)["container"]],
+                                  capture_output=True, text=True, timeout=60)
+            self.assertNotEqual(gone.returncode, 0, "down left the container running")
 
 
 if __name__ == "__main__":

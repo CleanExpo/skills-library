@@ -125,8 +125,7 @@ def test_malformed_judge_replies_are_rejected():
 
 # The stand-in `codex` checks the whole argument contract prove_judge.py relies on, then
 # writes a valid verdict to the -o file. Any missing argument makes it exit 3.
-FAKE_CODEX = """#!{python}
-import json, os, sys
+FAKE_CODEX = """import json, os, sys
 a = sys.argv[1:]
 def need(cond, why):
     if not cond:
@@ -139,11 +138,11 @@ for flag in ("--sandbox", "-C", "--output-schema", "-o"):
 need(a[a.index("--sandbox") + 1] == "read-only", "sandbox must be read-only")
 need(os.path.isdir(a[a.index("-C") + 1]), "-C must name a folder")
 schema = json.load(open(a[a.index("--output-schema") + 1]))
-need("criteria" in schema.get("properties", {{}}), "schema must be the verdict schema")
+need("criteria" in schema.get("properties", {}), "schema must be the verdict schema")
 need(a[-1] == "-", "prompt must come on stdin")
 need("impartial expert evaluator" in sys.stdin.read(), "stdin must carry the judge prompt")
-v = {{"criteria": {{"accuracy": {{"winner": "A", "reason": "r"}}}}, "overall": "A",
-     "overall_reason": "r", "defects_A": [], "defects_B": []}}
+v = {"criteria": {"accuracy": {"winner": "A", "reason": "r"}}, "overall": "A",
+     "overall_reason": "r", "defects_A": [], "defects_B": []}
 open(a[a.index("-o") + 1], "w").write(json.dumps(v))
 """
 
@@ -157,8 +156,12 @@ def test_codex_provider_reads_the_schema_bound_reply_from_codex_exec():
         return
     with tempfile.TemporaryDirectory() as t:
         bindir = Path(t) / "bin"; bindir.mkdir()
+        # A shell wrapper, not a shebang: a shebang line breaks when the interpreter path has
+        # spaces (the CI mirror's venv lives under "/Volumes/Mini Mini 2T Storage/...").
+        script = bindir / "fake_codex.py"
+        script.write_text(FAKE_CODEX)
         fake = bindir / "codex"
-        fake.write_text(FAKE_CODEX.format(python=sys.executable))
+        fake.write_text("#!/bin/sh\n" + f'exec "{sys.executable}" "{script}" "$@"' + "\n")
         fake.chmod(0o755)
         cases = Path(t) / "c.jsonl"
         cases.write_text(json.dumps({"id": "c1", "task": "t", "criteria": [{"key": "accuracy", "description": "d"}],

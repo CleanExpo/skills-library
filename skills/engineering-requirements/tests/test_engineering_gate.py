@@ -507,6 +507,9 @@ class ReleaseBackstopTests(unittest.TestCase):
 
     def setUp(self):
         self.release = load("pr_release_gate", RELEASE_GATE)
+        # The release gate looks for the validator under ~/.claude, the installed copy. A CI
+        # job has an empty HOME, so point it at this checkout's copy: the one under review.
+        self.release.ENGINEERING_GATE = ROOT / "scripts" / "engineering_gate.py"
         self.root = Path(tempfile.mkdtemp()).resolve()
         for args in (("init", "-q", "-b", "main"), ("config", "user.email", "t@t"),
                      ("config", "user.name", "t")):

@@ -15,7 +15,18 @@ This closes that hand-off gap for the narrow, mechanical case only:
   * npm bumps that change nothing but dependency version strings in package.json and the
     lockfiles.
 Anything else (a Dockerfile, a README, a script, a new or removed dependency, a tag pin)
-is left for a person and named on the shepherd report.
+takes the general lane below.
+
+The general lane (UNI-3874, founder 11/12/2026: "EVERY PR is still getting hungup behind this
+nexus/release-receipt"). Any green PR with no receipt, Dependabot or not, whose builder left it
+without running the gate: the full independent review a builder runs (no discovery or
+static-check skip; Tier 1 or 2 from tier_classify.py), then `issue --affected-tests` under the
+repo's heavy lock, then `publish`. It refuses, without a review:
+  * a head younger than QUIET_S (its builder may still be running the gate itself);
+  * a PR Codex or Cursor built (branch prefix, author or Co-authored-by trailer), because the
+    Codex reviewer would not be independent: a person card for a Claude-reviewer run by hand;
+  * CleanExpo/CCW-CRM (founder lock, 13/11/2026).
+A reviewer FAIL is a verdict: one card naming every blocking finding. Merging stays Phill's.
 
 Steps: fetch the head -> classify the diff -> worktree on a local branch tracking the
 Dependabot branch -> independent review on a non-Claude lane with a generated Tier 2
@@ -112,6 +123,27 @@ VERSION_RE = re.compile(r"[~^]?\d+(?:\.\d+){0,2}(?:[-+][0-9A-Za-z.-]+)?")
 
 TIER2 = ("Tier 2 change (dependency bump). Block (P1) only for security exposure, data loss or "
          "corruption, or a broken build or test suite. Report every other finding as P2, non-blocking.")
+
+# ---- the general lane (UNI-3874)
+# Founder, 11/12/2026: "EVERY PR is still getting hungup behind this nexus/release-receipt".
+# Only the builder session earned a receipt; when it stopped early the shepherd raised a card
+# nobody picked up (Unite-Group #1487 waited 15 hours green). The general lane runs the same
+# independent review a builder runs, on any green PR with no receipt, and publishes on PASS.
+GENERAL = "general"
+# A head younger than this may still have its builder at work, which runs the gate itself.
+QUIET_S = 3600
+# Founder lock 13/11/2026: no agent touches CCW-CRM. Compared case-insensitively.
+EXCLUDED_REPOS = ("cleanexpo/ccw-crm",)
+# The reviewer lane is Codex, so a PR Codex (or Cursor, which runs OpenAI models) built
+# would be reviewed by its own builder. Read from authors and trailers only, never the
+# message body: a message that names the Codex lane is not a Codex-built commit.
+OTHER_BUILDER_RE = re.compile(r"codex|cursor|openai|chatgpt", re.I)
+OTHER_BUILDER_BRANCHES = ("codex/", "cursor/")
+TIER1_TEXT = ("Tier 1 change (it touches auth, sessions, permissions, tenancy, billing, migrations, "
+              "personal data, secrets or another Tier 1 area). Full review: block (P0/P1) on any "
+              "correctness, security or data defect. Report minor findings as P2, non-blocking.")
+TIER2_TEXT = ("Tier 2 change. Block (P1) only for security exposure, data loss or corruption, or a "
+              "broken build or test suite. Report every other finding as P2, non-blocking.")
 
 
 # ---------------------------------------------------------------- diff classification (pure)
@@ -374,6 +406,90 @@ Check:
 """
 
 
+# ---------------------------------------------------------------- general lane (pure)
+
+def excluded(repo: str) -> bool:
+    return repo.strip().lower() in EXCLUDED_REPOS
+
+
+def builder_problem(branch: str, commits: list[tuple[str, str, str]]) -> str | None:
+    """None when the Codex reviewer is independent of whoever built this head, else why not.
+
+    `commits` holds (author name, author email, full message) for every commit base..head.
+    Only the author and `Co-authored-by:` trailers are read."""
+    if branch.lower().startswith(OTHER_BUILDER_BRANCHES):
+        return f"branch {branch} was built by a Codex or Cursor agent"
+    if not commits:
+        return "no commits between base and head"
+    for name, email, message in commits:
+        trailers = [line for line in message.splitlines()
+                    if line.strip().lower().startswith("co-authored-by:")]
+        for text in (name, email, *trailers):
+            if OTHER_BUILDER_RE.search(text):
+                return f"a commit names a Codex, Cursor or OpenAI builder ({text.strip()[:80]})"
+    return None
+
+
+def tier_for(paths: list[str], tier1_list_text: str | None) -> tuple[int, list[str]]:
+    """The one owner of the tier rule is tier_classify.py; its fail-safe (Tier 1) applies."""
+    import tier_classify
+    verdict = tier_classify.classify(paths, tier1_list_text)
+    return verdict["tier"], verdict["reasons"]
+
+
+def general_brief(repo: str, number: int, title: str, base: str, head: str,
+                  tier: int, tier_reasons: list[str], paths: list[str]) -> str:
+    listed = "\n".join(f"- {p}" for p in paths[:200])
+    more = f"\n- ... and {len(paths) - 200} more" if len(paths) > 200 else ""
+    return f"""INDEPENDENT REVIEWER, PR release gate. Plain correctness review. Default FAIL when uncertain.
+
+{TIER1_TEXT if tier == 1 else TIER2_TEXT}
+
+Repo: {repo}, PR #{number}: {title}
+Your cwd is a disposable review worktree at the candidate head.
+base_sha: {base}
+head_sha: {head}
+implementation_agent: claude
+Scope: full review
+Budget: ~60 tool calls.
+
+Why you are reviewing it: the PR's builder pushed it and stopped before running the release
+gate, so the shepherd's general lane runs the review the builder would have run. Read the
+diff (`git diff {base[:12]}...{head[:12]}`), the PR's tests and the code they touch.
+
+REPORT CONTRACT (non-negotiable field names):
+Write `reviewer-report.json` in your cwd ONCE, when the review is finished, never a draft or
+progress copy: if the run stops early, a draft there is read as your verdict. Schema and exact field names are in
+~/.claude/skills/pr-release-gate/references/reviewer-report-schema.md:
+- schema 2; verdict PASS|FAIL.
+- `blocking_findings` holds P0/P1 only. P2s are documented warnings with a ticket reference.
+Set `implementation_agent` to exactly "claude".
+A FAIL must name at least one blocking finding. If you cannot complete an item, mark it N/A with the reason.
+
+Emit all eight checklist items, using these exact ids:
+coverage-ledger, plan-conformance, weakened-checks, mutation-control, guard-falsification,
+clean-environment-suite, blast-radius, outbound-actions.
+- clean-environment-suite: run the tests CI runs for the changed area, via
+  `python3 -I ~/.claude/skills/pr-release-gate/scripts/clean_env.py -- <cmd>` (no shell).
+  If the full suite cannot finish inside the budget, run the affected tests and say so;
+  GitHub CI on this head is green.
+
+KNOWN FACTS (computed by the shepherd's general lane, not by a person; re-check every one):
+- Tier {tier}: {"; ".join(tier_reasons)[:600]}
+- Every GitHub check on this head other than nexus/release-receipt was green when the lane started.
+- Changed paths ({len(paths)}):
+{listed}{more}
+"""
+
+
+def heavy_lock(repo: str) -> Path:
+    """The per-repo lock `issue --affected-tests` needs for a full-suite fallback (UNI-3541).
+    BOT_RECEIPT_HEAVY_LOCK_DIR names the directory where a machine shares one with its lead."""
+    root = Path(os.environ.get("BOT_RECEIPT_HEAVY_LOCK_DIR") or (STATE / "heavy")).expanduser()
+    root.mkdir(parents=True, exist_ok=True)
+    return root / f"{repo.split('/')[-1]}.lock"
+
+
 # ---------------------------------------------------------------- board card
 
 def board_card(repo: str, number: int, status: str, text: str) -> tuple[bool, str]:
@@ -384,7 +500,7 @@ def board_card(repo: str, number: int, status: str, text: str) -> tuple[bool, st
 
     Returns (held, message); held False means the card is nowhere and must be retried."""
     card = {"id": f"MAC-BOT-RECEIPT-{repo.split('/')[-1].upper()}-{number}",
-            "title": f"{repo} #{number}: Dependabot PR needs a person for its release receipt",
+            "title": f"{repo} #{number}: PR needs a person for its release receipt",
             "owner": CARD_OWNER,
             "status": status, "note": text, "result": text}
     return board_outbox.send_ok(card)
@@ -440,8 +556,31 @@ def failed_attempts(prior: dict | None, head: str) -> int:
 
 
 def settled(prior: dict | None, head: str) -> bool:
-    """A verdict is stored for this head, so the lane does not run on it again."""
-    return bool(prior) and prior.get("head") == head and prior.get("result") in FINAL_RESULTS
+    """A verdict is stored for this head, so the lane does not run on it again.
+
+    A `needs-person` row stored only because the diff was not a pin-only bump is not a
+    verdict any more (UNI-3874): the general lane now reviews that head."""
+    if not prior or prior.get("head") != head or prior.get("result") not in FINAL_RESULTS:
+        return False
+    return not str(prior.get("reason", "")).startswith("not a pin-only bump")
+
+
+def head_age_s(local, head: str) -> float | None:
+    """Seconds since the head commit was committed, or None when git cannot say."""
+    try:
+        return datetime.now(timezone.utc).timestamp() - int(git(local, "log", "-1", "--format=%ct", head).strip())
+    except (RuntimeError, ValueError):
+        return None
+
+
+def commits_between(local, base: str, head: str) -> list[tuple[str, str, str]]:
+    out = git(local, "log", "--format=%an%x1f%ae%x1f%B%x1e", f"{base}..{head}")
+    rows = []
+    for record_ in out.split("\x1e"):
+        parts = record_.strip("\n").split("\x1f")
+        if len(parts) == 3:
+            rows.append((parts[0], parts[1], parts[2]))
+    return rows
 
 
 def record(key: str, head: str, result: str, reason: str,
@@ -462,11 +601,15 @@ def last_line(r) -> str:
 
 
 def attempt(repo: str, local: str, number: int, head: str, branch: str, title: str,
-            dry_run: bool = False) -> tuple[str, str]:
+            dry_run: bool = False, lane: str = "bot") -> tuple[str, str]:
     """('published' | 'needs-person' | 'skipped' | 'failed' | 'done-before', reason). Never raises.
 
+    lane "bot": a Dependabot PR; a pin-only bump takes the narrow lane, anything else the
+    general lane. lane "general": any other green PR with no receipt (UNI-3874).
     'done-before' is returned only for a head whose stored result is in FINAL_RESULTS.
     'failed' means this run hit a fault and the next run tries the head again."""
+    if excluded(repo):
+        return "skipped", f"{repo} is excluded from every lane (founder lock)"
     STATE.mkdir(parents=True, exist_ok=True)
     key = f"{repo}#{number}"
     prior = load_attempts().get(key)
@@ -494,15 +637,28 @@ def attempt(repo: str, local: str, number: int, head: str, branch: str, title: s
             if git(local, "rev-parse", f"origin/{branch}").strip() != head:
                 return "skipped", "the branch moved since GitHub was read"
             base = git(local, "merge-base", head, "origin/main").strip()
-            kind, why = classify(diff_files(local, base, head))
+            kind, why = (classify(diff_files(local, base, head)) if lane == "bot"
+                         else (None, "not a Dependabot PR"))
+            commits = commits_between(local, base, head) if kind is None else []
         except (RuntimeError, UnicodeDecodeError) as exc:
             return "skipped", f"could not read the diff: {exc}"
         if kind is None:
-            reason = f"not a pin-only bump ({why}): needs a person"
-            if dry_run:
-                return "skipped", reason
-            text = f"Head {head[:12]} is outside the bot lane: {why}. Owner: macbook-lead reviews and runs the gate by hand."
-            return "needs-person", f"{reason}; {record(key, head, 'needs-person', reason, repo, number, 'todo', text)}"
+            # Not a pin-only bump: the general lane runs the full review (UNI-3874).
+            kind, why = GENERAL, f"general lane ({why})"
+            age = head_age_s(local, head)
+            if age is None:
+                return "skipped", "could not read the head commit's time"
+            if age < QUIET_S:
+                return "skipped", (f"head is {int(age // 60)} min old; its builder gets "
+                                   f"{QUIET_S // 60} min to run the gate itself")
+            problem = None if lane == "bot" else builder_problem(branch, commits)
+            if problem:
+                reason = f"the Codex reviewer would not be independent: {problem}"
+                if dry_run:
+                    return "skipped", reason
+                text = (f"Head {head[:12]} is green without a receipt, and {reason}. Owner: "
+                        "macbook-lead runs the gate by hand with a Claude reviewer.")
+                return "needs-person", f"{reason}; {record(key, head, 'needs-person', reason, repo, number, 'todo', text)}"
         if dry_run:
             return "skipped", f"(dry-run) would run the gate: {why}"
         if tries >= MAX_FAILED_ATTEMPTS:  # a stored row already at the limit: never a further run
@@ -589,26 +745,40 @@ def _run_gate(repo, local, number, head, branch, title, base, kind) -> tuple[str
         if nb:
             env["PATH"] = f"{nb}:{env.get('PATH', '')}"
         brief = work / "brief.md"
-        brief.write_text(build_brief(repo, number, title, base, head, kind, facts(local, kind, diff_files(local, base, head))))
         report = work / "reviewer-report.json"
+        review_cmd = [sys.executable, str(REVIEW), "--brief", str(brief), "--base", base, "--head", head,
+                      "--out", str(report), "--repo", str(wt),
+                      "--lane", REVIEW_LANE]
+        if kind == GENERAL:
+            # The full review a builder runs: no discovery or static-check skip (UNI-3874).
+            paths = sorted(diff_files(local, base, head))
+            try:
+                tier1_list = git(local, "show", "origin/main:.github/tier1-paths.txt")
+            except RuntimeError:
+                tier1_list = None  # tier_classify then fails safe to Tier 1
+            tier, tier_reasons = tier_for(paths, tier1_list)
+            brief.write_text(general_brief(repo, number, title, base, head, tier, tier_reasons, paths))
+        else:
+            brief.write_text(build_brief(repo, number, title, base, head, kind, facts(local, kind, diff_files(local, base, head))))
+            review_cmd += [
+                # A classify()-allowlisted pin-only bot bump has no defect classes
+                # to sweep for; the skip is recorded in the report.
+                "--skip-discovery", f"bot_receipt: allowlisted {kind} pin-only bump",
+                # Its `issue` binds only check-diff, never lint (UNI-3540).
+                "--skip-static-check",
+                f"bot_receipt: allowlisted {kind} pin-only bump; issue runs check-diff"]
         report.unlink(missing_ok=True)
-        r = step("review", [sys.executable, str(REVIEW), "--brief", str(brief), "--base", base, "--head", head,
-                            "--out", str(report), "--repo", str(wt), "--lane", REVIEW_LANE,
-                            # A classify()-allowlisted pin-only bot bump has no defect classes
-                            # to sweep for; the skip is recorded in the report.
-                            "--skip-discovery", f"bot_receipt: allowlisted {kind} pin-only bump",
-                            # Its `issue` binds only check-diff, never lint (UNI-3540).
-                            "--skip-static-check",
-                            f"bot_receipt: allowlisted {kind} pin-only bump; issue runs check-diff"],
-                     wt, 3600)
+        r = step("review", review_cmd, wt, 5400 if kind == GENERAL else 3600)
         if r.returncode or not report.is_file():
             return "failed", f"review lane {REVIEW_LANE}: {last_line(r)}"
         verdict = json.loads(report.read_text(encoding="utf-8-sig"))
         answer = str(verdict.get("verdict") or "").upper()
         blocking = verdict.get("blocking_findings") or []
         if answer == "FAIL" and isinstance(blocking, list) and blocking:
-            first = blocking[0]
-            label = first.get("title") or first.get("summary") or str(first)[:160] if isinstance(first, dict) else str(first)
+            # Every blocking finding goes on the card, so it says what to fix (UNI-3874).
+            label = " | ".join(
+                (str(f.get("title") or f.get("summary") or f)[:160] if isinstance(f, dict) else str(f)[:160])
+                for f in blocking[:5])
             # The reviewer's FAIL is a verdict on the PR, so it is final: running the review
             # again for a different answer would be review shopping.
             return "needs-person", f"reviewer {REVIEW_LANE} FAIL, {len(blocking)} blocking: {label}"
@@ -617,9 +787,15 @@ def _run_gate(repo, local, number, head, branch, title, base, kind) -> tuple[str
             # is a fault to run again, never a verdict on the PR.
             return "failed", (f"review lane {REVIEW_LANE}: report has no usable verdict "
                               f"({str(verdict.get('verdict'))[:40]!r}, {len(blocking)} blocking)")
-        r = step("issue", [sys.executable, str(GATE), "issue", "--primary-agent", "claude",
-                           "--review-report", str(report), "--test",
-                           f"{sys.executable} {Path(__file__).resolve()} check-diff"], wt, issue_limit_s(wt))
+        issue_cmd = [sys.executable, str(GATE), "issue", "--primary-agent", "claude",
+                     "--review-report", str(report)]
+        if kind == GENERAL:
+            # The tests this change can affect, or the full suite under the repo's heavy lock
+            # (UNI-3541), exactly as a builder's `issue` runs them.
+            issue_cmd += ["--affected-tests", "--heavy-lock", str(heavy_lock(repo))]
+        else:
+            issue_cmd += ["--test", f"{sys.executable} {Path(__file__).resolve()} check-diff"]
+        r = step("issue", issue_cmd, wt, issue_limit_s(wt))
         if r.returncode:
             return "failed", f"issue: {last_line(r)}"
         r = step("publish", [sys.executable, str(GATE), "publish", "--repo-path", str(wt)], wt, 900)

@@ -298,8 +298,10 @@ class BotReceiptRecordsItsSkip(unittest.TestCase):
     def test_bot_receipt_review_passes_a_recorded_skip(self):
         # Its issue binds only check-diff; without the skip a Unite-Group bot bump (root
         # package.json, no lint script) would be refused at review start.
+        # The review command is built as `review_cmd` before the step runs (UNI-3874); the
+        # behaviour itself is pinned in test_bot_receipt_general (pin-only lane argv).
         source = (SCRIPTS / "bot_receipt.py").read_text()
-        review_call = source[source.index('step("review"'):source.index('step("issue"')]
+        review_call = source[source.index("review_cmd = ["):source.index('step("issue"')]
         self.assertIn('"--skip-static-check"', review_call)
 
 

@@ -1,0 +1,225 @@
+"""UNI-3874: the general lane earns a release receipt for any green PR its builder left.
+
+Founder, 11/12/2026: "EVERY PR is still getting hungup behind this nexus/release-receipt".
+Unite-Group #1487 sat 15 hours with every check green and no receipt: only the builder session
+ran the review, and when it stopped the shepherd raised a board card nobody picked up.
+
+The general lane runs the review a builder runs. What it must never do:
+  * race a builder still at work (a head younger than QUIET_S),
+  * let Codex review a PR Codex or Cursor built (not independent),
+  * touch CCW-CRM (founder lock),
+  * take the pin-only lane's shortcuts (skipped discovery, a check-diff bound test).
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("test_bot_receipt_shared", HERE / "test_bot_receipt.py")
+shared = importlib.util.module_from_spec(spec)
+assert spec.loader
+spec.loader.exec_module(shared)
+bot, sh, wf, NEW = shared.bot, shared.sh, shared.wf, shared.NEW
+
+CLAUDE = "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+
+
+class BuilderIndependence(unittest.TestCase):
+    def test_a_claude_built_pr_is_independent_of_the_codex_reviewer(self):
+        commits = [("Phill", "p@x", f"fix(cards): count the films\n\nUNI-3838\n\n{CLAUDE}")]
+        self.assertIsNone(bot.builder_problem("fix/uni-3838", commits))
+
+    def test_a_message_that_names_the_codex_lane_is_not_a_codex_build(self):
+        commits = [("Phill", "p@x", f"fix: the codex review lane retries once\n\n{CLAUDE}")]
+        self.assertIsNone(bot.builder_problem("fix/x", commits))
+
+    def test_codex_or_cursor_builders_are_refused(self):
+        cases = [
+            ("cursor/brisbane-presence", [("Phill", "p@x", "feat")]),
+            ("codex/fix", [("Phill", "p@x", "feat")]),
+            ("fix/x", [("Phill", "p@x", "feat\n\nCo-authored-by: Codex <codex@openai.com>")]),
+            ("fix/x", [("Cursor Agent", "cursoragent@cursor.com", "feat")]),
+            ("fix/x", [("Phill", "p@x", f"one\n\n{CLAUDE}"), ("chatgpt-codex-connector", "x@y", "two")]),
+        ]
+        for branch, commits in cases:
+            self.assertIsNotNone(bot.builder_problem(branch, commits), (branch, commits))
+
+    def test_no_commits_is_refused(self):
+        self.assertIsNotNone(bot.builder_problem("fix/x", []))
+
+
+class Tier(unittest.TestCase):
+    def test_tier_comes_from_tier_classify_and_fails_safe(self):
+        self.assertEqual(bot.tier_for(["prisma/schema.prisma"], "")[0], 1)
+        self.assertEqual(bot.tier_for(["docs/readme.md"], "")[0], 2)
+        self.assertEqual(bot.tier_for(["docs/readme.md"], None)[0], 1, "no committed list is Tier 1")
+
+    def test_the_brief_carries_the_tier_and_the_independence_fields(self):
+        brief = bot.general_brief("o/r", 7, "t", "b" * 40, "h" * 40, 1, ["x: auth"], ["a.py"])
+        self.assertIn("Tier 1 change", brief)
+        self.assertIn("implementation_agent: claude", brief)
+        self.assertIn(f"head_sha: {'h' * 40}", brief)
+        self.assertIn("- a.py", brief)
+        self.assertIn("Tier 2 change", bot.general_brief("o/r", 7, "t", "b", "h", 2, ["ok"], ["a"]))
+
+
+class Excluded(unittest.TestCase):
+    def test_ccw_crm_is_refused_before_any_git_or_gate_call(self):
+        with mock.patch.object(bot, "git", side_effect=AssertionError("git was called")), \
+                mock.patch.object(bot, "_run_gate", side_effect=AssertionError("gate was called")):
+            for repo in ("CleanExpo/CCW-CRM", "cleanexpo/ccw-crm"):
+                result, why = bot.attempt(repo, "/nonexistent", 1, "a" * 40, "fix/x", "t", lane=bot.GENERAL)
+                self.assertEqual(result, "skipped")
+                self.assertIn("excluded", why)
+
+
+class GeneralAttempt(shared.RealRepoCase):
+    def commit(self, branch, message):
+        sh(self.local, "git", "checkout", "-q", "-b", branch, "origin/main")
+        (self.local / "app.py").write_text("print('x')\n")
+        sh(self.local, "git", "add", "-A")
+        sh(self.local, "git", "commit", "-qm", message)
+        sh(self.local, "git", "push", "-q", "origin", branch)
+        return subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.local, capture_output=True,
+                              text=True, check=True).stdout.strip()
+
+    def go(self, head, branch, **kw):
+        return bot.attempt("o/r", str(self.local), 9, head, branch, "t", lane=bot.GENERAL, **kw)
+
+    def test_a_fresh_head_is_left_to_its_builder(self):
+        head = self.commit("fix/a", f"fix\n\n{CLAUDE}")
+        with mock.patch.object(bot, "_run_gate") as gate, \
+                mock.patch.object(bot, "board_card", return_value=(True, "stub")) as card:
+            result, why = self.go(head, "fix/a")
+        self.assertEqual(result, "skipped", why)
+        self.assertIn("min old", why)
+        gate.assert_not_called()
+        card.assert_not_called()
+
+    def test_a_quiet_claude_head_reaches_the_gate_as_general(self):
+        head = self.commit("fix/a", f"fix\n\n{CLAUDE}")
+        with mock.patch.object(bot, "_run_gate", return_value=("published", "ok")) as gate, \
+                mock.patch.object(bot, "QUIET_S", 0), \
+                mock.patch.object(bot, "board_card", return_value=(True, "stub")) as card:
+            result, why = self.go(head, "fix/a")
+        self.assertEqual(result, "published", why)
+        self.assertEqual(gate.call_args.args[-1], bot.GENERAL)
+        self.assertEqual(card.call_args.args[2], "done")
+
+    def test_a_codex_built_head_gets_a_person_card_and_no_review(self):
+        head = self.commit("fix/b", "fix\n\nCo-authored-by: Codex <codex@openai.com>")
+        with mock.patch.object(bot, "_run_gate") as gate, \
+                mock.patch.object(bot, "QUIET_S", 0), \
+                mock.patch.object(bot, "board_card", return_value=(True, "stub")) as card:
+            result, why = self.go(head, "fix/b")
+            again, _ = self.go(head, "fix/b")
+        self.assertEqual((result, again), ("needs-person", "done-before"), why)
+        gate.assert_not_called()
+        self.assertEqual(card.call_args.args[2], "todo")
+        self.assertIn("not be independent", card.call_args.args[3])
+
+    def test_dry_run_runs_nothing(self):
+        head = self.commit("fix/a", f"fix\n\n{CLAUDE}")
+        with mock.patch.object(bot, "_run_gate") as gate, mock.patch.object(bot, "QUIET_S", 0), \
+                mock.patch.object(bot, "board_card") as card:
+            result, why = self.go(head, "fix/a", dry_run=True)
+        self.assertEqual(result, "skipped")
+        self.assertIn("would run the gate", why)
+        gate.assert_not_called()
+        card.assert_not_called()
+
+    def test_an_old_not_pin_only_row_no_longer_parks_the_head(self):
+        # #1479 was stored needs-person under the old rule; that row is not a verdict now.
+        head = self.commit("dependabot/c", "bump")
+        bot.STATE.mkdir(parents=True, exist_ok=True)
+        (bot.STATE / "attempts.json").write_text(json.dumps({"o/r#9": {
+            "head": head, "result": "needs-person", "at": "t",
+            "reason": "not a pin-only bump (app.py is outside the dependency-only allowlist): needs a person"}}))
+        with mock.patch.object(bot, "_run_gate", return_value=("published", "ok")) as gate, \
+                mock.patch.object(bot, "QUIET_S", 0), \
+                mock.patch.object(bot, "board_card", return_value=(True, "stub")):
+            result, why = bot.attempt("o/r", str(self.local), 9, head, "dependabot/c", "t")
+        self.assertEqual(result, "published", why)
+        gate.assert_called_once()
+
+    # ---- the real _run_gate with stand-in reviewer and gate scripts
+
+    def run_general_gate(self, head, branch, verdict, kind=None):
+        """The real lane, with a reviewer that records its argv and writes `verdict`, and a
+        gate that records its argv and exits 0. Returns (result, why, review argv, gate argvs, brief)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            log = t / "calls.jsonl"
+            reviewer = t / "reviewer.py"
+            reviewer.write_text(
+                "import json, sys\n"
+                f"open({str(log)!r}, 'a').write(json.dumps(['review'] + sys.argv[1:]) + '\\n')\n"
+                "out = sys.argv[sys.argv.index('--out') + 1]\n"
+                f"open(out, 'w').write({json.dumps(verdict)!r})\n")
+            gate = t / "gate.py"
+            gate.write_text(
+                "import json, sys\n"
+                f"open({str(log)!r}, 'a').write(json.dumps(['gate'] + sys.argv[1:]) + '\\n')\n")
+            state = t / "state"
+            with mock.patch.object(bot, "WORKTREES", t / "wt"), \
+                    mock.patch.object(bot, "STATE", state), \
+                    mock.patch.object(bot, "REVIEW", reviewer), \
+                    mock.patch.object(bot, "GATE", gate):
+                base = subprocess.run(["git", "merge-base", head, "origin/main"], cwd=self.local,
+                                      capture_output=True, text=True, check=True).stdout.strip()
+                result, why = bot._run_gate("o/r", str(self.local), 9, head, branch, "t", base,
+                                            kind or bot.GENERAL)
+            calls = [json.loads(line) for line in log.read_text().splitlines()] if log.is_file() else []
+            brief = next(state.glob("*/brief.md")).read_text()
+        reviews = [c[1:] for c in calls if c[0] == "review"]
+        gates = [c[1:] for c in calls if c[0] == "gate"]
+        return result, why, reviews, gates, brief
+
+    def test_pass_runs_the_full_review_then_issue_with_affected_tests_then_publish(self):
+        head = self.commit("fix/a", f"fix\n\n{CLAUDE}")
+        result, why, reviews, gates, brief = self.run_general_gate(
+            head, "fix/a", {"verdict": "PASS", "blocking_findings": []})
+        self.assertEqual(result, "published", why)
+        self.assertEqual(len(reviews), 1)
+        self.assertNotIn("--skip-discovery", reviews[0], "the general lane takes no review shortcut")
+        self.assertNotIn("--skip-static-check", reviews[0])
+        self.assertEqual(reviews[0][reviews[0].index("--head") + 1], head)
+        self.assertEqual([g[0] for g in gates], ["issue", "publish"])
+        issue = gates[0]
+        self.assertIn("--affected-tests", issue)
+        self.assertIn("--heavy-lock", issue)
+        self.assertFalse(any("check-diff" in a for a in issue), "never the pin-only bound test")
+        self.assertIn("Tier 1 change", brief, "no committed tier list: fail safe to Tier 1")
+        self.assertIn("- app.py", brief)
+
+    def test_the_pin_only_lane_keeps_its_recorded_skips_and_check_diff(self):
+        # The refactor that built the general lane must not change the narrow lane.
+        head = self.branch("dependabot/a", wf(NEW))
+        result, why, reviews, gates, _ = self.run_general_gate(
+            head, "dependabot/a", {"verdict": "PASS", "blocking_findings": []}, kind="actions")
+        self.assertEqual(result, "published", why)
+        self.assertIn("--skip-discovery", reviews[0])
+        self.assertIn("--skip-static-check", reviews[0])
+        self.assertTrue(any("check-diff" in a for a in gates[0]))
+        self.assertNotIn("--affected-tests", gates[0])
+
+    def test_fail_names_every_blocking_finding_and_publishes_nothing(self):
+        head = self.commit("fix/a", f"fix\n\n{CLAUDE}")
+        result, why, _, gates, _ = self.run_general_gate(head, "fix/a", {
+            "verdict": "FAIL", "blocking_findings": [{"title": "drops the auth check"},
+                                                     {"title": "migration has no rollback"}]})
+        self.assertEqual(result, "needs-person", why)
+        self.assertIn("drops the auth check", why)
+        self.assertIn("migration has no rollback", why)
+        self.assertEqual(gates, [], "a FAIL never reaches issue or publish")
+
+
+if __name__ == "__main__":
+    unittest.main()

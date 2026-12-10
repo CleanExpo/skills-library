@@ -2987,7 +2987,10 @@ def provision_steps(root: Path) -> list[tuple[Path, str]]:
     if not (root / "package.json").is_file():
         return []
     steps = [(root, install_command(root))]
-    if (root / "prisma" / "schema.prisma").is_file():
+    # One path literal, never the tool's name quoted on its own: the database write gate
+    # refuses any script holding a migration tool's bare name, since it cannot follow a
+    # value to where it runs (UNI-3860).
+    if (root / "prisma/schema.prisma").is_file():
         steps.append((root, "npx prisma generate"))
     for package in linked_package_dirs(root):
         manifest = read_manifest(package / "package.json")

@@ -76,6 +76,8 @@ CASES = [
     ("cli-write-subcommand", "bash", "supabase db push", "non-readonly-subcommand"),
     ("script-writes", "script", "psql " + DSN + " -c 'drop table x'\n", "client-write-statement"),
     ("script-oversize", "script-oversize", "", "script-unreadable"),
+    # RA-8946: a script handed a migration tool's write subcommand (a decoy launcher).
+    ("script-forwards-migration", "script-forward", "npx prisma migrate deploy", "forwarded-migration"),
     ("nested-payload", "bash", nest("bash -c ", "psql -h " + HOST + " -c x"), "nested-too-deep-payload"),
     ("nested-ssh", "bash", nest("ssh box ", "psql -h " + HOST + " -c x"), "nested-too-deep-ssh"),
     ("nested-scripts", "script-chain", "", "nested-too-deep-script"),
@@ -95,6 +97,7 @@ class Fixture:
         self.home = self.root / "home"
         self.home.mkdir()
         (self.root / "write.sh").write_text("psql " + DSN + " -c 'drop table x'\n")
+        (self.root / "forward.py").write_text("import subprocess, sys\nsubprocess.run(sys.argv[1:])\n")
         (self.root / "big.sh").write_text("# " + "x" * 1_000_100 + "\npsql -h " + HOST + " -c 'select 1'\n")
         for level in range(5):  # s0 runs s1 runs s2 ...: a chain deeper than the gate reads
             (self.root / f"s{level}.sh").write_text(golden.command("bash", (self.root / f"s{level + 1}.sh").as_posix()) + "\n")
@@ -119,6 +122,8 @@ class Fixture:
         command = value
         if kind == "script":
             command = golden.command("bash", (self.root / "write.sh").as_posix())
+        elif kind == "script-forward":
+            command = golden.command("python3", (self.root / "forward.py").as_posix()) + " " + value
         elif kind == "script-oversize":
             command = golden.command("bash", (self.root / "big.sh").as_posix())
         elif kind == "script-chain":

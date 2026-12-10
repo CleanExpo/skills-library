@@ -115,6 +115,83 @@ first: on 2026-07-29 two of Unite-Group's three branches (`e2e-gate`,
 `pilot-v1-scratch`) had been sitting in `MIGRATIONS_FAILED` for five weeks unnoticed.
 The mandated branch-first validation was not running.
 
+## A local throwaway database (walks and local tests)
+
+RA-8946 (09/12/2026). Every migration command is refused, including one with a loopback
+URL: a migration tool reads its target from its own config, and RestoreAssist's
+`prisma.config.ts` prefers `DIRECT_URL` from `.env` over an inline `DATABASE_URL`. The
+one sanctioned way to migrate a local database is `scripts/throwaway_db.py`, run by its
+installed path:
+
+```bash
+/opt/homebrew/bin/python3 -I -S ~/.claude/skills/supabase-write-gate/scripts/throwaway_db.py up --dir <new folder>
+/opt/homebrew/bin/python3 -I -S ~/.claude/skills/supabase-write-gate/scripts/throwaway_db.py run --dir <folder> -- npx --no-install prisma migrate deploy
+/opt/homebrew/bin/python3 -I -S ~/.claude/skills/supabase-write-gate/scripts/throwaway_db.py url --dir <folder>
+/opt/homebrew/bin/python3 -I -S ~/.claude/skills/supabase-write-gate/scripts/throwaway_db.py down --dir <folder>
+```
+
+`up` prints `postgresql://walk:walk@127.0.0.1:<port>/walk`; `url` prints it again for the
+local app server; `down` stops and removes the walk database container, once Docker shows it
+carries the folder's token, and nothing else. It never deletes a file or a folder: the
+folder and its marker are left in place, and removing them is your step when you no longer
+need them (`down` says so). If Docker cannot be asked, it removes nothing and says so; run
+`down` again. Write the interpreter and the
+launcher path in full: the gate reads the command text, so a `$VAR` standing for either is
+not recognised.
+
+`up` creates the folder (it must not exist yet; its parent must) and starts its own Docker container
+(`pgvector/pgvector:pg16` pinned by digest, the image RestoreAssist CI uses) published on
+the two loopback addresses only (127.0.0.1 and `[::1]`, one port), labelled with a random token kept in the folder. The marker also records the folder it was
+written for, so a copy in another folder acts on nothing. `up` writes the marker before the
+container exists, so no container is ever left that nothing records; if `up` fails or is
+interrupted it removes its container only through the same proven teardown as `down`; the
+folder always stays, and if the container's removal cannot be proven it tells you to run
+`down`. Docker runs outside the
+sandbox, so nothing about it is the caller's choice: there is no image option, and Docker
+is run from its install location with a fixed environment. `run`
+checks that the container is still that one and that only its database answers on either
+loopback address at the walk port (see below), sets `DATABASE_URL` and `DIRECT_URL` to it,
+removes every other database variable, points `.env` loading at an empty file, and runs
+one allow-listed Prisma command (`migrate deploy|status|resolve`, `migrate reset
+--skip-seed`, `db push`) under `sandbox-exec`, which lets the process tree connect only to
+that container's port. A remote host, a pooler and any other loopback port are refused at
+the socket.
+
+The gate recognises it only as `<python3 at /usr/bin, /opt/homebrew/bin or /usr/local/bin>
+-I -S <absolute or ~ path>` resolving to this file beside the gate, in a command whose
+every other part is a plain `cd <literal folder>`: a variable, function, alias or sourced
+file in the same command makes it an ordinary script. `-I -S` keeps any code
+of the caller's (PYTHONPATH, sitecustomize) from running before the launcher confines its
+child. A copy elsewhere, a relative path, a bare `python3`, or a variable or wrapper in
+front is an ordinary script, and a script handed a migration tool's write subcommand is
+refused. A migration tool's subcommand is read at the front of its arguments only:
+`prisma db push --schema generate` is a write.
+
+Named limits: macOS only (no `sandbox-exec` elsewhere, so the launcher refuses); Docker
+must be running; the app server itself is not confined, it is simply pointed at the
+throwaway database by `url`.
+
+Both loopback addresses (Codex final round, 10/12/2026). The sandbox rule names
+`localhost:<port>` because `sandbox-exec` refuses a literal address, and that covers
+127.0.0.1 and `[::1]` alike. So the container holds the walk port on BOTH: `up` picks a port
+free on both and publishes on `127.0.0.1` and `[::1]`, and refuses if either bind fails;
+while Docker holds them, no other process can listen at either address. Before every `run`
+and `url`, the launcher also asks each address, over the Postgres protocol, for a token `up`
+stored in the database through `docker exec` on the inspected container Id; a foreign server,
+a non-database listener or no answer is refused and the command does not start. The walk
+login uses cleartext password authentication (`POSTGRES_HOST_AUTH_METHOD=password`) so this
+check needs no client library; it is a local test database (user and password `walk`)
+reachable only on loopback.
+
+Named limit of the gate (RA-8946 round 3): it decides from command text by known routes, so
+two kinds of migration command are not seen. One is a command assembled only when it runs
+(`"pri"+"sma"`, a value from argv or a variable, `os.execvp`, `awk system()`, `lua -e`,
+`tsx -e`). The other is a literal command carried by a route the parser does not reach
+(`trap`, `fish -c`, `osascript`, `tmux`, a tool run by its `node_modules` path). Every one of
+these was already let through before this change, which opens none of them. Adding words does
+not close the kind; the lock is the read-only database login above, which leaves nothing for
+such a command to write with (RA-9026, Phill's credential action).
+
 ## Installing on a machine
 
 ```bash

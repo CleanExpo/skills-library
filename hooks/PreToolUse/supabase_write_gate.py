@@ -590,7 +590,8 @@ DECODE_THEN_EXECUTE = re.compile(
     r"unhexlify|fromhex|codecs\.decode)",
     re.IGNORECASE)
 EXECUTES = re.compile(r"(?:os\.system|subprocess\.|popen|\bexec\s*\(|\beval\s*\(|"
-                      r"child_process|execSync|spawnSync)", re.IGNORECASE)
+                      r"child_process|execSync|spawnSync|\bsystem\s*\(|\bspawn\s*\(|execFile|"
+                      r"\bqx\s*[({/]|%x[({])", re.IGNORECASE)
 # Command substitution inside a payload this gate is about to classify: the text is
 # produced by another command at run time, so what finally runs is not what is read.
 SUBSTITUTION = re.compile(r"\$\(|`[^`]+`")
@@ -1453,7 +1454,11 @@ def _foreign_body_writes(body: str) -> bool:
 
     Shape-based, because a driver call names a host rather than a URL. A body that
     names only a local target is left alone so local development keeps working.
+    A program that runs commands and hands a migration tool a write subcommand
+    (`execSync("npx prisma migrate deploy")`) is the same write by another route.
     """
+    if _program_runs_migration(body):
+        return True
     if not FOREIGN_DB_HINT.search(body) or not SQL_WRITE_STATEMENT.search(body):
         return False
     if LOCAL_MARKER.search(body) and not DB_URL.search(body):
@@ -2264,6 +2269,159 @@ def _tokenisable(command: str) -> bool:
         return False
 
 
+# RA-8946 (09/12/2026): the one sanctioned migration path. A walk needs a migrated local
+# database, and every migration command was refused because the text cannot prove where it
+# lands: RestoreAssist's prisma.config.ts prefers DIRECT_URL from .env over an inline
+# DATABASE_URL, so `DATABASE_URL=<loopback> prisma migrate deploy` can still migrate
+# production, and a loopback port can be a tunnel. That stays refused. The launcher below
+# starts its own container on 127.0.0.1, proves it is still that container, and runs one
+# allow-listed migration under sandbox-exec confined to that port. It is recognised only at
+# its installed path beside this hook, run by a trusted interpreter as
+# `<absolute python3> -I -S <absolute or ~ path to the launcher>`: -I ignores PYTHON* variables
+# and the current folder, -S skips site (sitecustomize), so no code of the caller's runs before
+# the launcher confines its child (Codex discovery round 1, RA-8946). A copy anywhere else, or
+# a bare `python3` found on PATH, is an ordinary script. The command around it is an
+# allow-list, not a list of known tricks: every other segment must be a plain `cd` to a
+# literal folder (_launcher_alone), so no variable, function, alias or sourced file defined
+# in the same command can change what the launcher's words run.
+LAUNCHER_PARTS = ("skills", "supabase-write-gate", "scripts", "throwaway_db.py")
+TRUSTED_PYTHONS = ("/usr/bin/python3", "/opt/homebrew/bin/python3", "/usr/local/bin/python3")
+ENV_SPLIT_FLAGS = ("-S", "--split-string")
+
+
+def _launcher() -> str:
+    """The launcher's real path, anchored to this hook's own real location."""
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+    return os.path.realpath(os.path.join(root, *LAUNCHER_PARTS))
+
+
+def _plain_cd(seg_tokens: list[str]) -> bool:
+    """True for `cd` or `cd <literal folder>`: nothing it names is computed or run."""
+    words = list(seg_tokens)
+    return (bool(words) and words[0] == "cd" and len(words) <= 2
+            and not any(ch in word for word in words[1:] for ch in "$`*?[{~"))
+
+
+def _launcher_alone(segments: list) -> bool:
+    """True when the command is the launcher and nothing else but plain `cd`s."""
+    return (any(_runs_launcher(seg.tokens) for seg in segments)
+            and all(_runs_launcher(seg.tokens) or _plain_cd(seg.tokens) for seg in segments))
+
+
+def _env_split_payload(seg_tokens: list[str]) -> str | None:
+    """The command string `env -S '<command>'` runs, or None. The wrapper reader drops `env`
+    and names the segment after its flag, so the string was never read as a command."""
+    words = list(seg_tokens)
+    for index, word in enumerate(words):
+        if _cmd_name(word) != "env":
+            continue
+        rest = words[index + 1:]
+        for at, flag in enumerate(rest):
+            if flag in ENV_SPLIT_FLAGS:
+                return " ".join([rest[at + 1], shlex.join(rest[at + 2:])]) if at + 1 < len(rest) else ""
+            if flag.startswith("--split-string="):
+                return " ".join([flag.split("=", 1)[1], shlex.join(rest[at + 1:])])
+            if flag.startswith("-S"):
+                return " ".join([flag[2:], shlex.join(rest[at + 1:])])
+            if not flag.startswith("-") and "=" not in flag:
+                break
+    return None
+
+
+# Each code interpreter's own inline-program flags. Kept apart from _COMMAND_FLAGS because
+# `-e` means something else to psql (echo); `node -e '...'` was never read before RA-8946.
+INTERPRETER_PROGRAM_FLAGS = {"node": ("-e", "--eval", "-p", "--print"), "ruby": ("-e",),
+                             "perl": ("-e", "-E"), "php": ("-r",)}
+
+
+STRING_LITERAL = re.compile(r"\"([^\"\n]*)\"|'([^'\n]*)'")
+LIST_LITERAL = re.compile(r"\[([^\[\]\n]*)\]")
+QUOTED_WORD = re.compile(r"[\"']([^\"'\s]+)[\"']")
+PACKAGE_RUNNERS = frozenset({"npx", "pnpm", "pnpx", "yarn", "npm", "bunx", "bun"})
+
+
+def _interpreter_programs(name: str, words: list[str]) -> list[str]:
+    """The inline programs a code interpreter is given by its own flags."""
+    flags = INTERPRETER_PROGRAM_FLAGS.get(name, ())
+    found = [words[i + 1] for i, word in enumerate(words[:-1]) if word in flags]
+    return found + [word.split("=", 1)[1] for word in words
+                    if word.startswith("--") and word.split("=", 1)[0] in flags and "=" in word]
+
+
+def _program_runs_migration(body: str) -> bool:
+    """True when program text runs commands and hands a migration tool a write subcommand.
+
+    Only command-shaped text counts: a one-line string literal, or a list of string
+    literals, whose first word is a migration tool or a package runner. Prose and paths
+    that mention a tool (a docstring saying "supabase links") are not commands. The same
+    reader as a direct call (_cli_reads, via _forwarded_tool_write) then decides. Text that
+    runs no command is left to the database-write rules.
+    """
+    if not EXECUTES.search(body):
+        return False
+    argvs = [(m.group(1) if m.group(1) is not None else m.group(2)).split()
+             for m in STRING_LITERAL.finditer(body)]
+    argvs += [QUOTED_WORD.findall(inside) for inside in LIST_LITERAL.findall(body)]
+    starts = set(CLI_READ_SUBCOMMANDS) | PACKAGE_RUNNERS
+    return any(_forwarded_tool_write(argv) is not None
+               for argv in argvs if argv and _cmd_name(argv[0]) in starts)
+
+
+def _runs_launcher(seg_tokens: list[str]) -> bool:
+    """True when this segment is exactly `<trusted python3> -I -S <LAUNCHER> ...`."""
+    words = list(seg_tokens)
+    if len(words) < 4 or words[0] not in TRUSTED_PYTHONS or words[1:3] != ["-I", "-S"]:
+        return False
+    path = os.path.expanduser(words[3])
+    if not os.path.isabs(path):
+        return False
+    try:
+        launcher = _launcher()
+        return (os.path.isfile(words[0]) and os.path.isfile(launcher)
+                and os.path.realpath(path) == launcher)
+    except (OSError, ValueError):
+        return False
+
+
+def _cli_reads(tool: str, args: list[str]) -> bool:
+    """True when `tool args` is a read: THE one reader of a migration tool's subcommand.
+
+    The subcommand is read where the tool reads it, at the front, never anywhere in argv:
+    `prisma db push --schema generate` had `generate` (a file name) stand for the command
+    and passed as a read (Codex discovery round 1, RA-8946). A read word counts only as the
+    first argument, as the first two joined (`schema inspect`), or as the second after a
+    plain noun (`supabase projects list`). An option first counts only if it is itself a
+    read (`--help`, `--version`). Anything else is a write, including a shape nobody listed.
+    """
+    read_set = CLI_READ_SUBCOMMANDS[tool]
+    if not args:
+        return False
+    if args[0].startswith("-"):
+        return args[0] in read_set
+    if args[0] in read_set or " ".join(args[:2]) in read_set:
+        return True
+    return len(args) >= 2 and not args[1].startswith("-") and args[1] in read_set
+
+
+def _forwarded_tool_write(words: list[str]) -> str | None:
+    """Why handing a migration tool's write subcommand to a script is refused, or None.
+
+    `python3 run.py npx prisma migrate deploy` was judged by run.py's body alone, so a script
+    that runs its arguments migrated whatever it was given. A decoy copy of the launcher is
+    exactly that script. The same reader as a direct call (_cli_reads) decides.
+    """
+    for index, word in enumerate(words):
+        tool = _cmd_name(word)
+        if tool not in CLI_READ_SUBCOMMANDS:
+            continue
+        after = words[index + 1:]
+        if not _cli_reads(tool, after):
+            return why("forwarded-migration", f"a script is handed `{tool} {' '.join(after[:2])}`".rstrip()
+                       + ", which is not a known read-only subcommand; only the throwaway-database "
+                       "launcher (skills/supabase-write-gate/scripts/throwaway_db.py) may run a migration")
+    return None
+
+
 def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> str | None:
     """The reason this Bash command must be blocked, or None to permit."""
     # Split heredocs BEFORE the tokenisability check: a quoted data body (commit
@@ -2280,6 +2438,7 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
             return why("inline-program-writes", "an inline program reaches a database and contains a write "
                        "statement")
     # Segments, folders and programs come from _walk, the reader the early pass uses too.
+    launcher_alone = depth == 0 and _launcher_alone(segments)
     for seg in segments:
         seg_tokens, segment, here = seg.tokens, seg.text, seg.here
         # Supabase answers writes over HTTPS too. A GET is a read; anything else,
@@ -2318,10 +2477,27 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
         # is its contents, read FIRST: its arguments cannot hide it (`./write.sh python3`),
         # and a clean read grants nothing -- every rule below still applies, so
         # `./node_modules/.bin/prisma migrate deploy` is still judged by its subcommand.
-        for path, kind in _scripts_run(seg_tokens, here):
+        # The sanctioned launcher enforces its own target (see _launcher). It is exempt only
+        # when the rest of the command is plain `cd`s (_launcher_alone), which are judged below.
+        if launcher_alone and _runs_launcher(seg_tokens):
+            continue
+        split = _env_split_payload(seg_tokens)
+        if split is not None:
+            if depth >= 3:
+                return why("nested-too-deep-payload", "nested deeper than this gate reads, so a write in an "
+                           "inline payload cannot be classified")
+            nested = bash_reason(split, depth + 1, here)
+            if nested:
+                return nested
+        direct = _scripts_run(seg_tokens, here)
+        for path, kind in direct:
             refusal = _script_reason(path, kind, depth, here)
             if refusal:
                 return refusal
+        if direct and name not in CLI_READ_SUBCOMMANDS:
+            forwarded = _forwarded_tool_write(tokens)
+            if forwarded:
+                return forwarded
         if not name:
             continue
         if name in READ_CLIENTS:
@@ -2336,7 +2512,12 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
         # classified -- `cat dump.sql | psql <remote>` still blocks.
         if name in DATA_CONSUMERS:
             continue
-        if name in SQL_CLIENTS or (DB_URL.search(segment) and name not in WRAPPERS):
+        # A migration tool is never judged by a URL in its command (RA-8946): it may read
+        # its target from a config file or .env, which wins over the inline one, so
+        # `DATABASE_URL=<loopback> prisma migrate deploy` read as local and could migrate
+        # production through DIRECT_URL. It falls through to its read-only allow-list.
+        if name in SQL_CLIENTS or (DB_URL.search(segment) and name not in WRAPPERS
+                                   and name not in CLI_READ_SUBCOMMANDS):
             if name not in SQL_CLIENTS and not DB_URL.search(segment):
                 continue
             if _target_is_local(segment, tokens):
@@ -2388,6 +2569,11 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
         if name in SHELL_INTERPRETERS:
             if _shell_runs_nothing(name, tokens, seg_tokens):
                 continue  # syntax check only: nothing in the operand executes
+            # Every argument, whether or not a script resolves: `bash -c '"$@"' _ npx prisma
+            # migrate deploy` and a script this gate cannot find both run what they are given.
+            forwarded = _forwarded_tool_write(tokens)
+            if forwarded:
+                return forwarded
             # _encoded_payloads needs the whole segment to know PowerShell runs it.
             payloads = _inline_sqls(tokens) + _encoded_payloads([name, *tokens])
             for payload in payloads:
@@ -2454,7 +2640,8 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
         # A driver never spells a URL: psycopg2.connect(host='10.1.2.3').
         if name in CODE_INTERPRETERS:
             first = next((t for t in tokens if not t.startswith("-")), None)
-            script = _resolve_local_path(first, here) if first and not _inline_sqls(tokens) else None
+            programs = _inline_sqls(tokens) + _interpreter_programs(name, tokens)
+            script = _resolve_local_path(first, here) if first and not programs else None
             if script is not None:
                 body, unread = _named_script_body(script, depth)
                 if unread:
@@ -2462,7 +2649,12 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
                 if _foreign_body_writes(body):
                     return why("interpreter-script-write", f"in {script}: a program reaches a database and contains "
                                "a write statement")
-            for payload in _inline_sqls(tokens):
+            # Every argument, whether or not the script resolves: `python3 -m mod ...`,
+            # `python3 -c '...' ...` and a script this gate cannot find all receive them.
+            forwarded = _forwarded_tool_write(tokens)
+            if forwarded:
+                return forwarded
+            for payload in programs:
                 if DECODE_THEN_EXECUTE.search(payload) and EXECUTES.search(payload):
                     return why("decode-then-execute", "an inline program decodes text and then executes it; what "
                                "runs is not what this gate can read")
@@ -2471,10 +2663,8 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
                                "statement")
             continue
 
-        read_set = CLI_READ_SUBCOMMANDS.get(name)
-        if read_set is not None:
-            words = [t for t in tokens if not t.startswith("-")] or tokens
-            if not words or not (set(tokens) & read_set):
+        if name in CLI_READ_SUBCOMMANDS:
+            if not _cli_reads(name, tokens):
                 return why("non-readonly-subcommand", f"`{name} {' '.join(tokens[:2])}`".rstrip() +
                            " is not a known read-only subcommand")
             continue

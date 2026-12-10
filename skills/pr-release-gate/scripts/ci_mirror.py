@@ -81,6 +81,8 @@ import traceback
 import stat
 import tempfile
 import time
+import faulthandler
+import threading
 # `fcntl` lives only in CPython's POSIX branch, and importing it unconditionally was the
 # whole reason this file could not be imported at all on Windows -- which took the release
 # gate's own test suite down with it: 8 collection errors before a single test ran
@@ -159,6 +161,89 @@ EXEC_MIN_FREE_ENV = "CI_MIRROR_EXEC_MIN_FREE_GB"
 DEFAULT_EXEC_MIN_FREE_GIB = 50.0
 GIB = 1024 ** 3
 DEFAULT_EXEC_CACHE = Path("Library/Caches/ci-mirror-executables")
+
+
+# 11/12/2026, UNI-3859: a run sat 8 hours in os.open() on the scratch SSD, which had answered
+# the start-up probe above and then stopped answering. Nothing in this file bounded the time
+# between steps (only a step's own subprocess has a limit), so it waited forever and said
+# nothing. This thread ends such a run as a named failure; a stall is never a pass.
+STALL_ENV = "CI_MIRROR_STALL_S"
+DEFAULT_STALL_S = 900.0
+STALL_GRACE_S = 120.0
+STALL_EXIT = 3
+
+
+def stall_limit_s() -> float:
+    raw = os.environ.get(STALL_ENV)
+    if raw is None:
+        return DEFAULT_STALL_S
+    try:
+        value = float(raw)
+    except ValueError:
+        value = float("nan")
+    if not (value > 0 and value != float("inf")):
+        print(f"ci_mirror: {STALL_ENV}={raw!r} is not a positive number; using {DEFAULT_STALL_S:g}s",
+              file=sys.stderr)
+        return DEFAULT_STALL_S
+    return value
+
+
+class StallWatchdog:
+    """Unarmed until the first beat(), so a wait in the machine-wide queue is not a stall."""
+
+    def __init__(self, stall_s: float, exit_fn=os._exit, poll_s: float | None = None):
+        self.stall_s = stall_s
+        self.exit_fn = exit_fn
+        self.poll_s = poll_s if poll_s is not None else max(0.05, min(5.0, stall_s / 4))
+        self.deadline: float | None = None
+        self.phase = ""
+        self.window = stall_s
+        self._lock = threading.Lock()
+
+    def beat(self, phase: str, allow_s: float | None = None) -> None:
+        # A step's own timeout is passed as allow_s, so a long legitimate step is never
+        # killed here; the step limit ends it, and this only covers what has no limit.
+        window = max(self.stall_s, (allow_s + STALL_GRACE_S) if allow_s else 0.0)
+        with self._lock:
+            self.phase = phase
+            self.deadline = time.monotonic() + window
+            self.window = window
+
+    def start(self) -> None:
+        threading.Thread(target=self._watch, name="ci-mirror-stall-watchdog", daemon=True).start()
+
+    def _watch(self) -> None:
+        while True:
+            time.sleep(self.poll_s)
+            with self._lock:
+                expired = self.deadline is not None and time.monotonic() > self.deadline
+                phase, window = self.phase, self.window
+            if expired:
+                self.fire(phase, window)
+                return
+
+    def fire(self, phase: str, window: float) -> None:
+        msg = (f"\nCI_MIRROR_STALLED no progress for {window:g}s during: {phase}. The scratch "
+               "drive or a file the mirror uses is not answering. This is a FAILURE, never "
+               "a pass; no report was written. Thread dump follows.\n")
+        os.write(2, msg.encode())
+        faulthandler.dump_traceback(file=2, all_threads=True)
+        self.exit_fn(STALL_EXIT)
+
+
+_watchdog: StallWatchdog | None = None
+
+
+def start_watchdog(stall_s: float | None = None) -> StallWatchdog:
+    global _watchdog
+    _watchdog = StallWatchdog(stall_limit_s() if stall_s is None else stall_s)
+    _watchdog.start()
+    return _watchdog
+
+
+def beat(phase: str, allow_s: float | None = None) -> None:
+    if _watchdog is not None:
+        _watchdog.beat(phase, allow_s)
 
 
 # 30/10/2026: both external volumes stopped answering open() and stat() and every release
@@ -3611,6 +3696,7 @@ def run_job(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ctx: Ctx
     """Run one job. Every scratch dir it made -- its HOME, its GITHUB_* files, runtime
     shims -- is removed when it ends, however it ends, as GitHub discards a job's machine."""
     mark = len(_scratch)
+    beat(f"set up job {wf_name} :: {job_id}")
     try:
         _run_job(wf_name, wf, job_id, job, root, ctx, exempts, results)
     finally:
@@ -4318,7 +4404,9 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
                                      else step_limit_s(job, measured))
                 refresh_origin_stand_in(root, ctx)
                 place_checkout_sign_in(ctx)
+                beat(f"step {job_id} :: {name}", allow_s=limit_s)
                 status, detail = run_step(step, job, wf, root, ctx, env, files, limit_s, shared)
+                beat(f"after step {job_id} :: {name}")
                 if status == "FAIL" and detail == f"timed out after {limit_s}s":
                     detail = timeout_detail(limit_s, declared, measured)
                 if shared and "PLAYWRIGHT_BROWSERS_PATH" not in (step.get("env") or {}) \
@@ -4742,6 +4830,7 @@ def main() -> int:
     # lock. On 22/10/2026 two `--help` calls had waited 39 min and 1 h 46 min behind it.
     args = _parser().parse_args()
     install_signal_handlers()
+    start_watchdog()  # real runs only; importing this file starts no thread
     try:
         # Before the disk floor: when stale scratch is what put free space under it, the
         # floor alone would refuse every run and the space would never come back.
@@ -4769,6 +4858,7 @@ def _main(args) -> int:
         print(f"CI_MIRROR_REFUSED_DISK report={target}\n{problem}", file=sys.stderr)
         return 2
     acquire_mirror_lock(args.repo)  # held until main() releases it
+    beat("start of run")  # arms the watchdog; time queued above is not a stall
     # Resolve the destination BEFORE anything can fail. The caller prints "see <this
     # path>" on a non-zero exit, so the path has to be known even when the run dies on
     # its first git call. See the try/except that wraps the body below.
@@ -4896,6 +4986,7 @@ def _mirror(args, root: Path, head: str, out: Path) -> int:
     for rel in sorted(c for c in created if c):
         (root / rel).unlink(missing_ok=True)
         print(f"cleaned   {rel} (written by a mirrored step)")
+    beat("write the report")
     fails = [r for r in results if r["status"] == "FAIL"]
     executed = [r for r in results if r["status"] in EXECUTED_STATUSES]
     unavailable = [r for r in results if r["status"] == "UNAVAILABLE-host"]

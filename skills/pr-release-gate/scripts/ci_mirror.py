@@ -3055,7 +3055,7 @@ def base_env(root: Path, ctx: Ctx, files: dict[str, Path]) -> dict:
            "RUNNER_TEMP": ctx.values["runner.temp"], "RUNNER_OS": ctx.values["runner.os"],
            # GitHub sets this on every runner. The mirror emulates a self-hosted one, so a manifest
            # `hosted-skip` suite runs here (scripts/run-estate-checks.py plan(), UNI-3845).
-           "RUNNER_ENVIRONMENT": ctx.values["runner.environment"],
+           "RUNNER_ENVIRONMENT": ctx.values.get("runner.environment", "self-hosted"),
            "GITHUB_REPOSITORY": ctx.values["github.repository"],
            "GITHUB_REPOSITORY_OWNER": ctx.values["github.repository"].split("/")[0],
            "GITHUB_ACTOR": ctx.values["github.actor"], "GITHUB_REF": ctx.values["github.ref"],

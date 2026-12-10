@@ -320,7 +320,7 @@ class TheRuleCanFail(unittest.TestCase):
         self.assertIn("estate-checks.yml:checks: runs-on is not the reviewed label", moved)
 
     def test_later_steps_and_the_time_limit_may_change(self):
-        self.assertEqual(self.changed("estate-checks.yml", "timeout-minutes: 100", "timeout-minutes: 120"), "")
+        self.assertEqual(self.changed("estate-checks.yml", "timeout-minutes: 70", "timeout-minutes: 120"), "")
         self.assertEqual(self.changed("estate-checks.yml", "fetch-depth: 0", "fetch-depth: 1"), "")
 
     def test_a_new_or_changed_action_in_a_later_step_is_flagged(self):

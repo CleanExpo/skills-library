@@ -25,11 +25,14 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "skills/pr-release-gate/scripts"))
 import ci_mirror as m  # noqa: E402
 
-# Slowest passing `checks` job since the limit was first declared (UNI-3575, merged
-# 26/11/2026 15:32 UTC): 49.8 min on the MacBook runner, job 140049189254, started
-# 26/11/2026 16:36 UTC, rounded up. Slower passes before then (up to 82.3 min) also fit under
-# twice this. On 30/11/2026 a busy MacBook was cancelled at the old 70 (UNI-3677).
-SLOWEST_MEASURED_MINUTES = 50
+# Slowest `checks` job on the runner that now runs it (UNI-3845, 10/12/2026): GitHub-hosted
+# macos-latest, 32 min 23 s (run 48481245143, job 148929120233) and 32 min 6 s (run 48477633423),
+# rounded up. Before that the job ran on the self-hosted MacBook runner: 49.8 min at the
+# limit's first declaration (UNI-3575, job 140049189254), and a busy MacBook was cancelled at
+# a limit of 70 on 30/11/2026 (UNI-3677). The local mirror reads this same limit as its step
+# limit and runs on a shared, sometimes loaded Mac, so watch it for a time-out that a hosted
+# runner would not have.
+SLOWEST_MEASURED_MINUTES = 33
 
 
 class StepLimitTests(unittest.TestCase):

@@ -36,7 +36,7 @@ Why: the vendor-routing register, 02-04/11/2026. Nine Codex rounds, about 50 fin
 
 ## Ownership, solo founder, Supabase and production identity: 20/11/2026
 
-Phill said these rules apply globally: every machine, every repo, every agent. They live in CLAUDE.md under "Ownership, Supabase and production identity" and, for the solo-founder and OpenRouter lines, under "Release and financial boundaries".
+Phill said these rules apply globally: every machine, every repo, every agent. Their binding text is the section "Binding text of the 20/11/2026 rules" below, not CLAUDE.md: CLAUDE.md only points here, and this file is not auto-loaded. Read that section before any OpenRouter, review-lane, Supabase or production step. Where CLAUDE.md's subscription-only rule names OpenRouter, the OpenRouter exception below still applies.
 
 - Ownership: "without needing me to babysit you". "If something has a failure and it was merged, it's not on me, it's on you".
 - Solo founder: there is no second human. Asking for a second human approver stalls every PR; the second and third reviews are the independent model lanes, enforced by nexus/release-receipt.

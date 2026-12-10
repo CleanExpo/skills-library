@@ -2,8 +2,7 @@
 name: latex-posters
 description: "Create professional research posters in LaTeX using beamerposter, tikzposter, or baposter. Support for conference presentations, academic posters, and scientific communication. Includes layout design, color schemes, multi-column formats, figure integration, and poster-specific best practices for visual communication."
 allowed-tools: Read Write Edit Bash
-required_environment_variables: [{"name": "OPENROUTER_API_KEY", "prompt": "OpenRouter API key for the skill's LLM-powered steps.", "required_for": "optional features"}]
-metadata: {"version": "1.1", "openclaw": {"primaryEnv": "OPENROUTER_API_KEY", "envVars": [{"name": "OPENROUTER_API_KEY", "required": false, "description": "OpenRouter API key for the skill's LLM-powered steps."}]}}
+metadata: {"version": "1.1"}
 ---
 
 # LaTeX Research Posters
@@ -24,17 +23,17 @@ This skill should be used when:
 - Building posters with complex multi-column layouts
 - Integrating figures, tables, equations, and citations in poster format
 
-## AI-Powered Visual Element Generation
+## Code-Drawn Visual Elements
 
-**STANDARD WORKFLOW: Generate ALL major visual elements using AI before creating the LaTeX poster.**
+**STANDARD WORKFLOW: Draw ALL major visual elements in code before creating the LaTeX poster.**
 
 This is the recommended approach for creating visually compelling posters:
 1. Plan all visual elements needed (title, intro, methods, results, conclusions)
-2. Generate each element using scientific-schematics or Nano Banana Pro
-3. Assemble generated images in the LaTeX template
+2. Draw each element in code (TikZ, matplotlib, Graphviz or Mermaid)
+3. Assemble the drawn figures in the LaTeX template
 4. Add text content around the visuals
 
-**Target: 60-70% of poster area should be AI-generated visuals, 30-40% text.**
+**Target: 60-70% of poster area should be visuals, 30-40% text.**
 
 ---
 
@@ -105,13 +104,13 @@ grep -i "overfull" poster.log
 
 ### CRITICAL: Poster-Size Font Requirements
 
-**⚠️ ALL text within AI-generated visualizations MUST be poster-readable.**
+**⚠️ ALL text within visualizations MUST be poster-readable.**
 
 When generating graphics for posters, you MUST include font size specifications in EVERY prompt. Poster graphics are viewed from 4-6 feet away, so text must be LARGE.
 
 **⚠️ COMMON PROBLEM: Content Overflow and Density**
 
-The #1 issue with AI-generated poster graphics is **TOO MUCH CONTENT**. This causes:
+The #1 issue with poster graphics is **TOO MUCH CONTENT**. This causes:
 - Text overflow beyond boundaries
 - Unreadable small fonts
 - Cluttered, overwhelming visuals
@@ -152,42 +151,42 @@ POSTER FORMAT REQUIREMENTS (STRICTLY ENFORCE):
 **Example - WRONG (7-stage workflow - TOO COMPLEX):**
 ```bash
 # ❌ BAD - This creates tiny unreadable text like the drug discovery poster
-python scripts/generate_schematic.py "Drug discovery workflow showing: Stage 1 Target Identification, Stage 2 Molecular Synthesis, Stage 3 Virtual Screening, Stage 4 AI Lead Optimization, Stage 5 Clinical Trial Design, Stage 6 FDA Approval. Include success metrics, timelines, and validation steps for each stage." -o figures/workflow.png
+# Draw in code (TikZ or matplotlib) from this brief: "Drug discovery workflow showing: Stage 1 Target Identification, Stage 2 Molecular Synthesis, Stage 3 Virtual Screening, Stage 4 AI Lead Optimization, Stage 5 Clinical Trial Design, Stage 6 FDA Approval. Include success metrics, timelines, and validation steps for each stage." -o figures/workflow.png
 # Result: 7+ stages with tiny text, unreadable from 6 feet - POSTER FAILURE
 ```
 
 **Example - CORRECT (simplified to 3 key stages):**
 ```bash
 # ✅ GOOD - Same content, split into ONE simple high-level graphic
-python scripts/generate_schematic.py "POSTER FORMAT for A0. ULTRA-SIMPLE 3-box workflow: 'DISCOVER' → 'VALIDATE' → 'APPROVE'. Each word in GIANT bold (120pt+). Thick arrows (10px). 60% white space. NO substeps, NO details. 3 words total. Readable from 10 feet." -o figures/workflow_overview.png
+# Draw in code (TikZ or matplotlib) from this brief: "POSTER FORMAT for A0. ULTRA-SIMPLE 3-box workflow: 'DISCOVER' → 'VALIDATE' → 'APPROVE'. Each word in GIANT bold (120pt+). Thick arrows (10px). 60% white space. NO substeps, NO details. 3 words total. Readable from 10 feet." -o figures/workflow_overview.png
 # Result: Clean, impactful, readable - can add detail graphics separately if needed
 ```
 
 **Example - WRONG (complex case studies with multiple sections):**
 ```bash
 # ❌ BAD - Creates cramped unreadable sections
-python scripts/generate_schematic.py "Case studies: Insilico Medicine (drug candidate, discovery time, clinical trials), Recursion Pharma (platform, methodology, results), Exscientia (drug candidates, FDA status, timeline). Include company logos, metrics, and outcomes." -o figures/cases.png
+# Draw in code (TikZ or matplotlib) from this brief: "Case studies: Insilico Medicine (drug candidate, discovery time, clinical trials), Recursion Pharma (platform, methodology, results), Exscientia (drug candidates, FDA status, timeline). Include company logos, metrics, and outcomes." -o figures/cases.png
 # Result: 3 case studies with 4+ elements each = 12+ total elements, tiny text
 ```
 
 **Example - CORRECT (one case study, one key metric):**
 ```bash
 # ✅ GOOD - Show ONE case with ONE key number
-python scripts/generate_schematic.py "POSTER FORMAT for A0. ONE case study card: Company logo (large), '18 MONTHS' in GIANT text (150pt), 'to discovery' below (60pt). 3 elements total: logo + number + caption. 50% white space. Readable from 10 feet." -o figures/case_single.png
+# Draw in code (TikZ or matplotlib) from this brief: "POSTER FORMAT for A0. ONE case study card: Company logo (large), '18 MONTHS' in GIANT text (150pt), 'to discovery' below (60pt). 3 elements total: logo + number + caption. 50% white space. Readable from 10 feet." -o figures/case_single.png
 # Result: Clear, readable, impactful. Make 3 separate graphics if you need 3 cases.
 ```
 
 **Example - WRONG (key findings too complex):**
 ```bash
 # BAD - too many items, too much detail
-python scripts/generate_schematic.py "Key findings showing 8 metrics: accuracy 95%, precision 92%, recall 94%, F1 0.93, AUC 0.97, training time 2.3 hours, inference 50ms, model size 145MB with comparison to 5 baseline methods" -o figures/findings.png
+# Draw in code (TikZ or matplotlib) from this brief: "Key findings showing 8 metrics: accuracy 95%, precision 92%, recall 94%, F1 0.93, AUC 0.97, training time 2.3 hours, inference 50ms, model size 145MB with comparison to 5 baseline methods" -o figures/findings.png
 # Result: Cramped graphic with tiny numbers
 ```
 
 **Example - CORRECT (key findings simple):**
 ```bash
 # GOOD - only 3 key items, giant numbers
-python scripts/generate_schematic.py "POSTER FORMAT for A0. KEY FINDINGS with ONLY 3 large cards. Card 1: '95%' in GIANT text (120pt) with 'ACCURACY' below (48pt). Card 2: '2X' in GIANT text with 'FASTER' below. Card 3: checkmark icon with 'VALIDATED' in large text. 50% white space. High contrast colors. NO other text or details." -o figures/findings.png
+# Draw in code (TikZ or matplotlib) from this brief: "POSTER FORMAT for A0. KEY FINDINGS with ONLY 3 large cards. Card 1: '95%' in GIANT text (120pt) with 'ACCURACY' below (48pt). Card 2: '2X' in GIANT text with 'FASTER' below. Card 3: checkmark icon with 'VALIDATED' in large text. 50% white space. High contrast colors. NO other text or details." -o figures/findings.png
 # Result: Bold, readable impact statement
 ```
 
@@ -209,9 +208,9 @@ python scripts/generate_schematic.py "POSTER FORMAT for A0. KEY FINDINGS with ON
 
 ---
 
-### CRITICAL: AI-Generated Graphic Sizing
+### CRITICAL: Graphic Sizing
 
-**⚠️ Each AI-generated graphic should focus on ONE concept with MINIMAL content.**
+**⚠️ Each graphic should focus on ONE concept with MINIMAL content.**
 
 **Problem**: Generating complex diagrams with many elements leads to small text.
 
@@ -220,10 +219,10 @@ python scripts/generate_schematic.py "POSTER FORMAT for A0. KEY FINDINGS with ON
 **Example - WRONG (too complex, text will be small):**
 ```bash
 # BAD - too many elements in one graphic
-python scripts/generate_schematic.py "Complete ML pipeline showing data collection, 
-preprocessing with 5 steps, feature engineering with 8 techniques, model training 
-with hyperparameter tuning, validation with cross-validation, and deployment with 
-monitoring. Include all labels and descriptions." -o figures/pipeline.png
+# Draw in code (TikZ or matplotlib) from this brief: "Complete ML pipeline showing data collection,
+# preprocessing with 5 steps, feature engineering with 8 techniques, model training
+# with hyperparameter tuning, validation with cross-validation, and deployment with
+# monitoring. Include all labels and descriptions." -o figures/pipeline.png
 ```
 
 **Example - CORRECT (simple, focused, large text):**
@@ -231,19 +230,19 @@ monitoring. Include all labels and descriptions." -o figures/pipeline.png
 # GOOD - split into multiple simple graphics with large text
 
 # Graphic 1: High-level overview (3-4 elements max)
-python scripts/generate_schematic.py "POSTER FORMAT for A0: Simple 4-step pipeline. 
-Four large boxes: DATA → PROCESS → MODEL → RESULTS. 
-GIANT labels (80pt+), thick arrows, lots of white space. 
-Only 4 words total. Readable from 8 feet." -o figures/overview.png
+# Draw in code (TikZ or matplotlib) from this brief: "POSTER FORMAT for A0: Simple 4-step pipeline.
+# Four large boxes: DATA → PROCESS → MODEL → RESULTS.
+# GIANT labels (80pt+), thick arrows, lots of white space.
+# Only 4 words total. Readable from 8 feet." -o figures/overview.png
 
 # Graphic 2: Key result (1 metric highlighted)
-python scripts/generate_schematic.py "POSTER FORMAT for A0: Single key metric display.
-Giant '95%' text (150pt+) with 'ACCURACY' below (60pt+).
-Checkmark icon. Minimal design, high contrast.
-Readable from 10 feet." -o figures/accuracy.png
+# Draw in code (TikZ or matplotlib) from this brief: "POSTER FORMAT for A0: Single key metric display.
+# Giant '95%' text (150pt+) with 'ACCURACY' below (60pt+).
+# Checkmark icon. Minimal design, high contrast.
+# Readable from 10 feet." -o figures/accuracy.png
 ```
 
-**Rules for AI-generated poster graphics:**
+**Rules for poster graphics:**
 | Rule | Limit | Reason |
 |------|-------|--------|
 | **Elements per graphic** | 3-5 maximum | More elements = smaller text |
@@ -307,7 +306,7 @@ After passing the pre-generation review, identify visual elements needed:
 
 Use the appropriate tool for each element type:
 
-**For Schematics and Diagrams (scientific-schematics):**
+**For Schematics and Diagrams (TikZ or Graphviz):**
 ```bash
 # Create figures directory
 mkdir -p figures
@@ -315,43 +314,43 @@ mkdir -p figures
 # Drug discovery workflow - HIGH-LEVEL ONLY, 3 stages
 # BAD: "Stage 1: Target ID, Stage 2: Molecular Synthesis, Stage 3: Virtual Screening, Stage 4: AI Lead Opt..."
 # GOOD: Collapse to 3 mega-stages
-python scripts/generate_schematic.py "POSTER FORMAT for A0. ULTRA-SIMPLE 3-box workflow: 'DISCOVER' (120pt bold) → 'VALIDATE' (120pt bold) → 'APPROVE' (120pt bold). Thick arrows (10px). 60% white space. ONLY these 3 words. NO substeps. Readable from 12 feet." -o figures/workflow_simple.png
+# Draw in code (TikZ or matplotlib) from this brief: "POSTER FORMAT for A0. ULTRA-SIMPLE 3-box workflow: 'DISCOVER' (120pt bold) → 'VALIDATE' (120pt bold) → 'APPROVE' (120pt bold). Thick arrows (10px). 60% white space. ONLY these 3 words. NO substeps. Readable from 12 feet." -o figures/workflow_simple.png
 
 # System architecture - MAXIMUM 3 components
-python scripts/generate_schematic.py "POSTER FORMAT for A0. ULTRA-SIMPLE 3-component stack: 'DATA' box (120pt) → 'AI MODEL' box (120pt) → 'PREDICTION' box (120pt). Thick vertical arrows. 60% white space. 3 words only. Readable from 12 feet." -o figures/architecture.png
+# Draw in code (TikZ or matplotlib) from this brief: "POSTER FORMAT for A0. ULTRA-SIMPLE 3-component stack: 'DATA' box (120pt) → 'AI MODEL' box (120pt) → 'PREDICTION' box (120pt). Thick vertical arrows. 60% white space. 3 words only. Readable from 12 feet." -o figures/architecture.png
 
 # Timeline - ONLY 3 key milestones (not year-by-year)
 # BAD: "2018, 2019, 2020, 2021, 2022, 2023, 2024 with events"
 # GOOD: Only 3 breakthrough moments
-python scripts/generate_schematic.py "POSTER FORMAT for A0. Timeline with ONLY 3 points: '2018' + icon, '2021' + icon, '2024' + icon. GIANT years (120pt). Large icons. 60% white space. NO connecting lines or details. Readable from 12 feet." -o figures/timeline.png
+# Draw in code (TikZ or matplotlib) from this brief: "POSTER FORMAT for A0. Timeline with ONLY 3 points: '2018' + icon, '2021' + icon, '2024' + icon. GIANT years (120pt). Large icons. 60% white space. NO connecting lines or details. Readable from 12 feet." -o figures/timeline.png
 
 # Case study - ONE case, ONE key metric
 # BAD: "3 case studies: Insilico (details), Recursion (details), Exscientia (details)"
 # GOOD: ONE case with ONE number
-python scripts/generate_schematic.py "POSTER FORMAT for A0. ONE case study: Large logo + '18 MONTHS' (150pt bold) + 'to discovery' (60pt). 3 elements total. 60% white space. Readable from 12 feet." -o figures/case1.png
+# Draw in code (TikZ or matplotlib) from this brief: "POSTER FORMAT for A0. ONE case study: Large logo + '18 MONTHS' (150pt bold) + 'to discovery' (60pt). 3 elements total. 60% white space. Readable from 12 feet." -o figures/case1.png
 
 # If you need 3 cases → make 3 separate simple graphics (not one complex graphic)
 ```
 
-**For Stylized Blocks and Graphics (Nano Banana Pro):**
+**For Stylized Blocks and Graphics (TikZ or matplotlib):**
 ```bash
 # Title block - SIMPLE
-python scripts/generate_schematic.py "POSTER FORMAT for A0. Title block: 'ML FOR DRUG DISCOVERY' in HUGE bold text (120pt+). Dark blue background. ONE subtle icon. NO other text. 40% white space. Readable from 15 feet." -o figures/title_block.png
+# Draw in code (TikZ or matplotlib) from this brief: "POSTER FORMAT for A0. Title block: 'ML FOR DRUG DISCOVERY' in HUGE bold text (120pt+). Dark blue background. ONE subtle icon. NO other text. 40% white space. Readable from 15 feet." -o figures/title_block.png
 
 # Introduction visual - SIMPLE, 3 elements only
-python scripts/generate_schematic.py "POSTER FORMAT for A0. SIMPLE problem visual with ONLY 3 icons: drug icon, arrow, target icon. ONE label per icon (80pt+). 50% white space. NO detailed text. Readable from 8 feet." -o figures/intro_visual.png
+# Draw in code (TikZ or matplotlib) from this brief: "POSTER FORMAT for A0. SIMPLE problem visual with ONLY 3 icons: drug icon, arrow, target icon. ONE label per icon (80pt+). 50% white space. NO detailed text. Readable from 8 feet." -o figures/intro_visual.png
 
 # Conclusion/summary - ONLY 3 items, GIANT numbers
-python scripts/generate_schematic.py "POSTER FORMAT for A0. KEY FINDINGS with EXACTLY 3 cards only. Card 1: '95%' (150pt font) with 'ACCURACY' (60pt). Card 2: '2X' (150pt) with 'FASTER' (60pt). Card 3: checkmark icon with 'READY' (60pt). 50% white space. NO other text. Readable from 10 feet." -o figures/conclusions_graphic.png
+# Draw in code (TikZ or matplotlib) from this brief: "POSTER FORMAT for A0. KEY FINDINGS with EXACTLY 3 cards only. Card 1: '95%' (150pt font) with 'ACCURACY' (60pt). Card 2: '2X' (150pt) with 'FASTER' (60pt). Card 3: checkmark icon with 'READY' (60pt). 50% white space. NO other text. Readable from 10 feet." -o figures/conclusions_graphic.png
 
 # Background visual - SIMPLE, 3 icons only
-python scripts/generate_schematic.py "POSTER FORMAT for A0. SIMPLE visual with ONLY 3 large icons in a row: problem icon → challenge icon → impact icon. ONE word label each (80pt+). 50% white space. NO detailed text. Readable from 8 feet." -o figures/background_visual.png
+# Draw in code (TikZ or matplotlib) from this brief: "POSTER FORMAT for A0. SIMPLE visual with ONLY 3 large icons in a row: problem icon → challenge icon → impact icon. ONE word label each (80pt+). 50% white space. NO detailed text. Readable from 8 feet." -o figures/background_visual.png
 ```
 
 **For Data Visualizations - SIMPLE, 3 bars max:**
 ```bash
 # SIMPLE chart with ONLY 3 bars, GIANT labels
-python scripts/generate_schematic.py "POSTER FORMAT for A0. SIMPLE bar chart with ONLY 3 bars: BASELINE (70%), EXISTING (85%), OURS (95%). GIANT percentage labels ON the bars (100pt+). NO axis labels, NO legend, NO gridlines. Our bar highlighted in different color. 40% white space. Readable from 8 feet." -o figures/comparison_chart.png
+# Draw in code (TikZ or matplotlib) from this brief: "POSTER FORMAT for A0. SIMPLE bar chart with ONLY 3 bars: BASELINE (70%), EXISTING (85%), OURS (95%). GIANT percentage labels ON the bars (100pt+). NO axis labels, NO legend, NO gridlines. Our bar highlighted in different color. 40% white space. Readable from 8 feet." -o figures/comparison_chart.png
 ```
 
 ### Step 2b: MANDATORY Post-Generation Review (Before Assembly)
@@ -471,20 +470,20 @@ mkdir -p figures
 # STEP 2: Generate ULTRA-SIMPLE graphics with strict limits
 
 # Workflow - HIGH-LEVEL ONLY (collapsed from 7 stages to 3)
-python scripts/generate_schematic.py "POSTER FORMAT for A0. ULTRA-SIMPLE 3-box workflow: 'DISCOVER' → 'VALIDATE' → 'APPROVE'. Each word 120pt+ bold. Thick arrows (10px). 60% white space. ONLY 3 words total. Readable from 12 feet." -o figures/workflow.png
+# Draw in code (TikZ or matplotlib) from this brief: "POSTER FORMAT for A0. ULTRA-SIMPLE 3-box workflow: 'DISCOVER' → 'VALIDATE' → 'APPROVE'. Each word 120pt+ bold. Thick arrows (10px). 60% white space. ONLY 3 words total. Readable from 12 feet." -o figures/workflow.png
 
 # Case study 1 - ONE case, ONE metric (will make 3 separate graphics)
-python scripts/generate_schematic.py "POSTER FORMAT for A0. ONE case: Company logo + '18 MONTHS' (150pt bold) + 'to drug discovery' (60pt). 3 elements only. 60% white space. Readable from 12 feet." -o figures/case1.png
+# Draw in code (TikZ or matplotlib) from this brief: "POSTER FORMAT for A0. ONE case: Company logo + '18 MONTHS' (150pt bold) + 'to drug discovery' (60pt). 3 elements only. 60% white space. Readable from 12 feet." -o figures/case1.png
 
-python scripts/generate_schematic.py "POSTER FORMAT for A0. ONE case: Company logo + '95% SUCCESS' (150pt bold) + 'in trials' (60pt). 3 elements only. 60% white space." -o figures/case2.png
+# Draw in code (TikZ or matplotlib) from this brief: "POSTER FORMAT for A0. ONE case: Company logo + '95% SUCCESS' (150pt bold) + 'in trials' (60pt). 3 elements only. 60% white space." -o figures/case2.png
 
-python scripts/generate_schematic.py "POSTER FORMAT for A0. ONE case: Company logo + 'FDA APPROVED' (150pt bold) + '2024' (60pt). 3 elements only. 60% white space." -o figures/case3.png
+# Draw in code (TikZ or matplotlib) from this brief: "POSTER FORMAT for A0. ONE case: Company logo + 'FDA APPROVED' (150pt bold) + '2024' (60pt). 3 elements only. 60% white space." -o figures/case3.png
 
 # Timeline - ONLY 3 key years (not 7 years)
-python scripts/generate_schematic.py "POSTER FORMAT for A0. ONLY 3 years: '2018' (150pt) + icon, '2021' (150pt) + icon, '2024' (150pt) + icon. Large icons. 60% white space. NO lines or details. Readable from 12 feet." -o figures/timeline.png
+# Draw in code (TikZ or matplotlib) from this brief: "POSTER FORMAT for A0. ONLY 3 years: '2018' (150pt) + icon, '2021' (150pt) + icon, '2024' (150pt) + icon. Large icons. 60% white space. NO lines or details. Readable from 12 feet." -o figures/timeline.png
 
 # Results - ONLY 2 bars (our method vs best baseline, not 5 methods)
-python scripts/generate_schematic.py "POSTER FORMAT for A0. TWO bars only: 'BASELINE 70%' and 'OURS 95%' (highlighted). GIANT percentages (150pt) ON bars. NO axis, NO legend. 60% white space. Readable from 12 feet." -o figures/results.png
+# Draw in code (TikZ or matplotlib) from this brief: "POSTER FORMAT for A0. TWO bars only: 'BASELINE 70%' and 'OURS 95%' (highlighted). GIANT percentages (150pt) ON bars. NO axis, NO legend. 60% white space. Readable from 12 feet." -o figures/results.png
 
 # STEP 2b: Post-Generation Review (MANDATORY)
 # Open each figure at 25% zoom:
@@ -557,15 +556,9 @@ grep "Overfull" poster.log
 
 ---
 
-## Scientific Schematics Integration
+## Drawing Schematics in Code
 
-For detailed guidance on creating schematics, refer to the **scientific-schematics** skill documentation.
-
-**Key capabilities:**
-- Nano Banana Pro automatically generates, reviews, and refines diagrams
-- Creates publication-quality images with proper formatting
-- Ensures accessibility (colorblind-friendly, high contrast)
-- Supports iterative refinement for complex diagrams
+Draw poster diagrams with TikZ (in the poster source), matplotlib or Graphviz. Use colorblind-friendly palettes and high contrast, and keep each figure's source next to the poster so it can be regenerated.
 
 ---
 
@@ -1009,7 +1002,7 @@ grep -i "overfull\|underfull\|badbox" poster.log
 **If ANY check fails, you have overflow. FIX IMMEDIATELY before continuing:**
 
 **Fix hierarchy (try in order):**
-1. **Check AI-generated graphics first:**
+1. **Check the graphics first:**
    - Are they too complex (5+ elements)? → Regenerate simpler
    - Do they have tiny text? → Regenerate with "150pt+" fonts
    - Are there too many? → Reduce number of figures
@@ -1363,7 +1356,7 @@ Guidance beyond LaTeX for effective poster sessions:
    - tikzposter: For modern, colorful designs with flexibility
    - baposter: For structured, professional multi-column layouts
 
-### Stage 2: Generate Visual Elements (AI-Powered)
+### Stage 2: Draw Visual Elements (Code-Drawn)
 
 **CRITICAL: Generate SIMPLE figures with MINIMAL content. Each graphic = ONE message.**
 
@@ -1381,16 +1374,16 @@ Guidance beyond LaTeX for effective poster sessions:
 2. **Generate SIMPLE visual elements**:
    ```bash
    # Introduction - ONLY 3 icons/elements
-   python scripts/generate_schematic.py "POSTER FORMAT for A0. SIMPLE visual with ONLY 3 elements: [icon1] [icon2] [icon3]. ONE word labels (80pt+). 50% white space. Readable from 8 feet." -o figures/intro.png
+   # Draw in code (TikZ or matplotlib) from this brief: "POSTER FORMAT for A0. SIMPLE visual with ONLY 3 elements: [icon1] [icon2] [icon3]. ONE word labels (80pt+). 50% white space. Readable from 8 feet." -o figures/intro.png
    
    # Methods - ONLY 4 steps maximum
-   python scripts/generate_schematic.py "POSTER FORMAT for A0. SIMPLE flowchart with ONLY 4 boxes: STEP1 → STEP2 → STEP3 → STEP4. GIANT labels (100pt+). 50% white space. NO sub-steps." -o figures/methods.png
+   # Draw in code (TikZ or matplotlib) from this brief: "POSTER FORMAT for A0. SIMPLE flowchart with ONLY 4 boxes: STEP1 → STEP2 → STEP3 → STEP4. GIANT labels (100pt+). 50% white space. NO sub-steps." -o figures/methods.png
    
    # Results - ONLY 3 bars/comparisons
-   python scripts/generate_schematic.py "POSTER FORMAT for A0. SIMPLE chart with ONLY 3 bars. GIANT percentages ON bars (120pt+). NO axis, NO legend. 50% white space." -o figures/results.png
+   # Draw in code (TikZ or matplotlib) from this brief: "POSTER FORMAT for A0. SIMPLE chart with ONLY 3 bars. GIANT percentages ON bars (120pt+). NO axis, NO legend. 50% white space." -o figures/results.png
    
    # Conclusions - EXACTLY 3 items with GIANT numbers
-   python scripts/generate_schematic.py "POSTER FORMAT for A0. EXACTLY 3 key findings: '[NUMBER]' (150pt) '[LABEL]' (60pt) for each. 50% white space. NO other text." -o figures/conclusions.png
+   # Draw in code (TikZ or matplotlib) from this brief: "POSTER FORMAT for A0. EXACTLY 3 key findings: '[NUMBER]' (150pt) '[LABEL]' (60pt) for each. 50% white space. NO other text." -o figures/conclusions.png
    ```
 
 3. **Review generated figures - check for overflow:**
@@ -1425,7 +1418,7 @@ Guidance beyond LaTeX for effective poster sessions:
    - Institution logos (high-resolution)
    - Conference logo if required
 
-2. **Integrate AI-generated figures**:
+2. **Integrate the figures**:
    - Add all figures from Stage 2 to appropriate sections
    - Use `\includegraphics` with proper sizing
    - Ensure figures dominate each section (visuals first, text second)
@@ -1491,27 +1484,26 @@ Guidance beyond LaTeX for effective poster sessions:
 ## Integration with Other Skills
 
 This skill works effectively with:
-- **Scientific Schematics**: CRITICAL - Use for generating all poster diagrams and flowcharts
-- **Generate Image / Nano Banana Pro**: For stylized graphics, conceptual illustrations, and summary visuals
+- **Scientific Visualization / matplotlib**: For result figures, charts and summary visuals drawn in code
 - **Scientific Writing**: For developing poster content from papers
 - **Literature Review**: For contextualizing research
 - **Data Analysis**: For creating result figures and charts
 
-**Recommended workflow**: Always use scientific-schematics and generate-image skills BEFORE creating the LaTeX poster to generate all visual elements.
+**Recommended workflow**: Draw all visual elements in code BEFORE creating the LaTeX poster.
 
 ## Common Pitfalls to Avoid
 
-**AI-Generated Graphics Mistakes (MOST COMMON):**
+**Graphics Mistakes (MOST COMMON):**
 - ❌ Too many elements in one graphic (10+ items) → Keep to 3-5 max
-- ❌ Text too small in AI graphics → Specify "GIANT (100pt+)" or "HUGE (150pt+)"
+- ❌ Text too small in graphics → Specify "GIANT (100pt+)" or "HUGE (150pt+)"
 - ❌ Too much detail in prompts → Use "SIMPLE" and "ONLY X elements"
 - ❌ No white space specification → Add "50% white space" to every prompt
 - ❌ Complex flowcharts with 8+ steps → Limit to 4-5 steps maximum
 - ❌ Comparison charts with 6+ items → Limit to 3 items maximum
 - ❌ Key findings with 5+ metrics → Show only top 3
 
-**Fixing Overflow in AI Graphics:**
-If your AI-generated graphics are overflowing or have small text:
+**Fixing Overflow in Graphics:**
+If your graphics are overflowing or have small text:
 1. Add "SIMPLER" or "ONLY 3 elements" to prompt
 2. Increase font sizes: "150pt+" instead of "80pt+"
 3. Add "60% white space" instead of "50%"
@@ -1541,9 +1533,9 @@ If your AI-generated graphics are overflowing or have small text:
 - ❌ QR codes too small or not tested
 
 **Best Practices**:
-- ✅ Generate SIMPLE AI graphics with 3-5 elements max
+- ✅ Draw SIMPLE graphics with 3-5 elements max
 - ✅ Use GIANT fonts (100pt+) for key numbers in graphics
-- ✅ Specify "50% white space" in every AI prompt
+- ✅ Specify "50% white space" in every figure brief
 - ✅ Follow conference size specifications exactly
 - ✅ Test print at reduced scale before final printing
 - ✅ Use high-contrast, accessible color schemes
@@ -1571,7 +1563,6 @@ tlmgr install qrcode graphics xcolor tcolorbox subcaption
 Helper scripts available in `scripts/` directory:
 
 - `review_poster.sh`: Poster review and validation
-- `generate_schematic.py`: Generate scientific diagrams and schematics
 
 ## References
 

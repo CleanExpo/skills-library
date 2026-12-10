@@ -232,7 +232,6 @@ Open Notebook supports 16+ AI providers through the Esperanto library:
 | Azure OpenAI | Yes | Yes | No | No |
 | DeepSeek | Yes | No | No | No |
 | xAI | Yes | No | No | No |
-| OpenRouter | Yes | No | No | No |
 | ElevenLabs | No | No | Yes | Yes |
 | Perplexity | Yes | No | No | No |
 | Voyage | No | Yes | No | No |

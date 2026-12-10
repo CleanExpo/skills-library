@@ -1,6 +1,6 @@
 ---
 name: market-research-reports
-description: Generate comprehensive market research reports (50+ pages) in the style of top consulting firms (McKinsey, BCG, Gartner). Features professional LaTeX formatting, extensive visual generation with scientific-schematics and generate-image, deep integration with research-lookup for data gathering, and multi-framework strategic analysis including Porter Five Forces, PESTLE, SWOT, TAM/SAM/SOM, and BCG Matrix.
+description: Generate comprehensive market research reports (50+ pages) in the style of top consulting firms (McKinsey, BCG, Gartner). Features professional LaTeX formatting, extensive code-drawn charts and diagrams (matplotlib, TikZ, Graphviz), deep integration with research-lookup for data gathering, and multi-framework strategic analysis including Porter Five Forces, PESTLE, SWOT, TAM/SAM/SOM, and BCG Matrix.
 allowed-tools: Read Write Edit Bash
 license: MIT license
 metadata: {"version": "1.0", "skill-author": "K-Dense Inc."}
@@ -42,9 +42,11 @@ This skill should be used when:
 
 Every report should generate **6 essential visuals** at the start, with additional visuals added as needed during writing. Start with the most critical visualizations to establish the report framework.
 
-### Visual Generation Tools
+### Drawing the visuals
 
-**Use `scientific-schematics` for:**
+Draw every figure with code (matplotlib, TikZ, Graphviz or Mermaid) from the report's own sourced data. Do not use external AI image-generation services. Keep each plotting script next to its figure so the figure can be regenerated.
+
+**Charts and diagrams to draw:**
 - Market growth trajectory charts
 - TAM/SAM/SOM breakdown diagrams (concentric circles)
 - Porter's Five Forces diagrams
@@ -57,31 +59,9 @@ Every report should generate **6 essential visuals** at the start, with addition
 - Implementation timelines/Gantt charts
 - SWOT analysis diagrams
 - BCG Growth-Share matrices
+- Executive summary panel (key metrics laid out as one figure)
 
-```bash
-# Example: Generate a TAM/SAM/SOM diagram
-python skills/scientific-schematics/scripts/generate_schematic.py \
-  "TAM SAM SOM concentric circle diagram showing Total Addressable Market $50B outer circle, Serviceable Addressable Market $15B middle circle, Serviceable Obtainable Market $3B inner circle, with labels and arrows pointing to each segment" \
-  -o figures/tam_sam_som.png --doc-type report
-
-# Example: Generate Porter's Five Forces
-python skills/scientific-schematics/scripts/generate_schematic.py \
-  "Porter's Five Forces diagram with center box 'Competitive Rivalry' connected to four surrounding boxes: 'Threat of New Entrants' (top), 'Bargaining Power of Suppliers' (left), 'Bargaining Power of Buyers' (right), 'Threat of Substitutes' (bottom). Each box should show High/Medium/Low rating" \
-  -o figures/porters_five_forces.png --doc-type report
-```
-
-**Use `generate-image` for:**
-- Executive summary hero infographics
-- Industry/sector conceptual illustrations
-- Abstract technology visualizations
-- Cover page imagery
-
-```bash
-# Example: Generate executive summary infographic
-python skills/generate-image/scripts/generate_image.py \
-  "Professional executive summary infographic for market research report, showing key metrics in modern data visualization style, blue and green color scheme, clean minimalist design with icons representing market size, growth rate, and competitive landscape" \
-  --output figures/executive_summary.png
-```
+See `references/visual_generation_guide.md` for drawing guidance on the core visuals.
 
 ### Recommended Visuals by Section (Generate as Needed)
 
@@ -497,50 +477,18 @@ For each framework, conduct structured analysis:
 
 ### Phase 3: Visual Generation
 
-**Step 6: Generate All Visuals**
+**Step 6: Draw All Visuals**
 
-Generate visuals BEFORE writing the report. Use the batch generation script:
+Draw the visuals BEFORE writing the report. Use matplotlib for charts and heatmaps, and TikZ, Graphviz or Mermaid for diagrams. Draw the six core visuals first:
 
-```bash
-# Generate all standard market report visuals
-python skills/market-research-reports/scripts/generate_market_visuals.py \
-  --topic "[MARKET NAME]" \
-  --output-dir figures/
-```
+1. Market growth trajectory (bar chart, CAGR annotation)
+2. TAM/SAM/SOM concentric circles
+3. Porter's Five Forces diagram
+4. Competitive positioning 2x2 matrix
+5. Risk heatmap
+6. (Optional) Executive summary panel
 
-Or generate individually:
-
-```bash
-# 1. Market growth trajectory
-python skills/scientific-schematics/scripts/generate_schematic.py \
-  "Bar chart showing market growth from 2020 to 2034, with historical bars in dark blue (2020-2024) and projected bars in light blue (2025-2034). Y-axis shows market size in billions USD. Include CAGR annotation" \
-  -o figures/01_market_growth.png --doc-type report
-
-# 2. TAM/SAM/SOM breakdown
-python skills/scientific-schematics/scripts/generate_schematic.py \
-  "TAM SAM SOM concentric circles diagram. Outer circle TAM Total Addressable Market, middle circle SAM Serviceable Addressable Market, inner circle SOM Serviceable Obtainable Market. Each labeled with acronym and description. Blue gradient" \
-  -o figures/02_tam_sam_som.png --doc-type report
-
-# 3. Porter's Five Forces
-python skills/scientific-schematics/scripts/generate_schematic.py \
-  "Porter's Five Forces diagram with center box 'Competitive Rivalry' connected to four surrounding boxes: Threat of New Entrants (top), Bargaining Power of Suppliers (left), Bargaining Power of Buyers (right), Threat of Substitutes (bottom). Color code by rating: High=red, Medium=yellow, Low=green" \
-  -o figures/03_porters_five_forces.png --doc-type report
-
-# 4. Competitive positioning matrix
-python skills/scientific-schematics/scripts/generate_schematic.py \
-  "2x2 competitive positioning matrix with X-axis 'Market Focus (Niche to Broad)' and Y-axis 'Solution Approach (Product to Platform)'. Plot 8-10 competitors as labeled circles of varying sizes. Include quadrant labels" \
-  -o figures/04_competitive_positioning.png --doc-type report
-
-# 5. Risk heatmap
-python skills/scientific-schematics/scripts/generate_schematic.py \
-  "Risk heatmap matrix. X-axis Impact (Low to Critical), Y-axis Probability (Unlikely to Very Likely). Color gradient: Green (low risk) to Red (critical risk). Plot 10-12 risks as labeled points" \
-  -o figures/05_risk_heatmap.png --doc-type report
-
-# 6. (Optional) Executive summary infographic
-python skills/generate-image/scripts/generate_image.py \
-  "Professional executive summary infographic for market research report, modern data visualization style, blue and green color scheme, clean minimalist design" \
-  --output figures/06_exec_summary.png
-```
+Save each as `figures/NN_name.png` and keep its plotting script alongside.
 
 ### Phase 4: Report Writing
 
@@ -752,8 +700,7 @@ For complete formatting reference, see `assets/FORMATTING_GUIDE.md`.
 This skill works synergistically with:
 
 - **research-lookup**: Essential for gathering market data, statistics, and competitive intelligence
-- **scientific-schematics**: Generate all diagrams, charts, and visualizations
-- **generate-image**: Create infographics and conceptual illustrations
+- **scientific-visualization**, **matplotlib**, **seaborn**: Draw charts and visualizations in code
 - **peer-review**: Evaluate report quality and completeness
 - **citation-management**: Manage BibTeX references
 
@@ -771,7 +718,7 @@ Write a comprehensive market overview section for the [Electric Vehicle Charging
 - Historical evolution of the market
 - Current market dynamics
 
-Generate 2 supporting visuals using scientific-schematics.
+Draw 2 supporting visuals in code (matplotlib or TikZ).
 ```
 
 ### Competitive Landscape Section
@@ -864,7 +811,7 @@ Before finalizing the report, verify:
 Load these files for detailed guidance:
 
 - **`references/report_structure_guide.md`**: Detailed section-by-section content requirements
-- **`references/visual_generation_guide.md`**: Complete prompts for generating all visual types
+- **`references/visual_generation_guide.md`**: Drawing guidance and naming convention for all visual types
 - **`references/data_analysis_patterns.md`**: Templates for Porter's, PESTLE, SWOT, etc.
 
 ### Assets
@@ -872,10 +819,6 @@ Load these files for detailed guidance:
 - **`assets/market_research.sty`**: LaTeX style package
 - **`assets/market_report_template.tex`**: Complete LaTeX template
 - **`assets/FORMATTING_GUIDE.md`**: Quick reference for box environments and styling
-
-### Scripts
-
-- **`scripts/generate_market_visuals.py`**: Batch generate all report visuals
 
 ---
 

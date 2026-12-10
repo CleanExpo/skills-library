@@ -1,17 +1,17 @@
 ---
 name: nexus-scientific
-description: "Entry point for 149 vendored scientific research skills (K-Dense). Use for ANY task in bioinformatics and genomics, cheminformatics and drug discovery, proteomics, structural biology, clinical research and medical imaging, materials and computational chemistry, physics, astronomy and quantum, statistics and scientific ML, geospatial science, and the research workflow itself (literature review, experimental design, peer review, grants, writing). Routes to ONE sub-skill; never loads all 149."
+description: "Entry point for 146 vendored scientific research skills (K-Dense). Use for ANY task in bioinformatics and genomics, cheminformatics and drug discovery, proteomics, structural biology, clinical research and medical imaging, materials and computational chemistry, physics, astronomy and quantum, statistics and scientific ML, geospatial science, and the research workflow itself (literature review, experimental design, peer review, grants, writing). Routes to ONE sub-skill; never loads all 146."
 license: MIT (upstream K-Dense-AI/scientific-agent-skills)
 ---
 
 # nexus-scientific
 
-The estate's scientific research library. 149 curated skills covering scientific
+The estate's scientific research library. 146 curated skills covering scientific
 libraries, 100+ databases, and research workflows — vendored from
 [K-Dense-AI/scientific-agent-skills](https://github.com/K-Dense-AI/scientific-agent-skills)
 (MIT) and distributed to every machine through the skills-library hub.
 
-This file is a **router**. It is the only thing in the global skill roster; the 149
+This file is a **router**. It is the only thing in the global skill roster; the 146
 sub-skills live under `library/` and are checked out on demand, per the Library
 doctrine in `~/.claude/CLAUDE.md` §6.
 
@@ -23,7 +23,7 @@ doctrine in `~/.claude/CLAUDE.md` §6.
    grep -i -E 'rna-seq|single.cell' "$HOME/.claude/skills/nexus-scientific/library/INDEX.md"
    ```
 
-   `library/INDEX.md` is a `| dir | what it does |` table over all 149. Match on the
+   `library/INDEX.md` is a `| dir | what it does |` table over all 146. Match on the
    library name, the database name, the method, or the deliverable.
 
 2. **Check out ONE.** Read `library/<dir>/SKILL.md` and follow it exactly. It may
@@ -62,7 +62,7 @@ One hop for the common asks. Anything not listed here → grep `INDEX.md`.
 | Literature, citations, prior art | `literature-review`, `paper-lookup`, `research-lookup`, `citation-management`, `pyzotero` |
 | Hypotheses, critique, peer review | `hypothesis-generation`, `scientific-critical-thinking`, `peer-review`, `scholar-evaluation` |
 | Experimental design | `experimental-design`, `statistical-power` |
-| Writing, figures, slides, posters | `scientific-writing`, `scientific-visualization`, `matplotlib`, `seaborn`, `scientific-slides`, `latex-posters`, `scientific-schematics` |
+| Writing, figures, slides, posters | `scientific-writing`, `scientific-visualization`, `matplotlib`, `seaborn`, `scientific-slides`, `latex-posters` |
 | Grants | `research-grants` |
 | Documents in / out | `pdf`, `docx`, `xlsx`, `pptx`, `markitdown`, `liteparse` |
 | What data/tools exist for X | `get-available-resources`, `database-lookup`, `hugging-science` |
@@ -104,8 +104,24 @@ The sub-skills are third-party. Estate doctrine wins on conflict:
   Review the diff, then commit to skills-library so all machines get it on the next
   `sh ~/.claude/bootstrap.sh`.
 
-Sub-skills are vendored **verbatim**. Do not edit anything under `library/` — a
-refresh overwrites it. Estate-specific behaviour belongs in this file.
+Sub-skills are vendored from upstream, with the local changes listed below. Do not
+make other edits under `library/` — a refresh overwrites it. Estate-specific behaviour
+belongs in this file.
+
+## Local changes to the vendored library
+
+Founder rule (UNI-3835, 10/12/2026): no work goes to an API-key model gateway, so the
+AI image and research scripts that called one were removed from `library/`. Removed
+sub-skills: `generate-image`, `scientific-schematics` and `infographics`. Removed
+scripts: every `generate_schematic*.py`, `generate_image.py`, `generate_infographic*.py`,
+`generate_slide_image*.py`, `convert_with_ai.py` and `generate_market_visuals.py`. The
+optional Perplexity route in `research-lookup` and the AI image-description examples in
+`markitdown` were also removed, and the sub-skills that pointed at the removed tools now
+say to draw figures with code. When a task needs a figure, diagram or slide image, draw
+it with code (TikZ, matplotlib, Graphviz or Mermaid) from the task's own data. Do not
+look for a replacement image-generation service. `refresh.sh` removes these items again
+and stops with an error if the pulled upstream snapshot still names the gateway, so a
+refresh cannot bring them back unnoticed.
 
 ## Retired model names in sub-skills
 

@@ -17,7 +17,6 @@ Set env vars before startup or use `/login` to store keys. Common mappings:
 - `GEMINI_API_KEY` -> `google`
 - `MISTRAL_API_KEY` -> `mistral`
 - `GROQ_API_KEY` -> `groq`
-- `OPENROUTER_API_KEY` -> `openrouter`
 - `AI_GATEWAY_API_KEY` -> `vercel-ai-gateway`
 - `CLOUDFLARE_API_KEY` plus account/gateway vars -> Cloudflare providers
 - `AWS_*` credentials -> Amazon Bedrock

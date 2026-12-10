@@ -14,7 +14,6 @@ structured study evidence, claim provenance, contradictions, gaps, and section b
 | Fast current-information lookup | Parallel Search |
 | Explicit deep/exhaustive report | Parallel Research |
 | Explicit OpenAI-compatible synthesis | Parallel Chat |
-| Optional alternative/failure fallback | Perplexity through OpenRouter |
 
 A bare query uses Parallel Search. Parallel Chat remains available through
 `--force-backend chat`, but automatic routing never selects it. The legacy
@@ -28,8 +27,7 @@ parallel-cli login
 parallel-cli auth
 ```
 
-CLI login may be replaced by `PARALLEL_API_KEY`. `OPENROUTER_API_KEY` is needed only
-for explicit Perplexity use or an enabled fallback. Explicit Chat requires
+CLI login may be replaced by `PARALLEL_API_KEY`. Explicit Chat requires
 `PARALLEL_API_KEY` in the process environment.
 
 ## Manuscript packet
@@ -91,11 +89,6 @@ python skills/research-lookup/scripts/research_lookup.py \
   "Synthesize the strongest evidence" \
   --force-backend chat \
   --chat-model core
-
-# Explicit Perplexity
-python skills/research-lookup/scripts/research_lookup.py \
-  "Find academic evidence" \
-  --force-backend perplexity
 ```
 
 ## Boundaries

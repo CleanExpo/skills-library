@@ -219,9 +219,9 @@ POSTER FORMAT REQUIREMENTS (STRICTLY ENFORCE):
 **Example - WRONG (too complex, text will be small):**
 ```bash
 # BAD - too many elements in one graphic
-# Draw in code (TikZ or matplotlib) from this brief: "Complete ML pipeline showing data collection, 
-# preprocessing with 5 steps, feature engineering with 8 techniques, model training 
-# with hyperparameter tuning, validation with cross-validation, and deployment with 
+# Draw in code (TikZ or matplotlib) from this brief: "Complete ML pipeline showing data collection,
+# preprocessing with 5 steps, feature engineering with 8 techniques, model training
+# with hyperparameter tuning, validation with cross-validation, and deployment with
 # monitoring. Include all labels and descriptions." -o figures/pipeline.png
 ```
 
@@ -230,9 +230,9 @@ POSTER FORMAT REQUIREMENTS (STRICTLY ENFORCE):
 # GOOD - split into multiple simple graphics with large text
 
 # Graphic 1: High-level overview (3-4 elements max)
-# Draw in code (TikZ or matplotlib) from this brief: "POSTER FORMAT for A0: Simple 4-step pipeline. 
-# Four large boxes: DATA → PROCESS → MODEL → RESULTS. 
-# GIANT labels (80pt+), thick arrows, lots of white space. 
+# Draw in code (TikZ or matplotlib) from this brief: "POSTER FORMAT for A0: Simple 4-step pipeline.
+# Four large boxes: DATA → PROCESS → MODEL → RESULTS.
+# GIANT labels (80pt+), thick arrows, lots of white space.
 # Only 4 words total. Readable from 8 feet." -o figures/overview.png
 
 # Graphic 2: Key result (1 metric highlighted)

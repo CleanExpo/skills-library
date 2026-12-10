@@ -20,7 +20,6 @@ skills/nexus-scientific/library/modal/references/functions.md gpt-4  # vendored 
 # --- superseded model IDs (scripts/superseded-models.txt) -----------------------------------
 # Recorded results: they say which model was measured, so rewriting the ID would credit a model
 # that was never benchmarked.
-skills/pr-release-gate/scripts/swarm_tiers.json claude-opus-5  # recorded benchmark result (score 2/4) in the tier table; keep the ID that was measured
 skills/library/claude-plan-economics.md claude-opus-5  # history row in the model-id table, marked superseded; the row tells a reader not to pin it
 # Vendored from Pi-Dev-Ops: fixed there, then re-vendored (scripts/vendored-skills.txt).
 skills/boardroom/SKILL.md claude-opus-5  # vendored: change upstream in Pi-Dev-Ops skills/boardroom, then re-vendor

@@ -61,8 +61,17 @@ def test_order_disagreement_is_a_tie():
 def test_judge_refuses_to_run_without_a_model():
     with tempfile.TemporaryDirectory() as t:
         cases = Path(t) / "c.jsonl"; cases.write_text("")
-        r = run(HERE / "prove_judge.py", cases, "--out", Path(t) / "v.jsonl", "--provider", "openrouter")
+        r = run(HERE / "prove_judge.py", cases, "--out", Path(t) / "v.jsonl", "--provider", "openai")
         assert r.returncode != 0 and "--model is required" in (r.stderr + r.stdout)
+
+
+def test_judge_offers_no_api_key_gateway_and_defaults_to_codex():
+    with tempfile.TemporaryDirectory() as t:
+        cases = Path(t) / "c.jsonl"; cases.write_text("")
+        r = run(HERE / "prove_judge.py", cases, "--out", Path(t) / "v.jsonl", "--provider", "openrouter")
+        assert r.returncode != 0 and "invalid choice" in r.stderr, r.stderr
+        r = run(HERE / "prove_judge.py", "--help")
+        assert "{codex,openai,anthropic,mock}" in r.stdout, r.stdout
 
 
 def test_quote_check_catches_an_invented_quote():
@@ -127,3 +136,36 @@ if __name__ == "__main__":  # run-estate-checks runs this file directly: every t
             print(f"FAIL {name}\n{traceback.format_exc()}")
     print(f"{len(tests) - failed}/{len(tests)} passed")
     sys.exit(1 if failed else 0)
+
+
+def test_codex_provider_reads_the_schema_bound_reply_from_codex_exec():
+    # A stand-in `codex` writes a valid verdict to the -o file. Offline; proves the default
+    # provider parses codex's reply and checks the arguments that keep it read-only.
+    import os
+    import pytest
+    if os.name == "nt":
+        pytest.skip("stand-in codex is a POSIX script; CI runs this on Linux")
+    with tempfile.TemporaryDirectory() as t:
+        bindir = Path(t) / "bin"; bindir.mkdir()
+        fake = bindir / "codex"
+        fake.write_text(
+            "#!" + sys.executable + "\n"
+            "import json, sys\n"
+            "a = sys.argv[1:]\n"
+            "assert a[0] == 'exec' and '--ephemeral' in a and a[a.index('--sandbox') + 1] == 'read-only', a\n"
+            "sys.stdin.read()\n"
+            "v = {'criteria': {'accuracy': {'winner': 'A', 'reason': 'r'}}, 'overall': 'A',\n"
+            "     'overall_reason': 'r', 'defects_A': [], 'defects_B': []}\n"
+            "open(a[a.index('-o') + 1], 'w').write(json.dumps(v))\n")
+        fake.chmod(0o755)
+        cases = Path(t) / "c.jsonl"
+        cases.write_text(json.dumps({"id": "c1", "task": "t", "criteria": [{"key": "accuracy", "description": "d"}],
+                                     "context": "x", "current": "a", "challenger": "b"}) + "\n")
+        out = Path(t) / "v.jsonl"
+        env = dict(os.environ, PATH=str(bindir) + os.pathsep + os.environ.get("PATH", ""))
+        r = subprocess.run([sys.executable, str(HERE / "prove_judge.py"), str(cases), "--out", str(out)],
+                           capture_output=True, text=True, timeout=60, env=env)
+        assert r.returncode == 0, r.stderr
+        row = json.loads(out.read_text().splitlines()[0])
+        # A wins in both orders, so current wins first and challenger wins second: a tie.
+        assert row["overall"] == "tie" and row["raw_orders"] == ["current", "challenger"], row

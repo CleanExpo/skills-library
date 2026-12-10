@@ -12,25 +12,26 @@ You have paid-tier access to:
 - **3 × Claude Code (Max Plan)** — unlimited usage via OAuth
 - **1 × OpenAI Codex CLI (ChatGPT/Plus/Max)** — flat-rate access
 
-This skill turns those into a managed worker pool alongside Hermes' native OpenRouter models.
+This skill turns those into a managed worker pool for Hermes, which itself runs on the Claude Max
+subscription. No worker and no fallback uses an API key.
 
 ## Architecture
 
 ```
-                Hermes Session (OpenRouter)
+                Hermes Session (Claude Max)
                          |
                          v
                     Pi-Dev-Ops /nexus
                          |
-        +----------------+----------------+
-        |                |                |
-        v                v                v
-   [Flagship]    [Claude Farm]   [OpenAI Farm]
-   Free models   (3 workers)     (1 worker)
-   Kimi, Nemo    Claude OAuth    Codex CLI
-   DeepSeek      via tmux        via tmux
-        |                |                |
-        +----------------+----------------+
+                +--------+--------+
+                |                 |
+                v                 v
+          [Claude Farm]     [OpenAI Farm]
+          (3 workers)       (1 worker)
+          Claude OAuth      Codex CLI
+          via tmux          via tmux
+                |                 |
+                +--------+--------+
                          |
                      Results IPC
                   (JSON-over-file)
@@ -124,7 +125,7 @@ pi-dev-ops-farm gc
 1. Never run destructive CLI commands (rm, git reset --hard, rm -rf) through claude/codex farm workers without Hermes-level approval.
 2. Farm workers are READ-ONLY by default. Edit mode requires explicit `--yolo` or `--dangerously-auto-approve` flag set by Pi-Dev-Ops gate.
 3. External-facing outputs from farm workers still get CEO/Board gate before delivery.
-4. Credential isolation: farm workers have their own auth (OAuth); they never share API keys with Hermes/OpenRouter.
+4. Credential isolation: farm workers have their own auth (OAuth); no worker reads or is given an API key.
 
 ## References
 - Hermes `terminal-orchestrator` skill — tmux session management

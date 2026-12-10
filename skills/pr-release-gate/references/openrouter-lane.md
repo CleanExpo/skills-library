@@ -15,8 +15,10 @@ The `openrouter` lane is the one API-key lane routed for independent code review
   the environment, then the macOS Keychain item `openrouter-api-key`, then the files in
   `CREDENTIAL_SOURCES` (which hold retired keys). A Keychain item that exists but cannot be
   read stops resolution rather than falling back. A 401 names the store that supplied the key.
-- `swarm_review.py` and `swarm_bench.py` read the environment only, on purpose: neither
-  enforces `allowed_models` or the daily cap, so they must not reach the Keychain key.
+- This lane is the only OpenRouter route in the library. The free-model swarm panel
+  (`swarm_review.py`, `swarm_bench.py`, `bin/free-models`) enforced neither `allowed_models`
+  nor the cap and was removed by UNI-3835 (10/12/2026). `tests/test_openrouter_routes.py`
+  fails on any new file in `skills/` that names OpenRouter.
 - Scope: repository code only; no client or claim data. Enforced in code by
   `_openrouter_scope_refusal`, before the key is read or any request is made: every changed file
   must be a source, config or repo-doc type (`OPENROUTER_CODE_SUFFIXES` / `OPENROUTER_CODE_NAMES`,

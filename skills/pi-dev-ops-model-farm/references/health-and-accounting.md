@@ -38,7 +38,6 @@ Since Claude Max and Codex are flat-rate, emit usage telemetry for visibility:
   "tasks_dispatched": 47,
   "tasks_failed": 2,
   "total_tokens_consumed": {"claude": 120000, "codex": 45000},
-  "openrouter_tokens_aved": 165000,
   "est_savings_aud": 35.00
 }
 ```

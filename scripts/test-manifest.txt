@@ -24,8 +24,8 @@
 
 # ---- run ----------------------------------------------------------------------
 run  skills/done-harness/scripts/test_donectl_runtime.py
-run  tests/test_swarm_review.py
 run  tests/test_nexus_activity.py
+run  tests/test_openrouter_routes.py
 run  fence/test_surrogate_crash.py
 run  hooks/parse-guard/test_parse_guard.py
 run  hooks/unite-loop-breaker/test_ledger_owner.py

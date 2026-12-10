@@ -234,13 +234,15 @@ class RealRepoCase(unittest.TestCase):
         self.addCleanup(state.stop)
         self.addCleanup(self.tmp.cleanup)
 
-    def branch(self, name, text, extra=None):
+    def branch(self, name, text, extra=None, author=None):
+        """`author` (name, email) sets the commit's author and committer, as Dependabot's are."""
         sh(self.local, "git", "checkout", "-q", "-b", name, "origin/main")
         (self.local / ".github/workflows/claude.yml").write_text(text)
         for path, body in (extra or {}).items():
             (self.local / path).write_text(body)
         sh(self.local, "git", "add", "-A")
-        sh(self.local, "git", "commit", "-qm", name)
+        ident = ["-c", f"user.name={author[0]}", "-c", f"user.email={author[1]}"] if author else []
+        sh(self.local, "git", *ident, "commit", "-qm", name)
         sh(self.local, "git", "push", "-q", "origin", name)
         head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.local, capture_output=True,
                               text=True, check=True).stdout.strip()
@@ -491,7 +493,8 @@ class LaneAgainstARealRepo(RealRepoCase):
 
     def test_out_of_scope_branch_takes_the_general_lane_not_a_card(self):
         # UNI-3874: a non-pin bump (#1479) got a card nobody picked up; it now gets the full review.
-        head = self.branch("dependabot/b", wf(NEW), {"Dockerfile": "FROM x\n"})
+        head = self.branch("dependabot/b", wf(NEW), {"Dockerfile": "FROM x\n"},
+                           author=("dependabot[bot]", "49699333+dependabot[bot]@users.noreply.github.com"))
         with mock.patch.object(bot, "_run_gate", return_value=("published", "ok")) as gate, \
                 mock.patch.object(bot, "QUIET_S", 0), \
                 mock.patch.object(bot, "board_card", return_value=(True, "board stub")):

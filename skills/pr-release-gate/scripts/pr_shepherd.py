@@ -39,6 +39,8 @@ UNKNOWN, never ready, and nothing is done for it; the other PRs are still handle
 GitHub could not say how far behind main a red PR is (its line says UNKNOWN, never "0 behind",
 and no rebase is asked for it this run). One failed read for one PR never ends the report.
 """
+from __future__ import annotations  # pr_shepherd_all.sh may run /usr/bin/python3, 3.9 on the MacBook
+
 import argparse
 import json
 import os
@@ -309,7 +311,8 @@ def main():
                 result, why = bot_receipt.attempt(a.repo, a.local, n, head, p["headRefName"],
                                                   p["title"], dry_run=a.dry_run,
                                                   lane="bot" if bot else bot_receipt.GENERAL,
-                                                  last_activity=last_check_start(p["statusCheckRollup"]))
+                                                  last_activity=last_check_start(p["statusCheckRollup"]),
+                                                  pr_author=p["author"]["login"])
                 need = "checks green, NO receipt: " + ("bot receipt lane" if bot else "general receipt lane")
                 action = f"{result}: {why}"
         rows.append((n, head[:8], p["title"][:60], need, "; ".join(x for x in (merge_action, action) if x)))

@@ -140,10 +140,17 @@ QUIET_S = 3600
 # Founder lock 13/11/2026: no agent touches CCW-CRM. Compared case-insensitively.
 EXCLUDED_REPOS = ("cleanexpo/ccw-crm",)
 # The reviewer lane is Codex, so a PR Codex (or Cursor, which runs OpenAI models) built
-# would be reviewed by its own builder. Read from authors and trailers only, never the
+# would be reviewed by its own builder. Read from identities and trailers only, never the
 # message body: a message that names the Codex lane is not a Codex-built commit.
 OTHER_BUILDER_RE = re.compile(r"codex|cursor|openai|chatgpt", re.I)
 OTHER_BUILDER_BRANCHES = ("codex/", "cursor/")
+# The allow-list (UNI-3874). Every commit base..head must positively show a builder that is
+# not Codex: the Claude co-author trailer every Claude session adds, Dependabot as author, or
+# a merge GitHub made for "Update branch". A block-list of Codex names failed three review
+# rounds running, each time on a Codex build that carried no Codex name.
+CLAUDE_MARK_RE = re.compile(r"^\s*co-authored-by:\s*claude\b[^\n<]*<noreply@anthropic\.com>\s*$", re.I | re.M)
+DEPENDABOT_AUTHOR = "dependabot[bot]"
+GITHUB_COMMITTER = ("GitHub", "noreply@github.com")
 TIER1_TEXT = ("Tier 1 change (it touches auth, sessions, permissions, tenancy, billing, migrations, "
               "personal data, secrets or another Tier 1 area). Full review: block (P0/P1) on any "
               "correctness, security or data defect. Report minor findings as P2, non-blocking.")
@@ -417,23 +424,33 @@ def excluded(repo: str) -> bool:
     return repo.strip().lower() in EXCLUDED_REPOS
 
 
-def builder_problem(branch: str, commits: list[tuple[str, ...]]) -> str | None:
-    """None when the Codex reviewer is independent of whoever built this head, else why not.
+def builder_problem(branch: str, commits: list[dict], pr_author: str = "") -> str | None:
+    """None only when every commit base..head positively shows a builder that is not Codex.
 
-    Each row of `commits` is the identity fields of one commit base..head (author name and
-    email, committer name and email) followed by its full message. Every identity field and
-    the `Co-authored-by:` trailers are read; the message body is not, so a message that
-    merely names the Codex review lane is not a Codex build."""
+    `commits` rows are commits_between's dicts. A Codex, Cursor or OpenAI name in the branch,
+    the PR author, any identity or any Co-authored-by trailer refuses at once. Then each
+    commit must carry a known-builder mark (CLAUDE_MARK_RE, Dependabot as author, or a
+    GitHub "Update branch" merge); a commit with none is unknown provenance, and unknown is
+    refused, never assumed independent."""
     if branch.lower().startswith(OTHER_BUILDER_BRANCHES):
         return f"branch {branch} was built by a Codex or Cursor agent"
+    if pr_author and OTHER_BUILDER_RE.search(pr_author):
+        return f"the PR was opened by {pr_author}, a Codex or Cursor account"
     if not commits:
         return "no commits between base and head"
-    for *ids, message in commits:
-        trailers = [line for line in message.splitlines()
+    for cm in commits:
+        trailers = [line for line in cm["message"].splitlines()
                     if line.strip().lower().startswith("co-authored-by:")]
-        for text in (*ids, *trailers):
+        for text in (cm["an"], cm["ae"], cm["cn"], cm["ce"], *trailers):
             if OTHER_BUILDER_RE.search(text):
                 return f"a commit names a Codex, Cursor or OpenAI builder ({text.strip()[:80]})"
+    for cm in commits:
+        known = (CLAUDE_MARK_RE.search(cm["message"])
+                 or cm["an"] == DEPENDABOT_AUTHOR
+                 or (len(cm["parents"]) > 1 and (cm["cn"], cm["ce"]) == GITHUB_COMMITTER))
+        if not known:
+            return (f"commit {cm['sha'][:12]} carries no builder mark (no Claude co-author trailer, "
+                    "not Dependabot, not a GitHub update-branch merge), so who built it is unknown")
     return None
 
 
@@ -585,14 +602,17 @@ def head_age_s(local, head: str) -> float | None:
         return None
 
 
-def commits_between(local, base: str, head: str) -> list[tuple[str, str, str, str, str]]:
-    """(author name, author email, committer name, committer email, message) per commit."""
-    out = git(local, "log", "--format=%an%x1f%ae%x1f%cn%x1f%ce%x1f%B%x1e", f"{base}..{head}")
+def commits_between(local, base: str, head: str) -> list[dict]:
+    """One dict per commit base..head: sha, parents, an, ae, cn, ce (author and committer
+    name and email) and message, as builder_problem reads them."""
+    out = git(local, "log", "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%B%x1e", f"{base}..{head}")
     rows = []
     for record_ in out.split("\x1e"):
         parts = record_.strip("\n").split("\x1f")
-        if len(parts) == 5:
-            rows.append(tuple(parts))
+        if len(parts) == 7:
+            sha, parents, an, ae, cn, ce, message = parts
+            rows.append({"sha": sha, "parents": parents.split(), "an": an, "ae": ae,
+                         "cn": cn, "ce": ce, "message": message})
     return rows
 
 
@@ -619,7 +639,8 @@ def last_line(r) -> str:
 
 
 def attempt(repo: str, local: str, number: int, head: str, branch: str, title: str,
-            dry_run: bool = False, lane: str = "bot", last_activity: float | None = None) -> tuple[str, str]:
+            dry_run: bool = False, lane: str = "bot", last_activity: float | None = None,
+            pr_author: str = "") -> tuple[str, str]:
     """('published' | 'needs-person' | 'skipped' | 'failed' | 'done-before', reason). Never raises.
 
     lane "bot": a Dependabot PR; a pin-only bump takes the narrow lane, anything else the
@@ -682,7 +703,7 @@ def attempt(repo: str, local: str, number: int, head: str, branch: str, title: s
                                    f"gets {QUIET_S // 60} min to run the gate itself")
             # Every general-lane head, Dependabot's included: a Codex commit pushed onto a
             # Dependabot branch is still Codex's work (sweep of bc15c607).
-            problem = builder_problem(branch, commits)
+            problem = builder_problem(branch, commits, pr_author)
             if problem:
                 reason = f"the Codex reviewer would not be independent: {problem}"
                 if dry_run:

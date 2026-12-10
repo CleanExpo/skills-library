@@ -415,6 +415,7 @@ class ShepherdCase(HomeCase):
         self.pr_state = {}  # number -> what GitHub says about a PR the open list left out; "FAIL" = read fails
         self.lane_calls = []  # (number, head, lane, dry_run) per bot_receipt.attempt call
         self.lane_activity = []  # last_activity per call
+        self.lane_authors = []  # pr_author per call
         self.lane_answer = ("skipped", "lane stub")
         for target, name, fake in ((self.sh.board_outbox, "send_ok", self.send_ok),
                                    (self.rm, "gh", self.rule_gh),
@@ -429,9 +430,11 @@ class ShepherdCase(HomeCase):
         self.sh.STATE.mkdir(parents=True, exist_ok=True)
         (self.sh.STATE / "CleanExpo__RestoreAssist-receipt-cards.json").write_text(json.dumps({str(n): head}))
 
-    def lane(self, repo, local, number, head, branch, title, dry_run=False, lane="bot", last_activity=None):
+    def lane(self, repo, local, number, head, branch, title, dry_run=False, lane="bot", last_activity=None,
+             pr_author=None):
         self.lane_calls.append((number, head, lane, dry_run))
         self.lane_activity.append(last_activity)
+        self.lane_authors.append(pr_author)
         return self.lane_answer
 
     def send_ok(self, card):
@@ -557,6 +560,17 @@ class CardTest(ShepherdCase):
             {"name": "lint", "conclusion": "SUCCESS", "startedAt": "2026-12-10T21:12:39Z"}]
         self.run_shepherd([pr])
         self.assertEqual(self.lane_activity, [1796937159.0])  # 2026-12-10T21:12:39Z, the later start
+
+    def test_the_lane_gets_the_pr_author(self):
+        # Verdict round on 4c700a0f: the shepherd read the author and did not pass it on.
+        self.run_shepherd([dict(self.pr(), author={"login": "chatgpt-codex-connector"})])
+        self.assertEqual(self.lane_authors, ["chatgpt-codex-connector"])
+
+    def test_the_shepherd_loads_on_the_macbooks_python_39(self):
+        # pr_shepherd_all.sh runs /usr/bin/python3 (3.9 on the MacBook) unless SHEPHERD_PYTHON
+        # is set; a `float | None` annotation is a TypeError there without postponed annotations.
+        src = (Path(self.sh.__file__)).read_text()
+        self.assertIn("from __future__ import annotations", src)
 
     def test_no_checks_at_all_is_not_green(self):
         # Sweep of bc15c607: an empty check list read as green and started the costly lane.

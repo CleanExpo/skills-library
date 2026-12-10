@@ -31,34 +31,62 @@ bot, sh, wf, NEW = shared.bot, shared.sh, shared.wf, shared.NEW
 CLAUDE = "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 
 
+def c(message, an="Phill", ae="p@x", cn="Phill", ce="p@x", parents=1, sha="a" * 40):
+    """One commit row as commits_between returns it."""
+    return {"sha": sha, "parents": ["b" * 40] * parents, "an": an, "ae": ae, "cn": cn, "ce": ce,
+            "message": message}
+
+
 class BuilderIndependence(unittest.TestCase):
+    """The rule is an allow-list (UNI-3874, verdict round on 4c700a0f): a head reaches the Codex
+    reviewer only when every commit positively shows a non-Codex builder. A block-list of
+    Codex names failed three times, each time on a Codex build that carried no Codex name."""
+
     def test_a_claude_built_pr_is_independent_of_the_codex_reviewer(self):
-        commits = [("Phill", "p@x", f"fix(cards): count the films\n\nUNI-3838\n\n{CLAUDE}")]
-        self.assertIsNone(bot.builder_problem("fix/uni-3838", commits))
+        self.assertIsNone(bot.builder_problem("fix/uni-3838", [c(f"fix(cards): count\n\nUNI-3838\n\n{CLAUDE}")]))
+        self.assertIsNone(bot.builder_problem(
+            "fix/x", [c("fix\n\nCo-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>")]), "any Claude model")
 
     def test_a_message_that_names_the_codex_lane_is_not_a_codex_build(self):
-        commits = [("Phill", "p@x", f"fix: the codex review lane retries once\n\n{CLAUDE}")]
-        self.assertIsNone(bot.builder_problem("fix/x", commits))
+        self.assertIsNone(bot.builder_problem("fix/x", [c(f"fix: the codex review lane retries once\n\n{CLAUDE}")]))
 
-    def test_codex_or_cursor_builders_are_refused(self):
+    def test_a_commit_with_no_builder_mark_is_refused(self):
+        # The verdict round's case: generic identities, no trailer, an ordinary branch.
+        commits = [c("feat: complete work", an="Maintainer", ae="maintainer@example.test",
+                     cn="GitHub", ce="noreply@github.com")]
+        self.assertIsNotNone(bot.builder_problem("feature/work", commits))
+        for trailer in ("Co-authored-by: Alice <alice@example.test>",
+                        "Co-Authored-By: Claude <claude@example.test>",
+                        "Co-Authored-By: Claudette <noreply@anthropic.com>"):
+            self.assertIsNotNone(bot.builder_problem("fix/x", [c(f"feat\n\n{trailer}")]),
+                                 f"{trailer!r} is not the Claude builder mark")
+        mixed = [c(f"one\n\n{CLAUDE}"), c("two, no mark", sha="c" * 40)]
+        self.assertIn("c" * 12, bot.builder_problem("fix/x", mixed) or "", "names the unmarked commit")
+
+    def test_dependabot_commits_and_github_update_branch_merges_are_known_builders(self):
+        dep = c("Bump x", an="dependabot[bot]", ae="49699333+dependabot[bot]@users.noreply.github.com",
+                cn="GitHub", ce="noreply@github.com")
+        merge = c("Merge branch 'main' into fix/x", cn="GitHub", ce="noreply@github.com", parents=2)
+        self.assertIsNone(bot.builder_problem("dependabot/npm/x", [dep]))
+        self.assertIsNone(bot.builder_problem("fix/x", [c(f"fix\n\n{CLAUDE}"), merge]))
+        self.assertIsNotNone(bot.builder_problem("fix/x", [c("Merge local work", parents=2)]),
+                             "a merge made off GitHub carries no builder mark")
+
+    def test_codex_or_cursor_builders_are_refused_even_with_a_claude_mark(self):
         cases = [
-            ("cursor/brisbane-presence", [("Phill", "p@x", "feat")]),
-            ("codex/fix", [("Phill", "p@x", "feat")]),
-            ("fix/x", [("Phill", "p@x", "feat\n\nCo-authored-by: Codex <codex@openai.com>")]),
-            ("fix/x", [("Cursor Agent", "cursoragent@cursor.com", "feat")]),
-            ("fix/x", [("Phill", "p@x", f"one\n\n{CLAUDE}"), ("chatgpt-codex-connector", "x@y", "two")]),
+            ("cursor/brisbane-presence", [c(f"feat\n\n{CLAUDE}")], ""),
+            ("codex/fix", [c(f"feat\n\n{CLAUDE}")], ""),
+            ("fix/x", [c(f"feat\n\n{CLAUDE}\nCo-authored-by: Codex <codex@openai.com>")], ""),
+            ("fix/x", [c(f"feat\n\n{CLAUDE}", an="Cursor Agent", ae="cursoragent@cursor.com")], ""),
+            ("fix/x", [c(f"feat\n\n{CLAUDE}", cn="Codex", ce="codex@openai.com")], ""),
+            ("fix/x", [c(f"feat\n\n{CLAUDE}")], "chatgpt-codex-connector"),
+            ("fix/x", [c(f"feat\n\n{CLAUDE}")], "app/cursor"),
         ]
-        for branch, commits in cases:
-            self.assertIsNotNone(bot.builder_problem(branch, commits), (branch, commits))
+        for branch, commits, author in cases:
+            self.assertIsNotNone(bot.builder_problem(branch, commits, author), (branch, commits, author))
 
     def test_no_commits_is_refused(self):
         self.assertIsNotNone(bot.builder_problem("fix/x", []))
-
-    def test_a_codex_committer_is_refused_even_under_a_person_author(self):
-        # Sweep of bc15c607: the author can be a person while Codex made the commit.
-        commits = [("Phill", "p@x", "Codex", "codex@openai.com", f"fix\n\n{CLAUDE}")]
-        self.assertIsNotNone(bot.builder_problem("fix/x", commits))
-        self.assertIsNone(bot.builder_problem("fix/x", [("Phill", "p@x", "GitHub", "noreply@github.com", "fix")]))
 
 
 class BriefContract(unittest.TestCase):
@@ -132,6 +160,18 @@ class GeneralAttempt(shared.RealRepoCase):
         self.assertEqual(result, "skipped", why)
         gate.assert_not_called()
 
+    def test_the_verdict_rounds_case_gets_a_person_card_and_no_review(self):
+        # Verdict round on 4c700a0f: a Codex PR author, an ordinary branch, generic commit
+        # identities and no trailer reached the Codex reviewer.
+        head = self.commit("feature/work", "feat: complete work")
+        for author in ("chatgpt-codex-connector", "phill"):
+            with mock.patch.object(bot, "_run_gate") as gate, mock.patch.object(bot, "QUIET_S", 0), \
+                    mock.patch.object(bot, "board_card", return_value=(True, "stub")):
+                bot.STATE.joinpath("attempts.json").unlink(missing_ok=True)
+                result, why = self.go(head, "feature/work", pr_author=author)
+            self.assertEqual(result, "needs-person", (author, why))
+            gate.assert_not_called()
+
     def test_a_codex_committer_gets_a_person_card(self):
         sh(self.local, "git", "checkout", "-q", "-b", "fix/c", "origin/main")
         (self.local / "app.py").write_text("print('c')\n")
@@ -202,7 +242,7 @@ class GeneralAttempt(shared.RealRepoCase):
 
     def test_an_old_not_pin_only_row_no_longer_parks_the_head(self):
         # #1479 was stored needs-person under the old rule; that row is not a verdict now.
-        head = self.commit("dependabot/c", "bump")
+        head = self.commit("dependabot/c", f"bump\n\n{CLAUDE}")
         bot.STATE.mkdir(parents=True, exist_ok=True)
         (bot.STATE / "attempts.json").write_text(json.dumps({"o/r#9": {
             "head": head, "result": "needs-person", "at": "t",

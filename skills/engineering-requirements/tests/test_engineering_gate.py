@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import os
 import subprocess
 import tempfile
 import unittest
@@ -10,6 +11,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 RELEASE_GATE = ROOT.parent / "pr-release-gate" / "scripts" / "pr_release_gate.py"
+
+# Every validate() call appends to the reviewer calibration ledger in ~/.claude. On a
+# developer's machine that is the real ledger, so each run of this suite wrote fake reviews
+# into it; in a CI job's empty HOME the fakes pile up and trip the collapse check. Set before
+# any gate module loads and inherited by the CLI subprocesses, so no test writes the ledger.
+os.environ["ENGINEERING_GATE_NO_LEDGER"] = "1"
 
 
 def load(name: str, path: Path):

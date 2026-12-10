@@ -169,5 +169,37 @@ class RefreshTests(unittest.TestCase):
         self.assertEqual(early, [])
 
 
+    def test_gateway_items_are_dropped_from_the_new_snapshot(self):
+        # UNI-3835: the items that called an API-key gateway must not come back on a refresh.
+        self.git("rm", "-q", "-r", "skills")
+        for rel in ("skills/alpha/SKILL.md", "skills/generate-image/SKILL.md",
+                    "skills/beta/scripts/generate_image.py", "skills/beta/scripts/keep.py"):
+            write(self.upstream / rel, "---\nname: x\ndescription: x\n---\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "gateway items")
+        result = self.refresh()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        files = snapshot(self.library)
+        self.assertIn("beta/scripts/keep.py", files)
+        self.assertNotIn("beta/scripts/generate_image.py", files)
+        self.assertFalse([f for f in files if f.startswith("generate-image/")], sorted(files))
+        self.assert_nothing_left_behind()
+
+    def test_gateway_name_installs_the_snapshot_and_fails(self):
+        # SKILL.md says to edit such files by hand, so the new snapshot must be in place,
+        # and the non-zero exit stops anyone committing it unedited.
+        gateway = "open" + "router"
+        write(self.upstream / "skills" / "beta" / "SKILL.md",
+              f"---\nname: beta\ndescription: calls {gateway}\n---\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "names the gateway")
+        result = self.refresh()
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("still names the gateway", result.stderr)
+        files = snapshot(self.library)
+        self.assertIn("beta/SKILL.md", files)
+        self.assertNotIn("old-skill/SKILL.md", files)
+        self.assert_nothing_left_behind()
+
 if __name__ == "__main__":
     unittest.main()

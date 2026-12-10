@@ -261,6 +261,8 @@ run  tests/test_find_cred.py
 run  tests/test_context_entrypoint.py
 run  tests/test_bin_secret_free_argv.py
 run  tests/test_enable_artlist.py
+run  tests/test_lane_status_key_source.py
+run  tests/test_nexus_scientific_refresh.py
 
 # ---- skipped, with the reason each was skipped ----------------------------------
 # Third-party runtime dependencies this repo does not vendor or install. Observed

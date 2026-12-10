@@ -20,7 +20,10 @@
 #
 # Format:  run  <path>
 #          skip <path>  # why it cannot run here
+#          hosted-skip <path>  # why no GitHub-hosted runner can run it
 # A `skip` needs a reason. "It fails" is not a reason — it is the thing to fix.
+# `hosted-skip` is NOT a skip: it is left out only where RUNNER_ENVIRONMENT is github-hosted,
+# and the local CI mirror runs it as a required suite (scripts/run-estate-checks.py plan()).
 
 # ---- run ----------------------------------------------------------------------
 run  skills/done-harness/scripts/test_donectl_runtime.py
@@ -233,6 +236,11 @@ run  skills/supabase-write-gate/tests/test_gate_by_action.py
 run  skills/supabase-write-gate/tests/test_write_gate_scope.py
 run  skills/supabase-write-gate/tests/test_block_events.py
 run  skills/supabase-write-gate/tests/test_local_walk_db.py
+# Needs macOS sandbox-exec AND Docker at once; no GitHub-hosted runner has both (macos-latest has no
+# Docker, ubuntu-latest has no sandbox-exec). Left out on one (RUNNER_ENVIRONMENT=github-hosted) and
+# run everywhere else, the local CI mirror included, so a failure still fails the release receipt.
+hosted-skip skills/supabase-write-gate/tests/test_local_walk_db_e2e.py  # macOS sandbox-exec + Docker: no GitHub-hosted runner has both; the local mirror on the Mini runs it
+run  skills/pr-release-gate/tests/test_hosted_skip.py
 run  skills/waterline/tests/test_anchor.py
 run  skills/waterline/tests/test_scripts.py
 run  tests/test_cloud_secrets_gate.py

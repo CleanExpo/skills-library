@@ -16,13 +16,17 @@ name: enforcement-loop
 # only observable on real machines. A green here does not mean "the reviewers
 # are good"; it means "the reviewers cannot silently disappear or fail open".
 
-# RUNNER (founder decision 25/09/2026). From 13/09 GitHub refused to start any job here
-# ("recent account payments have failed or your spending limit needs to be increased"),
-# so every check showed a red X that said nothing about the code, and seven PRs merged
-# untested. The jobs now run on the Mac Mini as a self-hosted runner (label `mini`, a
-# locked-down `ghrunner` account). `push` covers every branch so a branch is proven green
-# on GitHub BEFORE a pull request is opened; the release gate refuses `gh pr create` until
-# it is.
+# RUNNER (founder decision 10/12/2026, UNI-3845: "Yes, hosted runners"). The jobs run on
+# GitHub-hosted macOS (`macos-latest`), a standard runner that GitHub documents as free and
+# unlimited for a public repository. History: from 13/09 GitHub refused to start any job here
+# ("recent account payments have failed or your spending limit needs to be increased"), so every
+# check showed a red X that said nothing about the code, and seven PRs merged untested; on
+# 25/09/2026 the jobs moved to the Mac Mini as a self-hosted runner (label `mini`). That queued
+# every pull request behind one machine (#373's `checks` waited over 30 minutes) and put a
+# self-hosted runner behind a public repository, which UNI-3764 item 6 records as a security
+# exposure. No job here names a self-hosted label now. `push` covers every branch so a branch
+# is proven green on GitHub BEFORE a pull request is opened; the release gate refuses
+# `gh pr create` until it is.
 on:
   push:
     paths:
@@ -66,8 +70,9 @@ on:
 
 jobs:
   installer:
-    # Fork pull requests are kept off our own runners; see estate-checks.yml.
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'mini' }}
+    # One GitHub-hosted label for every run; a fork's pull request is refused by the first step.
+    # See estate-checks.yml, and skills/pr-release-gate/tests/test_fork_runner_guard.py.
+    runs-on: macos-latest
     steps:
       - name: Refuse pull requests from forks
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
@@ -82,8 +87,7 @@ jobs:
         with:
           python-version: '3.11'
 
-      # The Mini has no sudo for ghrunner; setup-python's macOS installer needs it. See
-      # estate-checks.yml.
+      # The local CI mirror only: GitHub skips this step on a hosted runner. See estate-checks.yml.
       - name: Python 3.11 without sudo (self-hosted)
         if: runner.environment == 'self-hosted'
         run: |
@@ -106,10 +110,10 @@ jobs:
       - name: No tracked absolute symlinks
         run: python3 skills/estate-sync/scripts/test_symlinks.py
 
-      # estate-sync.sh is a zsh script (#!/bin/zsh) and ubuntu-latest ships
-      # without zsh. Run it under bash instead and the test would exercise a
-      # different interpreter than production — a green that proves nothing
-      # about the real script.
+      # estate-sync.sh is a zsh script (#!/bin/zsh). macOS ships zsh, so this installs
+      # nothing there; the apt fallback is for a Linux runner, which ships without it.
+      # Run it under bash instead and the test would exercise a different interpreter
+      # than production — a green that proves nothing about the real script.
       - name: Install zsh (estate-sync.sh is zsh, not bash)
         run: command -v zsh || { sudo apt-get update -qq && sudo apt-get install -y -qq zsh; }
 

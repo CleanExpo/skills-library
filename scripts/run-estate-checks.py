@@ -68,7 +68,8 @@ def discover(root: Path) -> list[str]:
 
 
 def parse_manifest(path: Path) -> tuple[dict[str, str], list[str]]:
-    """-> ({path: 'run'|'skip'}, errors). A skip without a reason is an error."""
+    """-> ({path: 'run'|'skip'|'hosted-skip'}, errors). A skip or hosted-skip without a reason
+    is an error."""
     decisions: dict[str, str] = {}
     errors: list[str] = []
     for n, raw in enumerate(path.read_text().splitlines(), 1):
@@ -76,19 +77,39 @@ def parse_manifest(path: Path) -> tuple[dict[str, str], list[str]]:
         if not line or line.startswith("#"):
             continue
         parts = line.split(None, 1)
-        if len(parts) != 2 or parts[0] not in ("run", "skip"):
-            errors.append(f"{path.name}:{n}: expected `run <path>` or `skip <path>  # why`")
+        if len(parts) != 2 or parts[0] not in ("run", "skip", "hosted-skip"):
+            errors.append(f"{path.name}:{n}: expected `run <path>`, `skip <path>  # why` or "
+                          f"`hosted-skip <path>  # why`")
             continue
         verb, rest = parts
         target, _, comment = rest.partition("#")
         target = target.strip()
-        if verb == "skip" and not comment.strip():
-            errors.append(f"{path.name}:{n}: `skip {target}` has no reason. "
+        if verb in ("skip", "hosted-skip") and not comment.strip():
+            errors.append(f"{path.name}:{n}: `{verb} {target}` has no reason. "
                           f"A suite is only allowed to not run if somebody said why.")
         if target in decisions:
             errors.append(f"{path.name}:{n}: {target} is listed twice")
         decisions[target] = verb
     return decisions, errors
+
+
+def on_hosted_runner(environ=None) -> bool:
+    """True on a GitHub-hosted runner. GitHub sets RUNNER_ENVIRONMENT; the local CI mirror exports
+    `self-hosted`, and a developer's shell exports nothing. Only the exact value `github-hosted`
+    counts, so an unset or odd value can never switch a suite off."""
+    return (os.environ if environ is None else environ).get("RUNNER_ENVIRONMENT") == "github-hosted"
+
+
+def plan(found: list[str], decisions: dict[str, str], environ=None) -> tuple[list, list, list]:
+    """-> (to_run, declared_skipped, hosted_skipped). The one place that reads `hosted-skip`
+    (UNI-3845): a suite no GitHub-hosted runner can run (macOS sandbox-exec and Docker at once)
+    is left out only on one; the local mirror, which gates the release receipt, runs it."""
+    hosted = on_hosted_runner(environ)
+    to_run = [f for f in found if decisions.get(f) == "run"
+              or (decisions.get(f) == "hosted-skip" and not hosted)]
+    skipped = [f for f in found if decisions.get(f) == "skip"]
+    hosted_skipped = [f for f in found if decisions.get(f) == "hosted-skip" and hosted]
+    return to_run, skipped, hosted_skipped
 
 
 def check_coverage(found: list[str], decisions: dict[str, str]) -> list[str]:
@@ -153,7 +174,7 @@ def check_time_limits(default: int, suites: dict[str, dict],
     (UNI-3535: test_ci_mirror_runtime_parity ran 865 s of its 900 s cap)."""
     problems = []
     for rel, v in sorted(suites.items()):
-        if decisions.get(rel) != "run":
+        if decisions.get(rel) not in ("run", "hosted-skip"):
             problems.append(f"LIMIT FOR A SUITE THAT IS NOT RUN: {rel}\n"
                             f"    suite-time-limits.json names it but the manifest does "
                             f"not `run` it.")
@@ -904,11 +925,12 @@ def main(argv: list[str]) -> int:
                                  f" ({LIMITS.name} is ABSENT: every suite gets the default)"))
         return 0
 
-    to_run = [f for f in found if decisions.get(f) == "run"]
-    skipped = [f for f in found if decisions.get(f) == "skip"]
+    to_run, skipped, hosted_skipped = plan(found, decisions)
 
     print(f"discovered {len(found)} suite(s): {len(to_run)} to run, {len(skipped)} "
-          f"declared skipped")
+          f"declared skipped" + (f", {len(hosted_skipped)} hosted-skip" if hosted_skipped else ""))
+    for f in hosted_skipped:
+        print(f"  hosted-skip  {f}  (left out on a GitHub-hosted runner; the local mirror runs it)")
     if problems:
         print("\nMANIFEST COVERAGE FAILED — the set of suites CI runs is not decided:\n")
         for p in problems:
@@ -919,6 +941,8 @@ def main(argv: list[str]) -> int:
             print(f"  run   {f}")
         for f in skipped:
             print(f"  skip  {f}")
+        for f in hosted_skipped:
+            print(f"  hosted-skip  {f}")
         return 0
     if not to_run:
         print("\nNo suites to run. That is not a pass — discovery or the manifest is "

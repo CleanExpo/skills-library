@@ -30,27 +30,18 @@ import sys
 import urllib.error
 import urllib.request
 
-HERMES = pathlib.Path.home() / ".hermes" / ".env"
 GATE = pathlib.Path.home() / ".claude" / "skills" / "pr-release-gate" / "scripts"
 
 sys.path.insert(0, str(GATE))
-import lane_registry  # noqa: E402 - GATE must be on the path before this import
+import independent_review  # noqa: E402 - GATE must be on the path before this import
+import lane_registry  # noqa: E402
 
 
-def _secret(name: str) -> str | None:
-    """Resolve a key from the env then ~/.hermes/.env. Returns it for USE, never to print."""
-    if os.environ.get(name):
-        return os.environ[name]
-    if not HERMES.exists():
-        return None
-    try:
-        for line in HERMES.read_text().splitlines():
-            line = line.strip()
-            if line.startswith(f"{name}="):
-                return line.split("=", 1)[1].strip().strip("'\"")
-    except OSError:
-        return None
-    return None
+def _secret(name: str) -> tuple[str | None, str | None]:
+    """(value, store label) from independent_review's resolver, the one the review lane
+    itself calls. The value is for USE, never to print. (None, label) means a store
+    exists but could not be read, which is not the same as no key."""
+    return independent_review.resolve_secret_source(name)
 
 
 def codex_state() -> tuple[str, str]:
@@ -81,7 +72,7 @@ def codex_state() -> tuple[str, str]:
 
 def _openrouter_credit() -> str:
     """Metered balance, as a labelled aside. It does NOT gate the free pool."""
-    key = _secret("OPENROUTER_API_KEY")
+    key, _ = _secret("OPENROUTER_API_KEY")
     if not key:
         return "metered credit unknown (no key)"
     req = urllib.request.Request(
@@ -111,10 +102,13 @@ def openrouter_state() -> tuple[str, str]:
     by calling the models, which is what `free-models --probe` exists for; this
     reuses that probe rather than re-deriving one.
     """
-    key = _secret("OPENROUTER_API_KEY")
+    key, source = _secret("OPENROUTER_API_KEY")
     credit = _openrouter_credit()
     if not key:
-        return "NO KEY", "OPENROUTER_API_KEY not in env or ~/.hermes/.env — run find-cred before calling it absent"
+        if source:
+            return "KEY UNREADABLE", source
+        return "NO KEY", ("OPENROUTER_API_KEY not found by independent_review's resolver — "
+                          "run find-cred before calling it absent")
 
     fm = pathlib.Path.home() / ".claude" / "bin" / "free-models"
     if not fm.exists():

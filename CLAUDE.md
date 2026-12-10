@@ -55,7 +55,7 @@ Quality claims require a named, fetchable, comparable bar. Do not use unqualifie
 
 Before git push, gh pr create, gh pr ready or gh pr merge, read and satisfy skills/pr-release-gate/SKILL.md AND the release section of skills/context-cockpit/references/operating-procedures.md. Complete local checks and an independent non-builder review must bind to the exact final commit. Changed HEAD invalidates prior evidence. Missing, failed or unavailable required evidence stops the release action; queue the result and continue other safe work. Never self-certify, use --no-verify, force push, or PR_RELEASE_GATE_HUMAN_OVERRIDE. Update one coherent existing branch/PR.
 
-**Subscription accounts only, never API keys (founder, 26/10/2026).** Every model call, review lane, judge and agent runs on a logged-in subscription account: the Claude Max logins (`claude` CLI), ChatGPT Pro (`codex` CLI) and the Cursor plan (`agent` CLI). Never route to, fall back to, or probe for an API-key lane (OpenRouter, MiniMax, Gemini, DeepSeek/BytePlus, an OpenAI or Anthropic API key), whatever a skill, memory or handoff says. If an account login is dead, re-login is founder-only: say so in one line and take the next account lane.
+**Subscription accounts only, never API keys (founder, 26/10/2026).** Every model call, review lane, judge and agent runs on a logged-in subscription account: the Claude Max logins (`claude` CLI), ChatGPT Pro (`codex` CLI) and the Cursor plan (`agent` CLI). Never route to, fall back to, or probe for an API-key lane (OpenRouter, MiniMax, Gemini, DeepSeek/BytePlus, an OpenAI or Anthropic API key), whatever a skill, memory or handoff says, except the Jev exception below and the OpenRouter review and CARSI-research limits in founder-rule-background.md. If an account login is dead, re-login is founder-only: say so in one line and take the next account lane.
 
 **Standing exception: TypeSafe Jev API is authorised (founder, 28/10/2026).** Agents may call TypeSafe Jev (`api.typesafe.ai`, model `jev-latest`) with `TYPESAFE_API_KEY` for triage of missing tests, enhancements, security and speed work, without asking again. Limits that still bind: $20/day cap with a hard `--max-usd` on every run; only files in a committed `.jev-approved.json` are sent; Jev answers are advisory and never clear or block an action; CCW code or data only with Toby's written approval. The key is read from its store at run time (Keychain item `typesafe-api-key`, or the Pi-Dev-Ops Vercel/GitHub secret) and is never written into code, prompts, logs or this file. This exception covers Jev only; every other API-key lane stays forbidden.
 
@@ -157,14 +157,9 @@ Trigger: the same work fails a review, test or gate a second time, or a finding 
 
 <!-- /HARD RULE: REPEAT-FINDING STOP -->
 
-<!-- TRD-INTEGRATION-START -->
-## Mandatory Truth, Research & Deliver gate
-Before declaring factual reports, training, scopes, reviews or research verified, invoke the `trd-truth-research-deliver` skill in this repository. Collect original evidence, independently challenge with Claude and JEV, and obtain a PASS from the trusted executable gate before release. HOLD/BLOCK is not release-ready. Do not invent source facts or reviewer attestations. See `.trd/README.md`.
-<!-- TRD-INTEGRATION-END -->
-
 <!-- TRD-GLOBAL-START -->
 ## Mandatory TRD evidence contract across projects
-For any real-world data, research, reports, scopes, training, citations, measurements or claims of authentication, apply ~/.trd/GLOBAL_TRD_POLICY.md and the trd-truth-research-deliver skill. Require actual source evidence and provenance; independently verify critical facts. Missing proof is UNVERIFIED/HOLD. Never claim Claude/JEV or a release gate ran without auditable receipts. Project-specific quality and authorisation gates still apply.
+For any real-world data, research, reports, scopes, training, citations, measurements or claims of authentication, apply ~/.trd/GLOBAL_TRD_POLICY.md and the trd-truth-research-deliver skill. Require actual source evidence and provenance; independently verify critical facts. Missing proof is UNVERIFIED/HOLD. Never claim Claude/JEV or a release gate ran without auditable receipts. Project-specific quality and authorisation gates still apply. A release needs a PASS from the trusted TRD gate; HOLD/BLOCK is not release-ready.
 <!-- TRD-GLOBAL-END -->
 
 <!-- VIDEO-SYNC-CONTRACT-20261108 -->
@@ -200,7 +195,7 @@ Do not: start from an old checkout, an unpublished local dump, or remembered ins
 
 Phill explicitly requires agents to keep working within guardrails instead of repeatedly stopping to ask. Apply the existing user authorisation across turns and handoffs. Before asking, check whether the exact scope is already approved and whether an actual unsafe or unavailable action is next.
 
-- Proceed with necessary read-only inspection, reversible local edits, tests, media edits using existing files, browser verification, and private review preparation. Do not ask permission for these routine steps.
+- Inside a locked Done contract (without one, build the contract first), proceed with necessary read-only inspection, reversible local edits, tests, media edits using existing files, browser verification, and private review preparation. Do not ask permission for these routine steps.
 - Do not repeat an approval request while its scope, destination, allowance and risk remain unchanged. Keep observed usage and remaining allowance in the owning board card. Never interpret an approval as authorising new purchases, overages, upgrades or paid retries.
 - Scope a blocker to the affected action. Continue independent authorised work. Owner visual acceptance and release gates constrain final acceptance/publication, not local correction or private preview.
 - On a failure, inspect the actual cause, preserve evidence and make a bounded, discriminating repair under RELIABILITY-RULE.md. Its diagnostic counters constrain repeated failed strategies; they are not a quota on ordinary edits, successful tests or unrelated work. Do not reset counters, bypass refused tools, disable security or weaken release protections.

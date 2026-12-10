@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from pathlib import Path
 import shutil
 import tempfile
@@ -89,15 +90,64 @@ class ContextEntryPoint(unittest.TestCase):
         self.assertFalse(errors)
         self.assertEqual(sum(p.name == "done-gate.md" for p in files), 1)
 
+    def approved(self):
+        return json.loads((ROOT / "tests/claude-md-approved-changes.json").read_text(encoding="utf-8"))["removed"]
+
     def test_claude_md_is_additive_over_origin_main(self):
+        # Founder ruling 10/12/2026 (UNI-3834): an origin/main line may leave CLAUDE.md only when
+        # tests/claude-md-approved-changes.json names that exact line with a ticket.
         import subprocess
         r = subprocess.run(["git", "show", "origin/main:CLAUDE.md"], cwd=ROOT,
-                           capture_output=True, text=True, check=False)
+                           capture_output=True, text=True, encoding="utf-8", check=False)
         if r.returncode:
             self.skipTest("origin/main not available: additive check UNKNOWN")
-        have = set((ROOT / "CLAUDE.md").read_text().split("\n"))
-        missing = [l for l in r.stdout.split("\n") if l not in have]
-        self.assertEqual(missing, [], "lines on origin/main missing from CLAUDE.md")
+        current = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+        missing = checker.unapproved_removals(r.stdout, current, self.approved())
+        self.assertEqual(missing, [], "lines on origin/main missing from CLAUDE.md without a ticketed approval")
+
+    def test_unapproved_removal_fails(self):
+        old = "keep\nrule A\nrule B"
+        self.assertEqual(checker.unapproved_removals(old, "keep\nrule A", []), ["rule B"])
+        self.assertEqual(checker.unapproved_removals(old, "keep\nrule A",
+                                                     [{"line": "rule A", "ticket": "UNI-1"}]), ["rule B"])
+        self.assertEqual(checker.unapproved_removals(old, "keep\nrule A",
+                                                     [{"line": "rule B", "ticket": "UNI-1"}]), [])
+
+    def test_approval_without_ticket_fails(self):
+        old, new = "keep\nrule B", "keep"
+        for entry in [{"line": "rule B"}, {"line": "rule B", "ticket": ""},
+                      {"line": "rule B", "ticket": "approved"}, {"line": "rule B", "ticket": 7}, "rule B"]:
+            with self.subTest(entry=entry):
+                self.assertEqual(checker.unapproved_removals(old, new, [entry]), ["rule B"])
+
+    def test_every_approved_removal_is_needed(self):
+        # A stale approval would let a line vanish later unnoticed; each entry must name a line
+        # that origin/main has and this CLAUDE.md lacks.
+        import subprocess
+        r = subprocess.run(["git", "show", "origin/main:CLAUDE.md"], cwd=ROOT,
+                           capture_output=True, text=True, encoding="utf-8", check=False)
+        if r.returncode:
+            self.skipTest("origin/main not available: approval check UNKNOWN")
+        main_lines = set(r.stdout.split("\n"))
+        current = set((ROOT / "CLAUDE.md").read_text(encoding="utf-8").split("\n"))
+        for entry in self.approved():
+            with self.subTest(line=entry["line"][:60]):
+                self.assertIn(entry["line"], main_lines)
+                self.assertNotIn(entry["line"], current)
+
+    def test_size_cap_fails_when_exceeded(self):
+        files, errors = checker.loaded_files(ROOT)
+        self.assertFalse(errors)
+        total = sum(len(b) for b in files.values())
+        claude = ROOT / "CLAUDE.md"
+        padded = {**files, claude: files[claude] + b"x" * (checker.SIZE_CAP - total + 1)}
+        with patch.object(checker, "loaded_files", return_value=(padded, [])):
+            self.assertIn("persistent instruction bytes exceed the size cap",
+                          checker.check(ROOT, compare=False)["errors"])
+        exact = {**files, claude: files[claude] + b"x" * (checker.SIZE_CAP - total)}
+        with patch.object(checker, "loaded_files", return_value=(exact, [])):
+            self.assertNotIn("persistent instruction bytes exceed the size cap",
+                             checker.check(ROOT, compare=False)["errors"])
 
 if __name__ == "__main__":
     unittest.main()

@@ -259,7 +259,8 @@ def check(skills: Path, manifest: Path | None = None, scan: "skill_scan.Scan | N
     return findings, notes
 
 
-CATALOG_LINK_RE = re.compile(r"\]\(([A-Za-z0-9_.-]+)/SKILL\.md\)")
+# "name/SKILL.md" and "./name/SKILL.md" are the same link; the name is captured without "./".
+CATALOG_LINK_RE = re.compile(r"\]\((?:\./)?([A-Za-z0-9_.-]+)/SKILL\.md\)")
 
 
 def catalog_findings(readme: Path, scan: "skill_scan.Scan", declared: set[str]) -> list[str]:
@@ -283,22 +284,25 @@ def catalog_findings(readme: Path, scan: "skill_scan.Scan", declared: set[str]) 
 
 
 def catalog_selftest() -> list[str]:
-    """Plant one stale catalog line and one uncatalogued skill; a listed declared link, an
-    uncatalogued quarantined skill and a clean listed skill must stay quiet."""
+    """Plant two stale catalog lines (bare and ./ spelling) and one uncatalogued skill; a
+    listed declared link, a skill listed with a ./ link, an uncatalogued quarantined skill and
+    a clean listed skill must stay quiet."""
     with tempfile.TemporaryDirectory() as tmp:
         skills = Path(tmp)
-        for name in ("good", "orphan", "personal"):
+        for name in ("good", "dotted", "orphan", "personal"):
             (skills / name).mkdir()
             (skills / name / "SKILL.md").write_text(f"---\nname: {name}\ndescription: ok\n---\n", encoding="utf-8")
         (skills / "README.md").write_text(
             "- [good](good/SKILL.md) - fine\n- [ghost](ghost/SKILL.md) - deleted\n"
+            "- [dotted](./dotted/SKILL.md) - fine, ./ spelling\n"
+            "- [ghost2](./ghost2/SKILL.md) - deleted, ./ spelling\n"
             "- [linked](linked/SKILL.md) - a declared machine-local link\n", encoding="utf-8")
         manifest = skills / "vendored-skills.txt"
         manifest.write_text("unportable skills/linked ../../x  # machine-local\n", encoding="utf-8")
         scan = scan_skills(skills, manifest)
         got = sorted(catalog_findings(skills / "README.md", scan, skill_scan.declared_links(manifest)))
-        want = ["CATALOG-MISSING orphan", "CATALOG-STALE ghost"]
-        if [" ".join(g.split(" ")[:2]).rstrip(":") for g in got] != want:
+        want = ["CATALOG-MISSING orphan", "CATALOG-STALE ghost", "CATALOG-STALE ghost2"]
+        if sorted(" ".join(g.split(" ")[:2]).rstrip(":") for g in got) != want:
             return [f"catalog: expected {want}, got {got}"]
     return []
 

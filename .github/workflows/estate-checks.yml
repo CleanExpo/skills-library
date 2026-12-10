@@ -82,13 +82,13 @@ jobs:
     # self-hosted label is what keeps forks off them; skills/pr-release-gate/tests/
     # test_fork_runner_guard.py holds that, and the refusal step with it.
     runs-on: macos-latest
-    # PLACEHOLDER (UNI-3845, 10/12/2026): 100 is the number measured on the Mini. Set it from the
-    # first hosted-runner measurement: twice the slowest passing run (founder rule 8).
+    # Measured on macos-latest (UNI-3845, 10/12/2026): two full runs took 32 minutes 23 seconds and
+    # 32 minutes 6 seconds, so the limit is twice the slowest, rounded to 70 (founder rule 8).
     # The measurement and the check on this number are in
     # skills/pr-release-gate/tests/test_ci_mirror_job_timeout.py.
     # The receipt mirror reads the limit from this line, so there is one value to change.
     # Raise it with new measurements rather than letting a slow run be reported as a fail.
-    timeout-minutes: 100
+    timeout-minutes: 70
     steps:
       - name: Refuse pull requests from forks
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository

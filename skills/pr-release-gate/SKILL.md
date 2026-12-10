@@ -194,6 +194,18 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    it PRIVATE and empty, and the push publishes HEAD alone. Run it as
    `git -C <repo> push -u origin <branch>`. Every later push is gated as normal.
 
+   **Precheck first (UNI-3868).** Before `issue`, before a push and before `pr-create`, run
+   `release_precheck.py`. It is read-only and takes seconds. It prints `RELEASE_PRECHECK_READY`,
+   or one `RELEASE_PRECHECK_PROBLEM ... FIX: ...` line per mistake (exit 1; exit 2 means it could
+   not tell, which is not ready). It catches a push piped through `tail`, `gh pr create` over ssh,
+   `--affected-tests` without `--heavy-lock`, a new test file with no manifest line, a receipt on
+   the wrong machine, and another session already working the same ticket:
+
+   ```bash
+   python3 ~/.claude/skills/pr-release-gate/scripts/release_precheck.py --repo-path <worktree> \
+     --action pr-create --ticket UNI-1234 --issue-args="--affected-tests --heavy-lock <file>"
+   ```
+
 7. **Release through the correct lane.** Push the final tip, **wait until GitHub itself has
    run that exact SHA green** (the workflows run on `push` to any branch), then open one
    draft PR with a non-empty body containing the SHA, exact commands/results and reviewer

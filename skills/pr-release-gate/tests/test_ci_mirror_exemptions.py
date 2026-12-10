@@ -342,6 +342,24 @@ class SelfHostedPythonStepTests(unittest.TestCase):
             setup = [s for s in self._steps(wf) if "setup-python" in str(s.get("uses", ""))]
             self.assertEqual([s.get("if") for s in setup], ["runner.environment == 'github-hosted'"], wf.name)
 
+    def test_exactly_one_python_setup_runs_on_each_side(self):
+        # UNI-3845: GitHub runs these jobs on a hosted runner (setup-python), while the local
+        # mirror emulates a self-hosted one (a venv from the host's 3.11). Whichever side runs,
+        # one of the two setup steps must run and the other must not: neither would leave the
+        # job on the host's own Python, both would install twice. The mirror never reads
+        # `runs-on`, so this is the whole of what the move to a hosted label changes for it.
+        import tempfile
+        for wf in self.WORKFLOWS:
+            python = [s for s in self._steps(wf)
+                      if "setup-python" in str(s.get("uses", ""))
+                      or s.get("name") == "Python 3.11 without sudo (self-hosted)"]
+            self.assertEqual(len(python), 2, wf.name)
+            for side in ("github-hosted", "self-hosted"):
+                ctx = mirror.Ctx(Path(tempfile.mkdtemp()), "b", "h", "br", "main")
+                ctx.values["runner.environment"] = side
+                running = [s.get("name") or s["uses"] for s in python if ctx.condition(s["if"])]
+                self.assertEqual(len(running), 1, f"{wf.name} on a {side} runner runs {running}")
+
     @staticmethod
     def _other_python():
         import os, shutil, subprocess

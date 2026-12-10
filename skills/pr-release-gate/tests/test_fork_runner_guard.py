@@ -1,20 +1,28 @@
-"""A pull request from a fork must not be scheduled on this repository's own runners (UNI-3763).
+"""A pull request from a fork must not be scheduled on this repository's own runners (UNI-3763,
+UNI-3845).
 
 This repository is public. The rule is an allow-list of exact forms, never a reading of what a
-workflow seems to do. A job on a GitHub-hosted label needs nothing. Every other job must match
-one of these, or it fails here until someone decides about it:
+workflow seems to do. A job on a GitHub-hosted label needs nothing, with one exception: the two
+jobs in PULL_REQUEST_JOBS (the required `checks` and `installer`). They run on RUNS_ON, a plain
+GitHub-hosted label (founder decision 10/12/2026: no self-hosted runner behind a public
+repository, UNI-3764 item 6), and they stay reviewed so a fork's pull request still reads red,
+never skipped and never run on one of our machines:
+
+- the workflow and the job carry only the keys listed below, `runs-on` is RUNS_ON exactly, the
+  first step is REFUSAL exactly, and header() (all that can decide whether, where or when that
+  step runs: triggers and their filters, and the actions the later steps call, included) is the
+  one listed in PULL_REQUEST_JOBS.
+
+Every other job on a self-hosted label must match one of these, or it fails here until someone
+decides about it:
 
 - it is started only by the events in COLLABORATOR_EVENTS; or
-- `pull_request` starts it too: the workflow and the job carry only the keys listed below,
-  `runs-on` is RUNS_ON exactly, the first step is REFUSAL exactly, and header() (all that can
-  decide whether, where or when that step runs: triggers and their filters, and the actions the
-  later steps call, included) is the one listed in PULL_REQUEST_JOBS; or
 - it is listed in DEFAULT_BRANCH_ONLY: the workflow file and the files that call it are the
   reviewed ones, byte for byte.
 
 An entry that matches no job fails too, so a reviewed job cannot quietly disappear.
 
-That the two exact forms behave is proven once, below, with the CI mirror's own evaluator and
+That the exact refusal behaves is proven once, below, with the CI mirror's own evaluator and
 with bash.
 
 The scope is which runner these workflows choose, and whether a guarded job's first step runs
@@ -45,7 +53,9 @@ COLLABORATOR_EVENTS = {"push", "merge_group", "workflow_dispatch", "schedule"}
 
 FROM_ELSEWHERE = ("github.event_name == 'pull_request' && "
                   "github.event.pull_request.head.repo.full_name != github.repository")
-RUNS_ON = "${{ " + FROM_ELSEWHERE + " && 'ubuntu-latest' || 'mini' }}"
+# One GitHub-hosted label for every run, the repository's own and a fork's alike. No expression:
+# nothing here can ever pick one of our machines. (macos-latest: the suites use macOS tools.)
+RUNS_ON = "macos-latest"
 REFUSAL = {"name": "Refuse pull requests from forks", "if": FROM_ELSEWHERE,
            "run": 'echo "::error::Pull requests from forks are not run on this repository."\nexit 1\n'}
 # What a workflow and a job on our runners may carry when `pull_request` starts them. Any other
@@ -53,11 +63,11 @@ REFUSAL = {"name": "Refuse pull requests from forks", "if": FROM_ELSEWHERE,
 # what the first step does, so it is refused until someone adds it here after reading it.
 WORKFLOW_KEYS = {"name", "on", True, "permissions", "concurrency", "jobs"}  # YAML 1.1: `on` is True
 JOB_KEYS = {"name", "runs-on", "timeout-minutes", "steps"}
-# (workflow, job) -> sha256 of header() for each job on our runners that `pull_request` starts.
+# (workflow, job) -> sha256 of header() for each reviewed job that `pull_request` starts.
 # Change one only after reading what changed; the failure prints the new text and hash.
 PULL_REQUEST_JOBS = {
-    ("estate-checks.yml", "checks"): "d64335850d94fb9f47f5053d744e2586c0e762f39f824531484c3d10ec1c247e",
-    ("enforcement-loop.yml", "installer"): "a46f7b672ac334c9e52ccffd4c94e95379a2cb35d2cc32ecfcc97051ca24eb74",
+    ("estate-checks.yml", "checks"): "4b7dc3747e2e378fedf86ce22a13d0d2eda7bb54a007f6f0cf9ef407afd9dff6",
+    ("enforcement-loop.yml", "installer"): "09ced15d678cbad5ee816752a441ecd85074c4cb89df1c46af99c3a87e252d63",
 }
 # (workflow, job) -> the reviewed form of a job that other events start. The hashes are of the
 # whole files: change one only after reading the new file.
@@ -114,12 +124,10 @@ def header(wf: dict, job: dict) -> str:
     return json.dumps(kept, sort_keys=True, default=str)
 
 
-def pull_request_problems(where: str, wf: dict, job: dict, reviewed: str | None) -> list[str]:
+def pull_request_problems(where: str, wf: dict, job: dict, reviewed: str) -> list[str]:
     problems = []
     text = header(wf, job)
-    if reviewed is None:
-        problems.append(f"{where}: no reviewed entry for a job pull_request starts on our runners")
-    elif digest(text) != reviewed:
+    if digest(text) != reviewed:
         problems.append(f"{where}: header is not the reviewed one (sha256 {digest(text)}): {text}")
     if "pull_request" not in triggers(wf):
         problems.append(f"{where}: pull_request reaches it through a reusable call; no entry allows that")
@@ -128,7 +136,7 @@ def pull_request_problems(where: str, wf: dict, job: dict, reviewed: str | None)
     if extra := sorted(str(key) for key in set(job) - JOB_KEYS):
         problems.append(f"{where}: job keys {extra} are not on the allow-list")
     if job.get("runs-on") != RUNS_ON:
-        problems.append(f"{where}: runs-on is not the reviewed expression: {job.get('runs-on')!r}")
+        problems.append(f"{where}: runs-on is not the reviewed label {RUNS_ON!r}: {job.get('runs-on')!r}")
     if (job.get("steps") or [None])[0] != REFUSAL:
         problems.append(f"{where}: first step is not the reviewed refusal step")
     return problems
@@ -145,6 +153,10 @@ def violations(texts: dict[str, str], pull_request_jobs: dict = PULL_REQUEST_JOB
             uses = str(job.get("uses") or "")
             if uses.startswith("./.github/workflows/"):
                 continue  # the called workflow's jobs are judged under this caller's events
+            if (name, job_id) in pull_request_jobs:  # judged whatever label it carries
+                matched.add((name, job_id))
+                found += pull_request_problems(where, wf, job, pull_request_jobs[(name, job_id)])
+                continue
             runs_on = job.get("runs-on")
             if not uses and isinstance(runs_on, str) and runs_on in HOSTED:
                 continue
@@ -159,14 +171,9 @@ def violations(texts: dict[str, str], pull_request_jobs: dict = PULL_REQUEST_JOB
                     if allowed["files"].get(file) != got:
                         found.append(f"{where}: {file} is not the reviewed file (sha256 {got})")
                 continue
-            if "pull_request" in open_events:
-                matched.add((name, job_id))
-                found += pull_request_problems(where, wf, job, pull_request_jobs.get((name, job_id)))
-                open_events -= {"pull_request"}
-            if open_events:
-                found.append(f"{where}: {sorted(open_events)} can start it and no entry allows that")
+            found.append(f"{where}: {sorted(open_events)} can start it and no entry allows that")
     for name, job_id in sorted((set(pull_request_jobs) | set(default_branch)) - matched):
-        found.append(f"{name}:{job_id}: its reviewed entry matches no job on our runners")
+        found.append(f"{name}:{job_id}: its reviewed entry matches no job")
     return found
 
 
@@ -175,7 +182,7 @@ def load() -> dict[str, str]:
 
 
 FORK_HEADS = ("someone-else/skills-library", "CleanExpo/skills-library-fork", None)  # None: deleted
-# (event, head repository) for this repository's own runs: they stay on our runners.
+# (event, head repository) for this repository's own runs: they are not refused.
 OWN_CASES = (("pull_request", OWN),) + tuple((event, None) for event in sorted(COLLABORATOR_EVENTS))
 
 
@@ -191,12 +198,12 @@ class RepositoryWorkflows(unittest.TestCase):
         found = violations(load())
         self.assertEqual(found, [], "\n" + "\n".join(found))
 
-    def test_the_reviewed_forms_send_forks_away_and_keep_our_own_runs(self):
+    def test_every_run_is_on_one_github_hosted_label_and_only_a_fork_is_refused(self):
+        self.assertIn(RUNS_ON, HOSTED)
+        self.assertNotIn("${{", RUNS_ON, "a label chosen by an expression could pick one of our machines")
         for head in FORK_HEADS:
-            self.assertEqual(evaluate(RUNS_ON, "pull_request", head), "ubuntu-latest", head)
             self.assertEqual(evaluate(REFUSAL["if"], "pull_request", head), "true", head)
         for event, head in OWN_CASES:
-            self.assertEqual(evaluate(RUNS_ON, event, head), "mini", event)
             self.assertEqual(evaluate(REFUSAL["if"], event, head), "false", event)
 
     def test_the_reviewed_refusal_script_fails(self):
@@ -233,13 +240,11 @@ class TheRuleCanFail(unittest.TestCase):
         self.assertEqual(self.found(a=guarded()), "")
 
     def test_any_other_runs_on_is_flagged(self):
-        carve_out = RUNS_ON.replace(
-            " && 'ubuntu-latest'",
-            " && github.event.pull_request.head.repo.full_name != 'CleanExpo/other-fork' && 'ubuntu-latest'")
-        inverted = "${{ " + FROM_ELSEWHERE + " && 'mini' || 'ubuntu-latest' }}"
-        for other in (["self-hosted", "mini"], "mini", carve_out, inverted):
+        old_expression = "${{ " + FROM_ELSEWHERE + " && 'ubuntu-latest' || 'mini' }}"
+        for other in (["self-hosted", "mini"], "mini", "macbook", ["self-hosted", "macOS", "ARM64"],
+                      old_expression, "ubuntu-latest", "macos-latest-large"):
             self.assert_job_flagged(lambda wf, job: job.update({"runs-on": other}),
-                                    "runs-on is not the reviewed expression")
+                                    "runs-on is not the reviewed label")
 
     def test_any_other_first_step_is_flagged(self):
         early_success = {**REFUSAL, "run": "exit 0\nexit 1\n"}
@@ -261,18 +266,36 @@ class TheRuleCanFail(unittest.TestCase):
     def test_a_new_trigger_is_flagged(self):
         for event in ("issue_comment", "pull_request_review", "pull_request_target", "workflow_run"):
             self.assert_job_flagged(lambda wf, job: wf.update({True: ["push", "pull_request", event]}),
-                                    f"['{event}'] can start it")
+                                    "header is not the reviewed one")
 
     def test_a_reusable_workflow_is_judged_under_its_caller(self):
-        called = {True: "workflow_call", "jobs": {"j": guarded()["jobs"]["j"]}}
+        called = {True: "workflow_call", "jobs": {"j": {**guarded()["jobs"]["j"], "runs-on": "mini"}}}
         caller = {True: "pull_request", "jobs": {"c": {"uses": "./.github/workflows/b.yml"}}}
-        self.assertIn("b.yml:j: pull_request reaches it through a reusable call",
+        self.assertIn("b.yml:j: ['pull_request'] can start it and no entry allows that",
                       self.found(a=caller, b=called))
         self.assertIn("b.yml:j: ['workflow_call'] can start it", self.found(b=called))
+        hosted = {True: "workflow_call", "jobs": {"j": {"runs-on": "macos-latest", "steps": []}}}
+        self.assertNotIn("b.yml:j", self.found(a=caller, b=hosted))
 
     def test_a_remote_reusable_workflow_on_pull_request_is_flagged(self):
         caller = {True: "pull_request", "jobs": {"c": {"uses": "other/repo/.github/workflows/x.yml@main"}}}
-        self.assertIn("a.yml:c: runs-on is not the reviewed expression: None", self.found(a=caller))
+        self.assertIn("a.yml:c: ['pull_request'] can start it and no entry allows that", self.found(a=caller))
+
+    def test_a_new_job_on_a_self_hosted_label_that_pull_request_starts_is_flagged(self):
+        for label in ("mini", "macbook", ["self-hosted", "mini"], "self-hosted"):
+            extra = guarded()
+            extra["jobs"]["other"] = {"runs-on": label, "steps": [{"run": "true"}]}
+            self.assertIn("a.yml:other: ['pull_request'] can start it and no entry allows that",
+                          self.found(a=extra), str(label))
+        extra = guarded()
+        extra["jobs"]["other"] = {"runs-on": "macos-latest", "steps": [{"run": "true"}]}
+        self.assertEqual(self.found(a=extra), "", "a new job on a hosted label needs no entry")
+
+    def test_the_real_pull_request_jobs_going_back_to_a_self_hosted_label_are_flagged(self):
+        for file, job in (("estate-checks.yml", "checks"), ("enforcement-loop.yml", "installer")):
+            for label in ("runs-on: mini", "runs-on: [self-hosted, mini]", "runs-on: macbook"):
+                self.assertIn(f"{file}:{job}: runs-on is not the reviewed label",
+                              self.changed(file, "runs-on: macos-latest", label), f"{file} {label}")
 
     def changed(self, file: str, old: str, new: str) -> str:
         texts = load()
@@ -293,9 +316,8 @@ class TheRuleCanFail(unittest.TestCase):
     def test_a_reviewed_job_that_disappears_is_flagged(self):
         found = self.changed("estate-checks.yml", "\n  checks:\n", "\n  renamed:\n")
         self.assertIn("estate-checks.yml:checks: its reviewed entry matches no job", found)
-        self.assertIn("estate-checks.yml:renamed: no reviewed entry", found)
-        moved = self.changed("estate-checks.yml", RUNS_ON, "ubuntu-latest")
-        self.assertIn("estate-checks.yml:checks: its reviewed entry matches no job", moved)
+        moved = self.changed("estate-checks.yml", f"runs-on: {RUNS_ON}", "runs-on: ubuntu-latest")
+        self.assertIn("estate-checks.yml:checks: runs-on is not the reviewed label", moved)
 
     def test_later_steps_and_the_time_limit_may_change(self):
         self.assertEqual(self.changed("estate-checks.yml", "timeout-minutes: 100", "timeout-minutes: 120"), "")

@@ -96,13 +96,9 @@ class ContextEntryPoint(unittest.TestCase):
     def test_claude_md_is_additive_over_origin_main(self):
         # Founder ruling 10/12/2026 (UNI-3834): an origin/main line may leave CLAUDE.md only when
         # tests/claude-md-approved-changes.json names that exact line with a ticket.
-        import subprocess
-        r = subprocess.run(["git", "show", "origin/main:CLAUDE.md"], cwd=ROOT,
-                           capture_output=True, text=True, encoding="utf-8", check=False)
-        if r.returncode:
-            self.skipTest("origin/main not available: additive check UNKNOWN")
+        main = self.origin_main_claude_md()
         current = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
-        missing = checker.unapproved_removals(r.stdout, current, self.approved())
+        missing = checker.unapproved_removals(main, current, self.approved())
         self.assertEqual(missing, [], "lines on origin/main missing from CLAUDE.md without a ticketed approval")
 
     def test_unapproved_removal_fails(self):
@@ -120,20 +116,34 @@ class ContextEntryPoint(unittest.TestCase):
             with self.subTest(entry=entry):
                 self.assertEqual(checker.unapproved_removals(old, new, [entry]), ["rule B"])
 
-    def test_every_approved_removal_is_needed(self):
-        # A stale approval would let a line vanish later unnoticed; each entry must name a line
-        # that origin/main has and this CLAUDE.md lacks.
+    def origin_main_claude_md(self):
         import subprocess
         r = subprocess.run(["git", "show", "origin/main:CLAUDE.md"], cwd=ROOT,
                            capture_output=True, text=True, encoding="utf-8", check=False)
         if r.returncode:
             self.skipTest("origin/main not available: approval check UNKNOWN")
-        main_lines = set(r.stdout.split("\n"))
+        return r.stdout
+
+    def test_every_approved_removal_is_needed(self):
+        # An approval names a line this CLAUDE.md no longer has. The check does not compare with
+        # origin/main, so it holds before and after the merge. Entries stay as the record.
         current = set((ROOT / "CLAUDE.md").read_text(encoding="utf-8").split("\n"))
         for entry in self.approved():
             with self.subTest(line=entry["line"][:60]):
-                self.assertIn(entry["line"], main_lines)
                 self.assertNotIn(entry["line"], current)
+
+    def test_suite_still_passes_after_merge(self):
+        # After this branch merges, origin/main holds this CLAUDE.md. Every CLAUDE.md test
+        # must still pass there, or main's own build breaks.
+        current = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+        for name in ["test_claude_md_is_additive_over_origin_main", "test_every_approved_removal_is_needed"]:
+            with self.subTest(test=name):
+                result = unittest.TestResult()
+                case = type(self)(name)
+                with patch.object(type(self), "origin_main_claude_md", lambda _self: current):
+                    case.run(result)
+                self.assertEqual(len(result.failures) + len(result.errors), 0,
+                                 [str(f[1])[-300:] for f in result.failures + result.errors])
 
     def test_size_cap_fails_when_exceeded(self):
         files, errors = checker.loaded_files(ROOT)

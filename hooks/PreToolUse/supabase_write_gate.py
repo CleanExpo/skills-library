@@ -2348,9 +2348,6 @@ def _interpreter_programs(name: str, words: list[str]) -> list[str]:
                     if word.startswith("--") and word.split("=", 1)[0] in flags and "=" in word]
 
 
-CALLEE = re.compile(r"[\w.$]+\s*$")
-
-
 def _is_subscript(body: str, bracket: int) -> bool:
     """`x[...]`: a `[` straight after a name, a closing bracket or a quote indexes, it lists nothing.
 
@@ -2360,30 +2357,20 @@ def _is_subscript(body: str, bracket: int) -> bool:
     return bracket > 0 and (body[bracket - 1].isalnum() or body[bracket - 1] in "_)]\"'`")
 
 
-def _bare_word_is_command(body: str, start: int, end: int) -> bool:
-    """Whether a one-word string literal stands where a command's first word stands.
+def _bare_word_is_only_a_name(body: str, start: int, end: int) -> bool:
+    """Whether a one-word string literal is provably a name and cannot be a command's first word.
 
-    A word with nothing after it inside its own quotes is a command only as an element of a
-    list (after an opening bracket or a comma), or as the first argument of a call that runs
-    commands. Anywhere else it is a name: a path part, a mapping key, a compared or printed
-    value (10/12/2026: the folder name in pr_release_gate.py refused every run of it). A list
-    element still counts, because the list may be extended later with the real arguments or
-    span several lines, and so does a command-running call given the bare tool name.
+    The default is the other way round: a tool's bare name is a command, because a name bound
+    first and used later (a variable, a tuple, a mapping value, a ternary, `env <tool>`) runs
+    just the same. Only two shapes are names, both seen refusing pr_release_gate.py on
+    10/12/2026: a path part beside the `/` operator, and the key of a subscript `x[...]`.
     """
-    after = body[end:].lstrip()
-    if after.startswith(":") and not after.startswith("::"):
-        return False  # a mapping key
     before = body[:start].rstrip()
-    if not before:
-        return False
-    if before[-1] == ",":
-        return True
-    if before[-1] == "[":
-        return not _is_subscript(body, len(before) - 1)
-    if before[-1] == "(":
-        callee = CALLEE.search(before[:-1])
-        return bool(callee and EXECUTES.search(callee.group(0).strip() + "("))
-    return False
+    after = body[end:].lstrip()
+    if before.endswith("/") or after.startswith("/"):
+        return True  # a path part: root / <name> / file
+    return (body[start - 1:start] == "[" and _is_subscript(body, start - 1)
+            and after.startswith("]"))
 
 
 def _program_runs_migration(body: str) -> bool:
@@ -2397,15 +2384,12 @@ def _program_runs_migration(body: str) -> bool:
     """
     if not EXECUTES.search(body):
         return False
-    lists = [m for m in LIST_LITERAL.finditer(body) if not _is_subscript(body, m.start())]
-    argvs = [QUOTED_WORD.findall(m.group(1)) for m in lists]
+    argvs = [QUOTED_WORD.findall(m.group(1)) for m in LIST_LITERAL.finditer(body)
+             if not _is_subscript(body, m.start())]
     for m in STRING_LITERAL.finditer(body):
         raw = m.group(1) if m.group(1) is not None else m.group(2)
-        if raw.split() == [raw]:
-            if any(lst.start() < m.start() < lst.end() for lst in lists):
-                continue  # one word of a one-line list: the whole list above is the argv
-            if not _bare_word_is_command(body, m.start(), m.end()):
-                continue  # a tool's name used as a name: a path part, a key, a compared value
+        if raw.split() == [raw] and _bare_word_is_only_a_name(body, m.start(), m.end()):
+            continue  # a path part or a subscript key: never a command's first word
         argvs.append(raw.split())
     starts = set(CLI_READ_SUBCOMMANDS) | PACKAGE_RUNNERS
     return any(_forwarded_tool_write(argv) is not None

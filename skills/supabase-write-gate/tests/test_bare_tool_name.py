@@ -7,11 +7,11 @@ program reader looked for command-shaped literals, and found:
   * `CLI_READ_SUBCOMMANDS["prisma"]`: a dictionary key, read as the list literal `["prisma"]`.
 A tool given no arguments was then judged a write, so no release receipt could be issued.
 
-The design change: a one-word string literal with no surrounding space is a name (a command
-written that way runs the tool with no subcommand, which changes nothing), and `x[...]`
-straight after a name, a closing bracket or a quote is a subscript, not a list. A literal that
-leaves room for arguments (`"prisma " + x`, `["prisma"] + argv`) still counts, so every
-forwarded migration shape below stays refused.
+The design: a tool's bare name stays a command by default, because a name bound first and used
+later (a variable, a tuple, a mapping value, a ternary, `env <tool>`) runs just the same. A first
+fix that guessed where commands stand let five such shapes through (review, 11/12/2026); they
+are pinned below. Only two shapes are provably names: a path part beside the `/` operator, and
+a subscript key `x["..."]` (also no longer read as a one-word list).
 """
 from __future__ import annotations
 
@@ -50,28 +50,22 @@ class BareToolName(unittest.TestCase):
 
 
 class NamesAreNotCommands(BareToolName):
+    """Only two shapes are provably names. Everything else stays a command (fail closed)."""
+
     def test_a_folder_name_in_a_path(self):
         self.check([("folder.py",
                      'import subprocess\nfrom pathlib import Path\n'
                      'subprocess.run(["git", "status"])\n'
                      'root = Path(".")\n'
                      'if (root / "prisma" / "schema.prisma").is_file():\n'
-                     '    subprocess.run(["npx", "prisma", "generate"])\n', "python3")], 0)
+                     '    subprocess.run("npx prisma generate", shell=True)\n', "python3")], 0)
 
-    def test_a_dictionary_key(self):
+    def test_a_subscript_key(self):
         self.check([("key.py",
                      'import subprocess\n'
-                     'READS = {"prisma": {"generate", "validate"}, "supabase": {"status"}}\n'
                      'subprocess.run(["ls"])\n'
                      'reads = READS["prisma"]\n'
-                     'also = READS[ "supabase" ]\n', "python3")], 0)
-
-    def test_a_tool_name_compared_or_printed(self):
-        self.check([("compare.py",
-                     'import subprocess, sys\n'
-                     'subprocess.run(["ls"])\n'
-                     'if sys.argv[1] == "prisma":\n'
-                     '    print("prisma")\n', "python3")], 0)
+                     'also = READS["supabase"]\n', "python3")], 0)
 
 
 class ForwardedMigrationsStayRefused(BareToolName):
@@ -86,6 +80,18 @@ class ForwardedMigrationsStayRefused(BareToolName):
             ("multiline.py", 'import subprocess\nsubprocess.run([\n    "npx",\n    "prisma", "migrate", "deploy",\n])\n', "python3"),
             ("bare_call.py",'import subprocess, sys\nsubprocess.run(["prisma", sys.argv[1]])\n', "python3"),
             ("node.js", "require('child_process').execSync('npx prisma migrate deploy')\n", "node"),
+        ], 2)
+
+    def test_a_name_bound_first_and_used_later(self):
+        # Each was refused before the fix and let through by its first version (review, 11/12/2026).
+        self.check([
+            ("variable.py", 'import subprocess\ntool = "prisma"\nsubprocess.run([tool, "migrate", "deploy"])\n', "python3"),
+            ("tuple.py", 'import subprocess\nsubprocess.run(("prisma", "migrate", "deploy"))\n', "python3"),
+            ("env_prefix.py", 'import subprocess\nsubprocess.run(["env", "prisma", "migrate", "deploy"])\n', "python3"),
+            ("ternary.js", "const {spawnSync} = require('child_process'); const c = 1;\n"
+                           "spawnSync(c ? 'prisma' : 'npx', ['migrate', 'deploy'])\n", "node"),
+            ("mapping_value.py", 'import subprocess\nTOOLS = {"db": "prisma"}\n'
+                                 'subprocess.run([TOOLS["db"], "db", "push"])\n', "python3"),
         ], 2)
 
 

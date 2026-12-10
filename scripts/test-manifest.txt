@@ -235,6 +235,7 @@ run  skills/spm/scripts/test_design_gate.py
 run  skills/supabase-write-gate/tests/test_gate_by_action.py
 run  skills/supabase-write-gate/tests/test_write_gate_scope.py
 run  skills/supabase-write-gate/tests/test_block_events.py
+run  skills/supabase-write-gate/tests/test_bare_tool_name.py
 run  skills/supabase-write-gate/tests/test_local_walk_db.py
 # Needs macOS sandbox-exec AND Docker at once; no GitHub-hosted runner has both (macos-latest has no
 # Docker, ubuntu-latest has no sandbox-exec). Left out on one (RUNNER_ENVIRONMENT=github-hosted) and

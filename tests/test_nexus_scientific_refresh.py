@@ -139,6 +139,25 @@ class RefreshTests(unittest.TestCase):
         self.stand_in("mv", 'case "$1" in */.stage.*/library) exit 1 ;; esac\nexec /bin/mv "$@"\n')
         self.assert_untouched(self.refresh())
 
+    def test_failed_first_move_leaves_the_library(self):
+        self.stand_in("mv", 'case "$2" in */.stage.*/previous) exit 1 ;; esac\nexec /bin/mv "$@"\n')
+        self.assert_untouched(self.refresh())
+
+    def test_interrupt_during_the_swap_puts_the_library_back(self):
+        self.stand_in("mv", 'case "$1" in */.stage.*/library) kill -TERM $PPID; exit 1 ;; esac\n'
+                            'exec /bin/mv "$@"\n')
+        self.assert_untouched(self.refresh())
+
+    def test_failed_restore_keeps_the_previous_library(self):
+        # Both moves out of the staging folder fail: the old copy must not be deleted with it.
+        self.stand_in("mv", 'case "$1" in */.stage.*) exit 1 ;; esac\nexec /bin/mv "$@"\n')
+        result = self.refresh()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("could not restore library/", result.stderr)
+        stages = list(self.skill.glob(".stage.*"))
+        self.assertEqual(len(stages), 1, result.stderr)
+        self.assertEqual(snapshot(stages[0] / "previous"), self.before)
+
     def test_no_step_before_the_swap_names_the_committed_library(self):
         # A check added above the swap must read the staged copy: one that read
         # "$HERE/library" would pass on the old snapshot whatever upstream now holds.

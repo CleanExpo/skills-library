@@ -76,6 +76,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [notebooklm-overlay](notebooklm-overlay/SKILL.md) — Apply the locked-in Unite-Group editorial overlay system to any NotebookLM-generated video (Video Overview output…
 - [heygen-director](heygen-director/SKILL.md) — HeyGen specialist agent — owns avatar / talking-head / spokesperson video via the HyperFrames-by-HeyGen MCP, with a…
 - [decision-room-production](decision-room-production/SKILL.md) — Production bible for RestoreAssist "Decision Room" episodes — cinematic Remotion compositions at senior production house quality.
+- [sda-video](sda-video/SKILL.md) — The SDA short-form video chain as one timed run: Margot presents (HeyGen avatar, ElevenLabs voice), Blender renders 3D inserts, Artlist supplies music, and the SDA evidence gate decides release.
 
 ## Remotion
 - [remotion-brand-research](remotion-brand-research/SKILL.md) — Researches a portfolio company's visual identity from public sources (homepage, about page, marketing copy, GitHub…
@@ -205,6 +206,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [system-state](system-state/SKILL.md) — Generated ~/.claude/SYSTEM_STATE.md at session start: open and recently merged PRs, board and WIP limit, blocked queue, local work folders; failed sources print UNAVAILABLE, never an empty list.
 - [shared-knowledge](shared-knowledge/SKILL.md) — Use when changing, installing or debugging the fleet's session-start context and LESSON harvest (sot_hook.py, sot_compact.py), or when approving lessons into SHARED-KNOWLEDGE.
 - [genesis-orchestrator](genesis-orchestrator/SKILL.md) — Autonomous project orchestration protocol for Next.js full-stack builds.
+- [repo-captain](repo-captain/SKILL.md) — Runs one CleanExpo repository's whole PR flow (CARSI, RestoreAssist, skills-library or Unite-Group) to draft PRs with published receipts, and sends the lead one exceptions digest with a ready-to-merge list.
 
 ## Agent Design & Autonomy
 - [agent-workflow](agent-workflow/SKILL.md) — Use when defining, scoping, promoting, or debugging an agent or ADW — the 5-part agent contract, scoping formula…
@@ -231,10 +233,10 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 
 ## Process / Planning Gates
 - [proof-discipline](proof-discipline/SKILL.md) — Before marking ANY gate, test or task passing — "verified", "green", "done", "fixed", "shipped". Catches vacuous verification, claims never checked against the live system, silent caps, deployed-vs-source drift. _(was live and routed but missing from this catalog until 2026-08-03)_
-- [senior-harness](senior-harness/SKILL.md) — Diagnose and repair an entire software or AI system across every stack plane, expose false-green evidence, and turn escaped defects into permanent recurrence controls.
 - [control-design](control-design/SKILL.md) — WRITE path: design a control so it can actually fail. Precondition/vacuous controls, first-run-must-be-red, fixtures that generate rather than hardcode secrets, verifications that require handling what they protect, invented-credential startup branches. _(was live and routed but missing from this catalog until 2026-08-03)_
 - [control-scope](control-scope/SKILL.md) — SCOPE path, split out of `control-design` 2026-08-03: what did the instrument look at, and what sentence may I write? Misaimed instruments, fixed sets going stale, canary placement, claim-shape qualifiers. Worked incidents in `references/worked-examples.md`.
 - [control-readout](control-readout/SKILL.md) — READ path counterpart to `control-design`: interpreting a verdict you did not write. A differential ATTRIBUTES, it does not EXONERATE; `skipped` ≠ `passed`; a red baseline hides other red; absent ≠ benign. Fires on "already failing", "pre-existing", "just the environment".
+- [handover-commands](handover-commands/SKILL.md) — Before handing Phill any command to run himself: checks it names its machine, uses absolute paths, carries a host guard and points at paths that exist there.
 - [wayfinder](wayfinder/SKILL.md) — (/wayfinder) Chart an effort too big for one agent session as a shared map of decision tickets on the issue tracker; resolve one at a time until the way is clear. Sits upstream of /spm — run it when there's too much fog to spec directly. From mattpocock/skills.
   - [grilling](grilling/SKILL.md) — Interview the user relentlessly, one question at a time, until a shared understanding is reached. Wayfinder's default HITL ticket type; also usable standalone. _(distinct from `grill-me` / `grill-with-docs`)_
   - [domain-modeling](domain-modeling/SKILL.md) — Build/sharpen a project's ubiquitous language and record ADRs (formats in `ADR-FORMAT.md` / `CONTEXT-FORMAT.md`). Paired with grilling when charting a map's destination.

@@ -26,6 +26,9 @@ symlinks skipped):
                          a canonical `| intent | skill |` row. Markdown also renders rows
                          without outer pipes, which every reader here would skip; one
                          enforced shape closes that whole class.
+  G. CATALOG-STALE       skills/README.md links a skill that is not in the tree.
+  H. CATALOG-MISSING     a checked skill has no README.md catalog line (CATALOG-ABSENT when
+                         README.md itself is missing). See catalog_findings().
 
 A skill vendored from Pi-Dev-Ops (`vendor` lines in scripts/vendored-skills.txt) is the
 upstream's to edit: changing the copy here is the drift check-skill-portability exists to
@@ -256,7 +259,55 @@ def check(skills: Path, manifest: Path | None = None, scan: "skill_scan.Scan | N
     return findings, notes
 
 
+CATALOG_LINK_RE = re.compile(r"\]\(([A-Za-z0-9_.-]+)/SKILL\.md\)")
+
+
+def catalog_findings(readme: Path, scan: "skill_scan.Scan", declared: set[str]) -> list[str]:
+    """README.md is the catalog place of the 2-place rule (skills/CLAUDE.md); index.md, the
+    other place, is checked above. Nothing compared the catalog with the tree, so on
+    10/12/2026 it still listed senior-harness, deleted in #54, and missed three live skills.
+
+      CATALOG-STALE    README.md links <name>/SKILL.md, and there is no such skill and no
+                       declared link of that name (declared links are text files on Windows).
+      CATALOG-MISSING  a skill directory this scan examines has no README.md catalog line.
+    Both use the scan's skip policy, so quarantined buckets are never required in the catalog.
+    """
+    listed = list(dict.fromkeys(CATALOG_LINK_RE.findall(readme.read_text(encoding="utf-8"))))
+    out = [f"CATALOG-STALE {name}: README.md lists a skill that is not in skills/"
+           for name in listed
+           if name not in declared and not (readme.parent / name / "SKILL.md").exists()]
+    present = set(listed)
+    out += [f"CATALOG-MISSING {d.name}: a skill with no README.md catalog line (2-place rule)"
+            for d in scan.dirs if (d / "SKILL.md").exists() and d.name not in present]
+    return out
+
+
+def catalog_selftest() -> list[str]:
+    """Plant one stale catalog line and one uncatalogued skill; a listed declared link, an
+    uncatalogued quarantined skill and a clean listed skill must stay quiet."""
+    with tempfile.TemporaryDirectory() as tmp:
+        skills = Path(tmp)
+        for name in ("good", "orphan", "personal"):
+            (skills / name).mkdir()
+            (skills / name / "SKILL.md").write_text(f"---\nname: {name}\ndescription: ok\n---\n", encoding="utf-8")
+        (skills / "README.md").write_text(
+            "- [good](good/SKILL.md) - fine\n- [ghost](ghost/SKILL.md) - deleted\n"
+            "- [linked](linked/SKILL.md) - a declared machine-local link\n", encoding="utf-8")
+        manifest = skills / "vendored-skills.txt"
+        manifest.write_text("unportable skills/linked ../../x  # machine-local\n", encoding="utf-8")
+        scan = scan_skills(skills, manifest)
+        got = sorted(catalog_findings(skills / "README.md", scan, skill_scan.declared_links(manifest)))
+        want = ["CATALOG-MISSING orphan", "CATALOG-STALE ghost"]
+        if [" ".join(g.split(" ")[:2]).rstrip(":") for g in got] != want:
+            return [f"catalog: expected {want}, got {got}"]
+    return []
+
+
 def selftest() -> int:
+    bad = catalog_selftest()
+    if bad:
+        print("SELFTEST FAIL: " + "; ".join(bad))
+        return 1
     with tempfile.TemporaryDirectory() as tmp:
         skills = Path(tmp)
 
@@ -392,6 +443,11 @@ def main() -> int:
     manifest = repo / "scripts" / "vendored-skills.txt"
     scan = scan_skills(root, manifest)
     findings, notes = check(root, manifest, scan)
+    readme = root / "README.md"
+    if readme.exists():
+        findings += catalog_findings(readme, scan, skill_scan.declared_links(manifest))
+    else:
+        findings.append(f"CATALOG-ABSENT {readme}: the catalog the 2-place rule names does not exist")
     total = sum(1 for d in scan.dirs if (d / "SKILL.md").exists())
     exceptions = read_exceptions(repo / "scripts" / "skill-soft-cap-exceptions.txt")
     out, summary, stale = soft_report(soft_overages(scan, vendored(manifest)), exceptions, dict(os.environ))

@@ -182,6 +182,7 @@ run  skills/pr-release-gate/tests/test_ci_mirror_runtime_parity.py
 run  skills/pr-release-gate/tests/test_ci_mirror_services.py
 run  skills/pr-release-gate/tests/test_ci_mirror_reserved_ports.py
 run  skills/pr-release-gate/tests/test_ci_mirror_sudo.py
+run  skills/pr-release-gate/tests/test_ci_mirror_stall_watchdog.py
 run  skills/pr-release-gate/tests/test_codex_lane_writable_out.py
 run  skills/pr-release-gate/tests/test_independent_review_facts.py
 run  skills/pr-release-gate/tests/test_independent_review_reviewed_at.py

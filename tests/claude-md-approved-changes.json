@@ -1,0 +1,45 @@
+{
+  "ruling": "Founder, 10/12/2026 (UNI-3834): a CLAUDE.md line that is on origin/main may change or leave only when this file names it exactly, with a ticket. Entries stay after the merge as the record of what was approved.",
+  "removed": [
+    {
+      "line": "**Subscription accounts only, never API keys (founder, 26/10/2026).** Every model call, review lane, judge and agent runs on a logged-in subscription account: the Claude Max logins (`claude` CLI), ChatGPT Pro (`codex` CLI) and the Cursor plan (`agent` CLI). Never route to, fall back to, or probe for an API-key lane (OpenRouter, MiniMax, Gemini, DeepSeek/BytePlus, an OpenAI or Anthropic API key), whatever a skill, memory or handoff says. If an account login is dead, re-login is founder-only: say so in one line and take the next account lane.",
+      "ticket": "UNI-3834",
+      "reason": "F2: the ban named OpenRouter with no pointer to the founder's OpenRouter exception"
+    },
+    {
+      "line": "- Proceed with necessary read-only inspection, reversible local edits, tests, media edits using existing files, browser verification, and private review preparation. Do not ask permission for these routine steps.",
+      "ticket": "UNI-3834",
+      "reason": "F3: the routine-edits permission read as overriding the Done gate"
+    },
+    {
+      "line": "For any real-world data, research, reports, scopes, training, citations, measurements or claims of authentication, apply ~/.trd/GLOBAL_TRD_POLICY.md and the trd-truth-research-deliver skill. Require actual source evidence and provenance; independently verify critical facts. Missing proof is UNVERIFIED/HOLD. Never claim Claude/JEV or a release gate ran without auditable receipts. Project-specific quality and authorisation gates still apply.",
+      "ticket": "UNI-3834",
+      "reason": "F1: carries the release rule from the removed duplicate TRD block"
+    },
+    {
+      "line": "<!-- TRD-INTEGRATION-START -->",
+      "ticket": "UNI-3834",
+      "reason": "F1: duplicate TRD block; the installer-managed TRD-GLOBAL block covers it"
+    },
+    {
+      "line": "## Mandatory Truth, Research & Deliver gate",
+      "ticket": "UNI-3834",
+      "reason": "F1: duplicate TRD block; the installer-managed TRD-GLOBAL block covers it"
+    },
+    {
+      "line": "Before declaring factual reports, training, scopes, reviews or research verified, invoke the `trd-truth-research-deliver` skill in this repository. Collect original evidence, independently challenge with Claude and JEV, and obtain a PASS from the trusted executable gate before release. HOLD/BLOCK is not release-ready. Do not invent source facts or reviewer attestations. See `.trd/README.md`.",
+      "ticket": "UNI-3834",
+      "reason": "F1: duplicate TRD block; the installer-managed TRD-GLOBAL block covers it"
+    },
+    {
+      "line": "<!-- TRD-INTEGRATION-END -->",
+      "ticket": "UNI-3834",
+      "reason": "F1: duplicate TRD block end marker"
+    },
+    {
+      "line": "**Standing exception: TypeSafe Jev API is authorised (founder, 28/10/2026).** Agents may call TypeSafe Jev (`api.typesafe.ai`, model `jev-latest`) with `TYPESAFE_API_KEY` for triage of missing tests, enhancements, security and speed work, without asking again. Limits that still bind: $20/day cap with a hard `--max-usd` on every run; only files in a committed `.jev-approved.json` are sent; Jev answers are advisory and never clear or block an action; CCW code or data only with Toby's written approval. The key is read from its store at run time (Keychain item `typesafe-api-key`, or the Pi-Dev-Ops Vercel/GitHub secret) and is never written into code, prompts, logs or this file. This exception covers Jev only; every other API-key lane stays forbidden.",
+      "ticket": "UNI-3834",
+      "reason": "CodeRabbit on #373: the Jev paragraph still forbade every other API-key lane, contradicting the OpenRouter pointer added by F2"
+    }
+  ]
+}

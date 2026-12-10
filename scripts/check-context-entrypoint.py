@@ -9,6 +9,19 @@ import subprocess
 import sys
 
 BASE = "b1c374d5e1d1ff99a3379008483d9ad6e46c8824"
+# Founder ruling, 10/12/2026 (UNI-3834): the loaded instruction closure may not grow past its
+# size on main at 889a083d. An addition must be paid for by a cut. Lower this number when a
+# cut lands; never raise it without a founder ruling.
+SIZE_CAP = 40602
+TICKET = re.compile(r"[A-Z][A-Z0-9]+-\d+")
+
+
+def unapproved_removals(old_text, new_text, approved):
+    """Lines of old_text missing from new_text that no ticketed approval names."""
+    have = set(new_text.split("\n"))
+    allowed = {e.get("line") for e in approved
+               if isinstance(e, dict) and isinstance(e.get("ticket"), str) and TICKET.fullmatch(e["ticket"])}
+    return [line for line in old_text.split("\n") if line not in have and line not in allowed]
 GUARDS = {
     "release trigger": "skills/pr-release-gate/SKILL.md",
     "independent review": "independent non-builder review",
@@ -104,6 +117,8 @@ def check(root, compare=True):
     if moved_data is None or (root / "rules/anthropic-prompting-adoption.md").exists():
         errors.append("historical adoption remains automatically loaded or is lost")
     total = sum(len(b) for b in files.values())
+    if total > SIZE_CAP:
+        errors.append("persistent instruction bytes exceed the size cap")
     baseline = None
     if compare:
         originals = {}
@@ -116,11 +131,9 @@ def check(root, compare=True):
                 originals[path] = p.stdout
         if len(originals) == 4:
             baseline = sum(map(len, originals.values()))
-            if total >= baseline:
-                errors.append("persistent instruction bytes did not decrease")
             if moved_data is not None and moved_data != originals["rules/anthropic-prompting-adoption.md"]:
                 errors.append("historical decision record changed during move")
-    return {"errors": errors, "loaded_unique_files": len(files), "bytes": total,
+    return {"errors": errors, "loaded_unique_files": len(files), "bytes": total, "size_cap": SIZE_CAP,
             "baseline_tracked_bytes": baseline, "estimated_tokens_chars_div_4":
             sum(len(x.decode("utf-8")) for x in files.values()) / 4,
             "measurement": "repository instruction closure; excludes machine-local rules, tools and history",

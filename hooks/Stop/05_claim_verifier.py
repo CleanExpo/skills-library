@@ -234,7 +234,9 @@ _SCAN_SKIP = {
 # only entries that had already survived an isdir() filter and reset the count
 # per parent, so a directory of 10,000 plain files cost 10,000 stat calls and
 # consumed none of the budget. Independent review, 06/09/2026.
-_SCAN_BUDGET = 8000
+# 12,000 since UNI-3824 (11/12/2026): adding the Windows home folder needs about 8,500
+# entries on the PC (drives 5,509, home 2,972), and the scan is cached for six hours.
+_SCAN_BUDGET = 12000
 
 
 def _scan_parents():
@@ -249,9 +251,14 @@ def _scan_parents():
     ~/ra-worktrees/hotfix-tenancy was reported as resolving nowhere.
     """
     if os.name == "nt":
+        # The home folder too (UNI-3824, 10/12/2026): repos under C:\Users\<name>\ sit
+        # three levels below C:\, one deeper than _repo_candidates looks, so a real commit
+        # in C:\Users\Disaster Recovery 4\Pi-CEO was reported as resolving nowhere. It goes
+        # LAST: the budget is shared in order, and home first spent it before D:\ and
+        # dropped 39 repos there (measured 11/12/2026). Drive roots keep what they had.
         import string
         return [d + ":\\" for d in string.ascii_uppercase
-                if os.path.isdir(d + ":\\")]
+                if os.path.isdir(d + ":\\")] + [os.path.expanduser("~")]
     # POSIX: $HOME only. /Volumes is DELIBERATELY not scanned.
     #
     # It was, for one commit. Review round 4 killed it on two counts and both are
@@ -458,14 +465,24 @@ FLEET_NODES = ("unite-mac-mini", "mini", "macmini", "macbook")
 
 # Read-only fleet probe: does any main clone on the node hold this commit? Linked worktrees
 # share their main clone's object store, so checking main clones covers them.
+# ~/.claude (the skills-library clone every agent works in) is asked first, by name, so
+# the commonest answer never waits behind a walk of both external drives. The walk's
+# pipeline is the script's last command, so its exit is the answer in any POSIX shell:
+# before UNI-3824 a trailing `exit 1` overrode a find in sh and bash, and only zsh, which
+# runs the last pipeline stage in the main shell, ever reported one.
 FLEET_SHA_PROBE = """sha="$1"
-find "/Volumes/Mini Mini 2T Storage/code" "/Volumes/Mini Mini 2T Storage/worktrees" \\
-     "/Volumes/Storage Unit" "$HOME" -maxdepth 3 -type d -name .git -prune 2>/dev/null |
-while IFS= read -r g; do
-  d="${g%/.git}"
+for d in "$HOME/.claude"; do
   git -C "$d" cat-file -e "$sha^{commit}" 2>/dev/null && { echo "FOUND $d"; exit 0; }
 done
-exit 1
+find "/Volumes/Mini Mini 2T Storage/code" "/Volumes/Mini Mini 2T Storage/worktrees" \\
+     "/Volumes/Storage Unit" "$HOME" -maxdepth 3 -type d -name .git -prune 2>/dev/null |
+{
+  while IFS= read -r g; do
+    d="${g%/.git}"
+    git -C "$d" cat-file -e "$sha^{commit}" 2>/dev/null && { echo "FOUND $d"; exit 0; }
+  done
+  exit 1
+}
 """
 
 
@@ -484,12 +501,24 @@ def fleet_ssh(node, args, **kw):
     """One BatchMode ssh to `node`, or None when it is (now known to be) unreachable.
 
     Exit 255 is ssh's own "could not connect"; the probe scripts exit 0 or 1.
+
+    A probe script goes to ssh as UTF-8 bytes, never through text mode (UNI-3824,
+    11/12/2026). On Windows text mode turns every "\\n" into "\\r\\n" on the way in, so the
+    node's shell read `sha="$1"\\r` and a broken line continuation, and every commit that
+    lived only on the Mini was reported as resolving nowhere. Output is still decoded for
+    callers that ask for text.
     """
     if node in _fleet_dead:
         return None
+    text = kw.pop("text", False)
+    if isinstance(kw.get("input"), str):
+        kw["input"] = kw["input"].encode("utf-8")
     try:
         r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", node, *args],
                            capture_output=True, **kw)
+        if text:
+            r.stdout, r.stderr = (s.decode("utf-8", "replace") if isinstance(s, bytes) else s or ""
+                                  for s in (r.stdout, r.stderr))
     except (OSError, subprocess.TimeoutExpired):
         _fleet_dead.add(node)
         return None

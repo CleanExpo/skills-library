@@ -285,16 +285,12 @@ skip skills/nexus-scientific/library/exa-search/tests/test_exa_search.py   # nee
 # for anything a change to this repo caused.
 skip skills/nexus-scientific/library/open-notebook/scripts/test_open_notebook_skill.py  # vendored; expects upstream layout
 
-# RED, AND NOT BECAUSE OF THE ENVIRONMENT. Both fail on real assertions, so listing
-# them as `run` would land a red build, and listing them without saying this would
-# bury two live defects in a skip list. They are recorded here so the next reader
-# finds them named rather than absent.
-#   crew: 2 failures, "AssertionError: unexpectedly None".
-#   engineering-requirements: "repo has a tracked spec.md but the engineering gate
-#   validator is not installed" — the suite needs an installed validator that the
-#   runner does not have, and the missing-validator path itself then fails 2 asserts.
-skip skills/crew/tests/test_crew.py                                  # RED: 2 real failures, open defect
-skip skills/engineering-requirements/tests/test_engineering_gate.py  # RED: needs the installed validator
+# Skipped until UNI-3864 as "red, not because of the environment". It was the environment:
+# both passed with the author's HOME and failed with the empty HOME a CI job gets (crew
+# looked for the real 2nd Brain vault; the engineering backstop looked for the validator
+# under ~/.claude). The tests now build what they need, so they run everywhere.
+run  skills/crew/tests/test_crew.py
+run  skills/engineering-requirements/tests/test_engineering_gate.py
 
 # Bound to ONE machine's disk, and it does not report through its exit status.
 # test_05_repo_resolver.py drives 05_claim_verifier.py's path resolver against literal

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import os
 import subprocess
 import tempfile
 import unittest
@@ -10,6 +11,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 RELEASE_GATE = ROOT.parent / "pr-release-gate" / "scripts" / "pr_release_gate.py"
+
+# Every validate() call appends to the reviewer calibration ledger in ~/.claude. On a
+# developer's machine that is the real ledger, so each run of this suite wrote fake reviews
+# into it; in a CI job's empty HOME the fakes pile up and trip the collapse check. Set before
+# any gate module loads and inherited by the CLI subprocesses, so no test writes the ledger.
+os.environ["ENGINEERING_GATE_NO_LEDGER"] = "1"
 
 
 def load(name: str, path: Path):
@@ -507,6 +514,9 @@ class ReleaseBackstopTests(unittest.TestCase):
 
     def setUp(self):
         self.release = load("pr_release_gate", RELEASE_GATE)
+        # The release gate looks for the validator under ~/.claude, the installed copy. A CI
+        # job has an empty HOME, so point it at this checkout's copy: the one under review.
+        self.release.ENGINEERING_GATE = ROOT / "scripts" / "engineering_gate.py"
         self.root = Path(tempfile.mkdtemp()).resolve()
         for args in (("init", "-q", "-b", "main"), ("config", "user.email", "t@t"),
                      ("config", "user.name", "t")):

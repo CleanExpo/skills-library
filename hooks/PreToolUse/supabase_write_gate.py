@@ -2348,6 +2348,44 @@ def _interpreter_programs(name: str, words: list[str]) -> list[str]:
                     if word.startswith("--") and word.split("=", 1)[0] in flags and "=" in word]
 
 
+CALLEE = re.compile(r"[\w.$]+\s*$")
+
+
+def _is_subscript(body: str, bracket: int) -> bool:
+    """`x[...]`: a `[` straight after a name, a closing bracket or a quote indexes, it lists nothing.
+
+    A dictionary lookup keyed by a tool name was read as a one-word command list (10/12/2026).
+    A list after a keyword such as return keeps its space before the bracket, so it still lists.
+    """
+    return bracket > 0 and (body[bracket - 1].isalnum() or body[bracket - 1] in "_)]\"'`")
+
+
+def _bare_word_is_command(body: str, start: int, end: int) -> bool:
+    """Whether a one-word string literal stands where a command's first word stands.
+
+    A word with nothing after it inside its own quotes is a command only as an element of a
+    list (after an opening bracket or a comma), or as the first argument of a call that runs
+    commands. Anywhere else it is a name: a path part, a mapping key, a compared or printed
+    value (10/12/2026: the folder name in pr_release_gate.py refused every run of it). A list
+    element still counts, because the list may be extended later with the real arguments or
+    span several lines, and so does a command-running call given the bare tool name.
+    """
+    after = body[end:].lstrip()
+    if after.startswith(":") and not after.startswith("::"):
+        return False  # a mapping key
+    before = body[:start].rstrip()
+    if not before:
+        return False
+    if before[-1] == ",":
+        return True
+    if before[-1] == "[":
+        return not _is_subscript(body, len(before) - 1)
+    if before[-1] == "(":
+        callee = CALLEE.search(before[:-1])
+        return bool(callee and EXECUTES.search(callee.group(0).strip() + "("))
+    return False
+
+
 def _program_runs_migration(body: str) -> bool:
     """True when program text runs commands and hands a migration tool a write subcommand.
 
@@ -2359,9 +2397,16 @@ def _program_runs_migration(body: str) -> bool:
     """
     if not EXECUTES.search(body):
         return False
-    argvs = [(m.group(1) if m.group(1) is not None else m.group(2)).split()
-             for m in STRING_LITERAL.finditer(body)]
-    argvs += [QUOTED_WORD.findall(inside) for inside in LIST_LITERAL.findall(body)]
+    lists = [m for m in LIST_LITERAL.finditer(body) if not _is_subscript(body, m.start())]
+    argvs = [QUOTED_WORD.findall(m.group(1)) for m in lists]
+    for m in STRING_LITERAL.finditer(body):
+        raw = m.group(1) if m.group(1) is not None else m.group(2)
+        if raw.split() == [raw]:
+            if any(lst.start() < m.start() < lst.end() for lst in lists):
+                continue  # one word of a one-line list: the whole list above is the argv
+            if not _bare_word_is_command(body, m.start(), m.end()):
+                continue  # a tool's name used as a name: a path part, a key, a compared value
+        argvs.append(raw.split())
     starts = set(CLI_READ_SUBCOMMANDS) | PACKAGE_RUNNERS
     return any(_forwarded_tool_write(argv) is not None
                for argv in argvs if argv and _cmd_name(argv[0]) in starts)

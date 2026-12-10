@@ -19,9 +19,11 @@ takes the general lane below.
 
 The general lane (UNI-3874, founder 11/12/2026: "EVERY PR is still getting hungup behind this
 nexus/release-receipt"). Any green PR with no receipt, Dependabot or not, whose builder left it
-without running the gate: the full independent review a builder runs (no discovery or
-static-check skip; Tier 1 or 2 from tier_classify.py), then `issue --affected-tests` under the
-repo's heavy lock, then `publish`. It refuses, without a review:
+without running the gate: the full independent review a builder runs. First the discovery
+sweep (independent_review refuses a verdict round without one); any blocking finding it lists
+is the verdict and goes on the card, since the lane cannot fix code. A clean sweep is followed
+by one verdict round (no static-check skip; Tier 1 or 2 from tier_classify.py), then
+`issue --affected-tests` under the repo's heavy lock, then `publish`. It refuses, without a review:
   * a head younger than QUIET_S (its builder may still be running the gate itself);
   * a PR Codex or Cursor built (branch prefix, author or Co-authored-by trailer), because the
     Codex reviewer would not be independent: a person card for a Claude-reviewer run by hand;
@@ -65,6 +67,7 @@ import board_outbox  # noqa: E402
 
 GATE = SCRIPTS / "pr_release_gate.py"
 REVIEW = SCRIPTS / "independent_review.py"
+DISCOVERY = SCRIPTS / "discovery_sweep.py"
 STATE = Path.home() / ".local/state/pr-shepherd/bot-receipt"
 CARD_OWNER = "MacBook lead"  # the board's label for who runs the gate by hand
 # Where the disposable review worktrees go. BOT_RECEIPT_WORKTREES wins; else the MacBook's
@@ -758,6 +761,26 @@ def _run_gate(repo, local, number, head, branch, title, base, kind) -> tuple[str
                 tier1_list = None  # tier_classify then fails safe to Tier 1
             tier, tier_reasons = tier_for(paths, tier1_list)
             brief.write_text(general_brief(repo, number, title, base, head, tier, tier_reasons, paths))
+            # independent_review refuses a verdict round until a discovery sweep is recorded
+            # for the merge-base (exit 3). A builder runs the sweep, fixes every blocking
+            # finding, then runs one verdict round. The lane cannot fix code, so a sweep
+            # that lists any blocking finding is the verdict, and it goes on the card.
+            sweep_dir = work / "discovery"
+            r = step("discovery", [sys.executable, str(DISCOVERY), "--brief", str(brief), "--base", base,
+                                   "--head", head, "--repo", str(wt), "--out-dir", str(sweep_dir),
+                                   "--lane", REVIEW_LANE], wt, 4200)
+            if r.returncode:
+                return "failed", f"discovery sweep: {last_line(r)}"
+            try:
+                merged = json.loads((sweep_dir / "discovery-findings.json").read_text(encoding="utf-8-sig"))
+                found = [f for g in merged.get("groups") or [] for f in g.get("findings") or []]
+            except (OSError, ValueError, AttributeError, TypeError) as exc:
+                return "failed", f"discovery sweep: findings unreadable ({exc})"
+            blocking = [f for f in found if isinstance(f, dict) and f.get("bucket") == "blocking_findings"]
+            if blocking:
+                label = " | ".join(str(f.get("title") or f.get("summary") or f)[:160] for f in blocking[:5])
+                return "needs-person", (f"discovery sweep ({REVIEW_LANE}) found {len(blocking)} "
+                                        f"blocking: {label}")
         else:
             brief.write_text(build_brief(repo, number, title, base, head, kind, facts(local, kind, diff_files(local, base, head))))
             review_cmd += [

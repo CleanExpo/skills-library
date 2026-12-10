@@ -151,12 +151,23 @@ class GeneralAttempt(shared.RealRepoCase):
 
     # ---- the real _run_gate with stand-in reviewer and gate scripts
 
-    def run_general_gate(self, head, branch, verdict, kind=None):
-        """The real lane, with a reviewer that records its argv and writes `verdict`, and a
-        gate that records its argv and exits 0. Returns (result, why, review argv, gate argvs, brief)."""
+    def run_general_gate(self, head, branch, verdict, kind=None, sweep=None, sweep_exit=0):
+        """The real lane, with a reviewer that records its argv and writes `verdict`, a
+        discovery sweep that records its argv and writes `sweep` (default: no findings) as
+        discovery-findings.json, and a gate that records its argv and exits 0.
+        Returns (result, why, review argvs, gate argvs, brief); sweep calls are in self.sweeps."""
+        sweep = {"groups": []} if sweep is None else sweep
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp)
             log = t / "calls.jsonl"
+            discovery = t / "discovery.py"
+            discovery.write_text(
+                "import json, os, sys\n"
+                f"open({str(log)!r}, 'a').write(json.dumps(['sweep'] + sys.argv[1:]) + '\\n')\n"
+                "out = sys.argv[sys.argv.index('--out-dir') + 1]\n"
+                "os.makedirs(out, exist_ok=True)\n"
+                f"open(os.path.join(out, 'discovery-findings.json'), 'w').write({json.dumps(sweep)!r})\n"
+                f"sys.exit({sweep_exit})\n")
             reviewer = t / "reviewer.py"
             reviewer.write_text(
                 "import json, sys\n"
@@ -171,6 +182,7 @@ class GeneralAttempt(shared.RealRepoCase):
             with mock.patch.object(bot, "WORKTREES", t / "wt"), \
                     mock.patch.object(bot, "STATE", state), \
                     mock.patch.object(bot, "REVIEW", reviewer), \
+                    mock.patch.object(bot, "DISCOVERY", discovery), \
                     mock.patch.object(bot, "GATE", gate):
                 base = subprocess.run(["git", "merge-base", head, "origin/main"], cwd=self.local,
                                       capture_output=True, text=True, check=True).stdout.strip()
@@ -180,7 +192,40 @@ class GeneralAttempt(shared.RealRepoCase):
             brief = next(state.glob("*/brief.md")).read_text()
         reviews = [c[1:] for c in calls if c[0] == "review"]
         gates = [c[1:] for c in calls if c[0] == "gate"]
+        self.sweeps = [c[1:] for c in calls if c[0] == "sweep"]
+        self.order = [c[0] for c in calls]
         return result, why, reviews, gates, brief
+
+    def test_a_clean_sweep_runs_first_then_the_verdict_round(self):
+        # independent_review refuses a verdict round with no recorded sweep (exit 3); the lane
+        # hit that on its first real run, 11/12/2026.
+        head = self.commit("fix/a", f"fix\n\n{CLAUDE}")
+        result, why, _, _, _ = self.run_general_gate(head, "fix/a", {"verdict": "PASS", "blocking_findings": []})
+        self.assertEqual(result, "published", why)
+        self.assertEqual(self.order, ["sweep", "review", "gate", "gate"])
+        sweep = self.sweeps[0]
+        self.assertEqual(sweep[sweep.index("--head") + 1], head)
+        self.assertEqual(sweep[sweep.index("--lane") + 1], bot.REVIEW_LANE)
+
+    def test_a_sweep_with_blocking_findings_is_the_verdict(self):
+        head = self.commit("fix/a", f"fix\n\n{CLAUDE}")
+        sweep = {"groups": [{"findings": [
+            {"title": "token logged in plain text", "bucket": "blocking_findings"},
+            {"title": "naming nit", "bucket": "other_findings"}]}]}
+        result, why, reviews, gates, _ = self.run_general_gate(
+            head, "fix/a", {"verdict": "PASS", "blocking_findings": []}, sweep=sweep)
+        self.assertEqual(result, "needs-person", why)
+        self.assertIn("token logged in plain text", why)
+        self.assertNotIn("naming nit", why, "only blocking findings stop the lane")
+        self.assertEqual((reviews, gates), ([], []), "no verdict round, issue or publish")
+
+    def test_a_sweep_that_fails_is_a_fault_to_retry(self):
+        head = self.commit("fix/a", f"fix\n\n{CLAUDE}")
+        result, why, reviews, _, _ = self.run_general_gate(
+            head, "fix/a", {"verdict": "PASS", "blocking_findings": []}, sweep_exit=2)
+        self.assertEqual(result, "failed", why)
+        self.assertIn("discovery sweep", why)
+        self.assertEqual(reviews, [])
 
     def test_pass_runs_the_full_review_then_issue_with_affected_tests_then_publish(self):
         head = self.commit("fix/a", f"fix\n\n{CLAUDE}")
@@ -209,6 +254,7 @@ class GeneralAttempt(shared.RealRepoCase):
         self.assertIn("--skip-static-check", reviews[0])
         self.assertTrue(any("check-diff" in a for a in gates[0]))
         self.assertNotIn("--affected-tests", gates[0])
+        self.assertEqual(self.sweeps, [], "the pin-only lane records its discovery skip instead")
 
     def test_fail_names_every_blocking_finding_and_publishes_nothing(self):
         head = self.commit("fix/a", f"fix\n\n{CLAUDE}")

@@ -414,6 +414,7 @@ class ShepherdCase(HomeCase):
         self.rows, self.rule, self.compare_fail, self.out = {}, {}, set(), ""
         self.pr_state = {}  # number -> what GitHub says about a PR the open list left out; "FAIL" = read fails
         self.lane_calls = []  # (number, head, lane, dry_run) per bot_receipt.attempt call
+        self.lane_activity = []  # last_activity per call
         self.lane_answer = ("skipped", "lane stub")
         for target, name, fake in ((self.sh.board_outbox, "send_ok", self.send_ok),
                                    (self.rm, "gh", self.rule_gh),
@@ -428,8 +429,9 @@ class ShepherdCase(HomeCase):
         self.sh.STATE.mkdir(parents=True, exist_ok=True)
         (self.sh.STATE / "CleanExpo__RestoreAssist-receipt-cards.json").write_text(json.dumps({str(n): head}))
 
-    def lane(self, repo, local, number, head, branch, title, dry_run=False, lane="bot"):
+    def lane(self, repo, local, number, head, branch, title, dry_run=False, lane="bot", last_activity=None):
         self.lane_calls.append((number, head, lane, dry_run))
+        self.lane_activity.append(last_activity)
         return self.lane_answer
 
     def send_ok(self, card):
@@ -546,6 +548,23 @@ class CardTest(ShepherdCase):
         self.assertEqual(self.cards, [], "the shepherd raises no card of its own; the lane owns cards")
         self.assertIn("general receipt lane", self.need())
         self.assertIn("lane stub", self.out)
+
+    def test_the_lane_gets_the_latest_check_start_on_the_head(self):
+        # Sweep of bc15c607: commit time does not say when the builder last pushed or ran CI.
+        pr = self.pr()
+        pr["statusCheckRollup"] = [
+            {"name": "build", "conclusion": "SUCCESS", "startedAt": "2026-12-10T20:33:33Z"},
+            {"name": "lint", "conclusion": "SUCCESS", "startedAt": "2026-12-10T21:12:39Z"}]
+        self.run_shepherd([pr])
+        self.assertEqual(self.lane_activity, [1796937159.0])  # 2026-12-10T21:12:39Z, the later start
+
+    def test_no_checks_at_all_is_not_green(self):
+        # Sweep of bc15c607: an empty check list read as green and started the costly lane.
+        pr = self.pr()
+        pr["statusCheckRollup"] = []
+        self.run_shepherd([pr])
+        self.assertEqual(self.lane_calls, [])
+        self.assertIn("no GitHub check", self.need())
 
     def test_dependabot_pr_takes_the_bot_lane(self):
         bot_pr = dict(self.pr(), author={"login": "app/dependabot"})

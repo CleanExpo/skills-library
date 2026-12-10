@@ -495,7 +495,7 @@ class LaneAgainstARealRepo(RealRepoCase):
         with mock.patch.object(bot, "_run_gate", return_value=("published", "ok")) as gate, \
                 mock.patch.object(bot, "QUIET_S", 0), \
                 mock.patch.object(bot, "board_card", return_value=(True, "board stub")):
-            result, why = bot.attempt("o/r", str(self.local), 8, head, "dependabot/b", "t")
+            result, why = bot.attempt("o/r", str(self.local), 8, head, "dependabot/b", "t", last_activity=0.0)
         self.assertEqual(result, "published", why)
         self.assertEqual(gate.call_args.args[-1], bot.GENERAL)
 
@@ -509,9 +509,9 @@ class LaneAgainstARealRepo(RealRepoCase):
                 mock.patch.object(bot, "board_card", side_effect=[
                     (False, "board card NOT updated and NOT queued: PermissionError"),
                     (True, "board card updated")]) as card:
-            first, _ = bot.attempt("o/r", str(self.local), 8, head, "cursor/b", "t", lane=bot.GENERAL)
-            second, why = bot.attempt("o/r", str(self.local), 8, head, "cursor/b", "t", lane=bot.GENERAL)
-            third, _ = bot.attempt("o/r", str(self.local), 8, head, "cursor/b", "t", lane=bot.GENERAL)
+            first, _ = bot.attempt("o/r", str(self.local), 8, head, "cursor/b", "t", lane=bot.GENERAL, last_activity=0.0)
+            second, why = bot.attempt("o/r", str(self.local), 8, head, "cursor/b", "t", lane=bot.GENERAL, last_activity=0.0)
+            third, _ = bot.attempt("o/r", str(self.local), 8, head, "cursor/b", "t", lane=bot.GENERAL, last_activity=0.0)
         self.assertEqual((first, second, third), ("needs-person", "done-before", "done-before"))
         gate.assert_not_called()
         self.assertEqual(card.call_count, 2)
@@ -644,7 +644,7 @@ class NeedsPersonNamesAnOwner(RealRepoCase):
                                side_effect=lambda card: (sent.append(card), (True, "board stub"))[1]), \
                 mock.patch.object(bot, "QUIET_S", 0), \
                 mock.patch.object(bot, "_run_gate", return_value=gate):
-            results = [bot.attempt("o/r", str(self.local), 7, head, branch, "t", lane=lane)[0]
+            results = [bot.attempt("o/r", str(self.local), 7, head, branch, "t", lane=lane, last_activity=0.0)[0]
                        for _ in range(runs)]
         self.assertEqual(results[-1], "needs-person")
         return sent

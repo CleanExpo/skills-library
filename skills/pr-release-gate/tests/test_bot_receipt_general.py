@@ -54,6 +54,25 @@ class BuilderIndependence(unittest.TestCase):
     def test_no_commits_is_refused(self):
         self.assertIsNotNone(bot.builder_problem("fix/x", []))
 
+    def test_a_codex_committer_is_refused_even_under_a_person_author(self):
+        # Sweep of bc15c607: the author can be a person while Codex made the commit.
+        commits = [("Phill", "p@x", "Codex", "codex@openai.com", f"fix\n\n{CLAUDE}")]
+        self.assertIsNotNone(bot.builder_problem("fix/x", commits))
+        self.assertIsNone(bot.builder_problem("fix/x", [("Phill", "p@x", "GitHub", "noreply@github.com", "fix")]))
+
+
+class BriefContract(unittest.TestCase):
+    def test_the_general_brief_passes_the_gates_own_brief_check(self):
+        # Sweep of bc15c607: discovery_sweep refused the general brief (no failure-path
+        # inventory) and the stand-in sweep in these tests could not see it. The check is
+        # independent_review.brief_problem, the one every caller runs; call it, never copy it.
+        import independent_review as ir
+        with tempfile.TemporaryDirectory() as tmp:
+            for tier in (1, 2):
+                p = Path(tmp) / f"brief-{tier}.md"
+                p.write_text(bot.general_brief("o/r", 7, "t", "b" * 40, "h" * 40, tier, ["x"], ["a.py"]))
+                self.assertIsNone(ir.brief_problem(p), tier)
+
 
 class Tier(unittest.TestCase):
     def test_tier_comes_from_tier_classify_and_fails_safe(self):
@@ -91,7 +110,53 @@ class GeneralAttempt(shared.RealRepoCase):
                               text=True, check=True).stdout.strip()
 
     def go(self, head, branch, **kw):
+        kw.setdefault("last_activity", 0.0)  # GitHub last saw a check start long ago
         return bot.attempt("o/r", str(self.local), 9, head, branch, "t", lane=bot.GENERAL, **kw)
+
+    def test_an_old_commit_pushed_just_now_is_left_to_its_builder(self):
+        # Sweep of bc15c607: commit time says nothing about when the builder pushed.
+        head = self.commit("fix/a", f"fix\n\n{CLAUDE}")
+        with mock.patch.object(bot, "_run_gate") as gate, \
+                mock.patch.object(bot, "head_age_s", return_value=86400.0), \
+                mock.patch.object(bot, "board_card", return_value=(True, "stub")):
+            result, why = self.go(head, "fix/a", last_activity=bot.time.time() - 60)
+        self.assertEqual(result, "skipped", why)
+        self.assertIn("min", why)
+        gate.assert_not_called()
+
+    def test_no_check_start_time_is_not_quiet(self):
+        head = self.commit("fix/a", f"fix\n\n{CLAUDE}")
+        with mock.patch.object(bot, "_run_gate") as gate, mock.patch.object(bot, "QUIET_S", 0), \
+                mock.patch.object(bot, "board_card", return_value=(True, "stub")):
+            result, why = self.go(head, "fix/a", last_activity=None)
+        self.assertEqual(result, "skipped", why)
+        gate.assert_not_called()
+
+    def test_a_codex_committer_gets_a_person_card(self):
+        sh(self.local, "git", "checkout", "-q", "-b", "fix/c", "origin/main")
+        (self.local / "app.py").write_text("print('c')\n")
+        sh(self.local, "git", "add", "-A")
+        subprocess.run(["git", "-c", "user.name=Codex", "-c", "user.email=codex@openai.com", "commit", "-qm",
+                        f"fix\n\n{CLAUDE}"], cwd=self.local, check=True,
+                       env={**__import__("os").environ, "GIT_AUTHOR_NAME": "Phill", "GIT_AUTHOR_EMAIL": "p@x"})
+        sh(self.local, "git", "push", "-q", "origin", "fix/c")
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.local, capture_output=True,
+                              text=True, check=True).stdout.strip()
+        with mock.patch.object(bot, "_run_gate") as gate, mock.patch.object(bot, "QUIET_S", 0), \
+                mock.patch.object(bot, "board_card", return_value=(True, "stub")):
+            result, why = self.go(head, "fix/c")
+        self.assertEqual(result, "needs-person", why)
+        gate.assert_not_called()
+
+    def test_a_non_pin_dependabot_head_with_a_codex_commit_gets_a_person_card(self):
+        # Sweep of bc15c607: the bot lane skipped the independence check when the diff was
+        # not pin-only, so a Codex commit pushed onto a Dependabot branch went to Codex.
+        head = self.commit("dependabot/d", "bump\n\nCo-authored-by: Codex <codex@openai.com>")
+        with mock.patch.object(bot, "_run_gate") as gate, mock.patch.object(bot, "QUIET_S", 0), \
+                mock.patch.object(bot, "board_card", return_value=(True, "stub")):
+            result, why = bot.attempt("o/r", str(self.local), 9, head, "dependabot/d", "t", last_activity=0.0)
+        self.assertEqual(result, "needs-person", why)
+        gate.assert_not_called()
 
     def test_a_fresh_head_is_left_to_its_builder(self):
         head = self.commit("fix/a", f"fix\n\n{CLAUDE}")
@@ -99,7 +164,7 @@ class GeneralAttempt(shared.RealRepoCase):
                 mock.patch.object(bot, "board_card", return_value=(True, "stub")) as card:
             result, why = self.go(head, "fix/a")
         self.assertEqual(result, "skipped", why)
-        self.assertIn("min old", why)
+        self.assertIn("min ago", why)
         gate.assert_not_called()
         card.assert_not_called()
 
@@ -145,7 +210,7 @@ class GeneralAttempt(shared.RealRepoCase):
         with mock.patch.object(bot, "_run_gate", return_value=("published", "ok")) as gate, \
                 mock.patch.object(bot, "QUIET_S", 0), \
                 mock.patch.object(bot, "board_card", return_value=(True, "stub")):
-            result, why = bot.attempt("o/r", str(self.local), 9, head, "dependabot/c", "t")
+            result, why = bot.attempt("o/r", str(self.local), 9, head, "dependabot/c", "t", last_activity=0.0)
         self.assertEqual(result, "published", why)
         gate.assert_called_once()
 
@@ -265,6 +330,38 @@ class GeneralAttempt(shared.RealRepoCase):
         self.assertIn("drops the auth check", why)
         self.assertIn("migration has no rollback", why)
         self.assertEqual(gates, [], "a FAIL never reaches issue or publish")
+        self.assertIn("reviewer-report.json", why, "the card points at the whole report")
+
+    def test_the_card_points_at_every_sweep_finding(self):
+        head = self.commit("fix/a", f"fix\n\n{CLAUDE}")
+        sweep = {"groups": [{"findings": [{"title": f"defect {i}", "bucket": "blocking_findings"}
+                                          for i in range(7)]}]}
+        result, why, _, _, _ = self.run_general_gate(
+            head, "fix/a", {"verdict": "PASS", "blocking_findings": []}, sweep=sweep)
+        self.assertEqual(result, "needs-person", why)
+        self.assertIn("7 blocking", why)
+        self.assertIn("discovery-findings.json", why, "findings past the fifth are in the file it names")
+
+    def test_each_try_gets_its_own_sweep_folder(self):
+        # Sweep of bc15c607: a reused folder can block the retry after a later fault.
+        head = self.commit("fix/a", f"fix\n\n{CLAUDE}")
+        self.run_general_gate(head, "fix/a", {"verdict": "PASS", "blocking_findings": []})
+        first = self.sweeps[0][self.sweeps[0].index("--out-dir") + 1]
+        self.run_general_gate(head, "fix/a", {"verdict": "PASS", "blocking_findings": []})
+        second = self.sweeps[0][self.sweeps[0].index("--out-dir") + 1]
+        self.assertNotEqual(Path(first).name, Path(second).name)
+
+    def test_a_binary_file_in_the_diff_still_reaches_the_review(self):
+        sh(self.local, "git", "checkout", "-q", "-b", "fix/bin", "origin/main")
+        (self.local / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n\xff\xfe\x00\x80" * 8)
+        sh(self.local, "git", "add", "-A")
+        sh(self.local, "git", "commit", "-qm", f"logo\n\n{CLAUDE}")
+        sh(self.local, "git", "push", "-q", "origin", "fix/bin")
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.local, capture_output=True,
+                              text=True, check=True).stdout.strip()
+        result, why, _, _, brief = self.run_general_gate(head, "fix/bin", {"verdict": "PASS", "blocking_findings": []})
+        self.assertEqual(result, "published", why)
+        self.assertIn("- logo.png", brief)
 
 
 if __name__ == "__main__":

@@ -58,6 +58,8 @@ import os
 import re
 import subprocess
 import sys
+import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -415,19 +417,21 @@ def excluded(repo: str) -> bool:
     return repo.strip().lower() in EXCLUDED_REPOS
 
 
-def builder_problem(branch: str, commits: list[tuple[str, str, str]]) -> str | None:
+def builder_problem(branch: str, commits: list[tuple[str, ...]]) -> str | None:
     """None when the Codex reviewer is independent of whoever built this head, else why not.
 
-    `commits` holds (author name, author email, full message) for every commit base..head.
-    Only the author and `Co-authored-by:` trailers are read."""
+    Each row of `commits` is the identity fields of one commit base..head (author name and
+    email, committer name and email) followed by its full message. Every identity field and
+    the `Co-authored-by:` trailers are read; the message body is not, so a message that
+    merely names the Codex review lane is not a Codex build."""
     if branch.lower().startswith(OTHER_BUILDER_BRANCHES):
         return f"branch {branch} was built by a Codex or Cursor agent"
     if not commits:
         return "no commits between base and head"
-    for name, email, message in commits:
+    for *ids, message in commits:
         trailers = [line for line in message.splitlines()
                     if line.strip().lower().startswith("co-authored-by:")]
-        for text in (name, email, *trailers):
+        for text in (*ids, *trailers):
             if OTHER_BUILDER_RE.search(text):
                 return f"a commit names a Codex, Cursor or OpenAI builder ({text.strip()[:80]})"
     return None
@@ -476,6 +480,11 @@ clean-environment-suite, blast-radius, outbound-actions.
   `python3 -I ~/.claude/skills/pr-release-gate/scripts/clean_env.py -- <cmd>` (no shell).
   If the full suite cannot finish inside the budget, run the affected tests and say so;
   GitHub CI on this head is green.
+
+FAILURE-PATH INVENTORY (the lane did not build this change: derive each list from the diff)
+- Exits: every way the changed code can stop or return; name the test for each, or the gap.
+- Races: every async or timing race the change adds; name the test for each, or the gap.
+- Readers and writers: every other reader and writer of the data it changes; name the test for each, or the gap.
 
 KNOWN FACTS (computed by the shepherd's general lane, not by a person; re-check every one):
 - Tier {tier}: {"; ".join(tier_reasons)[:600]}
@@ -576,14 +585,20 @@ def head_age_s(local, head: str) -> float | None:
         return None
 
 
-def commits_between(local, base: str, head: str) -> list[tuple[str, str, str]]:
-    out = git(local, "log", "--format=%an%x1f%ae%x1f%B%x1e", f"{base}..{head}")
+def commits_between(local, base: str, head: str) -> list[tuple[str, str, str, str, str]]:
+    """(author name, author email, committer name, committer email, message) per commit."""
+    out = git(local, "log", "--format=%an%x1f%ae%x1f%cn%x1f%ce%x1f%B%x1e", f"{base}..{head}")
     rows = []
     for record_ in out.split("\x1e"):
         parts = record_.strip("\n").split("\x1f")
-        if len(parts) == 3:
-            rows.append((parts[0], parts[1], parts[2]))
+        if len(parts) == 5:
+            rows.append(tuple(parts))
     return rows
+
+
+def changed_paths(local, base: str, head: str) -> list[str]:
+    """Names only: the general lane never decodes file contents, so a binary file cannot stop it."""
+    return sorted(p for p in git(local, "diff", "--name-only", "--no-renames", base, head).splitlines() if p)
 
 
 def record(key: str, head: str, result: str, reason: str,
@@ -604,11 +619,13 @@ def last_line(r) -> str:
 
 
 def attempt(repo: str, local: str, number: int, head: str, branch: str, title: str,
-            dry_run: bool = False, lane: str = "bot") -> tuple[str, str]:
+            dry_run: bool = False, lane: str = "bot", last_activity: float | None = None) -> tuple[str, str]:
     """('published' | 'needs-person' | 'skipped' | 'failed' | 'done-before', reason). Never raises.
 
     lane "bot": a Dependabot PR; a pin-only bump takes the narrow lane, anything else the
     general lane. lane "general": any other green PR with no receipt (UNI-3874).
+    `last_activity` is when GitHub last started a check on this head (epoch seconds), the
+    shepherd's reading of when the builder last pushed or re-ran CI; None means unknown.
     'done-before' is returned only for a head whose stored result is in FINAL_RESULTS.
     'failed' means this run hit a fault and the next run tries the head again."""
     if excluded(repo):
@@ -640,21 +657,32 @@ def attempt(repo: str, local: str, number: int, head: str, branch: str, title: s
             if git(local, "rev-parse", f"origin/{branch}").strip() != head:
                 return "skipped", "the branch moved since GitHub was read"
             base = git(local, "merge-base", head, "origin/main").strip()
-            kind, why = (classify(diff_files(local, base, head)) if lane == "bot"
-                         else (None, "not a Dependabot PR"))
+            kind, why = None, "not a Dependabot PR"
+            if lane == "bot":
+                try:
+                    kind, why = classify(diff_files(local, base, head))
+                except UnicodeDecodeError:  # a binary file is never a pin-only bump
+                    kind, why = None, "the diff has a binary file"
             commits = commits_between(local, base, head) if kind is None else []
         except (RuntimeError, UnicodeDecodeError) as exc:
             return "skipped", f"could not read the diff: {exc}"
         if kind is None:
             # Not a pin-only bump: the general lane runs the full review (UNI-3874).
             kind, why = GENERAL, f"general lane ({why})"
-            age = head_age_s(local, head)
-            if age is None:
+            if last_activity is None:
+                return "skipped", "GitHub gave no check start time for this head, so its builder may still be at work"
+            commit_age = head_age_s(local, head)
+            if commit_age is None:
                 return "skipped", "could not read the head commit's time"
+            # The later of the commit and the last check GitHub started on this head: an old
+            # commit pushed a minute ago is a builder at work (sweep of bc15c607).
+            age = min(commit_age, time.time() - last_activity)
             if age < QUIET_S:
-                return "skipped", (f"head is {int(age // 60)} min old; its builder gets "
-                                   f"{QUIET_S // 60} min to run the gate itself")
-            problem = None if lane == "bot" else builder_problem(branch, commits)
+                return "skipped", (f"last activity on this head was {int(age // 60)} min ago; its builder "
+                                   f"gets {QUIET_S // 60} min to run the gate itself")
+            # Every general-lane head, Dependabot's included: a Codex commit pushed onto a
+            # Dependabot branch is still Codex's work (sweep of bc15c607).
+            problem = builder_problem(branch, commits)
             if problem:
                 reason = f"the Codex reviewer would not be independent: {problem}"
                 if dry_run:
@@ -754,18 +782,26 @@ def _run_gate(repo, local, number, head, branch, title, base, kind) -> tuple[str
                       "--lane", REVIEW_LANE]
         if kind == GENERAL:
             # The full review a builder runs: no discovery or static-check skip (UNI-3874).
-            paths = sorted(diff_files(local, base, head))
+            paths = changed_paths(local, base, head)
             try:
                 tier1_list = git(local, "show", "origin/main:.github/tier1-paths.txt")
             except RuntimeError:
                 tier1_list = None  # tier_classify then fails safe to Tier 1
             tier, tier_reasons = tier_for(paths, tier1_list)
             brief.write_text(general_brief(repo, number, title, base, head, tier, tier_reasons, paths))
+            # The gate's own brief check, called, never copied: a brief it refuses would
+            # stop the sweep with exit 3 and no review (sweep of bc15c607).
+            import independent_review
+            problem = independent_review.brief_problem(brief)
+            if problem:
+                return "failed", f"general brief refused by the gate's brief check: {problem[:200]}"
             # independent_review refuses a verdict round until a discovery sweep is recorded
             # for the merge-base (exit 3). A builder runs the sweep, fixes every blocking
             # finding, then runs one verdict round. The lane cannot fix code, so a sweep
             # that lists any blocking finding is the verdict, and it goes on the card.
-            sweep_dir = work / "discovery"
+            # Each try gets its own folder, so a retry after a later fault starts clean and
+            # the earlier try's findings stay for a person to read.
+            sweep_dir = work / f"discovery-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}-{uuid.uuid4().hex[:6]}"
             r = step("discovery", [sys.executable, str(DISCOVERY), "--brief", str(brief), "--base", base,
                                    "--head", head, "--repo", str(wt), "--out-dir", str(sweep_dir),
                                    "--lane", REVIEW_LANE], wt, 4200)
@@ -780,7 +816,8 @@ def _run_gate(repo, local, number, head, branch, title, base, kind) -> tuple[str
             if blocking:
                 label = " | ".join(str(f.get("title") or f.get("summary") or f)[:160] for f in blocking[:5])
                 return "needs-person", (f"discovery sweep ({REVIEW_LANE}) found {len(blocking)} "
-                                        f"blocking: {label}")
+                                        f"blocking: {label}; every finding is in "
+                                        f"{sweep_dir / 'discovery-findings.json'}")
         else:
             brief.write_text(build_brief(repo, number, title, base, head, kind, facts(local, kind, diff_files(local, base, head))))
             review_cmd += [
@@ -804,7 +841,8 @@ def _run_gate(repo, local, number, head, branch, title, base, kind) -> tuple[str
                 for f in blocking[:5])
             # The reviewer's FAIL is a verdict on the PR, so it is final: running the review
             # again for a different answer would be review shopping.
-            return "needs-person", f"reviewer {REVIEW_LANE} FAIL, {len(blocking)} blocking: {label}"
+            return "needs-person", (f"reviewer {REVIEW_LANE} FAIL, {len(blocking)} blocking: {label}; "
+                                    f"the whole report is {report}")
         if answer != "PASS":
             # Neither a PASS nor a FAIL that names a finding: the review did not work, which
             # is a fault to run again, never a verdict on the PR.

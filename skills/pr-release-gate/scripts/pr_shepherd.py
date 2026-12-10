@@ -100,6 +100,22 @@ def checks(rollup):
     return out
 
 
+def last_check_start(rollup) -> float | None:
+    """Epoch seconds of the latest check GitHub started on this head, receipt excluded, or None.
+
+    The latest, not the earliest: a re-run or a push counts as the builder still at work."""
+    from datetime import datetime
+    times = []
+    for c in rollup or []:
+        if (c.get("name") or c.get("context")) == RECEIPT or not c.get("startedAt"):
+            continue
+        try:
+            times.append(datetime.fromisoformat(str(c["startedAt"]).replace("Z", "+00:00")).timestamp())
+        except ValueError:
+            continue
+    return max(times) if times else None
+
+
 def worktree_with_receipt(local, head):
     """A worktree of `local` checked out at `head` that holds a receipt file, else None."""
     r = run(["git", "-C", local, "worktree", "list", "--porcelain"])
@@ -250,6 +266,10 @@ def main():
             need = 'DRAFT, everything else passed: Phill presses "Ready for review", then Merge'
         elif pending:
             need = f"WAITING on GitHub checks: {pending}"
+        elif not st:
+            # An empty check list is unknown, not green: never start the review lane on it
+            # (sweep of bc15c607).
+            need = "no GitHub check has run on this head: nothing to call green"
         elif red and bot and behind and not main_red:
             need = f"red on {red}, {behind} behind a green main: Dependabot rebase"
             if asked.get(str(n)) != head:
@@ -288,7 +308,8 @@ def main():
                 # It raises its own card only when a person is genuinely needed.
                 result, why = bot_receipt.attempt(a.repo, a.local, n, head, p["headRefName"],
                                                   p["title"], dry_run=a.dry_run,
-                                                  lane="bot" if bot else bot_receipt.GENERAL)
+                                                  lane="bot" if bot else bot_receipt.GENERAL,
+                                                  last_activity=last_check_start(p["statusCheckRollup"]))
                 need = "checks green, NO receipt: " + ("bot receipt lane" if bot else "general receipt lane")
                 action = f"{result}: {why}"
         rows.append((n, head[:8], p["title"][:60], need, "; ".join(x for x in (merge_action, action) if x)))

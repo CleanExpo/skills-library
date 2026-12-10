@@ -22,8 +22,6 @@ skills/nexus-scientific/library/modal/references/functions.md gpt-4  # vendored 
 # that was never benchmarked.
 skills/library/claude-plan-economics.md claude-opus-5  # history row in the model-id table, marked superseded; the row tells a reader not to pin it
 # Vendored from Pi-Dev-Ops: fixed there, then re-vendored (scripts/vendored-skills.txt).
-skills/boardroom/SKILL.md claude-opus-5  # vendored: change upstream in Pi-Dev-Ops skills/boardroom, then re-vendor
-skills/boardroom/SKILL.md claude-sonnet-5  # vendored: change upstream in Pi-Dev-Ops skills/boardroom, then re-vendor
 
 # --- test fixtures --------------------------------------------------------------------------
 # The Skills Library Board's tests feed it a model-deprecations page and a retired list, and

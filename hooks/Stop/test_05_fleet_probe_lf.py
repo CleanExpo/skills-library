@@ -106,10 +106,14 @@ else:
 
     for sh in shells:
         name = os.path.basename(sh)
+        # The probe runs on a POSIX node, where `find` is POSIX find. The shell's own tool
+        # folder goes first so Windows' unrelated System32\find.exe never answers for it
+        # (it did under donectl's system PATH, 11/12/2026, and the walk found nothing).
+        sh_env = dict(env, PATH=os.path.dirname(sh) + os.pathsep + env.get("PATH", ""))
 
         def probe(s):
             return real_run([sh, "-s", "--", s], input=cv.FLEET_SHA_PROBE.encode(),
-                            capture_output=True, env=env, timeout=120)
+                            capture_output=True, env=sh_env, timeout=120)
 
         for sha, where in ((sha_claude, ".claude"), (sha_other, "proj")):
             hit = probe(sha[:8])

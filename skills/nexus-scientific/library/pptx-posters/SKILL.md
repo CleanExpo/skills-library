@@ -3,8 +3,7 @@ name: pptx-posters
 description: Create research posters using HTML/CSS that can be exported to PDF or PPTX. Use this skill ONLY when the user explicitly requests PowerPoint/PPTX poster format. For standard research posters, use latex-posters instead. This skill provides modern web-based poster design with responsive layouts and easy visual integration.
 allowed-tools: Read Write Edit Bash
 license: MIT license
-required_environment_variables: [{"name": "OPENROUTER_API_KEY", "prompt": "OpenRouter API key for the skill's LLM-powered steps.", "required_for": "optional features"}]
-metadata: {"version": "1.1", "skill-author": "K-Dense Inc.", "openclaw": {"primaryEnv": "OPENROUTER_API_KEY", "envVars": [{"name": "OPENROUTER_API_KEY", "required": false, "description": "OpenRouter API key for the skill's LLM-powered steps."}]}}
+metadata: {"version": "1.1", "skill-author": "K-Dense Inc."}
 ---
 
 # PPTX Research Posters (HTML-Based)
@@ -17,7 +16,7 @@ For standard research posters, use the **latex-posters** skill instead, which pr
 
 This skill creates research posters using HTML/CSS, which can then be exported to PDF or converted to PowerPoint format. The web-based approach offers:
 - Modern, responsive layouts
-- Easy integration of AI-generated visuals
+- Easy integration of code-drawn visuals
 - Quick iteration and preview in browser
 - Export to PDF via browser print function
 - Conversion to PPTX if specifically needed
@@ -35,23 +34,23 @@ This skill creates research posters using HTML/CSS, which can then be exported t
 - User asks for "research poster" or "conference poster" → Use latex-posters
 - User mentions LaTeX, tikzposter, beamerposter, or baposter → Use latex-posters
 
-## AI-Powered Visual Element Generation
+## Code-Drawn Visual Elements
 
-**STANDARD WORKFLOW: Generate ALL major visual elements using AI before creating the HTML poster.**
+**STANDARD WORKFLOW: Draw ALL major visual elements in code before creating the HTML poster.**
 
 This is the recommended approach for creating visually compelling posters:
 1. Plan all visual elements needed (hero image, intro, methods, results, conclusions)
-2. Generate each element using scientific-schematics or Nano Banana Pro
-3. Assemble generated images in the HTML template
+2. Draw each element in code (matplotlib, Graphviz, Mermaid, TikZ or inline SVG)
+3. Assemble the drawn figures in the HTML template
 4. Add text content around the visuals
 
-**Target: 60-70% of poster area should be AI-generated visuals, 30-40% text.**
+**Target: 60-70% of poster area should be visuals, 30-40% text.**
 
 ---
 
 ### CRITICAL: Poster-Size Font Requirements
 
-**⚠️ ALL text within AI-generated visualizations MUST be poster-readable.**
+**⚠️ ALL text within visualizations MUST be poster-readable.**
 
 When generating graphics for posters, you MUST include font size specifications in EVERY prompt. Poster graphics are viewed from 4-6 feet away, so text must be LARGE.
 
@@ -79,13 +78,13 @@ POSTER FORMAT REQUIREMENTS (STRICTLY ENFORCE):
 **Example - WRONG (7-stage workflow):**
 ```bash
 # ❌ Creates tiny unreadable text
-python scripts/generate_schematic.py "Drug discovery workflow: Stage 1 Target ID, Stage 2 Synthesis, Stage 3 Screening, Stage 4 Lead Opt, Stage 5 Validation, Stage 6 Clinical Trial, Stage 7 FDA Approval with metrics." -o figures/workflow.png
+# Draw in code (TikZ or matplotlib) from this brief: "Drug discovery workflow: Stage 1 Target ID, Stage 2 Synthesis, Stage 3 Screening, Stage 4 Lead Opt, Stage 5 Validation, Stage 6 Clinical Trial, Stage 7 FDA Approval with metrics." -o figures/workflow.png
 ```
 
 **Example - CORRECT (3 mega-stages):**
 ```bash
 # ✅ Same content, simplified to readable poster format
-python scripts/generate_schematic.py "POSTER FORMAT for A0. ULTRA-SIMPLE 3-box workflow: 'DISCOVER' → 'VALIDATE' → 'APPROVE'. Each word in GIANT bold (120pt+). Thick arrows (10px). 60% white space. ONLY these 3 words. NO substeps. Readable from 12 feet." -o figures/workflow_simple.png
+# Draw in code (TikZ or matplotlib) from this brief: "POSTER FORMAT for A0. ULTRA-SIMPLE 3-box workflow: 'DISCOVER' → 'VALIDATE' → 'APPROVE'. Each word in GIANT bold (120pt+). Thick arrows (10px). 60% white space. ONLY these 3 words. NO substeps. Readable from 12 feet." -o figures/workflow_simple.png
 ```
 
 ---
@@ -145,7 +144,7 @@ The HTML template (`assets/poster_html_template.html`) provides:
 
 ### 3. Visual Integration
 
-Each section should prominently feature AI-generated visuals:
+Each section should prominently feature visuals:
 
 **Hero Image (Header):**
 ```html
@@ -174,19 +173,19 @@ Each section should prominently feature AI-generated visuals:
 mkdir -p figures
 
 # Hero image - SIMPLE, impactful
-python scripts/generate_schematic.py "POSTER FORMAT for A0. Hero banner: '[TOPIC]' in HUGE text (120pt+). Dark blue gradient background. ONE iconic visual. Minimal text. Readable from 15 feet." -o figures/hero.png
+# Draw in code (TikZ or matplotlib) from this brief: "POSTER FORMAT for A0. Hero banner: '[TOPIC]' in HUGE text (120pt+). Dark blue gradient background. ONE iconic visual. Minimal text. Readable from 15 feet." -o figures/hero.png
 
 # Introduction visual - ONLY 3 elements
-python scripts/generate_schematic.py "POSTER FORMAT for A0. SIMPLE visual with ONLY 3 icons: [icon1] → [icon2] → [icon3]. ONE word labels (80pt+). 50% white space. Readable from 8 feet." -o figures/intro.png
+# Draw in code (TikZ or matplotlib) from this brief: "POSTER FORMAT for A0. SIMPLE visual with ONLY 3 icons: [icon1] → [icon2] → [icon3]. ONE word labels (80pt+). 50% white space. Readable from 8 feet." -o figures/intro.png
 
 # Methods flowchart - ONLY 4 steps
-python scripts/generate_schematic.py "POSTER FORMAT for A0. SIMPLE flowchart with ONLY 4 boxes: STEP1 → STEP2 → STEP3 → STEP4. GIANT labels (100pt+). Thick arrows. 50% white space. NO sub-steps." -o figures/workflow.png
+# Draw in code (TikZ or matplotlib) from this brief: "POSTER FORMAT for A0. SIMPLE flowchart with ONLY 4 boxes: STEP1 → STEP2 → STEP3 → STEP4. GIANT labels (100pt+). Thick arrows. 50% white space. NO sub-steps." -o figures/workflow.png
 
 # Results visualization - ONLY 3 bars
-python scripts/generate_schematic.py "POSTER FORMAT for A0. SIMPLE bar chart with ONLY 3 bars: BASELINE (70%), EXISTING (85%), OURS (95%). GIANT percentages ON bars (120pt+). NO axis, NO legend. 50% white space." -o figures/results.png
+# Draw in code (TikZ or matplotlib) from this brief: "POSTER FORMAT for A0. SIMPLE bar chart with ONLY 3 bars: BASELINE (70%), EXISTING (85%), OURS (95%). GIANT percentages ON bars (120pt+). NO axis, NO legend. 50% white space." -o figures/results.png
 
 # Conclusions - EXACTLY 3 key findings
-python scripts/generate_schematic.py "POSTER FORMAT for A0. EXACTLY 3 cards: '95%' (150pt) 'ACCURACY' (60pt), '2X' (150pt) 'FASTER' (60pt), checkmark 'READY' (60pt). 50% white space. NO other text." -o figures/conclusions.png
+# Draw in code (TikZ or matplotlib) from this brief: "POSTER FORMAT for A0. EXACTLY 3 cards: '95%' (150pt) 'ACCURACY' (60pt), '2X' (150pt) 'FASTER' (60pt), checkmark 'READY' (60pt). 50% white space. NO other text." -o figures/conclusions.png
 ```
 
 ---
@@ -204,14 +203,14 @@ python scripts/generate_schematic.py "POSTER FORMAT for A0. EXACTLY 3 cards: '95
    - Plan 3-5 visual elements
    - Draft minimal text (300-800 words total)
 
-### Stage 2: Generate Visual Elements (AI-Powered)
+### Stage 2: Draw Visual Elements (Code-Drawn)
 
 **CRITICAL: Generate SIMPLE figures with MINIMAL content.**
 
 ```bash
 mkdir -p figures
 
-# Generate each element with POSTER FORMAT specifications
+# Draw each element with POSTER FORMAT specifications
 # (See examples in Section 4 above)
 ```
 
@@ -224,7 +223,7 @@ mkdir -p figures
 
 2. **Update content:**
    - Replace placeholder title and authors
-   - Insert AI-generated images
+   - Insert the figures
    - Add minimal supporting text
    - Update references and contact info
 
@@ -369,7 +368,7 @@ body {
 
 ## Common Pitfalls to Avoid
 
-**AI-Generated Graphics Mistakes:**
+**Graphics Mistakes:**
 - ❌ Too many elements (10+ items) → Keep to 3-5 max
 - ❌ Text too small → Specify "GIANT (100pt+)" in prompts
 - ❌ No white space → Add "50% white space" to every prompt
@@ -391,8 +390,7 @@ body {
 ## Integration with Other Skills
 
 This skill works with:
-- **Scientific Schematics**: Generate all poster diagrams and flowcharts
-- **Generate Image / Nano Banana Pro**: Create stylized graphics and hero images
+- **Scientific Visualization / matplotlib**: Draw poster charts and diagrams in code
 - **LaTeX Posters**: DEFAULT skill for poster creation (use this instead unless PPTX explicitly requested)
 
 ---

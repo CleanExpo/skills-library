@@ -3,8 +3,7 @@ name: clinical-reports
 description: Write comprehensive clinical reports including case reports (CARE guidelines), diagnostic reports (radiology/pathology/lab), clinical trial reports (ICH-E3, SAE, CSR), and patient documentation (SOAP, H&P, discharge summaries). Full support with templates, regulatory compliance (HIPAA, FDA, ICH-GCP), and validation tools.
 allowed-tools: Read Write Edit Bash
 license: MIT License
-required_environment_variables: [{"name": "OPENROUTER_API_KEY", "prompt": "OpenRouter API key for the skill's LLM-powered steps.", "required_for": "optional features"}]
-metadata: {"version": "1.1", "skill-author": "K-Dense Inc.", "openclaw": {"primaryEnv": "OPENROUTER_API_KEY", "envVars": [{"name": "OPENROUTER_API_KEY", "required": false, "description": "OpenRouter API key for the skill's LLM-powered steps."}]}}
+metadata: {"version": "1.1", "skill-author": "K-Dense Inc."}
 ---
 
 # Clinical Report Writing
@@ -29,41 +28,9 @@ This skill should be used when:
 - Preparing serious adverse event (SAE) reports
 - Creating data safety monitoring board (DSMB) reports
 
-## Visual Enhancement with Scientific Schematics
+## Visual Enhancement with Code-Drawn Figures
 
-**⚠️ MANDATORY: Every clinical report MUST include at least 1 AI-generated figure using the scientific-schematics skill.**
-
-This is not optional. Clinical reports benefit greatly from visual elements. Before finalizing any document:
-1. Generate at minimum ONE schematic or diagram (e.g., patient timeline, diagnostic algorithm, or treatment workflow)
-2. For case reports: include clinical progression timeline
-3. For trial reports: include CONSORT flow diagram
-
-**How to generate figures:**
-- Use the **scientific-schematics** skill to generate AI-powered publication-quality diagrams
-- Simply describe your desired diagram in natural language
-- Nano Banana Pro will automatically generate, review, and refine the schematic
-
-**How to generate schematics:**
-```bash
-python scripts/generate_schematic.py "your diagram description" -o figures/output.png
-```
-
-The AI will automatically:
-- Create publication-quality images with proper formatting
-- Review and refine through multiple iterations
-- Ensure accessibility (colorblind-friendly, high contrast)
-- Save outputs in the figures/ directory
-
-**When to add schematics:**
-- Patient case timelines and clinical progression diagrams
-- Diagnostic algorithm flowcharts
-- Treatment protocol workflows
-- Anatomical diagrams for case reports
-- Clinical trial participant flow diagrams (CONSORT)
-- Adverse event classification trees
-- Any complex concept that benefits from visualization
-
-For detailed guidance on creating schematics, refer to the scientific-schematics skill documentation.
+Where a diagram or figure would clarify the document, draw it with code (TikZ, matplotlib, Graphviz or Mermaid) and save the output in the `figures/` directory. Prefer colorblind-safe palettes and high contrast. Do not send figure requests to external AI image-generation services.
 
 ---
 

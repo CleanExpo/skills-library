@@ -3,8 +3,7 @@ name: clinical-decision-support
 description: Generate professional clinical decision support (CDS) documents for pharmaceutical and clinical research settings, including patient cohort analyses (biomarker-stratified with outcomes) and treatment recommendation reports (evidence-based guidelines with decision algorithms). Supports GRADE evidence grading, statistical analysis (hazard ratios, survival curves, waterfall plots), biomarker integration, and regulatory compliance. Outputs publication-ready LaTeX/PDF format optimized for drug development, clinical research, and evidence synthesis.
 allowed-tools: Read Write Edit Bash
 license: MIT License
-required_environment_variables: [{"name": "OPENROUTER_API_KEY", "prompt": "OpenRouter API key for the skill's LLM-powered steps.", "required_for": "optional features"}]
-metadata: {"version": "1.1", "skill-author": "K-Dense Inc.", "openclaw": {"primaryEnv": "OPENROUTER_API_KEY", "envVars": [{"name": "OPENROUTER_API_KEY", "required": false, "description": "OpenRouter API key for the skill's LLM-powered steps."}]}}
+metadata: {"version": "1.1", "skill-author": "K-Dense Inc."}
 ---
 
 # Clinical Decision Support Documents
@@ -101,41 +100,9 @@ Use this skill when you need to:
 - Bedside clinical care documentation (use `treatment-plans` skill)
 - Simple patient-specific treatment protocols (use `treatment-plans` skill)
 
-## Visual Enhancement with Scientific Schematics
+## Visual Enhancement with Code-Drawn Figures
 
-**⚠️ MANDATORY: Every clinical decision support document MUST include at least 1-2 AI-generated figures using the scientific-schematics skill.**
-
-This is not optional. Clinical decision documents require clear visual algorithms. Before finalizing any document:
-1. Generate at minimum ONE schematic or diagram (e.g., clinical decision algorithm, treatment pathway, or biomarker stratification tree)
-2. For cohort analyses: include patient flow diagram
-3. For treatment recommendations: include decision flowchart
-
-**How to generate figures:**
-- Use the **scientific-schematics** skill to generate AI-powered publication-quality diagrams
-- Simply describe your desired diagram in natural language
-- Nano Banana Pro will automatically generate, review, and refine the schematic
-
-**How to generate schematics:**
-```bash
-python scripts/generate_schematic.py "your diagram description" -o figures/output.png
-```
-
-The AI will automatically:
-- Create publication-quality images with proper formatting
-- Review and refine through multiple iterations
-- Ensure accessibility (colorblind-friendly, high contrast)
-- Save outputs in the figures/ directory
-
-**When to add schematics:**
-- Clinical decision algorithm flowcharts
-- Treatment pathway diagrams
-- Biomarker stratification trees
-- Patient cohort flow diagrams (CONSORT-style)
-- Survival curve visualizations
-- Molecular mechanism diagrams
-- Any complex concept that benefits from visualization
-
-For detailed guidance on creating schematics, refer to the scientific-schematics skill documentation.
+Where a diagram or figure would clarify the document, draw it with code (TikZ, matplotlib, Graphviz or Mermaid) and save the output in the `figures/` directory. Prefer colorblind-safe palettes and high contrast. Do not send figure requests to external AI image-generation services.
 
 ---
 
@@ -298,7 +265,7 @@ The first page of every CDS document should contain ONLY the executive summary w
 This skill integrates with:
 - **scientific-writing**: Citation management, statistical reporting, evidence synthesis
 - **clinical-reports**: Medical terminology, HIPAA compliance, regulatory documentation
-- **scientific-schematics**: TikZ flowcharts for decision algorithms and treatment pathways
+- **TikZ**: draw decision-algorithm and treatment-pathway flowcharts in code
 - **treatment-plans**: Individual patient applications of cohort-derived insights (bidirectional)
 
 ## Key Differentiators from Treatment-Plans Skill

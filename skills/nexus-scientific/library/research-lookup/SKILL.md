@@ -1,9 +1,9 @@
 ---
 name: research-lookup
-description: "Compile current scholarly evidence for a scientific manuscript or research brief. Use when the user explicitly asks to gather literature, references, background evidence, competing findings, or a manuscript research packet. Uses Parallel Search by default, Parallel Extract for source verification, Parallel Research for explicitly deep/exhaustive work, optional explicit Parallel Chat, and optional Perplexity only when requested or allowed as a failure fallback."
+description: "Compile current scholarly evidence for a scientific manuscript or research brief. Use when the user explicitly asks to gather literature, references, background evidence, competing findings, or a manuscript research packet. Uses Parallel Search by default, Parallel Extract for source verification, Parallel Research for explicitly deep/exhaustive work, optional explicit Parallel Chat, and no third-party model-gateway fallback."
 license: MIT license
-compatibility: Requires network access to api.parallel.ai through parallel-cli 0.7.1+ for Search, Extract, and Research; explicit Chat uses api.parallel.ai with PARALLEL_API_KEY; optional Perplexity requests use openrouter.ai and require OPENROUTER_API_KEY.
-metadata: {"version": "1.4", "skill-author": "K-Dense Inc.", "openclaw": {"primaryEnv": "PARALLEL_API_KEY", "envVars": [{"name": "PARALLEL_API_KEY", "required": false, "description": "Parallel API key; CLI login may be used instead."}, {"name": "OPENROUTER_API_KEY", "required": false, "description": "Optional OpenRouter key for explicit Perplexity use."}]}}
+compatibility: Requires network access to api.parallel.ai through parallel-cli 0.7.1+ for Search, Extract, and Research; explicit Chat uses api.parallel.ai with PARALLEL_API_KEY.
+metadata: {"version": "1.4", "skill-author": "K-Dense Inc.", "openclaw": {"primaryEnv": "PARALLEL_API_KEY", "envVars": [{"name": "PARALLEL_API_KEY", "required": false, "description": "Parallel API key; CLI login may be used instead."}]}}
 ---
 
 # Research Lookup
@@ -24,8 +24,7 @@ Use this skill when the user explicitly wants:
 
 Do not activate it for casual factual questions that do not need research, private
 or unpublished material, or a claim that can be answered from user-provided files.
-Query text is sent to Parallel. It is sent to OpenRouter only when Perplexity is
-explicitly selected or the user enables that fallback.
+Query text is sent to Parallel only.
 
 This skill compiles **external evidence**. It cannot supply the user's unpublished
 study data, decide what their Results show, or guarantee systematic-review
@@ -41,15 +40,13 @@ bias.
 | Fast bounded web lookup | Parallel Search | Use `--no-academic` |
 | Deep/exhaustive multi-source report | Parallel Research | Explicit `--force-backend research` |
 | OpenAI-compatible synthesis with research basis | Parallel Chat | Explicit `--force-backend chat` |
-| Optional alternative academic search | Perplexity via OpenRouter | Explicit or enabled failure fallback |
 
 Important compatibility behavior:
 
 - A bare script query uses **Parallel Search**. Chat Completions remains available
   only through explicit backend selection.
 - `--force-backend parallel` remains an alias for explicit Parallel Research.
-- Academic keywords select the multi-pass Parallel academic strategy; they do not
-  silently switch the provider to Perplexity.
+- Academic keywords select the multi-pass Parallel academic strategy.
 - `--batch`, `--json`, `-o/--output`, the `ResearchLookup` class, progress output,
   and the existing result envelope remain supported.
 
@@ -226,25 +223,6 @@ does not provide the script with that key.
 Use Chat only when its response shape or latency profile is specifically useful.
 Continue to use Search + Extract for the default 60-reference manuscript packet and
 Parallel Research for explicit long-form deep research.
-
-## Optional Perplexity fallback
-
-Perplexity is preserved as an alternative, not an automatic academic router:
-
-```bash
-# Explicit provider
-python skills/research-lookup/scripts/research_lookup.py \
-  "Find academic evidence on the topic" \
-  --force-backend perplexity
-
-# Permit fallback only if Parallel fails
-python skills/research-lookup/scripts/research_lookup.py \
-  "Find academic evidence on the topic" \
-  --academic \
-  --fallback-perplexity
-```
-
-Both modes require `OPENROUTER_API_KEY`. The query is then sent to OpenRouter.
 
 ## Fast bounded lookup
 

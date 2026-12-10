@@ -3,8 +3,7 @@ name: treatment-plans
 description: Generate concise (3-4 page), focused medical treatment plans in LaTeX/PDF format for all clinical specialties. Supports general medical treatment, rehabilitation therapy, mental health care, chronic disease management, perioperative care, and pain management. Includes SMART goal frameworks, evidence-based interventions with minimal text citations, regulatory compliance (HIPAA), and professional formatting. Prioritizes brevity and clinical actionability.
 allowed-tools: Read Write Edit Bash
 license: MIT license
-required_environment_variables: [{"name": "OPENROUTER_API_KEY", "prompt": "OpenRouter API key for the skill's LLM-powered steps.", "required_for": "optional features"}]
-metadata: {"version": "1.1", "skill-author": "K-Dense Inc.", "openclaw": {"primaryEnv": "OPENROUTER_API_KEY", "envVars": [{"name": "OPENROUTER_API_KEY", "required": false, "description": "OpenRouter API key for the skill's LLM-powered steps."}]}}
+metadata: {"version": "1.1", "skill-author": "K-Dense Inc."}
 ---
 
 # Treatment Plan Writing
@@ -34,42 +33,9 @@ This skill should be used when:
 - Ensuring regulatory compliance in treatment documentation
 - Generating professional treatment plans for medical records
 
-## Visual Enhancement with Scientific Schematics
+## Visual Enhancement with Code-Drawn Figures
 
-**⚠️ MANDATORY: Every treatment plan MUST include at least 1 AI-generated figure using the scientific-schematics skill.**
-
-This is not optional. Treatment plans benefit greatly from visual elements. Before finalizing any document:
-1. Generate at minimum ONE schematic or diagram (e.g., treatment pathway flowchart, care coordination diagram, or therapy timeline)
-2. For complex plans: include decision algorithm flowchart
-3. For rehabilitation plans: include milestone progression diagram
-
-**How to generate figures:**
-- Use the **scientific-schematics** skill to generate AI-powered publication-quality diagrams
-- Simply describe your desired diagram in natural language
-- Nano Banana Pro will automatically generate, review, and refine the schematic
-
-**How to generate schematics:**
-```bash
-python scripts/generate_schematic.py "your diagram description" -o figures/output.png
-```
-
-The AI will automatically:
-- Create publication-quality images with proper formatting
-- Review and refine through multiple iterations
-- Ensure accessibility (colorblind-friendly, high contrast)
-- Save outputs in the figures/ directory
-
-**When to add schematics:**
-- Treatment pathway flowcharts
-- Care coordination diagrams
-- Therapy progression timelines
-- Multidisciplinary team interaction diagrams
-- Medication management flowcharts
-- Rehabilitation protocol visualizations
-- Clinical decision algorithm diagrams
-- Any complex concept that benefits from visualization
-
-For detailed guidance on creating schematics, refer to the scientific-schematics skill documentation.
+Where a diagram or figure would clarify the document, draw it with code (TikZ, matplotlib, Graphviz or Mermaid) and save the output in the `figures/` directory. Prefer colorblind-safe palettes and high contrast. Do not send figure requests to external AI image-generation services.
 
 ---
 

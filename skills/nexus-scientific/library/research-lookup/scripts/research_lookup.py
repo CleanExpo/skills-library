@@ -3,7 +3,7 @@
 
 The public ``ResearchLookup`` class and CLI remain backward compatible while
 ordinary queries use Parallel Search. Parallel Chat and Research are explicit,
-and Perplexity remains an optional explicit/failure fallback.
+and there is no third-party model-gateway fallback.
 """
 
 from __future__ import annotations
@@ -155,7 +155,6 @@ class ResearchLookup:
         processor: str = "pro-fast",
         chat_model: str = "core",
         previous_interaction_id: str | None = None,
-        allow_perplexity_fallback: bool = False,
         manuscript_context: dict[str, Any] | None = None,
         cli_timeout: int = 300,
         research_timeout: int = 3600,
@@ -172,11 +171,9 @@ class ResearchLookup:
             "search",
             "research",
             "chat",
-            "perplexity",
         }:
             raise ValueError(
-                "force_backend must be one of: search, research, parallel, chat, "
-                "perplexity"
+                "force_backend must be one of: search, research, parallel, chat"
             )
         if chat_model not in {"speed", "lite", "base", "core"}:
             raise ValueError("chat_model must be one of: speed, lite, base, core")
@@ -202,14 +199,12 @@ class ResearchLookup:
         self.processor = processor
         self.chat_model = chat_model
         self.previous_interaction_id = previous_interaction_id
-        self.allow_perplexity_fallback = allow_perplexity_fallback
         self.manuscript_context = manuscript_context or {}
         self.cli_timeout = cli_timeout
         self.research_timeout = research_timeout
 
         self.parallel_available = shutil.which("parallel-cli") is not None
         self.chat_available = bool(os.getenv("PARALLEL_API_KEY"))
-        self.perplexity_available = bool(os.getenv("OPENROUTER_API_KEY"))
 
         if self.force_backend in {"search", "research"} and not self.parallel_available:
             raise ValueError(
@@ -220,19 +215,10 @@ class ResearchLookup:
             raise ValueError(
                 "PARALLEL_API_KEY is required when forcing the Parallel Chat backend."
             )
-        if self.force_backend == "perplexity" and not self.perplexity_available:
-            raise ValueError(
-                "OPENROUTER_API_KEY is required when forcing the Perplexity backend."
-            )
-        if (
-            not self.parallel_available
-            and not self.chat_available
-            and not self.perplexity_available
-        ):
+        if not self.parallel_available and not self.chat_available:
             raise ValueError(
                 "No backend is available. Install/authenticate parallel-cli or set "
-                "PARALLEL_API_KEY for explicit Chat use, or OPENROUTER_API_KEY for "
-                "the optional Perplexity backend."
+                "PARALLEL_API_KEY for explicit Chat use."
             )
 
     def _select_backend(self, query: str) -> str:
@@ -242,8 +228,6 @@ class ResearchLookup:
             return self.force_backend
         if self.parallel_available:
             return "search"
-        if self.perplexity_available:
-            return "perplexity"
         raise ValueError("No backend available.")
 
     def _is_academic_query(self, query: str) -> bool:
@@ -758,128 +742,6 @@ class ResearchLookup:
             "raw_response": response_payload,
         }
 
-    def _perplexity_lookup(self, query: str) -> dict[str, Any]:
-        """Run the preserved optional academic backend through OpenRouter."""
-        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        api_key = os.getenv("OPENROUTER_API_KEY")
-        if not api_key:
-            raise RuntimeError("OPENROUTER_API_KEY is not set.")
-        try:
-            import requests
-        except ImportError as exc:
-            raise ImportError(
-                "The optional Perplexity backend requires requests."
-            ) from exc
-
-        model = "perplexity/sonar-pro-search"
-        current_year = datetime.now().year
-        prompt = (
-            "Find high-quality academic evidence for manuscript preparation. Return "
-            "complete citations with DOI/PMID where available, quantitative findings, "
-            "methods, limitations, contradictory evidence, and research gaps. Prioritize "
-            f"peer-reviewed literature and clearly label preprints. Current year: "
-            f"{current_year}.\n\nQuery: {self._query_with_context(query)}"
-        )
-        data = {
-            "model": model,
-            "messages": [
-                {
-                    "role": "system",
-                    "content": (
-                        "You are an academic research assistant. Never invent references "
-                        "or bibliographic metadata."
-                    ),
-                },
-                {"role": "user", "content": prompt},
-            ],
-            "max_tokens": 8000,
-            "temperature": 0.1,
-            "search_mode": "academic",
-            "search_context_size": "high",
-        }
-        response = requests.post(
-            "https://openrouter.ai/api/v1/chat/completions",
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-                "HTTP-Referer": "https://scientific-writer.local",
-                "X-Title": "Scientific Writer Research Tool",
-            },
-            json=data,
-            timeout=90,
-        )
-        response.raise_for_status()
-        payload = response.json()
-        choices = payload.get("choices") or []
-        if not choices:
-            raise RuntimeError("No response choices received from Perplexity.")
-        content = str(choices[0].get("message", {}).get("content") or "")
-        api_citations = self._extract_api_citations(payload, choices[0])
-        text_citations = self._extract_citations_from_text(content)
-        return {
-            "success": True,
-            "query": query,
-            "response": content,
-            "citations": [*api_citations, *text_citations],
-            "sources": api_citations,
-            "timestamp": timestamp,
-            "backend": "perplexity",
-            "model": model,
-            "usage": payload.get("usage") or {},
-        }
-
-    @staticmethod
-    def _extract_api_citations(
-        response: dict[str, Any], choice: dict[str, Any]
-    ) -> list[dict[str, str]]:
-        citations: list[dict[str, str]] = []
-        search_results = (
-            response.get("search_results")
-            or choice.get("search_results")
-            or choice.get("message", {}).get("search_results")
-            or []
-        )
-        for result in search_results:
-            citations.append(
-                {
-                    "type": "source",
-                    "title": str(result.get("title") or ""),
-                    "url": canonicalize_url(str(result.get("url") or "")),
-                    "date": str(result.get("date") or ""),
-                    "snippet": str(result.get("snippet") or ""),
-                }
-            )
-        legacy = (
-            response.get("citations")
-            or choice.get("citations")
-            or choice.get("message", {}).get("citations")
-            or []
-        )
-        for citation in legacy:
-            if isinstance(citation, str):
-                citations.append(
-                    {
-                        "type": "source",
-                        "url": canonicalize_url(citation),
-                        "title": "",
-                        "date": "",
-                    }
-                )
-            elif isinstance(citation, dict):
-                citations.append(
-                    {
-                        "type": "source",
-                        "url": canonicalize_url(str(citation.get("url") or "")),
-                        "title": str(citation.get("title") or ""),
-                        "date": str(citation.get("date") or ""),
-                    }
-                )
-        unique: dict[str, dict[str, str]] = {}
-        for citation in citations:
-            if citation["url"]:
-                unique.setdefault(citation["url"], citation)
-        return list(unique.values())
-
     @staticmethod
     def _extract_citations_from_text(text: str) -> list[dict[str, str]]:
         citations: list[dict[str, str]] = []
@@ -930,32 +792,8 @@ class ResearchLookup:
                 return self._parallel_search(query)
             if backend == "research":
                 return self._parallel_research(query)
-            if backend == "chat":
-                return self._parallel_chat(query)
-            return self._perplexity_lookup(query)
+            return self._parallel_chat(query)
         except Exception as exc:
-            if (
-                backend in {"search", "research", "chat"}
-                and self.allow_perplexity_fallback
-                and self.perplexity_available
-            ):
-                print(
-                    f"[Research] Parallel failed; explicit Perplexity fallback: {exc}",
-                    file=sys.stderr,
-                )
-                try:
-                    result = self._perplexity_lookup(query)
-                    result["fallback_from"] = backend
-                    result["fallback_reason"] = str(exc)
-                    return result
-                except Exception as fallback_exc:
-                    return self._failure_result(
-                        query,
-                        "perplexity",
-                        RuntimeError(
-                            f"Parallel failed: {exc}; fallback failed: {fallback_exc}"
-                        ),
-                    )
             return self._failure_result(query, backend, exc)
 
     def batch_lookup(
@@ -1047,16 +885,13 @@ Examples:
   # Explicit OpenAI-compatible Parallel Chat (never selected by default)
   python research_lookup.py "synthesize the evidence" \
     --force-backend chat --chat-model core
-
-  # Optional explicit Perplexity fallback
-  python research_lookup.py "find papers on topic" --force-backend perplexity
         """,
     )
     parser.add_argument("query", nargs="?", help="Research query to look up")
     parser.add_argument("--batch", nargs="+", help="Run multiple queries")
     parser.add_argument(
         "--force-backend",
-        choices=["search", "research", "parallel", "chat", "perplexity"],
+        choices=["search", "research", "parallel", "chat"],
         help=(
             "'parallel' is retained as a compatibility alias for 'research'; "
             "'chat' is explicit and never selected by default"
@@ -1118,11 +953,6 @@ Examples:
         help="Continue a related Parallel Research interaction",
     )
     parser.add_argument(
-        "--fallback-perplexity",
-        action="store_true",
-        help="Allow Perplexity only if a Parallel call fails",
-    )
-    parser.add_argument(
         "--context-file",
         help="JSON object with manuscript question, study type, PICO, field, and journal",
     )
@@ -1161,7 +991,6 @@ def main() -> int:
             processor=args.processor,
             chat_model=args.chat_model,
             previous_interaction_id=args.previous_interaction_id,
-            allow_perplexity_fallback=args.fallback_perplexity,
             manuscript_context=context,
         )
     except Exception as exc:

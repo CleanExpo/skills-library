@@ -115,7 +115,7 @@ pip install pandas numpy scipy lifelines matplotlib pyyaml
 Integrates with existing skills:
 - **scientific-writing**: Citation management, statistical reporting
 - **clinical-reports**: Medical terminology, HIPAA compliance
-- **scientific-schematics**: TikZ flowcharts
+- **TikZ**: flowcharts drawn in code
 
 ## Version
 

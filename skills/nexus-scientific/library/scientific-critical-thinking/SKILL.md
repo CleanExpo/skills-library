@@ -3,7 +3,7 @@ name: scientific-critical-thinking
 description: Evaluate scientific claims and evidence quality. Use for assessing experimental design validity, identifying biases and confounders, applying evidence grading frameworks (GRADE, Cochrane Risk of Bias), or teaching critical analysis. Best for understanding evidence quality, identifying flaws. For formal peer review writing use peer-review.
 allowed-tools: Read Write Edit
 license: MIT license
-compatibility: Analytical guidance needs no network. Optional figures via the scientific-schematics skill require OPENROUTER_API_KEY and outbound API access to OpenRouter.
+compatibility: Analytical guidance needs no network.
 metadata: {"version": "1.1", "skill-author": "K-Dense Inc."}
 ---
 
@@ -34,17 +34,7 @@ Only add figures when the **user explicitly requests** a diagram (for example, a
 - Evidence quality assessment flowcharts
 - GRADE or risk-of-bias evaluation frameworks
 
-**How to create figures:**
-- **Preferred:** Use the **scientific-schematics** skill for AI-generated diagrams from a natural-language description
-- **Alternative:** Build figures in your usual tools (draw.io, PowerPoint, matplotlib, etc.)
-
-From the `scientific-schematics` skill directory, with `OPENROUTER_API_KEY` set:
-
-```bash
-python scripts/generate_schematic.py "GRADE evidence assessment flowchart with downgrade and upgrade factors" -o figures/grade_flowchart.png --doc-type report
-```
-
-**Disclosure:** AI schematic generation sends your prompt to [OpenRouter](https://openrouter.ai/) (a third-party API). Do not include unpublished sensitive details unless that transmission is appropriate for your project.
+**How to create figures:** Draw them with code (TikZ, matplotlib, Graphviz or Mermaid) or in your usual tools (draw.io, PowerPoint). Do not use AI image-generation services.
 
 ---
 

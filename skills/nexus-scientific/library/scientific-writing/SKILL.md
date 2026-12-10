@@ -3,8 +3,7 @@ name: scientific-writing
 description: Core skill for the deep research and writing tool. Write scientific manuscripts in full paragraphs (never bullet points). Use two-stage process with (1) section outlines with key points using research-lookup then (2) convert to flowing prose. IMRAD structure, citations (APA/AMA/Vancouver), figures/tables, reporting guidelines (CONSORT/STROBE/PRISMA), for research papers and journal submissions.
 allowed-tools: Read Write Edit Bash
 license: MIT license
-required_environment_variables: [{"name": "OPENROUTER_API_KEY", "prompt": "OpenRouter API key for the skill's LLM-powered steps.", "required_for": "optional features"}]
-metadata: {"version": "1.1", "skill-author": "K-Dense Inc.", "openclaw": {"primaryEnv": "OPENROUTER_API_KEY", "envVars": [{"name": "OPENROUTER_API_KEY", "required": false, "description": "OpenRouter API key for the skill's LLM-powered steps."}]}}
+metadata: {"version": "1.1", "skill-author": "K-Dense Inc."}
 ---
 
 # Scientific Writing
@@ -31,42 +30,37 @@ This skill should be used when:
 - Ensuring proper use of field-specific terminology and nomenclature
 - Addressing reviewer comments and revising manuscripts
 
-## Visual Enhancement with Scientific Schematics
+## Visual Enhancement with Code-Drawn Figures
 
-**⚠️ MANDATORY: Every scientific paper MUST include a graphical abstract plus 1-2 additional AI-generated figures using the scientific-schematics skill.**
+**Every scientific paper should include a graphical abstract plus 1-2 additional figures drawn in code (TikZ, matplotlib, Graphviz or Mermaid).**
 
-This is not optional. Scientific papers without visual elements are incomplete. Before finalizing any document:
-1. **ALWAYS generate a graphical abstract** as the first visual element
-2. Generate at minimum ONE additional schematic or diagram using scientific-schematics
+Scientific papers without visual elements are incomplete. Draw every figure from the paper's own data and keep its source script next to the figure so it can be regenerated. Do not use external AI image-generation services. Before finalizing any document:
+1. Draw a graphical abstract as the first visual element
+2. Draw at minimum ONE additional schematic or diagram
 3. Prefer 3-4 total figures for comprehensive papers (graphical abstract + methods flowchart + results visualization + conceptual diagram)
 
 ### Graphical Abstract (REQUIRED)
 
-**Every scientific writeup MUST include a graphical abstract.** This is a visual summary of your paper that:
+**Every scientific writeup should include a graphical abstract.** This is a visual summary of your paper that:
 - Appears before or immediately after the text abstract
 - Captures the entire paper's key message in one image
 - Is suitable for journal table of contents display
 - Uses landscape orientation (typically 1200x600px)
 
-**Generate the graphical abstract FIRST:**
-```bash
-python scripts/generate_schematic.py "Graphical abstract for [paper title]: [brief description showing workflow from input → methods → key findings → conclusions]" -o figures/graphical_abstract.png
-```
+**Draw the graphical abstract FIRST** (for example with TikZ or matplotlib) and save it as `figures/graphical_abstract.png`.
 
 **Graphical Abstract Requirements:**
 - **Content**: Visual summary showing workflow, key methods, main findings, and conclusions
 - **Style**: Clean, professional, suitable for journal TOC
 - **Elements**: Include 3-5 key steps/concepts with connecting arrows or flow
 - **Text**: Minimal labels, large readable fonts
-- Log: `[HH:MM:SS] GENERATED: Graphical abstract for paper summary`
+- Log: `[HH:MM:SS] CREATED: Graphical abstract for paper summary`
 
-### Additional Figures (GENERATE EXTENSIVELY)
+### Additional Figures (add generously)
 
-**⚠️ CRITICAL: Use BOTH scientific-schematics AND generate-image EXTENSIVELY throughout all documents.**
+Every document should be well illustrated. When in doubt, add a visual.
 
-Every document should be richly illustrated. Generate figures liberally - when in doubt, add a visual.
-
-**MINIMUM Figure Requirements:**
+**Figure Requirements:**
 
 | Document Type | Minimum | Recommended |
 |--------------|---------|-------------|
@@ -78,11 +72,7 @@ Every document should be richly illustrated. Generate figures liberally - when i
 | Grants | 4 | 5-7 |
 | Clinical Reports | 3 | 4-6 |
 
-**Use scientific-schematics EXTENSIVELY for technical diagrams:**
-```bash
-python scripts/generate_schematic.py "your diagram description" -o figures/output.png
-```
-
+**Draw technical diagrams in code** (TikZ, Graphviz or Mermaid):
 - Study design and methodology flowcharts (CONSORT, PRISMA, STROBE)
 - Conceptual framework diagrams
 - Experimental workflow illustrations
@@ -94,34 +84,15 @@ python scripts/generate_schematic.py "your diagram description" -o figures/outpu
 - Comparison matrices, timeline diagrams
 - Any technical concept that benefits from schematic visualization
 
-**Use generate-image EXTENSIVELY for visual content:**
-```bash
-python scripts/generate_image.py "your image description" -o figures/output.png
-```
+**Draw data visualizations in code** (matplotlib or seaborn), and use supplied photographs or existing figures for anything that cannot be drawn in code, such as photographs, anatomical illustrations and equipment images.
 
-- Photorealistic illustrations of concepts
-- Medical/anatomical illustrations
-- Environmental/ecological scenes
-- Equipment and lab setup visualizations
-- Artistic visualizations, infographics
-- Cover images, header graphics
-- Product mockups, prototype visualizations
-- Any visual that enhances understanding or engagement
+Use colorblind-friendly palettes and high contrast, and save outputs in the `figures/` directory.
 
-The AI will automatically:
-- Create publication-quality images with proper formatting
-- Review and refine through multiple iterations
-- Ensure accessibility (colorblind-friendly, high contrast)
-- Save outputs in the figures/ directory
-
-**When in Doubt, Generate a Figure:**
-- Complex concept → generate a schematic
-- Data discussion → generate a visualization
-- Process description → generate a flowchart
-- Comparison → generate a comparison diagram
-- Reader benefit → generate a visual
-
-For detailed guidance, refer to the scientific-schematics and generate-image skill documentation.
+**When in doubt, add a figure:**
+- Complex concept -> draw a schematic
+- Data discussion -> draw a visualization
+- Process description -> draw a flowchart
+- Comparison -> draw a comparison diagram
 
 ---
 

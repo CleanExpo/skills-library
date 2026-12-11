@@ -293,6 +293,12 @@ Any PR or demo that touches UI (pages, components, styles, media, CSP/proxy/head
 4. Look at the screenshots yourself before handoff. A PASS on an unstyled/bare-HTML page is a fail.
 5. NO BOT HANDS PHILL A URL WITHOUT THESE CAPTURES ATTACHED: send the screenshots + video (and REPORT.md result) with the link, and post REPORT.md to the Linear issue.
 
+## Ready means GitHub says mergeable
+
+- Never tell the founder a PR is green, ready or mergeable without a `PR_MERGE_READY` line from `pr_merge_ready.py` (above), run after the last push. Local checks, `PR_RELEASE_GATE_PASS`, a published receipt and pipeline logs are not that evidence. Quote the line. (11/12/2026: Unite-Group PR 1481 was called ready three times while GitHub blocked it on unresolved threads; the checker existed and was not run.)
+- Review bots post after a PR is marked ready, so rerun it with `--wait 1800` after Phill readies a PR.
+- Bot comments rated Minor or Trivial: put them in one Linear follow-up ticket, reply on each thread with the ticket link and resolve it. Do not fix them one by one: every push makes the bot re-review the whole PR and post a new set. Fix in the PR only P0/P1, security exposure, data loss, or a broken build or tests.
+
 ## Absolute stops
 
 - No exemptions for docs, tests, dependency bumps, urgency or "small" changes.

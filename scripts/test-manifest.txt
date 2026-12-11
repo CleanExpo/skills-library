@@ -171,6 +171,7 @@ run  skills/pr-release-gate/tests/test_pr_pause.py
 run  skills/pr-release-gate/tests/test_pr_rule_unchanged.py
 run  skills/pr-release-gate/tests/test_strict_main.py
 run  skills/pr-release-gate/tests/test_ci_wait.py
+run  skills/pr-release-gate/tests/test_release_precheck.py
 run  skills/pr-release-gate/tests/test_visual_handoff_ignore.py
 run  skills/pr-release-gate/tests/test_visual_handoff_rsc.py
 run  skills/pr-release-gate/tests/test_visual_handoff_gp702.py

@@ -50,3 +50,8 @@ Never reword a refused command and retry; never route around a safeguard. Detail
 - test: none: gate works as designed
 - status: rule-only
 - matches: pr_release_gate::stale|in_progress|refused until|advisory|Publication|no GitHub Actions run
+### K-G "Green" reported from own checks, not GitHub
+- fix: run `pr_merge_ready.py --repo <owner/repo> --pr <n>` after the last push; only its PR_MERGE_READY line may be called ready (SKILL.md "Ready means GitHub says mergeable")
+- test: skills/pr-release-gate/tests/test_pr_merge_ready.py
+- status: partial
+- matches: none

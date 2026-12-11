@@ -2781,64 +2781,111 @@ def read_manifest(path: Path) -> dict:
     return data
 
 
-def running_node_major() -> int | None:
-    """The major of the `node` on PATH, or None when there is no `node` to ask."""
+def running_node_version() -> tuple[int, ...] | None:
+    """`(major, minor, patch)` of the `node` on PATH, or None when there is no `node` to ask."""
     try:
         result = subprocess.run(["node", "--version"], text=True, capture_output=True, check=False)
     except OSError:
         return None
-    match = NODE_MAJOR.search(result.stdout) if result.returncode == 0 else None
-    return int(match.group(1)) if match else None
+    if result.returncode:
+        return None
+    parts = tuple(int(x) for x in re.findall(r"\d+", result.stdout)[:3])
+    return parts or None
+
+
+def running_node_major() -> int | None:
+    """The major of the `node` on PATH, or None when there is no `node` to ask."""
+    version = running_node_version()
+    return version[0] if version else None
+
+
+# `.nvmrc` holds the version `nvm use` picks; most repos pin Node there, not in `.node-version`
+# (UNI-3880). An alias such as `lts/iron` or `node` names no version this gate can match, so it
+# is reported and not read: reading it as "any version" would be a silent pass.
+NVMRC_FILE = ".nvmrc"
 
 
 def declared_node_requirements(root: Path) -> list[tuple[str, str]]:
     """`[(source, spec)]` the repository itself declares. Nothing is inferred."""
     declared: list[tuple[str, str]] = []
-    pinned = root / NODE_VERSION_FILE
-    if pinned.is_file():
+    for name in (NODE_VERSION_FILE, NVMRC_FILE):
+        pinned = root / name
+        if not pinned.is_file():
+            continue
         # utf-8-sig: a BOM otherwise survives into the refusal message as a stray glyph.
         value = pinned.read_text(encoding="utf-8-sig", errors="replace").strip()
-        if value:
-            declared.append((NODE_VERSION_FILE, value))
+        if value and NODE_MAJOR.search(value):
+            declared.append((name, value))
+        elif value:
+            print(f"PR release gate: {name} names {value!r}, not a version; it is not "
+                  "used to choose Node", flush=True)
     engines = read_manifest(root / "package.json").get("engines")
     if isinstance(engines, dict) and str(engines.get("node", "")).strip():
         declared.append(("package.json engines.node", str(engines["node"]).strip()))
     return declared
 
 
-def node_requirement_met(spec: str, major: int) -> bool:
-    """`>=N`/`>N` read as a floor, `||` as alternatives, every other spelling pins the major.
+COMPARATOR = re.compile(r"^(>=|<=|>|<|=|\^|~)?v?(\d+(?:\.(?:\d+|[xX*]))*)")
 
-    Deliberately shallow -- reproducing semver range grammar is the losing move this file keeps
-    relearning elsewhere, and the failure being defended against is a whole major apart. `||` is
-    handled because it is not an edge case in this estate: RestoreAssist declares
-    `"20.x || 22.x"`, and reading only the first alternative would have REFUSED a perfectly
-    valid Node 22 host. A false refusal is cheap to notice but it stops releases.
+
+def node_requirement_met(spec: str, version: int | tuple[int, ...]) -> bool:
+    """Whether `version` satisfies `spec`: `||` separates alternatives, and inside one
+    alternative every comparator must hold (UNI-3880).
+
+    Reading `>=24.14.1 <25` as the floor alone admitted Node 26, so the push hook kept the
+    wrong Node and 36 Unite-Group tests failed. Deliberately not full semver: a bare or `~`
+    version still pins its major, `x` parts are wildcards, and a host version known only to
+    its major compares on that prefix. `||` stays because RestoreAssist declares
+    `"20.x || 22.x"`; reading only the first alternative refused a valid Node 22 host.
     """
-    return any(_alternative_met(part, major) for part in spec.split("||"))
+    have = (version,) if isinstance(version, int) else tuple(version)
+    return any(_alternative_met(part, have) for part in spec.split("||"))
 
 
-def _alternative_met(spec: str, major: int) -> bool:
-    match = NODE_MAJOR.search(spec)
+def _alternative_met(spec: str, have: tuple[int, ...]) -> bool:
+    tokens = re.sub(r"(>=|<=|>|<|=)\s+", r"\1", spec.strip()).split()
+    return all(_comparator_met(token, have) for token in tokens)
+
+
+def _comparator_met(token: str, have: tuple[int, ...]) -> bool:
+    match = COMPARATOR.match(token)
     if not match:
-        return True
-    required = int(match.group(1))
-    return major >= required if spec.lstrip().startswith((">=", ">")) else major == required
+        return True  # `*`, `latest`, words: no version is stated, so none is required
+    op = match.group(1) or ""
+    want = tuple(int(x) for x in re.findall(r"\d+", re.split(r"[xX*]", match.group(2))[0]))
+    if op in ("", "=", "~"):
+        return have[0] == want[0]
+    cmp = _compare(have, want)
+    if op == "^":
+        return have[0] == want[0] and (cmp is None or cmp >= 0)
+    if cmp is None:
+        return True  # the host is known only to a shorter prefix and that prefix ties
+    return {">=": cmp >= 0, ">": cmp > 0, "<=": cmp <= 0, "<": cmp < 0}[op]
 
 
-def node_version_problems(root: Path, major: int | None) -> list[str]:
+def _compare(have: tuple[int, ...], want: tuple[int, ...]) -> int | None:
+    """-1, 0 or 1 on the parts both state; None when the host's shorter prefix ties."""
+    n = min(len(have), len(want))
+    a, b = have[:n], want[:n]
+    if a != b:
+        return -1 if a < b else 1
+    return None if len(have) < len(want) else 0
+
+
+def node_version_problems(root: Path, version: int | tuple[int, ...] | None) -> list[str]:
     declared = declared_node_requirements(root)
     if not declared:
         return []
-    if major is None:
+    if version is None:
         return [f"{source} requires Node {spec}, but no usable `node` is on PATH"
                 for source, spec in declared]
-    return [f"{source} requires Node {spec}, but this host is running Node {major}.x"
-            for source, spec in declared if not node_requirement_met(spec, major)]
+    shown = ".".join(map(str, version)) if isinstance(version, tuple) else f"{version}.x"
+    return [f"{source} requires Node {spec}, but this host is running Node {shown}"
+            for source, spec in declared if not node_requirement_met(spec, version)]
 
 
 def assert_node_version(root: Path) -> None:
-    problems = node_version_problems(root, running_node_major())
+    problems = node_version_problems(root, running_node_version())
     if not problems:
         return
     raise ValueError(
@@ -2888,10 +2935,10 @@ def ensure_node(root: Path) -> Path | None:
     provisioning, every --test command, the mirror and the child that runs under the heavy
     lock all inherit. It never installs anything. Returns the directory chosen, or None when
     PATH already matched."""
-    if not node_version_problems(root, running_node_major()):
+    if not node_version_problems(root, running_node_version()):
         return None
     for version, bin_dir in installed_nodes():
-        if not node_version_problems(root, version[0]):
+        if not node_version_problems(root, version):
             os.environ["PATH"] = str(bin_dir) + os.pathsep + os.environ.get("PATH", "")
             print(f"PR release gate: using Node {'.'.join(map(str, version))} from {bin_dir} "
                   "(the declared version; the Node on PATH did not match)", flush=True)

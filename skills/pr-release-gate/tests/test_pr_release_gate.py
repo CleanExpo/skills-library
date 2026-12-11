@@ -1222,10 +1222,11 @@ class ReviewChecklistTests(unittest.TestCase):
                         self._load_as("codex", path, repo, base, head)
 
     def test_every_reviewer_the_estate_uses_is_still_admitted(self):
-        # Control for the three tests above: names from lane_registry.LANES, from
-        # independent_review (gemini/<model>, openrouter/<model>, set by the runner), and
-        # kimi/codexish from the receipt-reader policy tests. A refusal rule that also refused
-        # these would be "working" by refusing everything.
+        # Control for the three tests above: names from lane_registry.LANES, the
+        # reasoning-only lanes the runner writes as <lane>/<model> (taken from the gate's own
+        # REASONING_ONLY_LANES, so this list cannot drift from it), and kimi/codexish from
+        # the receipt-reader policy tests. A refusal rule that also refused these would be
+        # "working" by refusing everything.
         def report(repo, base, head, name, **extra):
             checklist = passing_checklist("one.py")
             if name.startswith(gate.REASONING_ONLY_LANES):
@@ -1236,15 +1237,16 @@ class ReviewChecklistTests(unittest.TestCase):
             return self._review(repo, base, head, reviewer_agent=name, checklist=checklist,
                                 **extra)
 
-        lanes = ["codex", "cursor", "minimax", "deepseek", "gemini", "openrouter", "kimi",
-                 "codexish", "gemini/gemini-2.5-pro", "openrouter/qwen-3-coder"]
+        with_model = [f"{lane}/some-model-1.5" for lane in gate.REASONING_ONLY_LANES]
+        lanes = ["codex", "cursor", "minimax", "deepseek", "kimi", "codexish",
+                 *gate.REASONING_ONLY_LANES, *with_model]
         with self._repo() as (repo, base, head):
             for name in lanes:
                 with self.subTest(primary="claude", reviewer=name):
                     path = report(repo, base, head, name)
                     self.assertEqual(
                         self._load_as("claude", path, repo, base, head)["verdict"], "PASS")
-            for name in ("claude", "cursor", "gemini/gemini-2.5-pro", "openrouter/qwen-3-coder"):
+            for name in ("claude", "cursor", *with_model):
                 with self.subTest(primary="codex", reviewer=name):
                     path = report(repo, base, head, name, implementation_agent="codex")
                     self.assertEqual(

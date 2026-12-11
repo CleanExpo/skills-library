@@ -2440,8 +2440,9 @@ def reviewer_independence_problem(primary: str, reviewer: object) -> str | None:
     SKILL.md step 4 forbids the implementing agent or its subagents. A name is compared by
     token, not by string: the reviewer is the same agent when any token of the primary's name
     is a token of the reviewer's, and a reviewer that calls itself a subagent is refused
-    whatever else it says. Lane names (codex, cursor, gemini/<model>, openrouter/<model>,
-    minimax, deepseek) share no token with "claude" or "codex", so they are unaffected.
+    whatever else it says. Lane names (codex, cursor, minimax, deepseek, and each
+    REASONING_ONLY_LANES entry as <lane>/<model>) share no token with "claude" or "codex",
+    so they are unaffected.
     Named limit: this reads the NAME a report gives. A reviewer that lies about it is the
     report-authorship control's business (the runner, not the model, writes reviewer_agent)."""
     reviewer_tokens, primary_tokens = name_tokens(reviewer), name_tokens(primary)

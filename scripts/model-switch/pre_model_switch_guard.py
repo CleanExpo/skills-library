@@ -25,6 +25,7 @@ CLAUDE_SDK_APPROVED_FAMILIES, a comma-separated list.
 """
 import json
 import os
+import re
 import sys
 from datetime import datetime
 
@@ -32,6 +33,10 @@ KEEP_FAMILY = os.environ.get("CLAUDE_KEEP_MODEL_FAMILY", "opus")
 SDK_APPROVED = [f.strip().lower() for f in
                 os.environ.get("CLAUDE_SDK_APPROVED_FAMILIES", "sonnet").split(",")
                 if f.strip()]
+# A Claude model id names its family as the component after "claude-":
+# claude-sonnet-5-5, claude-sonnet-5-5[1m]. Matching that component, not any
+# substring, keeps ids such as claude-not-sonnet-5-5 out of the approved list.
+MODEL_FAMILY = re.compile(r"^claude-([a-z]+)(?:[-\[]|$)")
 LOG = os.path.join(os.path.expanduser("~"), ".claude", "logs", "model-switches.log")
 
 
@@ -42,6 +47,17 @@ def log(line):
             fh.write(line + "\n")
     except OSError:
         pass
+
+
+def decide(decision, reason):
+    print(json.dumps({
+        "hookSpecificOutput": {
+            "hookEventName": "PreModelSwitch",
+            "permissionDecision": decision,
+            "permissionDecisionReason": reason,
+        }
+    }))
+    return 0
 
 
 def main():
@@ -59,28 +75,21 @@ def main():
     log("%s\tPRE\t%s\t%s -> %s\tcache_warm=%s\ttokens=%s\trecache_usd=%s"
         % (stamp, src, frm, to, warm, tokens, usd))
 
-    if KEEP_FAMILY in to.lower():
-        return 0
-
     if src == "sdk":
-        approved = any(fam in to.lower() for fam in SDK_APPROVED)
-        if approved:
-            decision = "allow"
-            reason = "Approved switch from the app: %s -> %s." % (frm, to)
-        else:
-            decision = "deny"
-            reason = (
-                "The app may switch only to %s or %s models; %s is not approved "
-                "(UNI-3630). Use the terminal to confirm another model."
-                % (KEEP_FAMILY, " or ".join(SDK_APPROVED) or "no other", to)
-            )
-        print(json.dumps({
-            "hookSpecificOutput": {
-                "hookEventName": "PreModelSwitch",
-                "permissionDecision": decision,
-                "permissionDecisionReason": reason,
-            }
-        }))
+        raw_to = data.get("to_model")
+        if not isinstance(raw_to, str) or not raw_to.strip():
+            return decide("deny", "The app sent no usable model id (%s); "
+                                  "switch refused (UNI-3630)." % to)
+        match = MODEL_FAMILY.match(raw_to.strip().lower())
+        family = match.group(1) if match else None
+        if family == KEEP_FAMILY or family in SDK_APPROVED:
+            return decide("allow", "Approved switch from the app: %s -> %s." % (frm, to))
+        allowed = " or ".join([KEEP_FAMILY] + SDK_APPROVED)
+        return decide("deny", "The app may switch only to %s models; %s is not approved "
+                              "(UNI-3630). Use the terminal to confirm another model."
+                              % (allowed, to))
+
+    if KEEP_FAMILY in to.lower():
         return 0
 
     reason = (

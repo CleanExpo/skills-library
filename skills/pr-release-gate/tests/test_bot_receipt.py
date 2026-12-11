@@ -234,13 +234,15 @@ class RealRepoCase(unittest.TestCase):
         self.addCleanup(state.stop)
         self.addCleanup(self.tmp.cleanup)
 
-    def branch(self, name, text, extra=None):
+    def branch(self, name, text, extra=None, author=None):
+        """`author` (name, email) sets the commit's author and committer, as Dependabot's are."""
         sh(self.local, "git", "checkout", "-q", "-b", name, "origin/main")
         (self.local / ".github/workflows/claude.yml").write_text(text)
         for path, body in (extra or {}).items():
             (self.local / path).write_text(body)
         sh(self.local, "git", "add", "-A")
-        sh(self.local, "git", "commit", "-qm", name)
+        ident = ["-c", f"user.name={author[0]}", "-c", f"user.email={author[1]}"] if author else []
+        sh(self.local, "git", *ident, "commit", "-qm", name)
         sh(self.local, "git", "push", "-q", "origin", name)
         head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.local, capture_output=True,
                               text=True, check=True).stdout.strip()
@@ -489,27 +491,30 @@ class LaneAgainstARealRepo(RealRepoCase):
         self.assertIn("receipt published", why)
         self.assertEqual(card.call_args.args[2], "done")
 
-    def test_out_of_scope_branch_raises_a_card_not_a_review(self):
-        head = self.branch("dependabot/b", wf(NEW), {"Dockerfile": "FROM x\n"})
-        with mock.patch.object(bot, "_run_gate") as gate, \
-                mock.patch.object(bot, "board_card", return_value=(True, "board stub")) as card:
-            result, why = bot.attempt("o/r", str(self.local), 8, head, "dependabot/b", "t")
-        self.assertEqual(result, "needs-person")
-        self.assertIn("Dockerfile", why)
-        gate.assert_not_called()
-        self.assertEqual(card.call_args.args[:3], ("o/r", 8, "todo"))
+    def test_out_of_scope_branch_takes_the_general_lane_not_a_card(self):
+        # UNI-3874: a non-pin bump (#1479) got a card nobody picked up; it now gets the full review.
+        head = self.branch("dependabot/b", wf(NEW), {"Dockerfile": "FROM x\n"},
+                           author=("dependabot[bot]", "49699333+dependabot[bot]@users.noreply.github.com"))
+        with mock.patch.object(bot, "_run_gate", return_value=("published", "ok")) as gate, \
+                mock.patch.object(bot, "QUIET_S", 0), \
+                mock.patch.object(bot, "board_card", return_value=(True, "board stub")):
+            result, why = bot.attempt("o/r", str(self.local), 8, head, "dependabot/b", "t", last_activity=0.0)
+        self.assertEqual(result, "published", why)
+        self.assertEqual(gate.call_args.args[-1], bot.GENERAL)
 
     def test_lost_needs_person_card_is_retried_next_run(self):
         # Codex review of 28632901 (P1): the attempt was saved before the card, so a card
-        # neither delivered nor queued was never sent again for that head.
-        head = self.branch("dependabot/b", wf(NEW), {"Dockerfile": "FROM x\n"})
+        # neither delivered nor queued was never sent again for that head. A PR a Cursor
+        # agent built needs a person (UNI-3874): the Codex reviewer would not be independent.
+        head = self.branch("cursor/b", wf(NEW), {"Dockerfile": "FROM x\n"})
         with mock.patch.object(bot, "_run_gate") as gate, \
+                mock.patch.object(bot, "QUIET_S", 0), \
                 mock.patch.object(bot, "board_card", side_effect=[
                     (False, "board card NOT updated and NOT queued: PermissionError"),
                     (True, "board card updated")]) as card:
-            first, _ = bot.attempt("o/r", str(self.local), 8, head, "dependabot/b", "t")
-            second, why = bot.attempt("o/r", str(self.local), 8, head, "dependabot/b", "t")
-            third, _ = bot.attempt("o/r", str(self.local), 8, head, "dependabot/b", "t")
+            first, _ = bot.attempt("o/r", str(self.local), 8, head, "cursor/b", "t", lane=bot.GENERAL, last_activity=0.0)
+            second, why = bot.attempt("o/r", str(self.local), 8, head, "cursor/b", "t", lane=bot.GENERAL, last_activity=0.0)
+            third, _ = bot.attempt("o/r", str(self.local), 8, head, "cursor/b", "t", lane=bot.GENERAL, last_activity=0.0)
         self.assertEqual((first, second, third), ("needs-person", "done-before", "done-before"))
         gate.assert_not_called()
         self.assertEqual(card.call_count, 2)
@@ -635,13 +640,15 @@ class NeedsPersonNamesAnOwner(RealRepoCase):
     belonged to nobody. The lane runs on the MacBook, so every needs-person card it raises
     is owned by the MacBook lead."""
 
-    def cards_for(self, branch, extra=None, gate=None, runs=1):
+    def cards_for(self, branch, extra=None, gate=None, runs=1, lane="bot"):
         head = self.branch(branch, wf(NEW), extra)
         sent = []
         with mock.patch.object(bot.board_outbox, "send_ok",
                                side_effect=lambda card: (sent.append(card), (True, "board stub"))[1]), \
+                mock.patch.object(bot, "QUIET_S", 0), \
                 mock.patch.object(bot, "_run_gate", return_value=gate):
-            results = [bot.attempt("o/r", str(self.local), 7, head, branch, "t")[0] for _ in range(runs)]
+            results = [bot.attempt("o/r", str(self.local), 7, head, branch, "t", lane=lane, last_activity=0.0)[0]
+                       for _ in range(runs)]
         self.assertEqual(results[-1], "needs-person")
         return sent
 
@@ -650,8 +657,10 @@ class NeedsPersonNamesAnOwner(RealRepoCase):
         self.assertEqual(sent[0]["status"], "todo")
         self.assertEqual(sent[0].get("owner"), "MacBook lead", sent[0])
 
-    def test_not_a_pin_only_bump(self):
-        self.assert_one_owned_card(self.cards_for("dependabot/b", {"Dockerfile": "FROM x\n"}))
+    def test_reviewer_not_independent_of_the_builder(self):
+        # UNI-3874: a non-pin bump now takes the general lane; the needs-person card that
+        # lane raises without a review is for a PR the Codex reviewer cannot review independently.
+        self.assert_one_owned_card(self.cards_for("cursor/b", {"Dockerfile": "FROM x\n"}, lane=bot.GENERAL))
 
     def test_third_lane_failure(self):
         self.assert_one_owned_card(self.cards_for("dependabot/a", gate=("failed", "lane down"), runs=3))

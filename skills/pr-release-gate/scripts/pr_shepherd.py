@@ -14,11 +14,13 @@ It never merges, pushes, edits code or reads a secret. Its only writes are:
     `main` is green and the PR is behind `main`;
   * `pr_release_gate.py attest` for a PR whose exact head has a verified receipt in a
     local worktree and whose GitHub checks are otherwise all green;
-  * for a green Dependabot PR with no receipt, bot_receipt.py: the full gate (independent
-    review, issue, publish) when the diff is a pin-only bump, else a fleet board card;
-  * for any other green PR with no receipt (mesh, CARSI conveyor, a person's branch), one
-    owned board card per head, closed when the receipt appears or the PR closes. Before
-    UNI-3575 this was a report line only, and 16 green PRs sat stranded for days.
+  * for any green PR with no receipt, bot_receipt.py runs the full gate (independent review,
+    issue, publish): the narrow lane for a pin-only Dependabot bump, the general lane for
+    everything else (UNI-3874). Before UNI-3575 this was a report line only, and 16 green
+    PRs sat stranded for days; after it, a board card nobody picked up (Unite-Group #1487,
+    15 hours, 11/12/2026). bot_receipt raises a card only when a person is truly needed
+    (a reviewer FAIL, a Codex-built PR, a repeated machine fault). Cards the shepherd
+    raised before UNI-3874 are still closed when the receipt appears or the PR closes.
   * for a PR that is waiting on Phill's click, one board card addressed to him with the PR
     link (MAC-MERGE-READY-<REPO>-<N>), raised once per head and closed when the PR merges,
     closes, or stops being ready (UNI-3620). Before this nothing told him a PR was ready.
@@ -37,6 +39,8 @@ UNKNOWN, never ready, and nothing is done for it; the other PRs are still handle
 GitHub could not say how far behind main a red PR is (its line says UNKNOWN, never "0 behind",
 and no rebase is asked for it this run). One failed read for one PR never ends the report.
 """
+from __future__ import annotations  # pr_shepherd_all.sh may run /usr/bin/python3, 3.9 on the MacBook
+
 import argparse
 import json
 import os
@@ -96,6 +100,22 @@ def checks(rollup):
             continue
         out[name] = c.get("conclusion") or c.get("state") or c.get("status") or "UNKNOWN"
     return out
+
+
+def last_check_start(rollup) -> float | None:
+    """Epoch seconds of the latest check GitHub started on this head, receipt excluded, or None.
+
+    The latest, not the earliest: a re-run or a push counts as the builder still at work."""
+    from datetime import datetime
+    times = []
+    for c in rollup or []:
+        if (c.get("name") or c.get("context")) == RECEIPT or not c.get("startedAt"):
+            continue
+        try:
+            times.append(datetime.fromisoformat(str(c["startedAt"]).replace("Z", "+00:00")).timestamp())
+        except ValueError:
+            continue
+    return max(times) if times else None
 
 
 def worktree_with_receipt(local, head):
@@ -248,6 +268,10 @@ def main():
             need = 'DRAFT, everything else passed: Phill presses "Ready for review", then Merge'
         elif pending:
             need = f"WAITING on GitHub checks: {pending}"
+        elif not st:
+            # An empty check list is unknown, not green: never start the review lane on it
+            # (sweep of bc15c607).
+            need = "no GitHub check has run on this head: nothing to call green"
         elif red and bot and behind and not main_red:
             need = f"red on {red}, {behind} behind a green main: Dependabot rebase"
             if asked.get(str(n)) != head:
@@ -278,27 +302,19 @@ def main():
                     action = f"attest exit {r.returncode}: {last[0][:200]}"
                 else:
                     action = f"(dry-run) would attest from {wt}"
-            elif bot:
-                # Dependabot cannot run the gate, and a report line alone left #1361 waiting
-                # six hours (04/11/2026). bot_receipt runs it for pin-only bumps and raises a
-                # board card for everything else.
-                result, why = bot_receipt.attempt(a.repo, a.local, n, head, p["headRefName"],
-                                                  p["title"], dry_run=a.dry_run)
-                need = "checks green, NO receipt: bot receipt lane"
-                action = f"{result}: {why}"
             else:
-                need = "checks green, NO receipt: needs independent review + receipt"
-                if carded.get(str(n)) == head:
-                    action = "card already raised for this head"
-                elif not a.dry_run:
-                    held, action = receipt_card(a.repo, n, "todo",
-                                          f"Head {head[:12]} is green without {RECEIPT}. Owner: the "
-                                          f"{a.repo.split('/')[-1]} repo-captain lane runs the release gate on this "
-                                          f"exact head (independent review, issue, publish); Tier 1 diffs go to Phill.")
-                    if held:
-                        carded[str(n)] = head
-                else:
-                    action = "(dry-run) would raise a receipt card"
+                # Nobody else runs the gate for a PR whose builder stopped early. A report line
+                # left #1361 waiting six hours (04/11/2026); a board card nobody picked up left
+                # #1487 waiting fifteen (11/12/2026, UNI-3874). bot_receipt runs the review:
+                # the narrow lane for a pin-only Dependabot bump, the general lane otherwise.
+                # It raises its own card only when a person is genuinely needed.
+                result, why = bot_receipt.attempt(a.repo, a.local, n, head, p["headRefName"],
+                                                  p["title"], dry_run=a.dry_run,
+                                                  lane="bot" if bot else bot_receipt.GENERAL,
+                                                  last_activity=last_check_start(p["statusCheckRollup"]),
+                                                  pr_author=p["author"]["login"])
+                need = "checks green, NO receipt: " + ("bot receipt lane" if bot else "general receipt lane")
+                action = f"{result}: {why}"
         rows.append((n, head[:8], p["title"][:60], need, "; ".join(x for x in (merge_action, action) if x)))
 
     open_numbers = {str(p["number"]) for p in prs}

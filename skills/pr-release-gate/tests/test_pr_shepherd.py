@@ -413,12 +413,29 @@ class ShepherdCase(HomeCase):
         self.deliver = True
         self.rows, self.rule, self.compare_fail, self.out = {}, {}, set(), ""
         self.pr_state = {}  # number -> what GitHub says about a PR the open list left out; "FAIL" = read fails
+        self.lane_calls = []  # (number, head, lane, dry_run) per bot_receipt.attempt call
+        self.lane_activity = []  # last_activity per call
+        self.lane_authors = []  # pr_author per call
+        self.lane_answer = ("skipped", "lane stub")
         for target, name, fake in ((self.sh.board_outbox, "send_ok", self.send_ok),
                                    (self.rm, "gh", self.rule_gh),
-                                   (self.rm, "publisher_id", lambda: PUBLISHER)):
+                                   (self.rm, "publisher_id", lambda: PUBLISHER),
+                                   (self.sh.bot_receipt, "attempt", self.lane)):
             p = mock.patch.object(target, name, side_effect=fake)
             p.start()
             self.addCleanup(p.stop)
+
+    def old_card(self, n=2715, head="a" * 40):
+        """A receipt card the shepherd itself raised before UNI-3874, still on its list."""
+        self.sh.STATE.mkdir(parents=True, exist_ok=True)
+        (self.sh.STATE / "CleanExpo__RestoreAssist-receipt-cards.json").write_text(json.dumps({str(n): head}))
+
+    def lane(self, repo, local, number, head, branch, title, dry_run=False, lane="bot", last_activity=None,
+             pr_author=None):
+        self.lane_calls.append((number, head, lane, dry_run))
+        self.lane_activity.append(last_activity)
+        self.lane_authors.append(pr_author)
+        return self.lane_answer
 
     def send_ok(self, card):
         self.sent.append(dict(card))
@@ -524,54 +541,79 @@ class ShepherdCase(HomeCase):
 
 
 class CardTest(ShepherdCase):
-    def test_card_green_non_bot_pr_without_receipt_gets_one_owned_card(self):
+    """UNI-3874: a green non-bot PR with no receipt goes to bot_receipt's general lane, which
+    runs the review. Before, the shepherd raised a card nobody picked up (#1487, 15 hours).
+    Cards raised by that older rule are still closed when the receipt appears or the PR closes."""
+
+    def test_green_non_bot_pr_without_receipt_goes_to_the_general_lane(self):
         self.assertEqual(self.run_shepherd([self.pr()]), 0)
-        self.assertEqual(len(self.cards), 1)
-        cid, status, note = self.cards[0]
-        self.assertEqual((cid, status), ("MAC-RECEIPT-RESTOREASSIST-2715", "todo"))
-        self.assertIn("aaaaaaaaaaaa", note)
-        self.assertIn("Owner:", note)
+        self.assertEqual(self.lane_calls, [(2715, "a" * 40, "general", False)])
+        self.assertEqual(self.cards, [], "the shepherd raises no card of its own; the lane owns cards")
+        self.assertIn("general receipt lane", self.need())
+        self.assertIn("lane stub", self.out)
 
-    def test_card_same_head_next_run_raises_no_second_card(self):
-        self.run_shepherd([self.pr()])
-        self.run_shepherd([self.pr()])
-        self.assertEqual(len(self.cards), 1)
+    def test_the_lane_gets_the_latest_check_start_on_the_head(self):
+        # Sweep of bc15c607: commit time does not say when the builder last pushed or ran CI.
+        pr = self.pr()
+        pr["statusCheckRollup"] = [
+            {"name": "build", "conclusion": "SUCCESS", "startedAt": "2026-12-10T20:33:33Z"},
+            {"name": "lint", "conclusion": "SUCCESS", "startedAt": "2026-12-10T21:12:39Z"}]
+        self.run_shepherd([pr])
+        self.assertEqual(self.lane_activity, [1796937159.0])  # 2026-12-10T21:12:39Z, the later start
 
-    def test_card_new_head_raises_a_fresh_card(self):
+    def test_the_lane_gets_the_pr_author(self):
+        # Verdict round on 4c700a0f: the shepherd read the author and did not pass it on.
+        self.run_shepherd([dict(self.pr(), author={"login": "chatgpt-codex-connector"})])
+        self.assertEqual(self.lane_authors, ["chatgpt-codex-connector"])
+
+    def test_the_shepherd_loads_on_the_macbooks_python_39(self):
+        # pr_shepherd_all.sh runs /usr/bin/python3 (3.9 on the MacBook) unless SHEPHERD_PYTHON
+        # is set; a `float | None` annotation is a TypeError there without postponed annotations.
+        src = (Path(self.sh.__file__)).read_text()
+        self.assertIn("from __future__ import annotations", src)
+
+    def test_no_checks_at_all_is_not_green(self):
+        # Sweep of bc15c607: an empty check list read as green and started the costly lane.
+        pr = self.pr()
+        pr["statusCheckRollup"] = []
+        self.run_shepherd([pr])
+        self.assertEqual(self.lane_calls, [])
+        self.assertIn("no GitHub check", self.need())
+
+    def test_dependabot_pr_takes_the_bot_lane(self):
+        bot_pr = dict(self.pr(), author={"login": "app/dependabot"})
+        self.run_shepherd([bot_pr])
+        self.assertEqual(self.lane_calls, [(2715, "a" * 40, "bot", False)])
+
+    def test_each_run_offers_the_current_head(self):
         self.run_shepherd([self.pr()])
         self.run_shepherd([self.pr(head="b" * 40)])
-        self.assertEqual([c[1] for c in self.cards], ["todo", "todo"])
-        self.assertIn("bbbbbbbbbbbb", self.cards[1][2])
+        self.assertEqual([c[1] for c in self.lane_calls], ["a" * 40, "b" * 40])
 
-    def test_card_closed_when_receipt_appears(self):
-        self.run_shepherd([self.pr()])
+    def test_old_card_closed_when_receipt_appears(self):
+        self.old_card()
         self.run_shepherd([self.pr(receipt=True)])
         self.assertEqual(self.cards[-1][:2], ("MAC-RECEIPT-RESTOREASSIST-2715", "done"))
+        self.assertEqual(self.lane_calls, [])
 
-    def test_card_closed_when_pr_leaves_open_list(self):
-        self.run_shepherd([self.pr()])
+    def test_old_card_closed_when_pr_leaves_open_list(self):
+        self.old_card()
         self.run_shepherd([])
         self.assertEqual(self.cards[-1][:2], ("MAC-RECEIPT-RESTOREASSIST-2715", "done"))
 
-    def test_card_undelivered_card_is_retried_next_run(self):
-        self.deliver = False
-        self.run_shepherd([self.pr()])
-        self.deliver = True
-        self.run_shepherd([self.pr()])
-        self.run_shepherd([self.pr()])
-        self.assertEqual([c[1] for c in self.cards], ["todo", "todo"])
-
-    def test_card_undelivered_close_is_retried_next_run(self):
-        self.run_shepherd([self.pr()])
+    def test_old_card_undelivered_close_is_retried_next_run(self):
+        self.old_card()
         self.deliver = False
         self.run_shepherd([])
         self.deliver = True
         self.run_shepherd([])
-        self.assertEqual([c[1] for c in self.cards], ["todo", "done", "done"])
+        self.assertEqual([c[1] for c in self.cards], ["done", "done"])
 
-    def test_card_red_or_draft_or_dry_run_raises_none(self):
+    def test_red_pr_never_reaches_the_lane_and_dry_run_is_passed_on(self):
         self.run_shepherd([self.pr(green=False)])
+        self.assertEqual(self.lane_calls, [])
         self.run_shepherd([self.pr(n=1)], dry=True)
+        self.assertEqual(self.lane_calls, [(1, "a" * 40, "general", True)])
         self.assertEqual(self.cards, [])
 
 
@@ -737,13 +779,11 @@ class MergeReadyCardTest(ShepherdCase):
         self.assertEqual([c["status"] for c in self.merge_cards()], ["todo", "done"], self.out)
 
     def test_receipt_card_is_kept_when_the_open_list_left_out_a_pr_that_is_still_open(self):
-        self.run_shepherd([self.pr(n=2716, head="b" * 40)])
-        receipt = [c for c in self.sent if c["id"].startswith("MAC-RECEIPT-")]
-        self.assertEqual([c["status"] for c in receipt], ["todo"], self.out)
+        self.old_card(n=2716, head="b" * 40)  # raised by the shepherd before UNI-3874
         self.pr_state[2716] = "OPEN"
         self.assertEqual(self.run_shepherd([]), 2, self.out)
         receipt = [c for c in self.sent if c["id"].startswith("MAC-RECEIPT-")]
-        self.assertEqual([c["status"] for c in receipt], ["todo"], self.out)
+        self.assertEqual(receipt, [], "a card for a PR GitHub says is open is never closed")
 
     def test_merge_card_closes_when_head_changes_and_new_head_is_not_ready(self):
         self.run_shepherd([self.ready_pr()])
@@ -827,11 +867,10 @@ class MergeReadyCardTest(ShepherdCase):
         self.assertEqual(self.merge_cards(), [])
 
     def test_merge_card_leaves_the_receipt_card_alone(self):
-        self.run_shepherd([self.pr()])
+        self.old_card()  # raised by the shepherd before UNI-3874
         self.run_shepherd([self.ready_pr()])
         self.assertEqual(sorted((c["id"], c["status"]) for c in self.sent),
-                         [(MERGE_CARD, "todo"), ("MAC-RECEIPT-RESTOREASSIST-2715", "done"),
-                          ("MAC-RECEIPT-RESTOREASSIST-2715", "todo")])
+                         [(MERGE_CARD, "todo"), ("MAC-RECEIPT-RESTOREASSIST-2715", "done")])
 
 
 # ------------------------------------------------------------------ wrapper exit and alarm

@@ -10,6 +10,10 @@
 
 skills/archify/renderers/shared/geometry.mjs o1  # a JavaScript orientation variable in segment intersection, not the OpenAI model
 skills/archify/scripts/check-render-output.mjs o1  # the same orientation variable (o1..o4), not the OpenAI model
+skills/archify/renderers/shared/geometry.mjs o3  # the same orientation variable (o1..o4), not the OpenAI model
+skills/archify/scripts/check-render-output.mjs o3  # the same orientation variable (o1..o4), not the OpenAI model
+skills/nexus-scientific/library/database-lookup/references/openweathermap.md o3  # ozone (O3) in an air-quality JSON example, not the OpenAI model
+skills/nexus-scientific/library/pi-agent/references/pi-subagents.md gpt-5-mini  # vendored verbatim; an example fallbackModels line in Pi's own docs; override in nexus-scientific/SKILL.md
 skills/nexus-scientific/library/gget/SKILL.md gpt-3.5-turbo  # vendored verbatim (library/ is not edited); documents gget's upstream default; nexus-scientific/SKILL.md says to pass a current model
 skills/nexus-scientific/library/gget/references/database_info.md gpt-3.5-turbo  # vendored verbatim; documents gget's upstream default; override in nexus-scientific/SKILL.md
 skills/nexus-scientific/library/gget/references/module_reference.md gpt-3.5-turbo  # vendored verbatim; gget parameter-table default; override in nexus-scientific/SKILL.md
@@ -29,3 +33,6 @@ skills/library/claude-plan-economics.md claude-opus-5  # history row in the mode
 skills/spm/scripts/test_board.py claude-3-haiku-20240307  # fixture: the Board must flag this retired ID
 skills/spm/scripts/test_board.py claude-opus-4-20250514  # fixture: the Board must flag this retired ID
 skills/spm/scripts/test_board.py claude-sonnet-4-5-20250929  # fixture: the Board must flag this deprecated ID (shuts down 30/11/2026)
+# Gate tests that use a model name as inert sample text; nothing calls the model.
+skills/gatehouse/tests/test_ops_tick.py gpt-5  # fixture: a sample `codex exec -m` command line whose token the hook must redact
+skills/pr-release-gate/tests/test_ollama_lane_removed.py gpt-5  # fixture: a lane label string passed to the checker, never a model call

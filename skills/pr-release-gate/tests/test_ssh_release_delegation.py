@@ -68,8 +68,10 @@ class SshReleasePartsTests(unittest.TestCase):
             self.assertEqual(gate.remote_gate_hosts(path), set())
             self.assertEqual(gate.remote_gate_hosts(Path(tmp) / "missing.json"), set())
 
-    def test_shipped_hosts_file_lists_mini(self):
-        self.assertEqual(gate.remote_gate_hosts(), {"mini"})
+    def test_shipped_hosts_file_lists_the_approved_hosts(self):
+        # mini: founder approval 06/12/2026. macbook: founder approval 11/12/2026 (UNI-3888).
+        # Any other host needs its own founder approval before it is added here.
+        self.assertEqual(gate.remote_gate_hosts(), {"mini", "macbook"})
 
 
 class SshDelegatedHookTests(unittest.TestCase):

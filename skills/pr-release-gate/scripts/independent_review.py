@@ -500,7 +500,7 @@ def lane_environment(workdir: Path, out: Path):
         base = Path(tempfile.gettempdir())
     try:
         base.mkdir(parents=True, exist_ok=True)     # --out's folder may not exist yet
-        tmp = Path(tempfile.mkdtemp(prefix="review-tmp-", dir=str(base))).resolve()
+        tmp = _sandbox_mkdtemp("review-tmp-", base)
     except OSError as exc:
         raise ReviewTempError(f"cannot create a review temp folder under {base}: {exc}") from exc
     try:
@@ -513,6 +513,27 @@ def lane_environment(workdir: Path, out: Path):
         yield env, tmp
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _sandbox_mkdtemp(prefix: str, base: Path, platform: str | None = None) -> Path:
+    """A new temp folder under `base` that the reviewer's sandbox can use. ONE OWNER for the rule:
+    every folder the reviewer must read or write (its temp folder, the review copy) is made here.
+
+    Python 3.13 makes mkdtemp folders on Windows with a protected, owner-only ACL. The Codex
+    unelevated sandbox reaches these folders through inheritance (CodexSandboxUsers on the
+    parent), so a protected folder is closed to the review. On 11/12/2026 Codex answered "Access
+    is denied" to every read of the review copy and wrote no report (UNI-3867). Turning
+    inheritance back on gives the folder its parent's ACL and no more. A failed icacls raises:
+    a folder the sandbox cannot open must stop the lane, not run a review that cannot read."""
+    folder = Path(tempfile.mkdtemp(prefix=prefix, dir=str(base))).resolve()
+    if (platform or sys.platform) == "win32":
+        done = subprocess.run(["icacls", str(folder), "/inheritance:e"], capture_output=True,
+                              text=True, stdin=subprocess.DEVNULL)
+        if done.returncode != 0:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise OSError(f"icacls /inheritance:e on {folder} exited {done.returncode}: "
+                          f"{(done.stderr or done.stdout).strip()[-200:]}")
+    return folder
 
 
 def _overlaps(a: Path, b: Path) -> bool:
@@ -566,7 +587,7 @@ def review_copy(candidate: Path, commit: str, out: Path):
         base = Path(tempfile.gettempdir())
     try:
         base.mkdir(parents=True, exist_ok=True)
-        holder = Path(tempfile.mkdtemp(prefix="review-copy-", dir=str(base))).resolve()
+        holder = _sandbox_mkdtemp("review-copy-", base)
     except OSError as exc:
         raise ReviewTempError(f"cannot create a review copy folder under {base}: {exc}") from exc
     copy = holder / "candidate"

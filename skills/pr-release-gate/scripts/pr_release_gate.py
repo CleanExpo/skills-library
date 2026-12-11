@@ -2859,6 +2859,11 @@ NODE_SEARCH_GLOBS = (
     "/opt/homebrew/opt/node@*/bin/node",
     "/opt/homebrew/opt/node/bin/node",
     "/usr/local/opt/node@*/bin/node",
+    # nvm-windows (11/12/2026, UNI-3867): Node 22 sat at C:\nvm\nvm\v22.23.3 on the PC and the
+    # gate refused "NODE VERSION MISMATCH" because none of the globs above reach it. NVM_HOME
+    # is the nvm-windows install folder; the second entry covers the default install path.
+    "$NVM_HOME/v*/node.exe",
+    "~/AppData/Roaming/nvm/v*/node.exe",
 )
 
 
@@ -2867,7 +2872,10 @@ def installed_nodes() -> list[tuple[tuple[int, ...], Path]]:
     import glob
     found: dict[Path, tuple[int, ...]] = {}
     for pattern in NODE_SEARCH_GLOBS:
-        for binary in glob.glob(os.path.expanduser(pattern)):
+        expanded = os.path.expanduser(os.path.expandvars(pattern))
+        if "$" in expanded:   # an unset variable (no NVM_HOME here): nothing to search
+            continue
+        for binary in glob.glob(expanded):
             try:
                 out = subprocess.run([binary, "--version"], text=True, capture_output=True,
                                      timeout=10).stdout

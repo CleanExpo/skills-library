@@ -2993,9 +2993,20 @@ def clone_browsers(src: str, home: str, platform: str,
         dest_dir = home
     dest = Path(dest_dir) / "ms-playwright"
     # "/." copies the directory's contents into `dest`.
-    cmd = (["cp", "-cR", src + "/.", str(dest)] if platform == "darwin"
-           else ["cp", "-a", "--reflink=auto", src + "/.", str(dest)])
-    if subprocess.run(cmd, capture_output=True).returncode != 0 or links_escape(dest):
+    if platform == "win32":
+        # Windows has no `cp` on Python's PATH: the run below raised FileNotFoundError and
+        # crashed the whole mirror (CI_MIRROR_CRASH, 11/12/2026, UNI-3867). Copy in Python,
+        # keeping links as links so links_escape() still judges them.
+        try:
+            shutil.copytree(src, dest, symlinks=True, dirs_exist_ok=True)
+            copied = True
+        except (OSError, shutil.Error):
+            copied = False
+    else:
+        cmd = (["cp", "-cR", src + "/.", str(dest)] if platform == "darwin"
+               else ["cp", "-a", "--reflink=auto", src + "/.", str(dest)])
+        copied = subprocess.run(cmd, capture_output=True).returncode == 0
+    if not copied or links_escape(dest):
         shutil.rmtree(dest, ignore_errors=True)
         return None
     if under_volumes(dest):

@@ -12,8 +12,16 @@ Contract (Claude Code 2.1.251):
   stdout JSON: hookSpecificOutput.permissionDecision = allow | deny | ask
   exit 0 with no stdout -> switch proceeds with built-in behaviour
 
-"ask" is deliberate: an interactive session gets a confirm dialog, a headless
-session refuses instead. One rule covers attended and unattended runs.
+"ask" is deliberate for the terminal (source command or picker): an interactive
+session gets a confirm dialog.
+
+The desktop app sends its switches as source "sdk" and cannot show that dialog,
+so an "ask" there was a silent refusal: every switch off Opus failed, including
+the move to Sonnet the founder wanted (UNI-3630, 29/11/2026). From "sdk" the
+guard now decides outright: a target in an approved family is allowed, any other
+non-Opus target is denied with a reason the app can display. Approved families
+default to "sonnet" (founder approval, 12/12/2026) and can be widened with
+CLAUDE_SDK_APPROVED_FAMILIES, a comma-separated list.
 """
 import json
 import os
@@ -21,6 +29,9 @@ import sys
 from datetime import datetime
 
 KEEP_FAMILY = os.environ.get("CLAUDE_KEEP_MODEL_FAMILY", "opus")
+SDK_APPROVED = [f.strip().lower() for f in
+                os.environ.get("CLAUDE_SDK_APPROVED_FAMILIES", "sonnet").split(",")
+                if f.strip()]
 LOG = os.path.join(os.path.expanduser("~"), ".claude", "logs", "model-switches.log")
 
 
@@ -49,6 +60,27 @@ def main():
         % (stamp, src, frm, to, warm, tokens, usd))
 
     if KEEP_FAMILY in to.lower():
+        return 0
+
+    if src == "sdk":
+        approved = any(fam in to.lower() for fam in SDK_APPROVED)
+        if approved:
+            decision = "allow"
+            reason = "Approved switch from the app: %s -> %s." % (frm, to)
+        else:
+            decision = "deny"
+            reason = (
+                "The app may switch only to %s or %s models; %s is not approved "
+                "(UNI-3630). Use the terminal to confirm another model."
+                % (KEEP_FAMILY, " or ".join(SDK_APPROVED) or "no other", to)
+            )
+        print(json.dumps({
+            "hookSpecificOutput": {
+                "hookEventName": "PreModelSwitch",
+                "permissionDecision": decision,
+                "permissionDecisionReason": reason,
+            }
+        }))
         return 0
 
     reason = (

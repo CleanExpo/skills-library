@@ -2952,15 +2952,26 @@ def exec_space_problem(src: str, dest_fs: Path, environ: dict, platform: str) ->
     return None
 
 
-def _has_junction(root: str) -> bool:
-    """True when any folder under `root` is a Windows directory junction. Python before 3.12
-    has no isjunction; there an unreadable answer counts as a junction (fail closed)."""
+def _is_junction(path: str) -> bool:
+    """True when `path` is a Windows directory junction. Python 3.12+ answers with
+    os.path.isjunction. Older Python (GitHub's estate-checks run 3.11) reads the reparse tag
+    from lstat: a junction is IO_REPARSE_TAG_MOUNT_POINT. A host whose lstat has no reparse tag
+    (macOS, Linux) cannot hold a junction. An lstat that fails counts as a junction."""
     isjunction = getattr(os.path, "isjunction", None)
-    if isjunction is None:
+    if isjunction is not None:
+        return isjunction(path)
+    try:
+        tag = getattr(os.lstat(path), "st_reparse_tag", None)
+    except OSError:
         return True
+    return tag is not None and tag == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+
+
+def _has_junction(root: str) -> bool:
+    """True when any folder under `root` is a Windows directory junction."""
     for dirpath, dirnames, _files in os.walk(root, followlinks=False):
         for name in list(dirnames):
-            if isjunction(os.path.join(dirpath, name)):
+            if _is_junction(os.path.join(dirpath, name)):
                 return True
     return False
 

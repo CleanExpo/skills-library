@@ -167,6 +167,47 @@ class BrowserCopyOnWindows(unittest.TestCase):
             self.assertEqual(list(home.rglob("secret.txt")), [],
                              "nothing behind the junction is copied into the job")
 
+    def _without_isjunction(self):
+        """Python before 3.12 (GitHub's estate-checks run 3.11) has no os.path.isjunction."""
+        if hasattr(os.path, "isjunction"):
+            return mock.patch.object(ci_mirror.os.path, "isjunction", new=None)
+        return mock.patch.object(ci_mirror.os.path, "isjunction", new=None, create=True)
+
+    def test_older_python_without_isjunction_still_copies_a_plain_cache(self):
+        # The release gate's CI mirror on bf164593: Python 3.11 had no isjunction and every
+        # browser copy was refused, so the plain cache in test_win32_copies_without_cp failed.
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "src" / "chromium-1"
+            src.mkdir(parents=True)
+            (src / "x.txt").write_text("hi")
+            home = Path(tmp) / "home"
+            home.mkdir()
+            with self._without_isjunction():
+                dest = ci_mirror.clone_browsers(str(src.parent), str(home), "win32", environ={})
+            self.assertIsNotNone(dest, "a cache with no junction must still be copied")
+
+    def test_older_python_reads_the_reparse_tag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "src"
+            outside = src / "chromium-1" / "outside"
+            outside.mkdir(parents=True)
+            (outside / "secret.txt").write_text("private")
+            home = Path(tmp) / "home"
+            home.mkdir()
+            real_lstat = os.lstat
+
+            def fake_lstat(path, *a, **kw):
+                st = real_lstat(path, *a, **kw)
+                if Path(path).name == "outside":
+                    return mock.Mock(st_reparse_tag=0xA0000003, st_mode=st.st_mode)
+                return st
+
+            with self._without_isjunction(), \
+                    mock.patch.object(ci_mirror.os, "lstat", side_effect=fake_lstat):
+                dest = ci_mirror.clone_browsers(str(src), str(home), "win32", environ={})
+            self.assertIsNone(dest, "a junction found by its reparse tag refuses the copy")
+            self.assertEqual(list(home.rglob("secret.txt")), [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -17,7 +17,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
-from pglab import gates, proof, selftest  # noqa: E402
+from pglab import gates, pack, proof, selftest  # noqa: E402
 from pglab import world as wm  # noqa: E402
 
 LAB = os.path.join(ROOT, "scripts", "lab.py")
@@ -112,6 +112,64 @@ class MapAgainstProduct(unittest.TestCase):
         self.assertTrue(gates.validate_bar(raw))
         raw["bar"] = {"gates": [{"id": "x", "kind": "band_max", "max": 0.2}]}
         self.assertEqual(gates.validate_bar(raw), [])
+
+
+class FramePlacement(unittest.TestCase):
+    """A run names its screenshots; only images inside the run's own folder reach the pack."""
+
+    JPEG = b"\xff\xd8\xff\xd9"
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="pg-frames-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.root = os.path.join(self.tmp, "run")
+        self.out = os.path.join(self.tmp, "cycle")
+        os.makedirs(os.path.join(self.root, "a"))
+        os.makedirs(os.path.join(self.root, "b"))
+        os.makedirs(self.out)
+        self.secret = os.path.join(self.tmp, "private-marker.png")
+        with open(self.secret, "wb") as f:
+            f.write(self.JPEG + b"outside the run folder")
+
+    def _pack(self, *frames):
+        return {"runs": [{"id": "r1", "source": self.root, "steps": [{"frame": fr} for fr in frames]}]}
+
+    def _write(self, rel, data):
+        with open(os.path.join(self.root, rel), "wb") as f:
+            f.write(data)
+
+    def test_a_file_outside_the_run_folder_is_never_copied_or_embedded(self):
+        for embed in (False, True):
+            for frame in (self.secret, os.path.join("..", "private-marker.png")):
+                pk = self._pack(frame)
+                self.assertEqual(pack.place_frames(pk, self.out, embed=embed), 0, (frame, embed))
+                self.assertEqual(pk["runs"][0]["steps"][0]["frame"], "", (frame, embed))
+        copied = [n for _d, _s, names in os.walk(self.out) for n in names]
+        self.assertEqual(copied, [])
+
+    def test_a_file_that_is_not_an_image_is_dropped(self):
+        self._write("notes.png", b"token=not-an-image")
+        pk = self._pack("notes.png")
+        self.assertEqual(pack.place_frames(pk, self.out), 0)
+        self.assertEqual(pk["runs"][0]["steps"][0]["frame"], "")
+
+    def test_an_absolute_path_inside_the_run_folder_is_used(self):
+        self._write("a/shot.png", self.JPEG)
+        pk = self._pack(os.path.join(self.root, "a", "shot.png"))
+        self.assertEqual(pack.place_frames(pk, self.out), 1)
+        self.assertTrue(os.path.isfile(os.path.join(self.out, pk["runs"][0]["steps"][0]["frame"])))
+
+    def test_two_screenshots_with_one_name_keep_their_own_bytes(self):
+        self._write("a/same.png", self.JPEG + b"first")
+        self._write("b/same.png", self.JPEG + b"second")
+        pk = self._pack("a/same.png", "b/same.png")
+        self.assertEqual(pack.place_frames(pk, self.out), 2)
+        first, second = (st["frame"] for st in pk["runs"][0]["steps"])
+        self.assertNotEqual(first, second)
+        with open(os.path.join(self.out, first), "rb") as f:
+            self.assertTrue(f.read().endswith(b"first"))
+        with open(os.path.join(self.out, second), "rb") as f:
+            self.assertTrue(f.read().endswith(b"second"))
 
 
 class SampleRun(unittest.TestCase):

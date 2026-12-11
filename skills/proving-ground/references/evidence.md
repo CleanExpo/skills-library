@@ -73,6 +73,9 @@ $L ingest records     <records.json> --world <world.json>
 - **playwright** reads the JSON reporter's file (`--reporter=json`). Every try of a test is
   kept, so a test that failed and then passed on retry shows as `flaky`. Checked against a
   real Playwright 1.63.0 report; the fixture is `tests/fixtures/playwright-report.json`.
+  Screenshots are used only when they are image files inside the report file's folder, so
+  write the report at the project root (beside `test-results/`). An attachment outside it,
+  or one that is not an image, is dropped and the console says so.
 - **records** takes results written down elsewhere: a JSON list of
   `{cell, result, at, ref, note}`. They can show as `stale`, `gap`, `unmeasured` or
   `defect`. They can never show as `proven`. Use it to carry a document's history into the

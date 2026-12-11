@@ -130,19 +130,47 @@ def write_events(path, pack):
             f.write(json.dumps(e, sort_keys=True) + "\n")
 
 
+_IMAGE_MAGIC = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a")
+
+
+def _is_image(path):
+    with open(path, "rb") as f:
+        head = f.read(12)
+    return head.startswith(_IMAGE_MAGIC) or (head[:4] == b"RIFF" and head[8:12] == b"WEBP")
+
+
+def _contained_image(src_root, frame):
+    """The real path of `frame` if it is an image file inside the run's own folder, else "".
+
+    The run's record names its screenshots, and a record is input, not trust: a path outside
+    the run folder (absolute, `..`, or through a link) or a file that is not an image never
+    reaches the pack. This is the one place a frame is admitted; every reader goes through it.
+    """
+    root = os.path.realpath(src_root)
+    full = os.path.realpath(frame if os.path.isabs(frame) else os.path.join(root, frame))
+    if not full.startswith(root + os.sep) or not os.path.isfile(full):
+        return ""
+    try:
+        return full if _is_image(full) else ""
+    except OSError:
+        return ""
+
+
 def place_frames(pack, out_dir, embed=False, max_embed_bytes=6_000_000):
     """Copy each recorded step's screenshot beside the console, or embed it as a data URI.
 
-    A frame is used only if the file exists. Returns the number of frames placed.
+    A frame is used only if it is an image file inside the run's own folder. Each placed copy
+    gets a name of its own (step position plus file name), so two screenshots that share a
+    file name never overwrite each other. Returns the number of frames placed.
     """
     placed = spent = 0
     for run in pack["runs"]:
         src_root = run["source"] if os.path.isdir(run["source"]) else os.path.dirname(run["source"])
-        for st in run["steps"]:
+        for n, st in enumerate(run["steps"]):
             if not st.get("frame"):
                 continue
-            src = st["frame"] if os.path.isabs(st["frame"]) else os.path.join(src_root, st["frame"])
-            if not os.path.isfile(src):
+            src = _contained_image(src_root, st["frame"])
+            if not src:
                 st["frame"] = ""
                 continue
             if embed:
@@ -155,8 +183,9 @@ def place_frames(pack, out_dir, embed=False, max_embed_bytes=6_000_000):
                 with open(src, "rb") as f:
                     st["frame"] = f"data:{kind};base64," + base64.b64encode(f.read()).decode("ascii")
             else:
+                safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in os.path.basename(src))
                 rel = os.path.join("frames", "".join(c if c.isalnum() or c in "-_." else "_" for c in run["id"]),
-                                   os.path.basename(src))
+                                   f"{n:03d}-{safe}")
                 dst = os.path.join(out_dir, rel)
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
                 if os.path.abspath(src) != os.path.abspath(dst):

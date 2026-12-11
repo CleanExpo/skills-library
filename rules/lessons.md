@@ -30,8 +30,8 @@ Never reword a refused command and retry; never route around a safeguard. Detail
 - test: none: built-in check
 - status: rule-only
 - matches: none
-### K-C Acting on remembered state (PR already merged)
-- fix: read live state first: gh pr view N --json state,isDraft,headRefOid,mergeStateStatus; MERGED, CLOSED or other head: stop
+### K-C Acting on remembered PR state
+- fix: gh pr view N first; MERGED, CLOSED or other head: stop; ready only on pr_merge_ready.py PR_MERGE_READY
 - test: none: rule only
 - status: rule-only
 - matches: none
@@ -50,8 +50,3 @@ Never reword a refused command and retry; never route around a safeguard. Detail
 - test: none: gate works as designed
 - status: rule-only
 - matches: pr_release_gate::stale|in_progress|refused until|advisory|Publication|no GitHub Actions run
-### K-G "Green" reported from own checks, not GitHub
-- fix: run `pr_merge_ready.py --repo <owner/repo> --pr <n>` after the last push; only its PR_MERGE_READY line may be called ready (SKILL.md "Ready means GitHub says mergeable")
-- test: skills/pr-release-gate/tests/test_pr_merge_ready.py
-- status: partial
-- matches: none

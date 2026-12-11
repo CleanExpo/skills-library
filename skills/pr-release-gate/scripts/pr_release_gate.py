@@ -2872,9 +2872,17 @@ def installed_nodes() -> list[tuple[tuple[int, ...], Path]]:
     import glob
     found: dict[Path, tuple[int, ...]] = {}
     for pattern in NODE_SEARCH_GLOBS:
-        expanded = os.path.expanduser(os.path.expandvars(pattern))
-        if "$" in expanded:   # an unset variable (no NVM_HOME here): nothing to search
-            continue
+        if pattern.startswith("$"):
+            # "$NAME/rest": search only when NAME is set. Only that variable is substituted, so a
+            # set value that itself holds "$" (C:\tools\$nodes) is still searched, and an unset
+            # one is never globbed as the literal text "$NAME" (review of f45a6510).
+            name, _, rest = pattern[1:].partition("/")
+            value = os.environ.get(name)
+            if not value:
+                continue
+            expanded = os.path.join(value, rest)
+        else:
+            expanded = os.path.expanduser(pattern)
         for binary in glob.glob(expanded):
             try:
                 out = subprocess.run([binary, "--version"], text=True, capture_output=True,

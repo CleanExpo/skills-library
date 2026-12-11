@@ -527,8 +527,12 @@ def _sandbox_mkdtemp(prefix: str, base: Path, platform: str | None = None) -> Pa
     a folder the sandbox cannot open must stop the lane, not run a review that cannot read."""
     folder = Path(tempfile.mkdtemp(prefix=prefix, dir=str(base))).resolve()
     if (platform or sys.platform) == "win32":
-        done = subprocess.run(["icacls", str(folder), "/inheritance:e"], capture_output=True,
-                              text=True, stdin=subprocess.DEVNULL)
+        try:
+            done = subprocess.run(["icacls", str(folder), "/inheritance:e"], capture_output=True,
+                                  text=True, stdin=subprocess.DEVNULL)
+        except OSError as exc:   # icacls could not start: the folder goes too (review of f45a6510)
+            shutil.rmtree(folder, ignore_errors=True)
+            raise OSError(f"icacls could not run on {folder}: {exc}") from exc
         if done.returncode != 0:
             shutil.rmtree(folder, ignore_errors=True)
             raise OSError(f"icacls /inheritance:e on {folder} exited {done.returncode}: "

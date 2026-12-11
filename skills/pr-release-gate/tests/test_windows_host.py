@@ -12,6 +12,10 @@ watched failing on the code before it:
 3. Browser copy: clone_browsers ran the Unix `cp`, which does not exist for Python on
    Windows, and the whole CI mirror crashed with FileNotFoundError.
 
+The first review of f45a6510 found three more defects in those fixes, each with its own test
+below: a set NVM_HOME holding "$" was skipped, an icacls that could not start left its folder
+behind, and copytree copied through a directory junction.
+
 Tests 1 and 3 run on any host (they fake the Windows pieces); the real-ACL half of test 2 runs
 only on Windows.
 """
@@ -47,6 +51,23 @@ class NodeSearchFindsNvmWindows(unittest.TestCase):
                     mock.patch.object(gate.subprocess, "run", side_effect=fake_run):
                 found = gate.installed_nodes()
         self.assertIn(((22, 23, 3), exe.resolve().parent), found)
+
+    def test_nvm_home_holding_a_dollar_sign_is_still_searched(self):
+        # Review of f45a6510: a set NVM_HOME such as C:\tools\$nodes was skipped because the
+        # expanded path still held "$".
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "$nodes"
+            exe = home / "v22.1.0" / "node.exe"
+            exe.parent.mkdir(parents=True)
+            exe.write_text("")
+
+            def fake_run(argv, **_kw):
+                return subprocess.CompletedProcess(argv, 0, stdout="v22.1.0\n", stderr="")
+
+            with mock.patch.dict(os.environ, {"NVM_HOME": str(home)}), \
+                    mock.patch.object(gate.subprocess, "run", side_effect=fake_run):
+                found = gate.installed_nodes()
+        self.assertIn(((22, 1, 0), exe.resolve().parent), found)
 
     def test_unset_nvm_home_searches_nothing_literal(self):
         calls: list[str] = []
@@ -87,6 +108,16 @@ class ReviewFoldersOpenToTheSandbox(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in Path(base).iterdir()), [folder.name],
                              "a refused folder is removed, never left behind")
 
+    def test_icacls_that_cannot_start_leaves_no_folder(self):
+        # Review of f45a6510: FileNotFoundError from launching icacls skipped the cleanup.
+        with tempfile.TemporaryDirectory() as base:
+            missing = FileNotFoundError(2, "The system cannot find the file specified")
+            with mock.patch.object(ir.subprocess, "run", side_effect=missing):
+                with self.assertRaises(OSError):
+                    ir._sandbox_mkdtemp("review-copy-", Path(base), platform="win32")
+            self.assertEqual(list(Path(base).iterdir()), [],
+                             "a folder whose icacls never ran is removed, never left behind")
+
     @unittest.skipUnless(sys.platform == "win32", "real Windows ACLs only")
     def test_real_folder_inherits_its_parent_acl(self):
         with tempfile.TemporaryDirectory() as base:
@@ -113,6 +144,28 @@ class BrowserCopyOnWindows(unittest.TestCase):
                 dest = ci_mirror.clone_browsers(str(src.parent), str(home), "win32", environ={})
             self.assertIsNotNone(dest)
             self.assertEqual((Path(dest) / "chromium-1" / "x.txt").read_text(), "hi")
+
+    def test_a_junction_in_the_cache_refuses_the_copy(self):
+        # Review of f45a6510: copytree copies through a directory junction, so files outside
+        # the cache reached the job as plain files that links_escape() could not see. The
+        # junction is faked (isjunction answers yes for one folder) so this runs on any host.
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "src"
+            outside = src / "chromium-1" / "outside"
+            outside.mkdir(parents=True)
+            (outside / "secret.txt").write_text("private")
+            home = Path(tmp) / "home"
+            home.mkdir()
+            real = getattr(os.path, "isjunction", lambda p: False)
+
+            def fake_isjunction(path):
+                return Path(path).name == "outside" or real(path)
+
+            with mock.patch.object(ci_mirror.os.path, "isjunction", fake_isjunction, create=True):
+                dest = ci_mirror.clone_browsers(str(src), str(home), "win32", environ={})
+            self.assertIsNone(dest, "a cache holding a junction gives the job no browser")
+            self.assertEqual(list(home.rglob("secret.txt")), [],
+                             "nothing behind the junction is copied into the job")
 
 
 if __name__ == "__main__":

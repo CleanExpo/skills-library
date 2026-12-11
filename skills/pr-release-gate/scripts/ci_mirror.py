@@ -2952,6 +2952,19 @@ def exec_space_problem(src: str, dest_fs: Path, environ: dict, platform: str) ->
     return None
 
 
+def _has_junction(root: str) -> bool:
+    """True when any folder under `root` is a Windows directory junction. Python before 3.12
+    has no isjunction; there an unreadable answer counts as a junction (fail closed)."""
+    isjunction = getattr(os.path, "isjunction", None)
+    if isjunction is None:
+        return True
+    for dirpath, dirnames, _files in os.walk(root, followlinks=False):
+        for name in list(dirnames):
+            if isjunction(os.path.join(dirpath, name)):
+                return True
+    return False
+
+
 def clone_browsers(src: str, home: str, platform: str,
                    environ: dict | None = None) -> str | None:
     """Copy the browsers into an isolated per-job directory and return that copy's path,
@@ -2996,12 +3009,16 @@ def clone_browsers(src: str, home: str, platform: str,
     if platform == "win32":
         # Windows has no `cp` on Python's PATH: the run below raised FileNotFoundError and
         # crashed the whole mirror (CI_MIRROR_CRASH, 11/12/2026, UNI-3867). Copy in Python,
-        # keeping links as links so links_escape() still judges them.
-        try:
-            shutil.copytree(src, dest, symlinks=True, dirs_exist_ok=True)
-            copied = True
-        except (OSError, shutil.Error):
-            copied = False
+        # keeping links as links so links_escape() still judges them. A directory junction is
+        # not a link to copytree: it is copied through, and the files it points at land in the
+        # job as plain files that links_escape() cannot see. Any junction refuses the copy
+        # (review of f45a6510).
+        copied = not _has_junction(src)
+        if copied:
+            try:
+                shutil.copytree(src, dest, symlinks=True, dirs_exist_ok=True)
+            except (OSError, shutil.Error):
+                copied = False
     else:
         cmd = (["cp", "-cR", src + "/.", str(dest)] if platform == "darwin"
                else ["cp", "-a", "--reflink=auto", src + "/.", str(dest)])

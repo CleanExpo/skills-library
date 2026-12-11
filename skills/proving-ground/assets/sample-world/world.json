@@ -1,0 +1,328 @@
+{
+ "schema": "proving-ground.world/1",
+ "product": "sample-job-desk",
+ "title": "Sample Job Desk",
+ "label": "DEMO DATA. An invented product used to test the lab. Nothing here describes a real product or real customers.",
+ "evidence": {
+  "rerun": {
+   "walkthrough": "python3 tests/make_fixture.py"
+  }
+ },
+ "traits": {
+  "experience": {
+   "novice": 0.4,
+   "seasoned": 0.6
+  },
+  "connection": {
+   "good": 0.8,
+   "patchy": 0.2
+  }
+ },
+ "phrases": {
+  "novice": "New to this kind of software and unsure of the steps.",
+  "seasoned": "Has used job software for years and moves quickly.",
+  "good": "On a good connection.",
+  "patchy": "On a patchy mobile connection that drops out."
+ },
+ "personas": {
+  "owner": {
+   "name": "Owner",
+   "label": "Owner of a small trade business, at a desk",
+   "about": "Runs a four-person crew and does the office work at night.",
+   "start": "S1",
+   "share": 0.5,
+   "fixed": [
+    "desktop"
+   ],
+   "traits": {
+    "connection": {
+     "good": 1,
+     "patchy": 0
+    }
+   }
+  },
+  "tech": {
+   "name": "Technician",
+   "label": "Technician on a phone, on site",
+   "about": "Works from a van and wants the paperwork finished before driving off.",
+   "start": "T1",
+   "share": 0.5,
+   "fixed": [
+    "phone"
+   ],
+   "traits": {
+    "connection": {
+     "good": 0.6,
+     "patchy": 0.4
+    }
+   }
+  }
+ },
+ "states": {
+  "S1": {
+   "title": "Pricing page",
+   "section": "public-site",
+   "surface": [
+    "/",
+    "/pricing"
+   ],
+   "options": {
+    "start_trial": {
+     "label": "Starts the free trial",
+     "to": "S2",
+     "weight": 70,
+     "rank": "core",
+     "keys": [
+      "S1"
+     ]
+    },
+    "leave": {
+     "label": "Leaves without signing up",
+     "to": "end:left",
+     "weight": 30,
+     "kind": "exit"
+    }
+   }
+  },
+  "S2": {
+   "title": "Sign-up form",
+   "section": "auth",
+   "surface": "/signup",
+   "context": "The form asks for a business name, an 11-digit business number and an email address.",
+   "options": {
+    "ok": {
+     "label": "Fills the form correctly and submits once",
+     "to": "S3",
+     "weight": 80,
+     "rank": "core"
+    },
+    "bad_number": {
+     "label": "Types the business number with a digit missing",
+     "to": "S2",
+     "weight": 12,
+     "kind": "deviation",
+     "rank": "core",
+     "bias": {
+      "novice": 2.0
+     },
+     "consequence": "The form should say which field is wrong and keep everything already typed."
+    },
+    "double_submit": {
+     "label": "Presses Submit twice in a row",
+     "to": "S3",
+     "weight": 5,
+     "kind": "deviation",
+     "rank": "exposed",
+     "consequence": "Exactly one account should be created."
+    },
+    "leave": {
+     "label": "Gives up on the form",
+     "to": "end:left",
+     "weight": 3,
+     "kind": "exit",
+     "bias": {
+      "novice": 2.0
+     }
+    }
+   }
+  },
+  "S3": {
+   "title": "Create the first job",
+   "section": "jobs",
+   "surface": "/jobs/new",
+   "options": {
+    "ok": {
+     "label": "Creates a job for a customer",
+     "to": "S4",
+     "weight": 85,
+     "rank": "core"
+    },
+    "import_first": {
+     "label": "Imports old jobs from a spreadsheet first",
+     "to": "S4",
+     "weight": 10,
+     "kind": "deviation",
+     "rank": "other",
+     "impact": "degrades",
+     "bias": {
+      "seasoned": 2.0
+     }
+    },
+    "leave": {
+     "label": "Leaves it for another day",
+     "to": "end:left",
+     "weight": 5,
+     "kind": "exit"
+    }
+   }
+  },
+  "S4": {
+   "title": "Subscribe",
+   "section": "billing",
+   "surface": "/subscribe",
+   "options": {
+    "pay": {
+     "label": "Enters a card and subscribes",
+     "to": "S4p",
+     "weight": 75,
+     "rank": "core"
+    },
+    "leave": {
+     "label": "Decides not to pay yet",
+     "to": "end:left",
+     "weight": 25,
+     "kind": "exit"
+    }
+   }
+  },
+  "S4p": {
+   "title": "Card payment",
+   "section": "billing",
+   "by": "world",
+   "options": {
+    "approved": {
+     "label": "The card is approved",
+     "to": "end:paying",
+     "weight": 94,
+     "rank": "exposed"
+    },
+    "declined": {
+     "label": "The card is declined",
+     "to": "S4",
+     "weight": 6,
+     "kind": "fault",
+     "rank": "core",
+     "consequence": "The owner should be told why and be able to try another card."
+    }
+   }
+  },
+  "T1": {
+   "title": "Accept the invite",
+   "section": "team",
+   "surface": "/invite/[token]",
+   "options": {
+    "ok": {
+     "label": "Opens the invite and signs in with the invited email",
+     "to": "T2",
+     "weight": 92,
+     "rank": "core"
+    },
+    "wrong_account": {
+     "label": "Signs in with a different email from the one invited",
+     "to": "T1",
+     "weight": 8,
+     "kind": "deviation",
+     "rank": "exposed",
+     "bias": {
+      "novice": 2.0
+     },
+     "consequence": "The invite must not attach to the other account, and the screen should say which email to use."
+    }
+   }
+  },
+  "T2": {
+   "title": "Capture readings",
+   "section": "field",
+   "surface": "/field/[jobId]/readings",
+   "options": {
+    "ok": {
+     "label": "Enters every reading and saves",
+     "to": "T3",
+     "weight": 85,
+     "rank": "core"
+    },
+    "incomplete": {
+     "label": "Saves with some readings missing",
+     "to": "T2",
+     "weight": 15,
+     "kind": "deviation",
+     "rank": "core",
+     "bias": {
+      "novice": 1.8
+     },
+     "consequence": "The app should say which readings are missing and keep the ones entered."
+    }
+   }
+  },
+  "T3": {
+   "title": "Add photos",
+   "section": "field",
+   "surface": "/field/[jobId]/photos",
+   "options": {
+    "ok": {
+     "label": "Takes the photos and uploads them",
+     "to": "T3n",
+     "weight": 95,
+     "rank": "core"
+    },
+    "skip": {
+     "label": "Skips the photos",
+     "to": "T4",
+     "weight": 5,
+     "kind": "deviation",
+     "rank": "undetected",
+     "consequence": "A job with no photos should be flagged before it can be submitted."
+    }
+   }
+  },
+  "T3n": {
+   "title": "Connection during upload",
+   "section": "field",
+   "by": "world",
+   "options": {
+    "holds": {
+     "label": "The connection holds",
+     "to": "T4",
+     "weight": 90,
+     "rank": "core",
+     "keys": [
+      "T3-upload"
+     ]
+    },
+    "drops": {
+     "label": "The connection drops part-way through",
+     "to": "T4",
+     "on_fail": "T3",
+     "weight": 10,
+     "kind": "fault",
+     "rank": "exposed",
+     "bias": {
+      "patchy": 4.0
+     },
+     "consequence": "Photos already taken must still be there after reconnecting."
+    }
+   }
+  },
+  "T4": {
+   "title": "Submit the job",
+   "section": "field",
+   "surface": "/field/[jobId]/submit",
+   "options": {
+    "ok": {
+     "label": "Submits the job",
+     "to": "end:submitted",
+     "weight": 97,
+     "rank": "core"
+    },
+    "leave": {
+     "label": "Drives off without submitting",
+     "to": "end:left",
+     "weight": 3,
+     "kind": "exit"
+    }
+   }
+  },
+  "end:paying": {
+   "title": "Owner is a paying customer",
+   "end": "goal"
+  },
+  "end:submitted": {
+   "title": "Job submitted with readings and photos",
+   "end": "goal"
+  },
+  "end:left": {
+   "title": "Left before finishing",
+   "end": "lost"
+  }
+ }
+}

@@ -1,0 +1,1069 @@
+{
+ "schema": "proving-ground.world/1",
+ "product": "restoreassist",
+ "title": "RestoreAssist",
+ "label": "DRAFT MAP, built from the three-persona walkthrough. Evidence shown is as written in the test matrix on 29/11/2026 and has not been re-run. Every weight is an assumption.",
+ "source": {
+  "repository": "CleanExpo/RestoreAssist",
+  "commit": "320b3c9a56b41d0b51d6a730dfda4cb9697cdb5a",
+  "built": "2026-12-12",
+  "built_from": [
+   "e2e/walkthrough/steps.json",
+   "docs/testing/SECTION-TEST-MATRIX.md",
+   "file names under e2e/"
+  ],
+  "by": "Proving Ground builder session, not the product team"
+ },
+ "assumptions": [
+  "Step titles and sections are copied from the repository. The order of each journey, which steps are optional, and every weight and bias are the builder's draft, not measurements.",
+  "Shares between personas (owner 0.2, technician 0.5, client 0.3) are a guess at how sessions divide.",
+  "Deviations are included only where a test file with a matching name already exists, plus four the walkthrough itself implies (T5/incomplete, C3/later, O5p/declined, C9/revoked).",
+  "tests lists files whose names suggest they exercise the cell. Nobody has confirmed that they do.",
+  "T8v carries the founder's Sketch standard (reference image received 12/12/2026). Its rank is left as other for Phill to set.",
+  "States C9 and T12 are things the world does, so their titles are the builder's wording. Every other title is the walkthrough's own."
+ ],
+ "evidence": {
+  "rerun": {
+   "walkthrough": "PLAYWRIGHT_BASE_URL=http://localhost:3000 npx playwright test -c e2e/walkthrough/walkthrough.config.ts"
+  }
+ },
+ "traits": {
+  "experience": {
+   "novice": 0.35,
+   "seasoned": 0.65
+  },
+  "connection": {
+   "good": 0.75,
+   "patchy": 0.25
+  }
+ },
+ "phrases": {
+  "novice": "New to restoration software and unsure of the steps.",
+  "seasoned": "Has run restoration jobs for years and moves quickly.",
+  "good": "On a good connection.",
+  "patchy": "On a patchy mobile connection that drops out on site."
+ },
+ "personas": {
+  "olivia": {
+   "name": "Olivia",
+   "label": "Olivia, owner of a restoration business, at a desk",
+   "about": "Runs a small restoration business and does the office work herself.",
+   "start": "O1",
+   "share": 0.2,
+   "fixed": [
+    "desktop"
+   ],
+   "traits": {
+    "connection": {
+     "good": 1,
+     "patchy": 0
+    }
+   }
+  },
+  "tom": {
+   "name": "Tom",
+   "label": "Tom, technician on a phone, on site",
+   "about": "Works water-damage jobs from a van and wants the paperwork done before he leaves the site.",
+   "start": "T1",
+   "share": 0.5,
+   "fixed": [
+    "phone"
+   ],
+   "traits": {
+    "connection": {
+     "good": 0.6,
+     "patchy": 0.4
+    }
+   }
+  },
+  "claire": {
+   "name": "Claire",
+   "label": "Claire, a property owner using the client portal on a phone",
+   "about": "Her home has water damage. She is not technical and is dealing with an insurer.",
+   "start": "C1",
+   "share": 0.3,
+   "fixed": [
+    "phone"
+   ],
+   "traits": {
+    "experience": {
+     "novice": 0.8,
+     "seasoned": 0.2
+    }
+   }
+  }
+ },
+ "states": {
+  "O1": {
+   "title": "Public site and pricing page",
+   "section": "public-site",
+   "surface": [
+    "/",
+    "/pricing"
+   ],
+   "options": {
+    "ok": {
+     "label": "Reads the pricing and starts a free trial",
+     "to": "O2",
+     "weight": 60,
+     "rank": "core",
+     "keys": [
+      "O1"
+     ]
+    },
+    "leave": {
+     "label": "Leaves the website",
+     "to": "end:left",
+     "weight": 40,
+     "kind": "exit"
+    }
+   }
+  },
+  "O2": {
+   "title": "Sign up as a new business (ABN)",
+   "section": "auth",
+   "surface": [
+    "/signup"
+   ],
+   "options": {
+    "ok": {
+     "label": "Signs up with the business's ABN",
+     "to": "O3",
+     "weight": 88,
+     "rank": "core",
+     "keys": [
+      "O2"
+     ]
+    },
+    "leave": {
+     "label": "Gives up on the sign-up form",
+     "to": "end:left",
+     "weight": 12,
+     "kind": "exit"
+    }
+   }
+  },
+  "O3": {
+   "title": "Setup wizard, all steps",
+   "section": "setup",
+   "surface": [
+    "/setup"
+   ],
+   "options": {
+    "ok": {
+     "label": "Works through all seven setup steps in one sitting",
+     "to": "O3r",
+     "weight": 78,
+     "rank": "core",
+     "keys": [
+      "O3"
+     ]
+    },
+    "resume_later": {
+     "label": "Stops part-way and comes back another day",
+     "to": "O3",
+     "weight": 10,
+     "kind": "deviation",
+     "rank": "core",
+     "tests": [
+      "e2e/setup-resume.spec.ts"
+     ],
+     "consequence": "Setup should reopen where it was left, with nothing typed lost."
+    },
+    "skip_manual": {
+     "label": "Skips the lookup and types the business details by hand",
+     "to": "O11",
+     "weight": 6,
+     "kind": "deviation",
+     "rank": "core",
+     "tests": [
+      "e2e/setup-skip-manual.spec.ts"
+     ]
+    },
+    "no_abn": {
+     "label": "Has no ABN yet and looks for a way to continue without one",
+     "to": "O11",
+     "weight": 3,
+     "kind": "deviation",
+     "rank": "core",
+     "bias": {
+      "novice": 2.0
+     },
+     "tests": [
+      "e2e/setup-no-abn.spec.ts"
+     ],
+     "consequence": "There should be a way to finish setup without an ABN."
+    },
+    "leave": {
+     "label": "Abandons setup",
+     "to": "end:left",
+     "weight": 3,
+     "kind": "exit"
+    }
+   }
+  },
+  "O3r": {
+   "title": "Business register lookup during setup",
+   "section": "setup",
+   "by": "world",
+   "options": {
+    "answers": {
+     "label": "The register answers",
+     "to": "O11",
+     "weight": 97,
+     "rank": "core"
+    },
+    "unreachable": {
+     "label": "The register cannot be reached",
+     "to": "O11",
+     "weight": 3,
+     "kind": "fault",
+     "rank": "core",
+     "tests": [
+      "e2e/setup-abr-unreachable.spec.ts"
+     ],
+     "consequence": "Setup should carry on with details typed by hand."
+    }
+   }
+  },
+  "O11": {
+   "title": "Add a client and a water-damage job",
+   "section": "clients-claims",
+   "surface": [
+    "/dashboard/inspections/[id]"
+   ],
+   "options": {
+    "ok": {
+     "label": "Adds a client and a water-damage job",
+     "to": "O10",
+     "weight": 80,
+     "rank": "core",
+     "keys": [
+      "O11"
+     ]
+    },
+    "look_around": {
+     "label": "Clicks through the dashboard and settings first",
+     "to": "O13",
+     "weight": 12,
+     "prove": false
+    },
+    "leave": {
+     "label": "Stops before creating a first job",
+     "to": "end:left",
+     "weight": 8,
+     "kind": "exit"
+    }
+   }
+  },
+  "O13": {
+   "title": "Load every dashboard page",
+   "section": "dashboard",
+   "options": {
+    "ok": {
+     "label": "Opens each dashboard page",
+     "to": "O14",
+     "weight": 1,
+     "rank": "other",
+     "keys": [
+      "O13"
+     ]
+    }
+   }
+  },
+  "O14": {
+   "title": "Admin pages do not show another business's data",
+   "section": "admin-ops",
+   "by": "world",
+   "options": {
+    "isolated": {
+     "label": "Only this business's own data is shown",
+     "to": "O9",
+     "weight": 1,
+     "rank": "exposed",
+     "keys": [
+      "O14"
+     ]
+    }
+   }
+  },
+  "O9": {
+   "title": "Every settings page",
+   "section": "integrations",
+   "options": {
+    "ok": {
+     "label": "Opens each settings page",
+     "to": "O11",
+     "weight": 1,
+     "rank": "other",
+     "keys": [
+      "O9"
+     ]
+    }
+   }
+  },
+  "O10": {
+   "title": "Invite a technician and a manager",
+   "section": "team",
+   "surface": [
+    "/dashboard/team"
+   ],
+   "options": {
+    "ok": {
+     "label": "Invites a technician and a manager",
+     "to": "O5",
+     "weight": 75,
+     "rank": "core",
+     "keys": [
+      "O10"
+     ]
+    },
+    "solo": {
+     "label": "Works alone for now and invites nobody",
+     "to": "O5",
+     "weight": 25,
+     "prove": false
+    }
+   }
+  },
+  "O5": {
+   "title": "Subscribe to the Monthly plan",
+   "section": "billing",
+   "surface": [
+    "/dashboard/subscription"
+   ],
+   "options": {
+    "ok": {
+     "label": "Subscribes to the Monthly plan",
+     "to": "O5p",
+     "weight": 55,
+     "rank": "core",
+     "keys": [
+      "O5"
+     ]
+    },
+    "addon_first": {
+     "label": "Tries to buy an add-on while still on the trial",
+     "to": "O5",
+     "weight": 5,
+     "kind": "deviation",
+     "rank": "core",
+     "keys": [
+      "O4"
+     ],
+     "impact": "degrades",
+     "consequence": "Today the code refuses this until a plan is active. Whether a trial owner should be able to buy add-ons is a product decision."
+    },
+    "stay_on_trial": {
+     "label": "Stays on the trial and does not subscribe",
+     "to": "end:trial_only",
+     "weight": 40,
+     "kind": "exit"
+    }
+   }
+  },
+  "O5p": {
+   "title": "Card payment for the plan",
+   "section": "billing",
+   "by": "world",
+   "options": {
+    "approved": {
+     "label": "The card is approved and the plan becomes active",
+     "to": "O6",
+     "weight": 95,
+     "rank": "exposed",
+     "tests": [
+      "e2e/stripe-payment-intent-webhook.spec.ts",
+      "e2e/billing/webhook-race.spec.ts"
+     ]
+    },
+    "declined": {
+     "label": "The card is declined",
+     "to": "O5",
+     "weight": 5,
+     "kind": "fault",
+     "rank": "core",
+     "consequence": "The owner is told why and can try another card; nothing is charged twice."
+    }
+   }
+  },
+  "O6": {
+   "title": "Buy all 9 add-ons and see each unlock",
+   "section": "addons",
+   "surface": [
+    "/dashboard/addons"
+   ],
+   "options": {
+    "ok": {
+     "label": "Buys add-ons and sees each one unlock",
+     "to": "O7",
+     "weight": 20,
+     "rank": "exposed",
+     "keys": [
+      "O6"
+     ]
+    },
+    "skip": {
+     "label": "Buys no add-ons for now",
+     "to": "O7",
+     "weight": 80,
+     "prove": false
+    }
+   }
+  },
+  "O7": {
+   "title": "Buy a report pack",
+   "section": "reports",
+   "options": {
+    "ok": {
+     "label": "Buys a report pack",
+     "to": "O8",
+     "weight": 15,
+     "rank": "exposed",
+     "keys": [
+      "O7"
+     ]
+    },
+    "skip": {
+     "label": "Buys no report pack",
+     "to": "O8",
+     "weight": 85,
+     "prove": false
+    }
+   }
+  },
+  "O8": {
+   "title": "Buy a Job File Audit",
+   "section": "money",
+   "surface": [
+    "/job-file-audit"
+   ],
+   "options": {
+    "ok": {
+     "label": "Buys a Job File Audit",
+     "to": "O12",
+     "weight": 10,
+     "rank": "exposed",
+     "keys": [
+      "O8"
+     ]
+    },
+    "skip": {
+     "label": "Buys no Job File Audit",
+     "to": "O12",
+     "weight": 90,
+     "prove": false
+    }
+   }
+  },
+  "O12": {
+   "title": "Open the Stripe billing portal",
+   "section": "billing",
+   "options": {
+    "ok": {
+     "label": "Opens the Stripe billing portal to check the account",
+     "to": "end:owner_live",
+     "weight": 15,
+     "rank": "core",
+     "keys": [
+      "O12"
+     ]
+    },
+    "skip": {
+     "label": "Never opens the billing portal",
+     "to": "end:owner_live",
+     "weight": 85,
+     "prove": false
+    }
+   }
+  },
+  "T1": {
+   "title": "Accept the invite and sign in",
+   "section": "auth",
+   "options": {
+    "ok": {
+     "label": "Accepts the invite and signs in",
+     "to": "T2",
+     "weight": 84,
+     "rank": "core",
+     "keys": [
+      "T1"
+     ],
+     "tests": [
+      "e2e/invite-tech-happy-path.spec.ts"
+     ]
+    },
+    "google": {
+     "label": "Accepts the invite using Google sign-in",
+     "to": "T2",
+     "weight": 8,
+     "rank": "core",
+     "tests": [
+      "e2e/invite-tech-google-oauth.spec.ts"
+     ]
+    },
+    "expired": {
+     "label": "Opens the invite after it has expired",
+     "to": "T1",
+     "weight": 5,
+     "kind": "deviation",
+     "rank": "core",
+     "tests": [
+      "e2e/invite-tech-expired.spec.ts"
+     ],
+     "consequence": "The screen says the invite expired and how to get a new one."
+    },
+    "used": {
+     "label": "Opens an invite that was already used",
+     "to": "T1",
+     "weight": 3,
+     "kind": "deviation",
+     "rank": "exposed",
+     "tests": [
+      "e2e/invite-tech-already-used.spec.ts"
+     ],
+     "consequence": "The used invite gives no access and says so."
+    }
+   }
+  },
+  "T2": {
+   "title": "Sees the field menu",
+   "section": "inspections",
+   "options": {
+    "ok": {
+     "label": "Finds the field menu",
+     "to": "T3",
+     "weight": 1,
+     "rank": "core",
+     "keys": [
+      "T2"
+     ]
+    }
+   }
+  },
+  "T3": {
+   "title": "Field Mode",
+   "section": "inspections",
+   "options": {
+    "ok": {
+     "label": "Opens Field Mode",
+     "to": "T4",
+     "weight": 1,
+     "rank": "core",
+     "keys": [
+      "T3"
+     ]
+    }
+   }
+  },
+  "T4": {
+   "title": "Sees the job the owner created",
+   "section": "inspections",
+   "options": {
+    "ok": {
+     "label": "Opens the job the owner created",
+     "to": "T5",
+     "weight": 1,
+     "rank": "core",
+     "keys": [
+      "T4"
+     ]
+    }
+   }
+  },
+  "T5": {
+   "title": "Moisture readings and meter photo",
+   "section": "inspections",
+   "options": {
+    "ok": {
+     "label": "Takes moisture readings and a meter photo, with the AI reading the meter",
+     "to": "T12",
+     "weight": 70,
+     "rank": "core",
+     "keys": [
+      "T5"
+     ]
+    },
+    "manual": {
+     "label": "Types the moisture readings in by hand",
+     "to": "T12",
+     "weight": 22,
+     "rank": "core",
+     "bias": {
+      "seasoned": 1.5
+     }
+    },
+    "incomplete": {
+     "label": "Leaves some readings blank and moves on",
+     "to": "T12",
+     "weight": 8,
+     "kind": "deviation",
+     "rank": "core",
+     "bias": {
+      "novice": 2.0
+     },
+     "consequence": "The app says what is missing before the job can be submitted."
+    }
+   }
+  },
+  "T12": {
+   "title": "Connection on site while capturing",
+   "section": "inspections",
+   "by": "world",
+   "options": {
+    "online": {
+     "label": "The connection holds",
+     "to": "T6",
+     "weight": 80,
+     "prove": false
+    },
+    "offline": {
+     "label": "The connection drops and work continues offline, then syncs",
+     "to": "T6",
+     "weight": 20,
+     "kind": "fault",
+     "rank": "exposed",
+     "keys": [
+      "T12"
+     ],
+     "bias": {
+      "patchy": 3.0
+     },
+     "tests": [
+      "e2e/offline-moisture-sync.spec.ts"
+     ],
+     "consequence": "Nothing entered offline is lost, and it syncs once when the connection returns."
+    }
+   }
+  },
+  "T6": {
+   "title": "Psychrometric readings and drying goal",
+   "section": "inspections",
+   "options": {
+    "ok": {
+     "label": "Records psychrometric readings and sets the drying goal",
+     "to": "T7",
+     "weight": 1,
+     "rank": "core",
+     "keys": [
+      "T6"
+     ]
+    }
+   }
+  },
+  "T7": {
+   "title": "Photos with location",
+   "section": "inspections",
+   "options": {
+    "ok": {
+     "label": "Takes photos with their location",
+     "to": "T8",
+     "weight": 1,
+     "rank": "core",
+     "keys": [
+      "T7"
+     ]
+    }
+   }
+  },
+  "T8": {
+   "title": "Sketch and floor plan",
+   "section": "sketch",
+   "options": {
+    "ok": {
+     "label": "Draws the sketch and floor plan",
+     "to": "T8v",
+     "weight": 75,
+     "rank": "core",
+     "keys": [
+      "T8"
+     ],
+     "tests": [
+      "e2e/inspection-floor-plan-flow.spec.ts"
+     ]
+    },
+    "skip": {
+     "label": "Skips the sketch on a small job",
+     "to": "T9",
+     "weight": 25,
+     "prove": false
+    }
+   }
+  },
+  "T8v": {
+   "title": "The sketch as drawn and exported",
+   "section": "sketch",
+   "by": "world",
+   "options": {
+    "to_standard": {
+     "label": "The sketch is drawn to the founder's reference standard of 12/12/2026",
+     "to": "T9",
+     "weight": 1,
+     "rank": "other",
+     "consequence": "It reads as an architectural floor plan: walls with thickness, door swings, windows, room names with their dimensions, fixtures and furniture symbols, dimension chains outside the plan, and a room panel with name, dimensions and area. Phill's sign-off on the rendered sketch is the pass. No agent can give it, and no functional test stands in for it."
+    }
+   }
+  },
+  "T9": {
+   "title": "Voice note",
+   "section": "ai",
+   "options": {
+    "ok": {
+     "label": "Records a voice note",
+     "to": "T10",
+     "weight": 35,
+     "rank": "other",
+     "keys": [
+      "T9"
+     ]
+    },
+    "skip": {
+     "label": "Records no voice note",
+     "to": "T10",
+     "weight": 65,
+     "prove": false
+    }
+   }
+  },
+  "T10": {
+   "title": "AI classification and scope",
+   "section": "ai",
+   "options": {
+    "ok": {
+     "label": "Accepts the AI's classification and scope",
+     "to": "T11",
+     "weight": 60,
+     "rank": "core",
+     "keys": [
+      "T10"
+     ]
+    },
+    "edit": {
+     "label": "Changes the AI's scope before approving it",
+     "to": "T11",
+     "weight": 30,
+     "rank": "core",
+     "bias": {
+      "seasoned": 1.5
+     }
+    },
+    "manual": {
+     "label": "Writes the scope by hand without the AI",
+     "to": "T11",
+     "weight": 10,
+     "rank": "core"
+    }
+   }
+  },
+  "T11": {
+   "title": "Equipment calculator, checklist, signature",
+   "section": "compliance",
+   "options": {
+    "ok": {
+     "label": "Uses the equipment calculator, completes the checklist and signs",
+     "to": "T13",
+     "weight": 1,
+     "rank": "core",
+     "keys": [
+      "T11"
+     ],
+     "tests": [
+      "e2e/tech-signoff-modal-fresh.spec.ts"
+     ]
+    }
+   }
+  },
+  "T13": {
+   "title": "Bluetooth meter pairing",
+   "section": "inspections",
+   "options": {
+    "ok": {
+     "label": "Pairs a Bluetooth meter",
+     "to": "T14",
+     "weight": 15,
+     "rank": "other",
+     "keys": [
+      "T13"
+     ]
+    },
+    "skip": {
+     "label": "Uses no Bluetooth meter",
+     "to": "T14",
+     "weight": 85,
+     "prove": false
+    }
+   }
+  },
+  "T14": {
+   "title": "Submit, close, report PDF",
+   "section": "reports",
+   "options": {
+    "ok": {
+     "label": "Submits the job, and the report PDF is produced",
+     "to": "end:job_reported",
+     "weight": 94,
+     "rank": "core",
+     "keys": [
+      "T14"
+     ],
+     "tests": [
+      "e2e/job-close-happy-path.spec.ts"
+     ]
+    },
+    "too_early": {
+     "label": "Tries to submit before the required steps are done",
+     "to": "T14",
+     "weight": 6,
+     "kind": "deviation",
+     "rank": "core",
+     "tests": [
+      "e2e/job-close-preconditions.spec.ts"
+     ],
+     "consequence": "The app lists what is still needed."
+    }
+   }
+  },
+  "C1": {
+   "title": "Receives the portal link",
+   "section": "portal",
+   "surface": [
+    "/portal/[token]"
+   ],
+   "options": {
+    "ok": {
+     "label": "Opens the portal link sent by the business",
+     "to": "C9",
+     "weight": 88,
+     "rank": "core",
+     "keys": [
+      "C1"
+     ]
+    },
+    "bad_link": {
+     "label": "Opens a broken or mistyped portal link",
+     "to": "C1",
+     "weight": 7,
+     "kind": "deviation",
+     "rank": "exposed",
+     "tests": [
+      "e2e/portal-unknown-token.spec.ts",
+      "e2e/portal-recovery-help.spec.ts"
+     ],
+     "consequence": "No job is shown, and the page says how to get a working link."
+    },
+    "ignore": {
+     "label": "Never opens the link",
+     "to": "end:left",
+     "weight": 5,
+     "kind": "exit"
+    }
+   }
+  },
+  "C9": {
+   "title": "Portal invite: still active, or revoked by the owner",
+   "section": "portal",
+   "by": "world",
+   "options": {
+    "active": {
+     "label": "The invite is still active",
+     "to": "C2",
+     "weight": 97,
+     "prove": false
+    },
+    "revoked": {
+     "label": "The owner has revoked the invite",
+     "to": "end:left",
+     "weight": 3,
+     "kind": "fault",
+     "rank": "exposed",
+     "keys": [
+      "C9"
+     ],
+     "consequence": "The link stops working at once and shows nothing about the job."
+    }
+   }
+  },
+  "C2": {
+   "title": "Portal shows status, areas, scope",
+   "section": "portal",
+   "options": {
+    "ok": {
+     "label": "Reads the job status, affected areas and scope",
+     "to": "C3",
+     "weight": 1,
+     "rank": "core",
+     "keys": [
+      "C2"
+     ]
+    }
+   }
+  },
+  "C3": {
+   "title": "Signs the authority form",
+   "section": "portal",
+   "options": {
+    "ok": {
+     "label": "Signs the authority form",
+     "to": "C4",
+     "weight": 90,
+     "rank": "legal",
+     "keys": [
+      "C3"
+     ]
+    },
+    "later": {
+     "label": "Reads the form and decides to sign later",
+     "to": "C4",
+     "weight": 10,
+     "kind": "deviation",
+     "rank": "legal",
+     "consequence": "Work that needs the authority stays blocked and the business can see it is unsigned."
+    }
+   }
+  },
+  "C4": {
+   "title": "Uploads a photo",
+   "section": "portal",
+   "options": {
+    "ok": {
+     "label": "Uploads a photo",
+     "to": "C5",
+     "weight": 40,
+     "rank": "core",
+     "keys": [
+      "C4"
+     ]
+    },
+    "skip": {
+     "label": "Uploads nothing",
+     "to": "C5",
+     "weight": 60,
+     "prove": false
+    }
+   }
+  },
+  "C5": {
+   "title": "Sees the owner's job update",
+   "section": "portal",
+   "options": {
+    "ok": {
+     "label": "Sees the owner's job update",
+     "to": "C10",
+     "weight": 1,
+     "rank": "core",
+     "keys": [
+      "C5"
+     ]
+    }
+   }
+  },
+  "C10": {
+   "title": "Client update message (Restoration Pulse)",
+   "section": "portal",
+   "by": "world",
+   "options": {
+    "sent": {
+     "label": "A progress message (Restoration Pulse) reaches the client",
+     "to": "C6",
+     "weight": 1,
+     "rank": "other",
+     "keys": [
+      "C10"
+     ]
+    }
+   }
+  },
+  "C6": {
+   "title": "Report ready, PDF downloads",
+   "section": "reports",
+   "options": {
+    "ok": {
+     "label": "Opens the finished report and downloads the PDF",
+     "to": "C7",
+     "weight": 1,
+     "rank": "core",
+     "keys": [
+      "C6"
+     ]
+    }
+   }
+  },
+  "C7": {
+   "title": "Client education library",
+   "section": "portal",
+   "options": {
+    "ok": {
+     "label": "Reads the client education library",
+     "to": "C8",
+     "weight": 30,
+     "rank": "other",
+     "keys": [
+      "C7"
+     ]
+    },
+    "skip": {
+     "label": "Skips the library",
+     "to": "C8",
+     "weight": 70,
+     "prove": false
+    }
+   }
+  },
+  "C8": {
+   "title": "Password portal: sign up, log in, approve",
+   "section": "portal",
+   "options": {
+    "ok": {
+     "label": "Creates a portal password, logs in and approves",
+     "to": "C11",
+     "weight": 50,
+     "rank": "core",
+     "keys": [
+      "C8"
+     ]
+    },
+    "skip": {
+     "label": "Keeps using the link and sets no password",
+     "to": "C11",
+     "weight": 50,
+     "prove": false
+    }
+   }
+  },
+  "C11": {
+   "title": "Insurer link and public invoice link",
+   "section": "money",
+   "options": {
+    "ok": {
+     "label": "Uses the insurer link and the public invoice link",
+     "to": "end:client_done",
+     "weight": 1,
+     "rank": "exposed",
+     "keys": [
+      "C11"
+     ]
+    }
+   }
+  },
+  "end:owner_live": {
+   "title": "Owner is set up and paying",
+   "end": "goal"
+  },
+  "end:job_reported": {
+   "title": "Job submitted and the report produced",
+   "end": "goal"
+  },
+  "end:client_done": {
+   "title": "Client has the report and the invoice",
+   "end": "goal"
+  },
+  "end:trial_only": {
+   "title": "Still on the free trial, not paying",
+   "end": "lost"
+  },
+  "end:left": {
+   "title": "Left before finishing",
+   "end": "lost"
+  }
+ }
+}

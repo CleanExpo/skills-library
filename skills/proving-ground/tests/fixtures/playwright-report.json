@@ -1,0 +1,262 @@
+{
+ "_about": "A real report from Playwright 1.63.0 run against assets/sample-world/app on 12/12/2026, with the config block, attachment bodies and absolute paths removed.",
+ "suites": [
+  {
+   "title": "sample.spec.mjs",
+   "file": "sample.spec.mjs",
+   "column": 0,
+   "line": 0,
+   "specs": [
+    {
+     "title": "pricing shows the trial button @cell:S1/start_trial",
+     "ok": true,
+     "tags": [
+      "cell:S1/start_trial"
+     ],
+     "tests": [
+      {
+       "timeout": 30000,
+       "annotations": [],
+       "expectedStatus": "passed",
+       "projectId": "",
+       "projectName": "",
+       "results": [
+        {
+         "workerIndex": 0,
+         "parallelIndex": 0,
+         "status": "passed",
+         "duration": 293,
+         "errors": [],
+         "retry": 0,
+         "startTime": "2026-12-11T21:56:39.469Z",
+         "annotations": [],
+         "attachments": [
+          {
+           "name": "shot",
+           "contentType": "image/jpeg"
+          }
+         ]
+        }
+       ],
+       "status": "expected"
+      }
+     ],
+     "id": "cb5cc50af8949d2cc51f-f3e6734dd3d7c1863f41",
+     "file": "sample.spec.mjs",
+     "line": 3,
+     "column": 1
+    },
+    {
+     "title": "double submit creates one account",
+     "ok": false,
+     "tags": [],
+     "tests": [
+      {
+       "timeout": 30000,
+       "annotations": [
+        {
+         "type": "cell",
+         "description": "S2/double_submit"
+        }
+       ],
+       "expectedStatus": "passed",
+       "projectId": "",
+       "projectName": "",
+       "results": [
+        {
+         "workerIndex": 0,
+         "parallelIndex": 0,
+         "status": "failed",
+         "duration": 1165,
+         "error": {
+          "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m1\u001b[39m\nReceived: \u001b[31m2\u001b[39m"
+         },
+         "errors": [
+          {
+           "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m1\u001b[39m\nReceived: \u001b[31m2\u001b[39m\n\n  11 |   await page.fill('#biz', 'X'); await page.fill('#num', '51824753556'); await page.fill('#email', 'a@b.invalid');\n  12 |   await p"
+          }
+         ],
+         "retry": 0,
+         "startTime": "2026-12-11T21:56:39.946Z",
+         "annotations": [
+          {
+           "type": "cell",
+           "description": "S2/double_submit"
+          }
+         ],
+         "attachments": [
+          {
+           "name": "screenshot",
+           "contentType": "image/png",
+           "path": "test-results/sample-double-submit-creates-one-account/test-failed-1.png"
+          },
+          {
+           "name": "error-context",
+           "contentType": "text/markdown",
+           "path": "test-results/sample-double-submit-creates-one-account/error-context.md"
+          }
+         ]
+        },
+        {
+         "workerIndex": 1,
+         "parallelIndex": 0,
+         "status": "failed",
+         "duration": 1166,
+         "error": {
+          "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m1\u001b[39m\nReceived: \u001b[31m2\u001b[39m"
+         },
+         "errors": [
+          {
+           "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m1\u001b[39m\nReceived: \u001b[31m2\u001b[39m\n\n  11 |   await page.fill('#biz', 'X'); await page.fill('#num', '51824753556'); await page.fill('#email', 'a@b.invalid');\n  12 |   await p"
+          }
+         ],
+         "retry": 1,
+         "startTime": "2026-12-11T21:56:41.417Z",
+         "annotations": [
+          {
+           "type": "cell",
+           "description": "S2/double_submit"
+          }
+         ],
+         "attachments": [
+          {
+           "name": "screenshot",
+           "contentType": "image/png",
+           "path": "test-results/sample-double-submit-creates-one-account-retry1/test-failed-1.png"
+          },
+          {
+           "name": "error-context",
+           "contentType": "text/markdown",
+           "path": "test-results/sample-double-submit-creates-one-account-retry1/error-context.md"
+          }
+         ]
+        }
+       ],
+       "status": "unexpected"
+      }
+     ],
+     "id": "cb5cc50af8949d2cc51f-894d62d9ebebf88b61c0",
+     "file": "sample.spec.mjs",
+     "line": 8,
+     "column": 1
+    },
+    {
+     "title": "tagged with the tag option",
+     "ok": true,
+     "tags": [
+      "cell:T4/ok"
+     ],
+     "tests": [
+      {
+       "timeout": 30000,
+       "annotations": [],
+       "expectedStatus": "passed",
+       "projectId": "",
+       "projectName": "",
+       "results": [
+        {
+         "workerIndex": 2,
+         "parallelIndex": 0,
+         "status": "passed",
+         "duration": 185,
+         "errors": [],
+         "retry": 0,
+         "startTime": "2026-12-11T21:56:42.994Z",
+         "annotations": [],
+         "attachments": []
+        }
+       ],
+       "status": "expected"
+      }
+     ],
+     "id": "cb5cc50af8949d2cc51f-22c24975bc44c99a336e",
+     "file": "sample.spec.mjs",
+     "line": 15,
+     "column": 1
+    },
+    {
+     "title": "names no cell at all",
+     "ok": true,
+     "tags": [],
+     "tests": [
+      {
+       "timeout": 30000,
+       "annotations": [],
+       "expectedStatus": "passed",
+       "projectId": "",
+       "projectName": "",
+       "results": [
+        {
+         "workerIndex": 2,
+         "parallelIndex": 0,
+         "status": "passed",
+         "duration": 108,
+         "errors": [],
+         "retry": 0,
+         "startTime": "2026-12-11T21:56:43.263Z",
+         "annotations": [],
+         "attachments": []
+        }
+       ],
+       "status": "expected"
+      }
+     ],
+     "id": "cb5cc50af8949d2cc51f-d3e79785fe57596cbede",
+     "file": "sample.spec.mjs",
+     "line": 19,
+     "column": 1
+    },
+    {
+     "title": "skipped one @cell:S3/ok",
+     "ok": true,
+     "tags": [
+      "cell:S3/ok"
+     ],
+     "tests": [
+      {
+       "timeout": 30000,
+       "annotations": [
+        {
+         "type": "skip"
+        }
+       ],
+       "expectedStatus": "skipped",
+       "projectId": "",
+       "projectName": "",
+       "results": [
+        {
+         "workerIndex": 2,
+         "parallelIndex": 0,
+         "status": "skipped",
+         "duration": 0,
+         "errors": [],
+         "retry": 0,
+         "startTime": "2026-12-11T21:56:43.379Z",
+         "annotations": [
+          {
+           "type": "skip"
+          }
+         ],
+         "attachments": []
+        }
+       ],
+       "status": "skipped"
+      }
+     ],
+     "id": "cb5cc50af8949d2cc51f-586afb213deabfe6c00e",
+     "file": "sample.spec.mjs",
+     "line": 20,
+     "column": 6
+    }
+   ]
+  }
+ ],
+ "stats": {
+  "startTime": "2026-12-11T21:56:39.107Z",
+  "duration": 4320.612999999999,
+  "expected": 3,
+  "skipped": 1,
+  "unexpected": 1,
+  "flaky": 0
+ }
+}

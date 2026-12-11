@@ -1,0 +1,132 @@
+# Evidence: the ledger, the labels and the run pack
+
+Read this before ingesting a run, and whenever a number is about to be reported.
+
+## Contents
+
+- The four labels
+- The ledger and its two rules
+- Statuses
+- Ingesting evidence
+- What the lab checks, and what it leaves to the product's own verifier
+- Calibrating the crowd
+- The state folder
+- The run pack and the event stream
+
+## The four labels
+
+Every figure the lab produces carries one of these. Say the label whenever you repeat the
+figure, in a report, a ticket or a message to Phill.
+
+| Label | Means | Example |
+|---|---|---|
+| VERIFIED | observed on the real product by a run on the target commit, with the evidence file named | "8 of 18 cells proven" |
+| RECORDED | written in a document, or seen on an earlier commit; not re-run | "21 walkthrough steps passed on 29/11/2026" |
+| SIMULATED | produced by the crowd model | "62% of customers finish" |
+| ASSUMED | a prior or a stated chance nobody has measured | "untested cells work 60% of the time" |
+
+The founder intent sets the standard this follows: simulated state is never presented as
+real fact, and AI output is unverified until checked against a source that is not a model.
+
+## The ledger and its two rules
+
+`proof.json` in the state folder is an append-only list of observations. A status is
+derived from it for one target commit each time; nothing stores "proven".
+
+1. **A pass belongs to its commit.** On any other commit it is only `stale`. A release
+   candidate is proven by runs on that candidate.
+2. **A failure stands until disproven.** A failing or gap result keeps its status on later
+   commits until a run on the target commit passes.
+
+A run observation must name the run and the commit. The lab refuses one that does not.
+
+## Statuses
+
+| Status | Meaning | Scenario treatment |
+|---|---|---|
+| `proven` | every measured run on the target commit passed | works everywhere |
+| `flaky` | passes and failures on the target commit, latest a pass | unknown |
+| `stale` | passed on an earlier commit or in a document | unknown |
+| `unmeasured` | tried; the environment could not measure it | unknown |
+| `untested` | nothing observed | unknown |
+| `gap` | the code is known not to support it yet | stops the customer |
+| `defect` | the latest measured run failed, for any reason | stops the customer |
+
+`defect` means "failing in the latest run", not "the product is at fault". A checkout that
+answers 500 because the test stack has no payment keys shows as failing until it passes.
+The fix may be to the environment. Either way it is the next thing in the way.
+
+## Ingesting evidence
+
+```bash
+L="python3 ${CLAUDE_SKILL_DIR}/scripts/lab.py"
+$L ingest walkthrough <run folder> --world <world.json> --commit <sha> --env <where it ran>
+$L ingest playwright  <report.json> --world <world.json> --run <id> --commit <sha> --env <where>
+$L ingest records     <records.json> --world <world.json>
+```
+
+- **walkthrough** reads `<run folder>/results.jsonl` in the shape RestoreAssist's
+  `e2e/walkthrough/recorder.ts` writes (one line per step, with outcome, note, screenshot,
+  requests and `observed`). Outcomes map as: PASS and PURCHASED pass; FAIL fails;
+  EXPECTED-BY-CODE is a gap; SIMULATED, BYPASS and UNMEASURED are unmeasured. A world may
+  set its own map under `evidence.outcomes`.
+- **playwright** reads the JSON reporter's file (`--reporter=json`). Every try of a test is
+  kept, so a test that failed and then passed on retry shows as `flaky`. Checked against a
+  real Playwright 1.63.0 report; the fixture is `tests/fixtures/playwright-report.json`.
+- **records** takes results written down elsewhere: a JSON list of
+  `{cell, result, at, ref, note}`. They can show as `stale`, `gap`, `unmeasured` or
+  `defect`. They can never show as `proven`. Use it to carry a document's history into the
+  lab, and for nothing else. Never type in a pass that a run should have produced.
+
+## What the lab checks, and what it leaves to the product's own verifier
+
+The lab checks the shape of what it reads: one run per file, a known outcome, a time, a
+screenshot path that resolves inside the run folder, and that a failure or gap reached the
+network (a step that reached nothing is `unmeasured`, however its screenshot looks; this is
+RestoreAssist's own rule from `e2e/walkthrough/verify.mjs`). It records the evidence file's
+path and sha256 on every observation so an auditor can re-check the source.
+
+It does not replace the product's verifier. Run that first (for RestoreAssist,
+`node e2e/walkthrough/verify.mjs <results.jsonl>`) and keep its output beside the run. A
+release decision rests on the estate's gates, which bind independent review to the exact
+commit. The ledger is an index of evidence, not a release receipt.
+
+## Calibrating the crowd
+
+When real behaviour exists (pilot users, or decisions recorded in real runs), score the
+crowd against it:
+
+```bash
+$L calibrate <world.json> --observed <observed.jsonl> [--write]
+```
+
+`observed.jsonl` holds counts only, one object per line:
+`{"persona": "tom", "state": "T5", "option": "manual", "n": 37, "traits": {"experience": "seasoned"}}`.
+No names, emails, account ids or free text; the reader refuses any other field. The score is
+the multi-class Brier score against a know-nothing baseline. Skill at or below 0 means the
+policy tells you nothing about these customers yet. `--write` replaces the guess with the
+observed frequencies for every group of 30 or more. A Jev answer never overwrites one.
+
+## The state folder
+
+`~/.local/state/proving-ground/<product>/` unless `--state` says otherwise. One writer at a
+time: claim the product on the board before a cycle.
+
+| File | What it is |
+|---|---|
+| `proof.json` | the ledger |
+| `policy.json` | behaviour cells from Jev or observation, each with its source |
+| `runs.json` | the last 12 ingested runs, step by step, for the console |
+| `cycles/<stamp>-<seed>/` | one folder per cycle: `summary.txt`, `sim.json`, `run-pack.json`, `events.jsonl`, `console.html`, `frames/` |
+| `latest.json` | pointer to the newest cycle |
+
+## The run pack and the event stream
+
+`run-pack.json` (`proving-ground.pack/1`) is one snapshot: the map, every cell's status and
+traffic, the simulation, the bar, the two queues and the recorded runs. `console.html` is
+the console with that pack embedded, so it opens from a double-click.
+
+`events.jsonl` is the same snapshot as ordered events for a consumer that ingests rows:
+`snapshot`, `run`, `step`, `sim`, `finding`, `gate`, `bar`. Every event has `v: 1` and a
+`type`; step, sim and finding events carry a `label`. A consumer must treat a missing
+snapshot as unknown, never as a pass.

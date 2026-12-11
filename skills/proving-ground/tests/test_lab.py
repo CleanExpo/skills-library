@@ -1,0 +1,220 @@
+"""Tests for the lab engine. Standard library only:
+
+    python3 -m unittest discover -s tests -v
+
+Every self-test check runs as its own test, so a failure names the rule that broke. The rest
+cover the Playwright report reader, the route lister, the map comparison and the command
+line as an agent would actually call it.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+
+from pglab import gates, proof, selftest  # noqa: E402
+from pglab import world as wm  # noqa: E402
+
+LAB = os.path.join(ROOT, "scripts", "lab.py")
+SAMPLE = os.path.join(ROOT, "assets", "sample-world")
+WORLD = os.path.join(SAMPLE, "world.json")
+CONSOLE = os.path.join(ROOT, "assets", "lab-console.html")
+REPORT = os.path.join(ROOT, "tests", "fixtures", "playwright-report.json")
+STARTER = os.path.join(ROOT, "assets", "starters", "restoreassist")
+
+
+def lab(*args):
+    return subprocess.run([sys.executable, LAB, *args], capture_output=True, text=True)
+
+
+class SelfTestChecks(unittest.TestCase):
+    """One test per self-test check, generated below."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.ctx = selftest.Ctx(SAMPLE, CONSOLE)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.ctx.tmp, ignore_errors=True)
+
+
+def _bind(check):
+    def test(self):
+        check(self.ctx)
+        self.assertTrue(callable(check))
+    test.__doc__ = check.__name__
+    return test
+
+
+for _check in selftest.CHECKS:
+    setattr(SelfTestChecks, "test_" + _check.__name__, _bind(_check))
+
+
+class PlaywrightReport(unittest.TestCase):
+    def setUp(self):
+        self.world = wm.compile_file(WORLD)
+        self.led = proof.new_ledger(self.world.product)
+        self.run = proof.ingest_playwright(self.led, self.world, REPORT, "pw-1", "sample-commit-1", "sample-local")
+        self.table = proof.statuses(self.led, "sample-commit-1")
+
+    def test_tag_and_annotation_both_reach_their_cell(self):
+        self.assertEqual(proof.status_of(self.table, "S1/start_trial"), "proven")   # tag in the title
+        self.assertEqual(proof.status_of(self.table, "T4/ok"), "proven")            # tag option
+        self.assertEqual(proof.status_of(self.table, "S2/double_submit"), "defect")  # annotation
+
+    def test_every_try_is_kept(self):
+        self.assertEqual(self.table["S2/double_submit"]["fails"], 2)
+        self.assertEqual(self.run["added"], 5)
+
+    def test_skipped_is_unmeasured_and_untagged_is_reported(self):
+        self.assertEqual(proof.status_of(self.table, "S3/ok"), "unmeasured")
+        self.assertEqual(self.run["unmapped"], ["sample.spec.mjs::names no cell at all"])
+
+    def test_a_retry_that_passes_is_flaky_not_proven(self):
+        led = proof.new_ledger(self.world.product)
+        with open(REPORT, encoding="utf-8") as f:
+            report = json.load(f)
+        tries = report["suites"][0]["specs"][1]["tests"][0]["results"]
+        tries[1]["status"] = "passed"
+        path = os.path.join(tempfile.mkdtemp(), "retry.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(report, f)
+        proof.ingest_playwright(led, self.world, path, "pw-2", "c1", "e")
+        self.assertEqual(proof.status_of(proof.statuses(led, "c1"), "S2/double_submit"), "flaky")
+
+
+class MapAgainstProduct(unittest.TestCase):
+    def test_next_routes_reads_an_app_tree(self):
+        d = tempfile.mkdtemp()
+        for rel in ("page.tsx", "(main)/pricing/page.tsx", "jobs/[id]/page.tsx", "api/x/route.ts", "_lib/page.tsx"):
+            os.makedirs(os.path.join(d, os.path.dirname(rel)), exist_ok=True)
+            with open(os.path.join(d, rel), "w", encoding="utf-8") as f:
+                f.write("export default 1\n")
+        self.assertEqual(gates.next_routes(d), ["/", "/jobs/[id]", "/pricing"])
+
+    def test_drift_ignores_parameter_names_and_honours_a_star(self):
+        raw, _ = wm.load(WORLD)
+        raw["states"]["T2"]["surface"] = ["/field/*"]
+        world = wm.World(raw)
+        d = gates.drift(world, ["/", "/signup", "/invite/[inviteToken]", "/field/[jobId]/readings", "/reports"])
+        self.assertEqual(d["unmapped"], ["/reports"])
+        self.assertEqual(d["mapped"], 4)
+
+    def test_a_custom_bar_is_checked(self):
+        raw, _ = wm.load(WORLD)
+        raw["bar"] = {"gates": [{"id": "x", "kind": "no_such_kind"}]}
+        self.assertTrue(gates.validate_bar(raw))
+        raw["bar"] = {"gates": [{"id": "x", "kind": "band_max", "max": 0.2}]}
+        self.assertEqual(gates.validate_bar(raw), [])
+
+
+class SampleRun(unittest.TestCase):
+    def test_a_named_screenshot_that_is_missing_is_dropped_not_trusted(self):
+        world = wm.compile_file(WORLD)
+        run = proof.ingest_walkthrough(proof.new_ledger(world.product), world, os.path.join(SAMPLE, "walkthrough"),
+                                       "sample-commit-1", "sample-local")
+        self.assertEqual(len(run["steps"]), 11)
+        self.assertTrue(all(st["frame"] == "" for st in run["steps"]))
+
+
+class StarterWorld(unittest.TestCase):
+    def test_restoreassist_starter_is_usable_and_never_proven_from_a_document(self):
+        world = wm.compile_file(os.path.join(STARTER, "world.json"))
+        self.assertEqual(world.warnings, [])
+        with open(os.path.join(STARTER, "records.json"), encoding="utf-8") as f:
+            records = json.load(f)
+        led = proof.new_ledger(world.product)
+        self.assertEqual(proof.ingest_records(led, records), len(records))
+        table = proof.statuses(led)
+        tally = {}
+        for cell in world.proof_cells():
+            st = proof.status_of(table, cell)
+            tally[st] = tally.get(st, 0) + 1
+        self.assertNotIn("proven", tally)
+        self.assertEqual(tally["stale"], 21)
+        self.assertTrue(all(r["cell"] in world.cells for r in records))
+
+
+class CommandLine(unittest.TestCase):
+    def setUp(self):
+        self.state = tempfile.mkdtemp(prefix="pg-cli-")
+
+    def tearDown(self):
+        shutil.rmtree(self.state, ignore_errors=True)
+
+    def test_selftest_passes(self):
+        r = lab("selftest")
+        self.assertEqual(r.returncode, 0, r.stdout[-800:])
+        self.assertIn("SELFTEST PASS", r.stdout)
+
+    def test_a_run_without_a_commit_is_refused(self):
+        r = lab("ingest", "walkthrough", os.path.join(SAMPLE, "walkthrough"), "--world", WORLD, "--state", self.state)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("REFUSED", r.stdout)
+        self.assertFalse(os.path.exists(os.path.join(self.state, "proof.json")))
+
+    def test_a_broken_world_stops_the_cycle(self):
+        raw, _ = wm.load(WORLD)
+        raw["states"]["T4"]["options"] = {"again": {"label": "Tries again", "to": "T4"}}
+        bad = os.path.join(self.state, "bad.json")
+        with open(bad, "w", encoding="utf-8") as f:
+            json.dump(raw, f)
+        r = lab("cycle", bad, "--state", self.state, "--journeys", "500")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("WORLD NOT USABLE", r.stdout)
+
+    def test_ingest_then_cycle_writes_the_pack_and_reports_honestly(self):
+        ctx = selftest.Ctx(SAMPLE, CONSOLE)
+        self.addCleanup(shutil.rmtree, ctx.tmp, True)
+        r = lab("ingest", "walkthrough", ctx.fixture_dir(), "--world", WORLD, "--state", self.state,
+                "--commit", "sample-commit-1", "--env", "sample-local")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        r = lab("cycle", WORLD, "--state", self.state, "--commit", "sample-commit-1", "--journeys", "5000")
+        self.assertEqual(r.returncode, 1, "the sample bar must not be met")
+        self.assertIn("8 proven", r.stdout)
+        self.assertIn("NOT MET", r.stdout)
+        self.assertIn("A model of behaviour, not a measurement", r.stdout)
+        with open(os.path.join(self.state, "latest.json"), encoding="utf-8") as f:
+            cycle = json.load(f)["cycle"]
+        for name in ("summary.txt", "sim.json", "run-pack.json", "events.jsonl", "console.html"):
+            self.assertTrue(os.path.isfile(os.path.join(cycle, name)), name)
+        with open(os.path.join(cycle, "run-pack.json"), encoding="utf-8") as f:
+            pk = json.load(f)
+        self.assertEqual(pk["cells"]["S2/double_submit"]["status"], "defect")
+        self.assertTrue(pk["label"].startswith("DEMO DATA"))
+        self.assertTrue(os.path.isfile(os.path.join(cycle, pk["runs"][0]["steps"][0]["frame"])))
+
+    def test_a_pass_on_another_commit_does_not_carry_over(self):
+        lab("ingest", "walkthrough", os.path.join(SAMPLE, "walkthrough"), "--world", WORLD, "--state", self.state,
+            "--commit", "sample-commit-1", "--env", "sample-local")
+        r = lab("cycle", WORLD, "--state", self.state, "--commit", "a-later-commit", "--journeys", "2000")
+        self.assertIn("0 proven", r.stdout)
+        self.assertIn("8 stale", r.stdout)
+
+    def test_journey_replays_one_customer(self):
+        r = lab("journey", WORLD, "--state", self.state, "--id", "7", "--seed", "20261212")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("SIMULATED customer 7", r.stdout)
+        again = lab("journey", WORLD, "--state", self.state, "--id", "7", "--seed", "20261212")
+        self.assertEqual(r.stdout, again.stdout)
+
+    def test_jev_plan_sends_nothing_and_proposes_a_manifest(self):
+        out = os.path.join(self.state, "jev")
+        r = lab("jev-plan", WORLD, "--state", self.state, "--out", out, "--repo-prefix", "proving-ground/jev", "--top", "3")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("nothing was sent", r.stdout)
+        with open(os.path.join(out, "manifest-proposal.json"), encoding="utf-8") as f:
+            proposal = json.load(f)
+        self.assertTrue(all(p.startswith("proving-ground/jev/cards/") for p in proposal["files"]))
+        self.assertTrue(all(len(v) == 64 for v in proposal["files"].values()))
+        self.assertFalse(os.path.exists(os.path.join(self.state, "policy.json")))
+
+
+if __name__ == "__main__":
+    unittest.main()

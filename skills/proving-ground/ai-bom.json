@@ -1,0 +1,112 @@
+{
+ "bomFormat": "AI-BOM/CycloneDX-style",
+ "specVersion": "1.0",
+ "generated_utc": "2026-12-11T22:36:01.924122+00:00",
+ "component": {
+  "name": "proving-ground",
+  "purpose": "Proves a product is ready for paying customers. Maps every decision a customer can make, walks a simulated crowd over that map, ranks what to fix or prove next on the real product, and feeds the Nexus Simulation Lab console. Use when Phill says \"run the proving ground\", \"simulate customers\", \"open the Simulation Lab\", \"what should we test next\" or \"is it proven\", or when goal-loop needs the Walk for a product goal. Not for a one-off test run.",
+  "declared_tools": []
+ },
+ "scan": {
+  "checks": [
+   {
+    "id": "QA-FRONTMATTER",
+    "status": "PASS",
+    "detail": ""
+   },
+   {
+    "id": "SEC-SECRET",
+    "status": "PASS",
+    "detail": ""
+   },
+   {
+    "id": "SEC-DESTRUCT",
+    "status": "PASS",
+    "detail": ""
+   },
+   {
+    "id": "SEC-EXEC",
+    "status": "PASS",
+    "detail": ""
+   },
+   {
+    "id": "SEC-INJECT",
+    "status": "PASS",
+    "detail": ""
+   },
+   {
+    "id": "QA-TESTS",
+    "status": "PASS",
+    "detail": ""
+   },
+   {
+    "id": "SEC-SCOPE",
+    "status": "PASS",
+    "detail": ""
+   }
+  ],
+  "verdict": "PASS",
+  "exempted_files": []
+ },
+ "threat_note": "Static scan only; runtime behaviour gated by eval + human promotion.",
+ "provenance": {
+  "basis": "Method only. No code copied. Built in a cloud session on 12/12/2026 that could read the repositories named here and could not push, run the products or call Jev.",
+  "read_at": [
+   {
+    "repo": "CleanExpo/skills-library",
+    "commit": "81422df"
+   },
+   {
+    "repo": "CleanExpo/Pi-Dev-Ops",
+    "commit": "9753a47"
+   },
+   {
+    "repo": "CleanExpo/RestoreAssist",
+    "commit": "320b3c9a56b4"
+   }
+  ],
+  "sources": [
+   {
+    "article": "Musa, Operational profiles in software-reliability engineering, IEEE Software 10(2), 1993",
+    "doi": "10.1109/52.199724"
+   },
+   {
+    "article": "arXiv 2610.01834, Code Owns the Simulation, Jev Owns the Evaluation"
+   },
+   {
+    "site": "docs.typesafe.ai (models, System One, limitations)",
+    "read": "12/12/2026"
+   },
+   {
+    "article": "Anthropic, Harness design for long-running application development",
+    "date": "24/03/2026"
+   },
+   {
+    "article": "Anthropic, Demystifying evals for AI agents"
+   },
+   {
+    "article": "UXAgent (CHI 2025) and Agent A/B: LLM agents as simulated usability participants"
+   },
+   {
+    "internal": "RestoreAssist e2e/walkthrough/recorder.ts and verify.mjs: the evidence line shape and the exercised rule"
+   },
+   {
+    "internal": "Pi-Dev-Ops docs/briefs/live-wall-v1.md: the law that a screen never shows self-reported good news"
+   },
+   {
+    "internal": "Pi-Dev-Ops jev_platform: manifest, scout output shape, limits mirrored in scripts/pglab/jevplan.py"
+   },
+   {
+    "owner": "Phill, benchmark image for the Simulation Lab console",
+    "date": "12/12/2026"
+   }
+  ],
+  "not_verified": [
+   "any run against a real product",
+   "any Jev call",
+   "eval.md check 7 (model check)",
+   "macOS; Python other than 3.13"
+  ],
+  "note": "scan.py rewrites this file. Re-add this block after a re-scan."
+ }
+}

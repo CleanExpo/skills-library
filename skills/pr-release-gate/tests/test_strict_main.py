@@ -25,7 +25,11 @@ from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
 CAPTAIN = TESTS.parents[1] / "repo-captain" / "tests" / "test_repo_captain.py"
-OWNER_SUITES = ("test_pr_pause.py", "test_pr_rule_unchanged.py")
+OWNER_SUITES = (
+    "test_board_holds.py", "test_founder_view.py", "test_pr_classify.py", "test_pr_exclusions.py",
+    "test_pr_isolation.py", "test_pr_limits.py", "test_pr_pagination.py", "test_pr_pause.py",
+    "test_pr_py39.py", "test_pr_rule_unchanged.py", "test_pr_unreadable.py", "test_pr_waiting.py",
+    "test_pr_withhold.py", "test_shepherd_watch.py")
 MARK = "STRICT MAIN: FAIL"
 ROOT_LINE = "ROOT = Path(__file__).resolve().parents[3]\n"
 

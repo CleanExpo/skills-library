@@ -170,6 +170,19 @@ run  skills/pr-release-gate/tests/test_pr_merge_ready.py
 run  skills/pr-release-gate/tests/test_pr_pause.py
 run  skills/pr-release-gate/tests/test_pr_rule_unchanged.py
 run  skills/pr-release-gate/tests/test_strict_main.py
+# the pull-request owner (UNI-3748 1b); test_pr_py39.py runs the others again under /usr/bin/python3
+run  skills/pr-release-gate/tests/test_pr_classify.py
+run  skills/pr-release-gate/tests/test_pr_waiting.py
+run  skills/pr-release-gate/tests/test_pr_pagination.py
+run  skills/pr-release-gate/tests/test_pr_exclusions.py
+run  skills/pr-release-gate/tests/test_pr_unreadable.py
+run  skills/pr-release-gate/tests/test_pr_limits.py
+run  skills/pr-release-gate/tests/test_board_holds.py
+run  skills/pr-release-gate/tests/test_pr_withhold.py
+run  skills/pr-release-gate/tests/test_founder_view.py
+run  skills/pr-release-gate/tests/test_pr_isolation.py
+run  skills/pr-release-gate/tests/test_shepherd_watch.py
+run  skills/pr-release-gate/tests/test_pr_py39.py
 run  skills/pr-release-gate/tests/test_ci_wait.py
 run  skills/pr-release-gate/tests/test_release_precheck.py
 run  skills/pr-release-gate/tests/test_visual_handoff_ignore.py

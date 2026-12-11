@@ -37,12 +37,14 @@ def fake_run(argv, **kw):
     if state is False:
         return subprocess.CompletedProcess(argv, 255, "" if kw.get("text") else b"",
                                            "ssh: connect to host: timed out")
-    if "zsh" in argv and kw.get("input") == cv.FLEET_SHA_PROBE:
+    # Probes travel as UTF-8 bytes and come back as bytes (UNI-3824): text mode on Windows
+    # turned "\n" into "\r\n" on the way to the node.
+    if "zsh" in argv and kw.get("input") == cv.FLEET_SHA_PROBE.encode():
         hit = node in found_sha and argv[-1] == SHA
-        return subprocess.CompletedProcess(argv, 0 if hit else 1, "FOUND /x/repo\n" if hit else "", "")
-    if "zsh" in argv and kw.get("input") == cv.FLEET_REL_PROBE:
+        return subprocess.CompletedProcess(argv, 0 if hit else 1, b"FOUND /x/repo\n" if hit else b"", b"")
+    if "zsh" in argv and kw.get("input") == cv.FLEET_REL_PROBE.encode():
         hit = node in found_rel
-        return subprocess.CompletedProcess(argv, 0 if hit else 1, "FOUND /x/rel\n" if hit else "", "")
+        return subprocess.CompletedProcess(argv, 0 if hit else 1, b"FOUND /x/rel\n" if hit else b"", b"")
     if argv[-1].startswith("test -e"):
         return subprocess.CompletedProcess(argv, 0 if node in found_abs else 1, b"", b"")
     raise AssertionError(f"unexpected ssh command {argv}")

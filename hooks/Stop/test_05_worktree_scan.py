@@ -13,7 +13,7 @@ asserts the SCAN's reach rather than this machine's directory layout.
 WHY IT IS SPLIT IN TWO. The traversal assertions call `_repo_candidates()` with
 an EXPLICIT parent, so they run everywhere. Only the end-to-end assertions go
 through `discovered_roots()`, and those are POSIX-only: `_scan_parents()` honours
-$HOME on POSIX but returns drive roots on Windows, ignoring a mocked HOME, so a
+$HOME on POSIX but returns %USERPROFILE% and drive roots on Windows, ignoring a mocked HOME, so a
 fixture under %TEMP% sits far below depth 2 and is unreachable by construction.
 A first draft ran everything through `discovered_roots()` and was registered
 `run` in the estate manifest -- it would have reddened CI on the Windows box for
@@ -147,7 +147,7 @@ def main():
 
             # ---- platform-neutral: drive the traversal with an EXPLICIT parent.
             # `_scan_parents()` honours $HOME only on POSIX; on Windows it returns
-            # drive roots and ignores the mocked HOME entirely, so a fixture under
+            # %USERPROFILE% and drive roots and ignores the mocked HOME, so a fixture under
             # %TEMP% sits far below depth 2 and could never be reached. Calling
             # `_repo_candidates` directly tests the same traversal on every
             # platform. Independent review, 06/09/2026 -- this file was registered
@@ -234,9 +234,14 @@ def main():
                     # that branch is exercised at all. Review round 4 called the
                     # Windows path completely unexercised even ON Windows, which
                     # was true: everything was inside the POSIX-only block.
-                    drives = cv._scan_parents()
-                    results.append(("_scan_parents() returns drive roots on nt",
-                                    bool(drives) and all(
+                    # Every drive root, then the home folder LAST (UNI-3824):
+                    # repos under C:\Users\<name>\ are one level deeper than a
+                    # drive-root scan reaches, and the shared budget is spent in
+                    # order, so home last cannot take coverage from a drive.
+                    parents = cv._scan_parents()
+                    home, drives = parents[-1], parents[:-1]
+                    results.append(("_scan_parents() returns drive roots then home on nt",
+                                    home == os.path.expanduser("~") and bool(drives) and all(
                                         d.endswith(os.sep) and ":" in d
                                         for d in drives), True))
             else:

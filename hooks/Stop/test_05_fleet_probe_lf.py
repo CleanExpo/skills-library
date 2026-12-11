@@ -104,6 +104,20 @@ else:
     sha_other = make_repo(home / "code" / "proj")
     env = dict(os.environ, HOME=home.as_posix())
 
+    # The probe also walks the Mini's real drives. On the Mini, 12/12/2026, the walk of
+    # /Volumes/Storage Unit (USB) alone took 163 s, past the 120 s limit below, so this
+    # test failed for a reason outside the probe's logic. Point those roots at an empty
+    # folder: the test checks the probe's logic, not the speed of one machine's drives.
+    # The slow walk itself is tracked on its own card.
+    empty_root = pathlib.Path(tempfile.mkdtemp(prefix="cv-no-volumes-")).as_posix()
+    volume_roots = ('"/Volumes/Mini Mini 2T Storage/code"',
+                    '"/Volumes/Mini Mini 2T Storage/worktrees"', '"/Volumes/Storage Unit"')
+    probe_text = cv.FLEET_SHA_PROBE
+    for root in volume_roots:
+        check(probe_text.count(root) == 1, f"the probe walks {root} (so the test can replace it)")
+        probe_text = probe_text.replace(root, f'"{empty_root}"')
+    check("/Volumes/" not in probe_text, "the test probe walks no real drive")
+
     for sh in shells:
         name = os.path.basename(sh)
         # The probe runs on a POSIX node, where `find` is POSIX find. The shell's own tool
@@ -112,7 +126,7 @@ else:
         sh_env = dict(env, PATH=os.path.dirname(sh) + os.pathsep + env.get("PATH", ""))
 
         def probe(s):
-            return real_run([sh, "-s", "--", s], input=cv.FLEET_SHA_PROBE.encode(),
+            return real_run([sh, "-s", "--", s], input=probe_text.encode(),
                             capture_output=True, env=sh_env, timeout=120)
 
         for sha, where in ((sha_claude, ".claude"), (sha_other, "proj")):

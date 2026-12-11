@@ -176,7 +176,7 @@ class CleanRepoProceeds(_Case):
     def test_skip_needs_a_reason_and_excludes_explicit_checks(self):
         code, _ = self.run_review("--skip-static-check", "  ")
         self.assertEqual((code, self.lane_calls), (2, []))
-        code, _ = self.run_review("--skip-static-check", "x", "--static-check", "true")
+        code, _ = self.run_review("--skip-static-check", "x", "--static-check", "test -d .")
         self.assertEqual((code, self.lane_calls), (2, []))
 
     def test_a_dirty_tree_is_refused_because_it_is_not_the_head_under_review(self):
@@ -216,7 +216,7 @@ class UndeclaredChecksRefuse(_Case):
         self.assertIn("--skip-static-check", output)
 
     def test_explicit_commands_cover_it(self):
-        code, output = self.run_review("--static-check", "true", "--static-check", "true")
+        code, output = self.run_review("--static-check", "test -d .", "--static-check", "test -d .")
         self.assertEqual(code, 0, output)
         self.assertEqual(self.lane_calls, [self.head])
 

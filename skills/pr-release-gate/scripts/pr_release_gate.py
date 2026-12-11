@@ -2427,6 +2427,38 @@ def mutant_record_problem(entry: dict, changed: set[str], reviewer: str) -> str 
     return None
 
 
+def name_tokens(name: object) -> list[str]:
+    """An agent name as lower-case alphanumeric tokens: "Claude-Code" and "claude code" alike."""
+    return re.findall(r"[a-z0-9]+", str(name).lower())
+
+
+def reviewer_independence_problem(primary: str, reviewer: object) -> str | None:
+    """Why `reviewer` is not an independent reviewer of work released by `primary`, else None.
+
+    ONE OWNER of the rule (RA-7255). It was `reviewer == primary`, so against primary "claude"
+    the names "claude-code", "Claude Code" and "claude (subagent of claude)" all passed, and
+    SKILL.md step 4 forbids the implementing agent or its subagents. A name is compared by
+    token, not by string: the reviewer is the same agent when any token of the primary's name
+    is a token of the reviewer's, and a reviewer that calls itself a subagent is refused
+    whatever else it says. Lane names (codex, cursor, gemini/<model>, openrouter/<model>,
+    minimax, deepseek) share no token with "claude" or "codex", so they are unaffected.
+    Named limit: this reads the NAME a report gives. A reviewer that lies about it is the
+    report-authorship control's business (the runner, not the model, writes reviewer_agent)."""
+    reviewer_tokens, primary_tokens = name_tokens(reviewer), name_tokens(primary)
+    if not reviewer_tokens:
+        return "reviewer must be a different independent agent"
+    if not primary_tokens:
+        return "primary agent has no name, so the reviewer's independence cannot be shown"
+    if "subagent" in "".join(reviewer_tokens):
+        return (f"reviewer {str(reviewer).strip()!r} is a subagent: a subagent of the "
+                "implementing agent is not independent")
+    shared = sorted(set(primary_tokens) & set(reviewer_tokens))
+    if shared:
+        return (f"reviewer {str(reviewer).strip()!r} shares the name {shared} with the "
+                f"primary agent {primary!r}: not a different independent agent")
+    return None
+
+
 def check_review_coverage(review: dict, changed: set[str]) -> list[str]:
     """The ledger must account for the real changed set. Returns not-reviewed paths."""
     coverage = review.get("coverage")
@@ -2448,6 +2480,13 @@ def check_review_coverage(review: dict, changed: set[str]) -> list[str]:
             raise ValueError(f"not_reviewed {path!r} carries no reason")
         skipped_paths.append(path)
 
+    if changed and not any(path.strip() for path in reviewed):
+        # RA-7255: every changed file in `not_reviewed` is a report that read nothing. A
+        # count of zero is the one ratio that needs no threshold: a lockfile-heavy diff
+        # legitimately skips most lines, but a reviewer that read no file cannot PASS one.
+        raise ValueError(
+            f"coverage.reviewed is empty for a diff of {len(changed)} changed file(s): a "
+            "PASS that read no file is not a review. List the files actually read.")
     accounted = set(reviewed) | set(skipped_paths)
     unaccounted = sorted(changed - accounted)
     if unaccounted:
@@ -2487,9 +2526,9 @@ def load_review(path: Path, primary: str, base: str, head: str, root: Path) -> d
             "references/reviewer-report-schema.md")
     if review.get("implementation_agent", "").lower() != primary.lower():
         raise ValueError("review implementation_agent does not match primary")
-    reviewer = str(review.get("reviewer_agent", "")).strip().lower()
-    if not reviewer or reviewer == primary.lower():
-        raise ValueError("reviewer must be a different independent agent")
+    problem = reviewer_independence_problem(primary, review.get("reviewer_agent", ""))
+    if problem:
+        raise ValueError(problem)
     if not str(review.get("reviewer_session_id", "")).strip():
         raise ValueError("reviewer_session_id is required")
     if review.get("base_sha") != base or review.get("head_sha") != head:
@@ -2669,16 +2708,31 @@ def pipefail_argv(command: str) -> list[str] | None:
     return [bash, "-o", "pipefail", "-c", command]
 
 
+NO_OP_TESTS = frozenset({"true", ":", "exit 0", "exit"})
+
+
 def check_recorded_tests(tests: object) -> None:
     """The receipt's recorded results, read on EVERY verify, whether or not anything is run
     again (UNI-3566). A verify that runs nothing rests on these records alone, so they are an
-    allow-list: at least one, each a real command with the integer exit code 0."""
+    allow-list: at least one, each a real command with the integer exit code 0.
+
+    RA-7254/RA-7255: "real" excludes a command that cannot fail by construction (NO_OP_TESTS),
+    since a recorded exit code 0 from `true` verifies nothing. ONE owner: `issue` and
+    `preflight` call this before any wait, `run_tests` before any run, `verify` on every read.
+    Named limit: this is a list of the no-ops that need no analysis, not proof that every
+    other command can fail; that judgement is the reviewer's (checklist: weakened-checks)."""
     if not isinstance(tests, list) or not tests or not all(
             isinstance(test, dict)
             and isinstance(test.get("command"), str) and test["command"].strip()
             and type(test.get("exit_code")) is int and test["exit_code"] == 0
             for test in tests):
         raise ValueError("receipt contains missing or failed tests")
+    for test in tests:
+        if " ".join(test["command"].replace(";", " ; ").split()).strip(" ;") in NO_OP_TESTS:
+            raise ValueError(
+                f"verification command {test['command'].strip()!r} cannot fail, so its exit "
+                "code 0 verifies nothing; pass the repository's real type-check, lint or "
+                "test command")
 
 
 def run_tests(root: Path, tests: list[dict], heavy_lock: dict | None = None) -> None:
@@ -4147,6 +4201,7 @@ def issue_preflight(args: argparse.Namespace) -> dict:
     tests = [{"command": command, "exit_code": 0} for command in commands]
     if not tests:
         raise ValueError("at least one repository verification command is required")
+    check_recorded_tests(tests)  # an empty or no-op command refuses here, before any queue
     merge = merge_with_main(root, head)
     return {"root": root, "head": head, "base": base, "branch": branch, "review": review,
             "review_path": review_path, "tests": tests, "disk_free_start": disk_free_start,

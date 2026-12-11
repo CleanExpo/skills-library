@@ -158,7 +158,8 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    same checks alone, for a wrapper that must lock for another reason. The tree check is
    exact: any `git status --porcelain` entry refuses, including `.claude/done/ACTIVE.json`.
    Each `--test` command runs under `bash -o pipefail`, so a failing stage of a pipeline
-   fails the command (RA-7254).
+   fails the command (RA-7254). A `--test` that cannot fail (empty, `true`, `:`, `exit 0`)
+   is refused before any wait and again on every `verify` (RA-7255).
 
    **`issue` also tests the branch merged with current main**, because GitHub's pull_request
    run does (skills-library #289 passed locally and failed on GitHub, 24/11/2026). It fetches

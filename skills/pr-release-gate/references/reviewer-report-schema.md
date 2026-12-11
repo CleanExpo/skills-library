@@ -83,6 +83,13 @@ string and run it rather than reading the regex.
 }
 ```
 
+Two refusals read the name and the ledger (RA-7255). `reviewer_agent` must share no
+alphanumeric token with the primary agent's name (`claude-code`, `Claude Code` and
+`claude (subagent of claude)` all fail against primary `claude`) and must not say
+"subagent". And `coverage.reviewed` must list at least one file whenever the diff is not
+empty: every changed file under `not_reviewed` is a review that read nothing. There is no
+percentage threshold, since a lockfile-heavy diff legitimately skips most lines.
+
 `reviewed_at` is a real ISO-8601 instant with a timezone, no older than 24 hours (the
 recorder's `MAX_AGE`). The recorder refuses the placeholder above as "invalid review
 timestamp", and since 17/10/2026 the review runner refuses a PASS without a parseable one,

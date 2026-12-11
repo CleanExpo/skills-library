@@ -1187,6 +1187,102 @@ class ReviewChecklistTests(unittest.TestCase):
             review = self._load(self._review(repo, base, head), repo, base, head)
             self.assertEqual(review["verdict"], "PASS")
 
+    # --- reviewer independence (RA-7255) ----------------------------------------------------
+    # The rule was `reviewer == primary`, so a different SPELLING of the implementing agent, or
+    # a subagent of it, released its own work. One owner now: reviewer_independence_problem.
+    def _load_as(self, primary: str, path: Path, repo: Path, base: str, head: str):
+        return gate.load_review(path, primary, base, head, repo)
+
+    def test_the_implementing_agent_by_another_spelling_is_not_independent(self):
+        same_agent = ["claude", "Claude", "claude-code", "Claude Code", "claude_code",
+                      "claude (subagent of claude)", "claude/opus", "CLAUDE-OPUS-5.5",
+                      "claude-sonnet", "anthropic/claude"]
+        with self._repo() as (repo, base, head):
+            for name in same_agent:
+                with self.subTest(reviewer=name):
+                    path = self._review(repo, base, head, reviewer_agent=name)
+                    with self.assertRaisesRegex(ValueError, "independent"):
+                        self._load_as("claude", path, repo, base, head)
+
+    def test_a_subagent_is_refused_whatever_else_its_name_says(self):
+        with self._repo() as (repo, base, head):
+            for name in ("codex-subagent", "codex (subagent)", "Codex Sub-Agent", "subagent"):
+                with self.subTest(reviewer=name):
+                    path = self._review(repo, base, head, reviewer_agent=name)
+                    with self.assertRaisesRegex(ValueError, "subagent"):
+                        self._load_as("claude", path, repo, base, head)
+
+    def test_the_same_rule_binds_a_codex_primary(self):
+        with self._repo() as (repo, base, head):
+            for name in ("codex", "Codex CLI", "codex-cloud", "codex (subagent of codex)"):
+                with self.subTest(reviewer=name):
+                    path = self._review(repo, base, head, implementation_agent="codex",
+                                        reviewer_agent=name)
+                    with self.assertRaisesRegex(ValueError, "independent|subagent"):
+                        self._load_as("codex", path, repo, base, head)
+
+    def test_every_reviewer_the_estate_uses_is_still_admitted(self):
+        # Control for the three tests above: names from lane_registry.LANES, from
+        # independent_review (gemini/<model>, openrouter/<model>, set by the runner), and
+        # kimi/codexish from the receipt-reader policy tests. A refusal rule that also refused
+        # these would be "working" by refusing everything.
+        def report(repo, base, head, name, **extra):
+            checklist = passing_checklist("one.py")
+            if name.startswith(gate.REASONING_ONLY_LANES):
+                # No shell, so no mutant: these lanes answer mutation-control N/A.
+                checklist = [{"id": i["id"], "verdict": "N/A", "evidence": "no shell",
+                              "reason": "reasoning-only lane"}
+                             if i["id"] == "mutation-control" else i for i in checklist]
+            return self._review(repo, base, head, reviewer_agent=name, checklist=checklist,
+                                **extra)
+
+        lanes = ["codex", "cursor", "minimax", "deepseek", "gemini", "openrouter", "kimi",
+                 "codexish", "gemini/gemini-2.5-pro", "openrouter/qwen-3-coder"]
+        with self._repo() as (repo, base, head):
+            for name in lanes:
+                with self.subTest(primary="claude", reviewer=name):
+                    path = report(repo, base, head, name)
+                    self.assertEqual(
+                        self._load_as("claude", path, repo, base, head)["verdict"], "PASS")
+            for name in ("claude", "cursor", "gemini/gemini-2.5-pro", "openrouter/qwen-3-coder"):
+                with self.subTest(primary="codex", reviewer=name):
+                    path = report(repo, base, head, name, implementation_agent="codex")
+                    self.assertEqual(
+                        self._load_as("codex", path, repo, base, head)["verdict"], "PASS")
+
+    def test_a_blank_reviewer_is_refused(self):
+        with self._repo() as (repo, base, head):
+            for name in ("", "   ", "---"):
+                with self.subTest(reviewer=name):
+                    path = self._review(repo, base, head, reviewer_agent=name)
+                    with self.assertRaisesRegex(ValueError, "independent"):
+                        self._load(path, repo, base, head)
+
+    # --- a PASS that read nothing (RA-7255) ---------------------------------------------------
+    def test_a_pass_that_reviewed_no_file_is_refused(self):
+        with self._repo() as (repo, base, head):
+            skipped = [{"path": "one.py", "reason": "generated"},
+                       {"path": "two.py", "reason": "generated"}]
+            for reviewed in ([], [""], ["  "], None):
+                with self.subTest(reviewed=reviewed):
+                    path = self._review(repo, base, head, coverage={
+                        "reviewed": reviewed, "not_reviewed": skipped})
+                    with self.assertRaisesRegex(ValueError, "reviewed is empty"):
+                        self._load(path, repo, base, head)
+
+    def test_a_lockfile_heavy_pass_with_one_file_read_is_still_accepted(self):
+        # No percentage threshold: one file read, the rest declared with reasons, is allowed.
+        with self._repo() as (repo, base, head):
+            path = self._review(repo, base, head, coverage={
+                "reviewed": ["one.py"],
+                "not_reviewed": [{"path": "two.py", "reason": "lockfile"}]})
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(self._load(path, repo, base, head)["verdict"], "PASS")
+
+    def test_an_empty_diff_needs_no_reviewed_file(self):
+        self.assertEqual(gate.check_review_coverage(
+            {"coverage": {"reviewed": [], "not_reviewed": []}}, set()), [])
+
     # --- receipt-to-SHA binding -----------------------------------------------------------
     # Added 2026-08-18 after a mutation control exposed the gap: replacing the staleness check
     # in load_review with `if False:` left all 41 tests green. The single most important
@@ -1768,7 +1864,7 @@ class ReviewReportPersistenceTests(unittest.TestCase):
                     os.chdir(repo)
                     try:
                         args = argparse.Namespace(
-                            primary_agent="claude", review_report=str(review), test=["true"],
+                            primary_agent="claude", review_report=str(review), test=["test -d ."],
                         )
                         self.assertEqual(gate.issue(args), 0)
                     finally:
@@ -1805,7 +1901,7 @@ class ReviewReportPersistenceTests(unittest.TestCase):
                     os.chdir(repo)
                     try:
                         args = argparse.Namespace(
-                            primary_agent="claude", review_report=str(review), test=["true"],
+                            primary_agent="claude", review_report=str(review), test=["test -d ."],
                         )
                         self.assertEqual(gate.issue(args), 0)
                     finally:
@@ -1847,7 +1943,7 @@ class ReviewReportPersistenceTests(unittest.TestCase):
                     os.chdir(repo)
                     try:
                         args = argparse.Namespace(
-                            primary_agent="claude", review_report=str(review), test=["true"],
+                            primary_agent="claude", review_report=str(review), test=["test -d ."],
                         )
                         # `issue` refuses by raising; main() turns that into a non-zero
                         # exit. Asserting the raise keeps the test on the refusal itself
@@ -1889,7 +1985,7 @@ class ReviewReportPersistenceTests(unittest.TestCase):
             try:
                 review = self._review(Path(wt_raw), base, head)
                 yield repo, head, argparse.Namespace(
-                    primary_agent="claude", review_report=str(review), test=["true"])
+                    primary_agent="claude", review_report=str(review), test=["test -d ."])
             finally:
                 os.chdir(old_cwd)
                 os.environ["PR_RELEASE_GATE_MIN_FREE_GB"] = old_floor or "0"
@@ -2022,7 +2118,7 @@ class ReviewReportPersistenceTests(unittest.TestCase):
                 review = self._review(scratch, git(repo, "rev-parse", "origin/main"), head,
                                       session="second-review")
                 yield repo, second, first_args, argparse.Namespace(
-                    primary_agent="claude", review_report=str(review), test=["true"])
+                    primary_agent="claude", review_report=str(review), test=["test -d ."])
             finally:
                 os.chdir(repo)
                 shutil.rmtree(scratch, ignore_errors=True)

@@ -515,6 +515,31 @@ class AccountFileSealTests(unittest.TestCase):
         code, report, printed = self._mirror(root, path_prefix=str(tools))
         self.assertEqual((code, report["verdict"]), (0, "PASS"), self._step(report)["detail"])
 
+    def test_the_whole_mirror_names_a_path_tool_the_seal_hides(self):
+        # UNI-3886 end to end on macOS: a tool linked into a hidden home folder is printed and
+        # recorded, and the run still passes (naming it changes no exit code)
+        tools = self.home / ".local" / "bin"
+        tools.mkdir(parents=True)
+        hidden = self.home / ".local" / "share" / "vendor" / "run"
+        hidden.parent.mkdir(parents=True)
+        hidden.write_text("#!/bin/sh\necho hidden\n")
+        hidden.chmod(0o755)
+        (tools / "vendor-tool").symlink_to(hidden)
+        root = self._root("cat f", at=self.home / "code" / "repo")
+        code, report, printed = self._mirror(root, path_prefix=str(tools))
+        target = os.path.realpath(hidden)
+        self.assertEqual((code, report["verdict"]), (0, "PASS"), printed)
+        self.assertIn([str(tools / "vendor-tool"), target],
+                      report["account_files"]["path_tools_hidden"])
+        self.assertIn(f"seal: PATH tool hidden from steps: vendor-tool -> {target}", printed)
+
+    def test_the_whole_mirror_names_nothing_when_no_path_tool_is_hidden(self):
+        # the control: the same run with no hidden tool records an empty list and prints no line
+        code, report, printed = self._mirror(self._root("cat f"))
+        self.assertEqual((code, report["verdict"]), (0, "PASS"), printed)
+        self.assertEqual(report["account_files"]["path_tools_hidden"], [])
+        self.assertNotIn("seal: PATH tool hidden", printed)
+
     def test_a_python_venv_on_path_under_the_home_stays_that_venv(self):
         # hide its pyvenv.cfg and the same python3 silently becomes the system one
         import subprocess

@@ -48,7 +48,14 @@ unmeasured. A file in a shape the readers do not expect is refused before the le
 is not on the map, a Playwright test naming two cells, and a file already ingested under
 another commit are refused too; one evidence file proves one commit.
 
-An evidence key may be listed by one cell only; the map check refuses a key listed twice.
+Every result lands on exactly one cell, or the file is refused. An evidence key may be listed
+by one cell only, may not have spaces at either end, and may not be another state's or cell's
+name (a key may repeat its own state's name only when that state has no other `ok` cell). A
+walkthrough line whose `cell` disagrees with the cell its step implies refuses the run. In a
+Playwright title only `@cell:<id>` names a cell. A name given twice in one JSON object (map,
+results line or report) is refused, as is an outcome table that maps to anything but pass,
+fail, gap or unmeasured. One ledger holds results for one version of the map: a changed map
+needs a new `--state` folder, so a renamed or reused cell never inherits old results.
 
 The rule for Playwright, in one line: a test that will not be counted (no tries, a try with no
 time, or a cell that is not on the map) may be left out only when the report itself shows it

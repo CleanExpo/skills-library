@@ -134,6 +134,11 @@ def cmd_cycle(a):
         return 1
     sd = _state_dir(a, w.product)
     led = proof.load(os.path.join(sd, "proof.json"), w.product)
+    held = led.get("world_sha256")
+    if held and w.sha256 and held != w.sha256:
+        print("NOT RUN  the results in this state folder were recorded under another version of the "
+              "map; ingest them again into a new --state folder for the changed map")
+        return 2
     policy = _json(os.path.join(sd, "policy.json"))
     table = proof.statuses(led, a.commit or None)
     commit = a.commit or proof.latest_commit(led)

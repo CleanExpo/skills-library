@@ -40,10 +40,23 @@ def sha256_file(path):
     return h.hexdigest()
 
 
+def strict_object(pairs):
+    """JSON object hook: a name given twice is refused, never silently last-wins."""
+    out = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"the name {k!r} appears twice in one object")
+        out[k] = v
+    return out
+
+
 def load(path):
     """Read a world file. Returns (raw dict, sha256 of the bytes on disk)."""
     with open(path, encoding="utf-8") as f:
-        raw = json.load(f)
+        try:
+            raw = json.load(f, object_pairs_hook=strict_object)
+        except ValueError as e:
+            raise WorldError([f"{path}: {e}"])
     return raw, sha256_file(path)
 
 
@@ -150,6 +163,9 @@ def validate(raw):
                         err.append(f"{where}: evidence key {k!r} is already listed by {key_owner[k]}; "
                                    "one key, one cell, or a result could prove the wrong cell")
                     key_owner.setdefault(k, where)
+                    if not k or k != k.strip():
+                        err.append(f"{where}: evidence key {k!r} is blank or has spaces at an end, "
+                                   "so no result could ever reach it")
             if o.get("rank", "other") not in RANKS:
                 err.append(f"{where}: rank must be one of {', '.join(RANKS)}")
             if o.get("impact", "blocks") not in IMPACTS:
@@ -244,6 +260,25 @@ def validate(raw):
                 grew = True
     for sid in sorted(reached - can_end):
         err.append(f"state {sid}: no path from here reaches any end state")
+    if isinstance(states, dict):
+        cells = {f"{sid}/{oid}" for sid, st in states.items() if isinstance(st, dict)
+                 for oid in (st.get("options") or {} if isinstance(st.get("options"), dict) else {})}
+        for k, where in key_owner.items():
+            own_state, own_opt = where.split("/", 1)
+            # A key may repeat its own state's name when that state has no other `ok` cell the
+            # name would imply, or its own cell's name; any other match is a second meaning.
+            own_name = (k == own_state and (own_opt == "ok" or f"{k}/ok" not in cells)) or k == where
+            if not own_name and (k in states or k in cells):
+                err.append(f"{where}: evidence key {k!r} is also a state or cell name, so a result "
+                           "could reach two cells; use a key that names nothing else")
+    ev = raw.get("evidence", {})
+    if not isinstance(ev, dict):
+        err.append("evidence must be an object")
+    elif "outcomes" in ev:
+        oc = ev["outcomes"]
+        if not isinstance(oc, dict) or not oc or not all(
+                isinstance(a, str) and b in ("pass", "fail", "gap", "unmeasured") for a, b in oc.items()):
+            err.append("evidence.outcomes must map each outcome word to pass, fail, gap or unmeasured")
     return err, warn
 
 

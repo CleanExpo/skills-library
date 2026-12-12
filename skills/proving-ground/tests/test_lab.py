@@ -18,7 +18,6 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
 from pglab import gates, jevplan, pack, proof, selftest  # noqa: E402
-from pglab import world as worldmod  # noqa: E402
 from pglab import world as wm  # noqa: E402
 
 LAB = os.path.join(ROOT, "scripts", "lab.py")
@@ -761,10 +760,105 @@ class SourceFilesAreUntrusted(unittest.TestCase):
         other = next((sid, oid) for sid, st in raw["states"].items()
                      for oid in st.get("options", {}) if (sid, oid) != owner[:2])
         raw["states"][other[0]]["options"][other[1]].setdefault("keys", []).append(owner[2])
-        errors, _ = worldmod.validate(raw)
+        errors, _ = wm.validate(raw)
         self.assertTrue(any("already listed" in e for e in errors), errors)
-        with self.assertRaises(worldmod.WorldError):
-            worldmod.World(raw, "x")
+        with self.assertRaises(wm.WorldError):
+            wm.World(raw, "x")
+
+    def _raw(self):
+        with open(WORLD, encoding="utf-8") as f:
+            return json.load(f)
+
+    def _map_refuses(self, change, words):
+        raw = self._raw()
+        change(raw)
+        errors, _ = wm.validate(raw)
+        self.assertTrue(any(words in e for e in errors), errors)
+
+    def test_a_key_may_not_carry_another_cells_name(self):
+        def state_name(raw):          # S2 has its own S2/ok, so "S2" on S1/leave has two meanings
+            raw["states"]["S1"]["options"]["leave"]["keys"] = ["S2"]
+        def cell_name(raw):
+            raw["states"]["S1"]["options"]["leave"]["keys"] = ["S2/ok"]
+        self._map_refuses(state_name, "also a state or cell name")
+        self._map_refuses(cell_name, "also a state or cell name")
+
+    def test_a_key_no_result_could_reach_is_refused(self):
+        for key in (" pay ", "", "pay "):
+            def spaced(raw, key=key):
+                raw["states"]["S1"]["options"]["leave"]["keys"] = [key]
+            self._map_refuses(spaced, "blank or has spaces")
+
+    def test_a_line_that_names_one_cell_and_implies_another_refuses_the_run(self):
+        led, go = self._walk(self._line(step="S2", outcome="FAIL", cell="S2/leave"))
+        with self.assertRaises(proof.LedgerError):
+            go()
+        self.assertEqual(led["observations"], [])
+
+    def test_one_ledger_one_version_of_the_map(self):
+        d = tempfile.mkdtemp(dir=self.tmp)
+        with open(os.path.join(d, "results.jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps(self._line()) + "\n")
+        led = proof.new_ledger(self.world.product)
+        proof.ingest_walkthrough(led, self.world, d, "c1", "e")
+        changed = wm.World(self._raw(), "f" * 64)
+        before = json.dumps(led, sort_keys=True)
+        d2 = tempfile.mkdtemp(dir=self.tmp)
+        with open(os.path.join(d2, "results.jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps(self._line(runId="r2", at="2026-12-02T00:00:00Z")) + "\n")
+        with self.assertRaises(proof.LedgerError):
+            proof.ingest_walkthrough(led, changed, d2, "c1", "e")
+        self.assertEqual(json.dumps(led, sort_keys=True), before)
+
+    def test_cycle_refuses_a_state_folder_from_another_map(self):
+        state = os.path.join(self.tmp, "state-map")
+        r0 = subprocess.run([sys.executable, LAB, "ingest", "walkthrough", os.path.join(SAMPLE, "walkthrough"),
+                             "--world", WORLD, "--state", state, "--commit", "c1", "--env", "e"],
+                            capture_output=True, text=True)
+        self.assertEqual(r0.returncode, 0, r0.stdout + r0.stderr)
+        changed = os.path.join(self.tmp, "world-changed.json")
+        raw = self._raw()
+        raw["title"] = raw.get("title", "") + " (changed)"
+        with open(changed, "w", encoding="utf-8") as f:
+            json.dump(raw, f)
+        r = subprocess.run([sys.executable, LAB, "cycle", changed, "--state", state, "--commit", "c1"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("another version of the map", r.stdout)
+
+    def test_a_plain_word_in_a_title_does_not_name_a_cell(self):
+        def plain(report):
+            spec = report["suites"][0]["specs"][0]
+            spec["tags"] = []
+            spec["title"] = "see cell:S1/start_trial for details"
+        led, run = self._pw(plain)
+        self.assertFalse(any(o["cell"] == "S1/start_trial" for o in led["observations"]))
+
+    def test_a_name_given_twice_in_one_object_is_refused(self):
+        bad = os.path.join(self.tmp, "dup-world.json")
+        with open(WORLD, encoding="utf-8") as f:
+            text = f.read()
+        with open(bad, "w", encoding="utf-8") as f:
+            f.write(text.replace('"schema"', '"product": "other", "schema"', 1))
+        with self.assertRaises(wm.WorldError):
+            wm.compile_file(bad)
+        d = tempfile.mkdtemp(dir=self.tmp)
+        with open(os.path.join(d, "results.jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps(self._line()) + "\n")
+            f.write('{"step": "S1", "runId": "r1", "outcome": "PASS", "outcome": "FAIL", '
+                    '"observed": 1, "at": "2026-12-02T00:00:00Z"}\n')
+        led = proof.new_ledger(self.world.product)
+        with self.assertRaises(proof.LedgerError):
+            proof.ingest_walkthrough(led, self.world, d, "c1", "e")
+
+    def test_an_outcome_table_must_map_to_known_results(self):
+        for table in ({"PASS": "passed"}, {}, ["PASS"], {"PASS": None}):
+            def odd(raw, table=table):
+                raw.setdefault("evidence", {})["outcomes"] = table
+            self._map_refuses(odd, "evidence.outcomes")
+        def not_object(raw):
+            raw["evidence"] = []
+        self._map_refuses(not_object, "evidence must be an object")
 
     def test_a_skipped_test_with_no_tries_is_left_out_quietly(self):
         def skip(report):

@@ -44,6 +44,8 @@ DO NOT DEVIATE from the order. Each step ends on something you can check.
    [references/evidence.md](references/evidence.md) has the commands and the rules.
    *Done when* each ingest prints `INGESTED` and lists no unmapped result you have not
    either mapped or written down as unmapped.
+   One state folder holds results for one version of the map. After you change
+   `world.json`, use a new `--state` folder and ingest the evidence again.
 4. **Cycle.** `$L cycle <world.json> --commit <sha> --surfaces <routes file>`. *Done when*
    it prints the summary and a console path. Exit 1 means the bar is not met, which is the
    normal state; exit 2 means it did not run.

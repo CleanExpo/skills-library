@@ -236,6 +236,8 @@ def ingest_records(led, records, default_ref="", world=None):
     if bad:
         raise LedgerError("nothing recorded; " + "; ".join(bad[:5]))
     added = 0
+    if world is not None:
+        same_map(led, world)
     for n, cell, r in rows:
         added += add(led, cell, r["result"], "document", r["at"], _text(r.get("ref")) or default_ref,
                      note=_text(r.get("note")), env=_text(r.get("env")), lane=_text(r.get("lane")),
@@ -286,7 +288,7 @@ def read_walkthrough(run_dir, outcomes=None):
         if not line.strip():
             continue
         try:
-            rec = json.loads(line)
+            rec = json.loads(line, object_pairs_hook=_strict)
         except ValueError:
             problems.append(f"line {n}: not JSON")
             unsafe.append(n)    # cannot tell what it recorded, so it could be a failure
@@ -337,6 +339,28 @@ def read_walkthrough(run_dir, outcomes=None):
     return steps, problems, hashlib.sha256(blob).hexdigest(), (run_ids.pop() if run_ids else "")
 
 
+def _strict(pairs):
+    out = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"the name {k!r} appears twice in one object")
+        out[k] = v
+    return out
+
+
+def same_map(led, world):
+    """One ledger, one version of the map: results recorded under one map must not be read
+    under another, where a renamed or reused cell would give them a different meaning."""
+    sha = getattr(world, "sha256", "")
+    if not sha:
+        return
+    held = led.get("world_sha256")
+    if held and held != sha:
+        raise LedgerError("this ledger was built on another version of the map (sha256 "
+                          f"{held[:12]} vs {sha[:12]}); start a new --state folder for the changed map")
+    led["world_sha256"] = sha
+
+
 def cell_index(world):
     """Evidence key -> cell. An option may list keys under `keys`; `<state>/ok` is implied."""
     index = {}
@@ -378,6 +402,13 @@ def ingest_walkthrough(led, world, run_dir, commit, env, lane="L3"):
     if not run_id:
         raise LedgerError("no usable record in results.jsonl; nothing ingested")
     index = cell_index(world)
+    clash = [f"line {st['line']} (step {st['key']} means {implied}, cell says {st['cell']})"
+             for st in steps if st["cell"]
+             for implied in [resolve_cell(world, index, st["key"])] if implied and implied != st["cell"]]
+    if clash:
+        raise LedgerError(f"{len(clash)} line(s) name one cell and imply another ({', '.join(clash[:5])}); "
+                          "nothing ingested")
+    same_map(led, world)
     ref = f"{os.path.join(run_dir, 'results.jsonl')} sha256:{digest}"
     lost = [f"line {st['line']} ({st['cell']})" for st in steps
             if st["cell"] and st["cell"] not in world.cells and st["result"] in ("fail", "gap")]
@@ -453,12 +484,13 @@ def read_playwright(report, bad=None):
     for _trail, spec, file in _walk_suites(report.get("suites"), bad):
         title = _text(spec.get("title"))
         tags = spec.get("tags") if isinstance(spec.get("tags"), list) else []
-        words = title.split() + [t for t in tags if isinstance(t, str)]
         for t in _entries(spec.get("tests"), bad):
             named = [_text(a["description"]) for a in _items(t.get("annotations"))
                      if a.get("type") == "cell" and _text(a.get("description"))]
-            named += [w.lstrip("@")[len("cell:"):] for w in words
-                      if w.lstrip("@").startswith("cell:") and w.lstrip("@")[len("cell:"):]]
+            # Title words must be written as @cell:<id>; the report's tag list drops the @.
+            marks = [w for w in title.split() if w.startswith("@cell:")] + \
+                    ["@" + t if t.startswith("cell:") else t for t in tags if isinstance(t, str)]
+            named += [m[len("@cell:"):] for m in marks if m.startswith("@cell:") and m[len("@cell:"):]]
             if len(set(named)) > 1:
                 bad.append("a test naming " + " and ".join(sorted(set(named))))   # one test, one cell
             cell = named[0] if named else ""
@@ -494,7 +526,10 @@ def ingest_playwright(led, world, report_path, run_id, commit, env, lane="L3"):
     """Add one Playwright JSON report to the ledger. Returns a run record for the pack."""
     with open(report_path, "rb") as f:
         blob = f.read()
-    report = json.loads(blob)
+    try:
+        report = json.loads(blob, object_pairs_hook=_strict)
+    except ValueError as e:
+        raise LedgerError(f"{report_path} cannot be read safely ({e}); nothing ingested")
     if not isinstance(report, dict):
         raise LedgerError("a Playwright report must be a JSON object")
     digest = hashlib.sha256(blob).hexdigest()
@@ -536,6 +571,7 @@ def ingest_playwright(led, world, report_path, run_id, commit, env, lane="L3"):
     if left_out:
         raise LedgerError(f"{len(left_out)} test(s) could record a failure that would not be counted "
                           f"({', '.join(left_out[:5])}); fix the report or the cell names, nothing ingested")
+    same_map(led, world)
     added, unmapped, problems = 0, [], []
     for t_index, st in enumerate(steps):
         if not st["cell"] or st["cell"] not in world.cells:

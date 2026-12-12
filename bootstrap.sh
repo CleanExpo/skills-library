@@ -145,7 +145,7 @@ step python3 "$DEST/scripts/install-repo-visibility-guard.py"
 # Codex standalone updater, report only (UNI-3934). `codex update` refuses on the standalone layout, so a new
 # release (and its new models) stays hidden until someone updates by hand. --check writes nothing and exits 3
 # (declined, never a failure) on a machine without that layout or without GitHub. To update: run the script
-# without --check; to undo: --rollback.
+# without --check (it runs Codex's own install.sh at the release tag); to undo: --rollback VERSION.
 step python3 "$DEST/scripts/update-codex-standalone.py" --check
 
 # Parse guard — reports a file left unparseable by a scripted edit, immediately.

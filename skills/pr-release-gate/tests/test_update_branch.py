@@ -403,6 +403,31 @@ class ResignAfterUpdateTests(unittest.TestCase):
         ledger = (fx.state / "ledger.jsonl").read_text().splitlines()
         self.assertEqual(json.loads(ledger[-1])["event"], "resign-after-update")
 
+    def test_a_failed_ledger_append_prints_no_pass_line(self):
+        """UNI-3922: the read-back verify printed PR_RELEASE_GATE_PASS before the ledger
+        append, so a refused carry still showed a PASS line to anyone reading the output."""
+        fx = Fixture(self)
+        fx.advance_main()
+        fx.github_update_branch()
+        original = gate.append_ledger
+
+        def broken(line):
+            raise OSError(28, "No space left on device")
+        gate.append_ledger = broken
+        out, err = io.StringIO(), io.StringIO()
+        old_cwd = os.getcwd()
+        try:
+            with github(fx, GREEN, []), contextlib.redirect_stdout(out), \
+                    contextlib.redirect_stderr(err):
+                rc = gate.resign_after_update(argparse.Namespace(repo_path=str(fx.work)))
+        finally:
+            gate.append_ledger = original
+            os.chdir(old_cwd)
+        self.assertEqual(rc, 2, err.getvalue())
+        self.assertIn("carried receipt NOT issued", err.getvalue())
+        self.assertNotIn("PR_RELEASE_GATE_PASS", out.getvalue())
+        self.assertNotIn("PR_RELEASE_GATE_RESIGNED", out.getvalue())
+
     def test_a_second_update_still_binds_to_the_original_review(self):
         fx = Fixture(self)
         fx.advance_main()

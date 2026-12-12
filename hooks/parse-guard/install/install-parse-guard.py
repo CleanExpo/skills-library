@@ -29,7 +29,10 @@ import shutil
 import sys
 import time
 
-HOME = os.path.expanduser("~")
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib"))
+from hook_entry import home  # noqa: E402  the one home rule (UNI-3643)
+
+HOME = str(home())
 SETTINGS = os.path.join(HOME, ".claude", "settings.json")
 HOOK = os.path.join(HOME, ".claude", "hooks", "parse-guard", "parse_guard.py")
 BASENAME = "parse_guard.py"

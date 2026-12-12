@@ -17,7 +17,9 @@ import unittest
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-INSTALLER = os.path.join(HERE, "install_skill_usage.py")
+sys.path.insert(0, os.path.join(HERE, "..", "..", "..", "hooks", "lib"))
+from hook_entry import home_env  # noqa: E402
+INSTALLER =os.path.join(HERE, "install_skill_usage.py")
 HOOK_SRC = os.path.normpath(os.path.join(HERE, "..", "hooks", "skill_usage.mjs"))
 ENV_CANARY = "CANARY_env_value_z9"
 # No verdict depends on how fast this machine is (UNI-3686). HANG is the one wall-clock limit that
@@ -26,8 +28,7 @@ HANG = 300  # seconds
 THIRD_PARTY = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo third-party"}]}
 
 
-def load(home):
-    os.environ["HOME"] = home
+def load():
     spec = importlib.util.spec_from_file_location("install_skill_usage", INSTALLER)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -36,8 +37,11 @@ def load(home):
 
 class Fixture(unittest.TestCase):
     def setUp(self):
-        self._home = os.environ.get("HOME")
         self.home = tempfile.mkdtemp(prefix="isu-home-")
+        # Both names, put back exactly as they were (set or not) when the test ends (UNI-3643).
+        moved = mock.patch.dict(os.environ, home_env(self.home))
+        moved.start()
+        self.addCleanup(moved.stop)
         hooks = os.path.join(self.home, ".claude", "skills", "skill-selector", "hooks")
         os.makedirs(hooks)
         shutil.copy(HOOK_SRC, hooks)
@@ -47,15 +51,13 @@ class Fixture(unittest.TestCase):
             json.dump({"env": {"SOME_TOKEN": ENV_CANARY}, "model": "x",
                        "hooks": {"PostToolUse": [THIRD_PARTY]}}, f, indent=2)
         os.chmod(self.settings, 0o600)
-        self.mod = load(self.home)
+        self.mod = load()
 
     def tearDown(self):
-        if self._home is not None:
-            os.environ["HOME"] = self._home
         shutil.rmtree(self.home, ignore_errors=True)
 
     def run_cli(self, *args, env_extra=None, timeout=HANG):
-        env = {"HOME": self.home, "PATH": os.environ.get("PATH", "")}
+        env = {**home_env(self.home), "PATH": os.environ.get("PATH", "")}
         env.update(env_extra or {})
         return subprocess.run([sys.executable, INSTALLER, *args], capture_output=True, text=True, env=env,
                               timeout=timeout)

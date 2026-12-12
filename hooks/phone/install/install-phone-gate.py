@@ -55,8 +55,11 @@ import tempfile
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parent.parent          # <repo>/hooks/phone
-DEST = Path.home() / ".claude" / "hooks" / "phone"
-SETTINGS = Path.home() / ".claude" / "settings.json"
+sys.path.insert(0, str(SRC.parent / "lib"))
+from hook_entry import home  # noqa: E402  the one home rule (UNI-3643)
+
+DEST = home() / ".claude" / "hooks" / "phone"
+SETTINGS = home() / ".claude" / "settings.json"
 GATE_FILE = "pretooluse_gate.py"
 
 # The runtime files. Tests stay in the repo -- a machine does not need them to run

@@ -28,8 +28,11 @@ import os
 import shutil
 import sys
 
-HOME = os.path.expanduser("~")
 SRC = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(SRC, "..", "..", "..", "hooks", "lib"))
+from hook_entry import home  # noqa: E402  the one home rule (UNI-3643)
+
+HOME = str(home())
 HOOKS = os.path.join(HOME, ".claude", "hooks")
 SETTINGS = os.path.join(HOME, ".claude", "settings.json")
 

@@ -35,8 +35,11 @@ import shutil
 import sys
 import time
 
-HOME = os.path.expanduser("~")
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "..", "..", "hooks", "lib"))
+from hook_entry import home  # noqa: E402  the one home rule (UNI-3643)
+
+HOME = str(home())
 
 # The single canonical hook. Three levels up: install -> standards-guard -> skills -> repo root.
 SRC = os.path.normpath(os.path.join(

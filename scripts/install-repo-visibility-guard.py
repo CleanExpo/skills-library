@@ -13,9 +13,12 @@ import shutil
 import sys
 
 MARKER = "guard-repo-visibility"
-HOME = os.path.expanduser("~")
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks", "lib"))
+from hook_entry import home  # noqa: E402  the one home rule (UNI-3643)
+
+HOME = str(home())
 SETTINGS = os.path.join(HOME, ".claude", "settings.json")
-SCRIPT = os.path.join(HOME, ".claude", "scripts", "guard-repo-visibility.py")
+SCRIPT =os.path.join(HOME, ".claude", "scripts", "guard-repo-visibility.py")
 EVENT = "SessionStart"
 
 

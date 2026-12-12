@@ -76,6 +76,7 @@ def isolate_mirror_home(test: unittest.TestCase) -> Path:
     yaml_dir = str(Path(yaml.__file__).resolve().parent.parent)
     patch = {"CI_MIRROR_STALE_HOURS": "0",
              "HOME": home.name,
+             "USERPROFILE": home.name,  # Windows reads this one (UNI-3643)
              "PYTHONPATH": os.pathsep.join(p for p in (yaml_dir, os.environ.get("PYTHONPATH")) if p)}
     old = {k: os.environ.get(k) for k in patch}
     os.environ.update(patch)
@@ -327,7 +328,7 @@ class GateTests(unittest.TestCase):
             old_hook.chmod(0o755)
             hook_tmp = home / "tmp"
             hook_tmp.mkdir()
-            env = dict(os.environ, HOME=str(home), TMPDIR=str(hook_tmp))
+            env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), TMPDIR=str(hook_tmp))
             subprocess.run(
                 ["git", "config", "--global", "core.hooksPath", str(prior_hooks)],
                 env=env, check=True,
@@ -370,7 +371,7 @@ class GateTests(unittest.TestCase):
             gate_path.write_text("print('gate')\n")
             settings = home / ".claude/settings.json"
             settings.write_text('{"hooks": {}}\n')
-            env = dict(os.environ, HOME=str(home))
+            env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
             subprocess.run(
                 ["git", "config", "--global", "core.hooksPath", ".githooks"],
                 env=env, check=True,

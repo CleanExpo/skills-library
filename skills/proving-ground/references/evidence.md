@@ -40,6 +40,13 @@ derived from it for one target commit each time; nothing stores "proven".
 
 A run observation must name the run and the commit. The lab refuses one that does not.
 
+Every observation also names the record it came from: the evidence file with its sha256, and
+the line or test try inside it. Only a second reading of the same record is merged, so two
+different results are always two observations, even at the same moment. A walkthrough step,
+pass or fail, that reached no network is recorded as unmeasured. A Playwright try with no start
+time takes the test's last start time; a test with no start time at all is reported as a
+problem and none of its tries count.
+
 ## Statuses
 
 | Status | Meaning | Scenario treatment |

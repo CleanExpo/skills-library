@@ -112,21 +112,21 @@ def replay_matches_the_fast_loop(ctx):
 
 def pass_on_another_commit_is_only_stale(ctx):
     led = proof.new_ledger("x")
-    proof.add(led, "A/ok", "pass", "run", "2026-12-01T00:00:00Z", "r1", run="r1", commit="aaa", env="e")
+    proof.add(led, "A/ok", "pass", "run", "2026-12-01T00:00:00Z", "r1", run="r1", commit="aaa", env="e", source="t1")
     assert proof.status_of(proof.statuses(led, "aaa"), "A/ok") == "proven"
     assert proof.status_of(proof.statuses(led, "bbb"), "A/ok") == "stale"
 
 
 def failure_stands_until_disproven(ctx):
     led = proof.new_ledger("x")
-    proof.add(led, "A/ok", "fail", "run", "2026-12-01T00:00:00Z", "r1", run="r1", commit="aaa", env="e")
+    proof.add(led, "A/ok", "fail", "run", "2026-12-01T00:00:00Z", "r1", run="r1", commit="aaa", env="e", source="t2")
     assert proof.status_of(proof.statuses(led, "bbb"), "A/ok") == "defect", "an old failure was forgotten"
-    proof.add(led, "A/ok", "unmeasured", "run", "2026-12-02T00:00:00Z", "r2", run="r2", commit="bbb", env="e")
+    proof.add(led, "A/ok", "unmeasured", "run", "2026-12-02T00:00:00Z", "r2", run="r2", commit="bbb", env="e", source="t3")
     assert proof.status_of(proof.statuses(led, "bbb"), "A/ok") == "defect", "an unmeasured run cleared a failure"
-    proof.add(led, "A/ok", "pass", "run", "2026-12-03T00:00:00Z", "r3", run="r3", commit="bbb", env="e")
+    proof.add(led, "A/ok", "pass", "run", "2026-12-03T00:00:00Z", "r3", run="r3", commit="bbb", env="e", source="t4")
     assert proof.status_of(proof.statuses(led, "bbb"), "A/ok") == "proven"
-    proof.add(led, "A/ok", "fail", "run", "2026-12-04T00:00:00Z", "r4", run="r4", commit="bbb", env="e")
-    proof.add(led, "A/ok", "pass", "run", "2026-12-05T00:00:00Z", "r5", run="r5", commit="bbb", env="e")
+    proof.add(led, "A/ok", "fail", "run", "2026-12-04T00:00:00Z", "r4", run="r4", commit="bbb", env="e", source="t5")
+    proof.add(led, "A/ok", "pass", "run", "2026-12-05T00:00:00Z", "r5", run="r5", commit="bbb", env="e", source="t6")
     assert proof.status_of(proof.statuses(led, "bbb"), "A/ok") == "flaky"
 
 
@@ -135,7 +135,7 @@ def document_never_proves(ctx):
     proof.ingest_records(led, [{"cell": "A/ok", "result": "pass", "at": "2026-11-29", "ref": "a document"}])
     assert proof.status_of(proof.statuses(led), "A/ok") == "stale"
     try:
-        proof.add(led, "A/ok", "pass", "run", "2026-12-01", "r", run="r", commit="", env="e")
+        proof.add(led, "A/ok", "pass", "run", "2026-12-01", "r", run="r", commit="", env="e", source="t7")
     except proof.LedgerError:
         return
     raise AssertionError("a run with no commit was accepted")
@@ -190,7 +190,7 @@ def evidence_moves_the_band(ctx):
     assert empty["band"]["low"] == 0.0 and empty["vouched"]["share"] == 0.0, "an empty ledger vouched for something"
     led = proof.new_ledger(ctx.world.product)
     for cell in ctx.world.proof_cells():
-        proof.add(led, cell, "pass", "run", "2026-12-01T00:00:00Z", "r1", run="r1", commit=COMMIT, env="e")
+        proof.add(led, cell, "pass", "run", "2026-12-01T00:00:00Z", "r1", run="r1", commit=COMMIT, env="e", source="t8")
     full = sim.simulate(ctx.world, proof.statuses(led, COMMIT), None, journeys=4000, seed=3, exemplars=0)
     assert full["band"]["width"] == 0.0 and full["vouched"]["share"] == 1.0, full["band"]
     assert full["band"]["low"] == empty["band"]["ceiling"], "proving every cell did not reach the ceiling"

@@ -264,6 +264,91 @@ class UnexercisedPass(unittest.TestCase):
         self.assertEqual(s1["result"], "pass")
 
 
+class EveryResultIsKept(unittest.TestCase):
+    """Each source record is its own observation: a failure is never merged away into a pass.
+
+    One test per way evidence enters the ledger (walkthrough, Playwright, document, direct add).
+    """
+
+    def setUp(self):
+        self.world = wm.compile_file(WORLD)
+        self.tmp = tempfile.mkdtemp(prefix="pg-keep-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def _walk(self, recs):
+        d = os.path.join(self.tmp, "walk")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "results.jsonl"), "w", encoding="utf-8") as f:
+            f.write("".join(json.dumps(r) + "\n" for r in recs))
+        return d
+
+    def _pw(self, mutate):
+        with open(REPORT, encoding="utf-8") as f:
+            report = json.load(f)
+        mutate(report)
+        path = os.path.join(self.tmp, "pw.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(report, f)
+        return path
+
+    def test_walkthrough_pass_and_fail_at_the_same_moment_both_count(self):
+        base = {"step": "S1", "runId": "r1", "observed": 1, "at": "2026-12-01T00:00:00Z"}
+        d = self._walk([dict(base, outcome="PASS"), dict(base, outcome="FAIL")])
+        led = proof.new_ledger(self.world.product)
+        proof.ingest_walkthrough(led, self.world, d, "c1", "e")
+        self.assertEqual(len(led["observations"]), 2)
+        self.assertNotEqual(proof.status_of(proof.statuses(led, "c1"), "S1/start_trial"), "proven")
+
+    def test_reading_the_same_walkthrough_twice_adds_nothing_new(self):
+        led = proof.new_ledger(self.world.product)
+        run = os.path.join(SAMPLE, "walkthrough")
+        first = proof.ingest_walkthrough(led, self.world, run, "c1", "e")["added"]
+        again = proof.ingest_walkthrough(led, self.world, run, "c1", "e")["added"]
+        self.assertGreater(first, 0)
+        self.assertEqual(again, 0)
+
+    def test_two_playwright_tests_on_one_cell_at_the_same_moment_both_count(self):
+        def same_moment(report):
+            specs = report["suites"][0]["specs"]
+            twin = json.loads(json.dumps(specs[0]))
+            twin["title"] = "a second check @cell:S1/start_trial"
+            twin["tests"][0]["results"][0]["status"] = "failed"
+            specs.append(twin)
+        led = proof.new_ledger(self.world.product)
+        proof.ingest_playwright(led, self.world, self._pw(same_moment), "pw", "c1", "e")
+        self.assertNotEqual(proof.status_of(proof.statuses(led, "c1"), "S1/start_trial"), "proven")
+
+    def test_a_failed_try_with_no_start_time_is_not_dropped(self):
+        def untimed_failure(report):
+            spec = report["suites"][0]["specs"][0]
+            results = spec["tests"][0]["results"]
+            fail = dict(results[0], status="failed", retry=0)
+            fail.pop("startTime", None)
+            spec["tests"][0]["results"] = [fail, dict(results[0], retry=1)]
+        led = proof.new_ledger(self.world.product)
+        proof.ingest_playwright(led, self.world, self._pw(untimed_failure), "pw", "c1", "e")
+        self.assertNotEqual(proof.status_of(proof.statuses(led, "c1"), "S1/start_trial"), "proven")
+
+    def test_document_pass_and_fail_in_one_place_both_count(self):
+        led = proof.new_ledger(self.world.product)
+        rec = {"cell": "S1/start_trial", "at": "2026-11-29", "ref": "one document"}
+        proof.ingest_records(led, [dict(rec, result="pass"), dict(rec, result="fail")])
+        self.assertEqual(proof.status_of(proof.statuses(led), "S1/start_trial"), "defect")
+
+    def test_a_ledger_from_before_sources_is_not_counted_twice(self):
+        led = proof.new_ledger(self.world.product)
+        run = os.path.join(SAMPLE, "walkthrough")
+        proof.ingest_walkthrough(led, self.world, run, "c1", "e")
+        for o in led["observations"]:
+            o.pop("source")
+        self.assertEqual(proof.ingest_walkthrough(led, self.world, run, "c1", "e")["added"], 0)
+
+    def test_a_run_observation_must_name_its_source_record(self):
+        led = proof.new_ledger(self.world.product)
+        with self.assertRaises(proof.LedgerError):
+            proof.add(led, "S1/start_trial", "pass", "run", "2026-12-01T00:00:00Z", "r", run="r", commit="c")
+
+
 class StarterWorld(unittest.TestCase):
     def test_restoreassist_starter_is_usable_and_never_proven_from_a_document(self):
         world = wm.compile_file(os.path.join(STARTER, "world.json"))

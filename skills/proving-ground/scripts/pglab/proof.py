@@ -64,8 +64,16 @@ def save(led, path):
     os.replace(tmp, path)
 
 
-def add(led, cell, result, basis, at, ref, run="", commit="", env="", note="", lane="", extra=None):
-    """Append one observation. Returns False when the same observation is already there."""
+def add(led, cell, result, basis, at, ref, run="", commit="", env="", note="", lane="", extra=None,
+        source=""):
+    """Append one observation. Returns False when this exact source record is already there.
+
+    The single admission point for evidence. Every observation names the record it came from:
+    `ref` is the evidence file (with its sha256) and `source` the record inside it (a line, a
+    test try). Only a second reading of the same record is merged; two different records are
+    always two observations, whatever their time or result, so a failure can never be folded
+    into a pass. A run observation must name its source record.
+    """
     if result not in RESULTS:
         raise LedgerError(f"result {result!r} is not one of {RESULTS}")
     if basis not in BASES:
@@ -75,14 +83,27 @@ def add(led, cell, result, basis, at, ref, run="", commit="", env="", note="", l
                           "evidence that cannot be tied to a commit proves no release")
     if not at or not ref:
         raise LedgerError("an observation needs a time (at) and a reference (ref) to its evidence")
+    if basis == "run" and not source:
+        raise LedgerError("a run observation needs its source record (a line or a try in the evidence file)")
     obs = {"cell": cell, "result": result, "basis": basis, "at": at, "ref": ref, "run": run,
-           "commit": commit, "env": env, "note": note[:500], "lane": lane}
+           "commit": commit, "env": env, "note": note[:500], "lane": lane, "source": source}
     if extra:
         obs.update(extra)
-    key = (cell, basis, run, at, ref)
     for o in led["observations"]:
-        if (o["cell"], o["basis"], o.get("run", ""), o["at"], o["ref"]) == key:
-            return False
+        if (o["cell"], o["basis"], o.get("run", ""), o["ref"]) != (cell, basis, run, ref):
+            continue
+        if not o.get("source"):
+            # Written before records carried a source: merge only an exact repeat, so re-reading
+            # an old evidence file does not count it twice. Same time and result, so no result
+            # is ever lost by this merge.
+            if (o["at"], o["result"]) == (at, result):
+                return False
+            continue
+        if o["source"] != source:
+            continue
+        if (o["at"], o["result"]) != (at, result):
+            raise LedgerError(f"{ref} {source}: the same record was read with a different result or time")
+        return False
     led["observations"].append(obs)
     return True
 
@@ -142,9 +163,10 @@ def status_of(table, cell):
 def ingest_records(led, records, default_ref=""):
     """Add observations transcribed from a document. They can never count as proven."""
     added = 0
-    for r in records:
+    for n, r in enumerate(records, 1):
         added += add(led, r["cell"], r["result"], "document", r["at"], r.get("ref", default_ref),
-                     note=r.get("note", ""), env=r.get("env", ""), lane=r.get("lane", ""))
+                     note=r.get("note", ""), env=r.get("env", ""), lane=r.get("lane", ""),
+                     source=str(r.get("source") or f"record {n}"))
     return added
 
 
@@ -212,7 +234,7 @@ def read_walkthrough(run_dir, outcomes=None):
             result, note = "unmeasured", ("recorded as " + rec["outcome"] + " but the step reached no network, "
                                           "so nothing was measured. " + note)
         steps.append({
-            "key": rec["step"], "cell": rec.get("cell", ""), "title": str(rec.get("title") or rec["step"]),
+            "line": n, "key": rec["step"], "cell": rec.get("cell", ""), "title": str(rec.get("title") or rec["step"]),
             "outcome": rec["outcome"], "result": result, "note": note[:500], "at": rec["at"],
             "ms": rec.get("ms") if isinstance(rec.get("ms"), (int, float)) else None,
             "url": rec.get("pageUrl") if isinstance(rec.get("pageUrl"), str) else "",
@@ -264,7 +286,7 @@ def ingest_walkthrough(led, world, run_dir, commit, env, lane="L3"):
             unmapped.append(st["key"])
             continue
         added += add(led, cell, st["result"], "run", st["at"], ref, run=run_id, commit=commit, env=env,
-                     note=st["note"], lane=lane)
+                     note=st["note"], lane=lane, source=f"line {st['line']}")
     return {"id": run_id, "kind": "walkthrough", "lane": lane, "commit": commit, "env": env,
             "source": run_dir, "sha256": digest, "steps": steps, "added": added,
             "unmapped": unmapped, "problems": problems}
@@ -311,8 +333,12 @@ def read_playwright(report):
                 if str(att.get("contentType", "")).startswith("image/") and att.get("path"):
                     frame = att["path"]
             err = (last.get("error") or {}).get("message") or ""
-            tries = [{"result": _PW_TRY.get(r.get("status"), "unmeasured"), "at": r.get("startTime") or ""}
-                     for r in results]
+            # A try with no start time takes the test's last known start time rather than being
+            # dropped: dropping a failed try would leave only the pass.
+            fallback = next((r.get("startTime") for r in reversed(results) if r.get("startTime")),
+                            report.get("stats", {}).get("startTime") or "")
+            tries = [{"result": _PW_TRY.get(r.get("status"), "unmeasured"),
+                      "at": r.get("startTime") or fallback, "n": i} for i, r in enumerate(results)]
             final = tries[-1]["result"] if tries else "unmeasured"
             steps.append({
                 "key": f"{file}::{title}", "cell": cell, "title": title,
@@ -332,16 +358,20 @@ def ingest_playwright(led, world, report_path, run_id, commit, env, lane="L3"):
     digest = hashlib.sha256(blob).hexdigest()
     ref = f"{report_path} sha256:{digest}"
     steps = read_playwright(report)
-    added, unmapped = 0, []
-    for st in steps:
+    added, unmapped, problems = 0, [], []
+    for t_index, st in enumerate(steps):
         if not st["cell"] or st["cell"] not in world.cells:
             unmapped.append(st["key"])
             st["cell"] = ""
             continue
+        if any(not tr["at"] for tr in st["tries"]):
+            # No time anywhere: none of this test's tries is counted, so a pass never stands alone.
+            problems.append(f"{st['key']}: a try has no start time; none of its tries counted")
+            continue
         for tr in st["tries"]:
-            if tr["at"]:
-                added += add(led, st["cell"], tr["result"], "run", tr["at"], ref, run=run_id,
-                             commit=commit, env=env, note=st["note"], lane=lane)
+            added += add(led, st["cell"], tr["result"], "run", tr["at"], ref, run=run_id,
+                         commit=commit, env=env, note=st["note"], lane=lane,
+                         source=f"test {t_index} try {tr['n']}")
     return {"id": run_id, "kind": "playwright", "lane": lane, "commit": commit, "env": env,
             "source": report_path, "sha256": digest, "steps": steps, "added": added,
-            "unmapped": unmapped, "problems": []}
+            "unmapped": unmapped, "problems": problems}

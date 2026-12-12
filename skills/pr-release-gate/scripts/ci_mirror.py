@@ -2585,6 +2585,7 @@ class AccountSeal(NamedTuple):
     status: str    # "sealed", "not-sealed" (this host cannot) or "failed" (it did not hold)
     detail: str
     allowed: list  # what stays readable under the account home, for the report
+    hidden: tuple = ()  # (PATH entry, real target) pairs the seal hides; named, never silent
 
 
 def account_home() -> Path:
@@ -2625,6 +2626,7 @@ class _Opened:
         self.files: set[str] = set()  # this one path only: a file, a link, a folder listing
         self.names: set[str] = set()  # existence only: the folders on the way to the above
         self.toolchains: set[str] = set()  # where the installed toolchains really are
+        self.hidden: list[tuple[str, str]] = []  # PATH tools left shut, so a step's miss is named
 
     def holds(self, path: str) -> bool:
         return any(_within(path, tree) for tree in self.trees | self.toolchains)
@@ -2719,6 +2721,8 @@ def _open_path_folder(opened: _Opened, folder: str) -> None:
         near = os.path.dirname(target) == real or not _within(target, opened.home)
         if opened.holds(target) or (near and _compiled_program(target)):
             opened.add(entry.path, whole=False)
+        else:
+            opened.hidden.append((entry.path, target))
 
 
 def account_seal(root: Path, ctx: "Ctx", environ: dict | None = None,
@@ -2791,6 +2795,7 @@ def account_seal(root: Path, ctx: "Ctx", environ: dict | None = None,
         prefix += ["-D", f"{key}={value}"]
     prefix += ["-p", "".join(rules)]
     allowed = sorted(path for path in opened.trees if os.path.exists(path))
+    hidden = list(opened.hidden)
 
     # Asked for whether or not this process can see them: a mirror started inside a sealed
     # step sees none of them, and it too must prove the profile it is about to apply.
@@ -2809,9 +2814,9 @@ def account_seal(root: Path, ctx: "Ctx", environ: dict | None = None,
         return AccountSeal([], "failed", f"the seal over {home} did not hold: {why}. The steps "
                            "ran able to read this account's files, so a test that depends on "
                            "them is not caught here. Run the gate outside any other sandbox",
-                           allowed)
+                           allowed, hidden)
     return AccountSeal(prefix, "sealed", f"steps cannot read {home} except what is listed",
-                       allowed)
+                       allowed, hidden)
 
 
 def playwright_browsers(environ: dict, home: Path, platform: str) -> str | None:
@@ -5052,7 +5057,8 @@ def _mirror(args, root: Path, head: str, out: Path) -> int:
               "push_unmirrored": sum(r["status"] == "SKIP-trigger" for r in results),
               "host_unavailable": len(unavailable),
               "account_files": {"status": ctx.seal.status, "detail": ctx.seal.detail,
-                                "readable_under_home": ctx.seal.allowed},
+                                "readable_under_home": ctx.seal.allowed,
+                                "path_tools_hidden": [list(pair) for pair in ctx.seal.hidden]},
               "host": {"platform": sys.platform, "hostname": socket.gethostname()}}
     STATE.mkdir(parents=True, exist_ok=True)
     # The caller names the path; it does not have to have created the directory. Before
@@ -5073,6 +5079,9 @@ def _mirror(args, root: Path, head: str, out: Path) -> int:
     for r in unavailable:
         print(f"\n--- UNAVAILABLE on {socket.gethostname()} ({sys.platform}) "
               f"{r['workflow']} :: {r['job']} :: {r['step']}\n{r['detail']}")
+    for entry, target in ctx.seal.hidden:
+        print(f"seal: PATH tool hidden from steps: {os.path.basename(entry)} -> {target} "
+              "(install it under one of the open toolchain folders, e.g. ~/.local/opt)")
     print(f"\nCI_MIRROR_{verdict} head={head} steps={len(results)} fails={len(fails)} "
           f"test_gaps={report['test_gaps']} push_unmirrored={report['push_unmirrored']} "
           f"host_unavailable={report['host_unavailable']} "

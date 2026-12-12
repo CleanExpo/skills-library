@@ -366,6 +366,61 @@ def _repo_with_workflow(d: Path, run: str) -> Path:
     return d
 
 
+class HiddenPathToolTests(unittest.TestCase):
+    """UNI-3886. The seal drops a PATH tool whose real target is in a hidden home folder (a
+    `~/.local/bin/pwsh` linking into `~/.local/share/powershell`). Four times a step then failed
+    with a misleading message. The seal must name what it hides. These call the opener
+    directly, so they need no sandbox and run on every host that can make a link."""
+
+    def setUp(self):
+        base = Path(os.path.realpath(tempfile.mkdtemp()))
+        self.addCleanup(shutil.rmtree, base, True)
+        self.home = base / "home"
+        self.bin = self.home / ".local" / "bin"
+        self.bin.mkdir(parents=True)
+
+    def _link(self, name: str, target: Path) -> Path:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.exists():
+            target.write_text("#!/bin/sh\necho installed\n")
+        link = self.bin / name
+        try:
+            link.symlink_to(target)
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f"this host cannot make links: {exc}")
+        return link
+
+    def _open(self, *open_first: Path) -> "mirror._Opened":
+        opened = mirror._Opened(str(self.home))
+        for folder in open_first:
+            opened.add(folder)
+            opened.toolchains.add(os.path.realpath(folder))
+        mirror._open_path_folder(opened, str(self.bin))
+        return opened
+
+    def test_a_link_into_a_hidden_home_folder_is_named(self):
+        target = self.home / ".local" / "share" / "powershell" / "7.6.6" / "pwsh"
+        link = self._link("pwsh", target)
+        opened = self._open()
+        self.assertEqual(opened.hidden, [(str(link), os.path.realpath(target))])
+        self.assertNotIn(str(link), opened.files)
+
+    def test_a_link_into_an_open_toolchain_folder_is_not_named(self):
+        # the control: the same link, once its target is under an open folder, is open
+        opt = self.home / ".local" / "opt"
+        link = self._link("pwsh", opt / "powershell" / "pwsh")
+        opened = self._open(opt)
+        self.assertEqual(opened.hidden, [])
+        self.assertIn(str(link), opened.files)
+
+    def test_a_compiled_program_beside_the_entry_is_not_named(self):
+        program = self.bin / "installed-tool"
+        program.write_bytes(mirror.MACH_O[0] + b"\0" * 16)
+        opened = self._open()
+        self.assertEqual(opened.hidden, [])
+        self.assertIn(str(program), opened.files)
+
+
 @unittest.skipUnless(sys.platform == "darwin", "the seal is macOS sandbox-exec; elsewhere the "
                                                "mirror says not-sealed and only GitHub proves it")
 class AccountFileSealTests(unittest.TestCase):

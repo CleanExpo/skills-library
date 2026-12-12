@@ -44,9 +44,22 @@ written outside the repo, because a tracked file would change the head a receipt
 | `docs/session-handoffs/` | the repo folder may change |
 | `.session-handoff/` | older sessions |
 | `%APPDATA%/Claude/side-session-notes/<session>/` (`AppData/Roaming/Claude/side-session-notes/`) | side sessions, and any worktree whose head must not move |
+| `~/session-handoffs/` | `/session-handoff` outside a repo |
 
 Compare by the time written inside the file, then by file time. Name the file you chose and
 the homes you searched; "no handoff found" is true only for the homes listed.
+
+**Claim it straight after choosing it (UNI-3935).** On 13/12/2026 two sessions resumed one
+handoff and both acted on it. Run, with your own session id:
+
+```bash
+python3 ~/.claude/skills/resume-from-handoff/scripts/handoff_claim.py acquire <handoff-file> --session <your session id>
+```
+
+Exit 0 means the file is yours for two hours (run it again to renew while you work). Exit 2
+means another session holds it and the message names who and until when: stop, report that,
+and do not pick an older handoff to get round it. Exit 3 (damaged claim, no session id, no
+lock) also stops the run. The claim file is the one write allowed before Phase 3 ends.
 
 **0b. Expire old release evidence.** The release gate refuses a review or receipt older than
 `MAX_AGE` (24 h, `skills/pr-release-gate/scripts/pr_release_gate.py`), measured from its own

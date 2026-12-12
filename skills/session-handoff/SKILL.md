@@ -115,6 +115,10 @@ receipt is bound to (a git worktree mid-release), write the file to this session
 auto-mode denial, or a founder-only action) goes on the source-of-truth board as a founder
 card, not only into §7 (`/resume-from-handoff` step 0e gives the card fields).
 
+**Release the handoff you resumed from.** Once the next handoff is saved, run
+`python3 ~/.claude/skills/resume-from-handoff/scripts/handoff_claim.py release <old-handoff-file> --session <your session id>`
+(only the holder can; "NO_CLAIM" is fine). Do it after the save succeeds, never before.
+
 End with: `Handoff complete. Next safe action: <one sentence>.`
 
 ## What the handoff must preserve

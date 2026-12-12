@@ -148,8 +148,7 @@ def cmd_cycle(a):
     pk = pack.build(w, table, result, bar, runs, label=a.label or w.raw.get("label", ""), commit=commit,
                     drift=drift, world_file=a.world)
     stamp = pk["generated_at"].replace(":", "").replace("-", "")[:15]
-    out = os.path.join(sd, "cycles", f"{stamp}-{a.seed}")
-    os.makedirs(out, exist_ok=True)
+    out = pack.new_cycle_dir(sd, stamp, a.seed)
     pack.place_frames(pk, out, embed=a.embed_frames)
     _dump(result, os.path.join(out, "sim.json"))
     _dump(pk, os.path.join(out, "run-pack.json"))

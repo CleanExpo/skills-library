@@ -114,6 +114,23 @@ class MapAgainstProduct(unittest.TestCase):
         self.assertEqual(gates.validate_bar(raw), [])
 
 
+class CycleFolder(unittest.TestCase):
+    """Two cycles started in the same second with the same seed each keep their own folder."""
+
+    def test_second_cycle_in_the_same_second_gets_its_own_folder(self):
+        tmp = tempfile.mkdtemp(prefix="pg-cycles-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        first = pack.new_cycle_dir(tmp, "20261212T101500", 7)
+        with open(os.path.join(first, "run-pack.json"), "w") as f:
+            f.write("first")
+        second = pack.new_cycle_dir(tmp, "20261212T101500", 7)
+        self.assertNotEqual(first, second)
+        self.assertTrue(os.path.isdir(second))
+        with open(os.path.join(first, "run-pack.json")) as f:
+            self.assertEqual(f.read(), "first")
+        self.assertEqual(os.path.dirname(first), os.path.join(tmp, "cycles"))
+
+
 class FramePlacement(unittest.TestCase):
     """A run names its screenshots; only images inside the run's own folder reach the pack."""
 

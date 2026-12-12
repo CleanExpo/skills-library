@@ -26,6 +26,26 @@ def now():
     return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
 
 
+def new_cycle_dir(state_dir, stamp, seed):
+    """Create and return a cycle folder no earlier cycle owns.
+
+    The name is <stamp>-<seed>; a second cycle in the same second with the same seed gets
+    -2, -3 and so on. The folder is created exclusively, so an earlier cycle is never
+    overwritten, even by a run started at the same moment.
+    """
+    base = os.path.join(state_dir, "cycles")
+    os.makedirs(base, exist_ok=True)
+    n = 1
+    while True:
+        name = f"{stamp}-{seed}" if n == 1 else f"{stamp}-{seed}-{n}"
+        path = os.path.join(base, name)
+        try:
+            os.mkdir(path)
+            return path
+        except FileExistsError:
+            n += 1
+
+
 def build(world, table, sim, bar, runs, label="", commit="", drift=None, world_file=""):
     """Assemble the pack dict."""
     states = {}

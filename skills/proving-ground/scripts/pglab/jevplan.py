@@ -108,6 +108,11 @@ def plan(world, out_dir, repo_prefix, sim=None, top=None, usd_per_mtok=0.042):
     os.makedirs(out_dir, exist_ok=True)
     plan_path, manifest_path = os.path.join(out_dir, "plan.json"), os.path.join(out_dir, "manifest-proposal.json")
     shapes.ready_to_save(plan_path, manifest_path)     # before the first card is written
+    # The plan is saved last and is what jev-ingest reads. An earlier plan in this folder stops
+    # matching once the first card is rewritten, so it goes first: a run that stops partway
+    # leaves no plan, never an old plan beside new cards.
+    if os.path.lexists(plan_path):
+        os.remove(plan_path)
     problems, files, questions, states = [], {}, {}, []
     chars = 0
     slug_owner = {}

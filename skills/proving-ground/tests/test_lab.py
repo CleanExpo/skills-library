@@ -1468,6 +1468,19 @@ class AnUnusableInputStopsWithItsReasonNotATraceback(unittest.TestCase):
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertEqual(os.listdir(out), ["plan.json"], "cards were written")
 
+    def test_a_plan_that_stops_partway_leaves_no_plan_beside_new_cards(self):
+        out = os.path.join(self.tmp, "jev")
+        args = ("jev-plan", WORLD, "--state", self.state, "--out", out,
+                "--repo-prefix", "proving-ground/jev", "--top", "3")
+        self.assertEqual(lab(*args).returncode, 0)
+        cards = sorted(os.path.join(dp, n) for dp, _, ns in os.walk(os.path.join(out, "cards")) for n in ns)
+        os.remove(cards[-1])
+        os.makedirs(cards[-1])                      # the last card cannot be saved
+        r = lab(*args)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertNotIn("nothing was written", r.stdout)
+        self.assertFalse(os.path.exists(os.path.join(out, "plan.json")), "an old plan sits beside new cards")
+
     def test_a_save_never_writes_through_a_link_left_beside_the_target(self):
         """A save once wrote to the fixed name "<file>.tmp" first. A link left at that name sent
         the save into another file and destroyed what it held."""

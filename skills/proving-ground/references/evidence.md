@@ -83,7 +83,9 @@ not hold shows only as unmeasured, and if `proof.json` cannot be saved the run l
 as it was. A save keeps the mode of the file it replaces and is on disk before it takes the
 target's name. `jev-ingest` and `calibrate --write` save the policy, then their
 report; if the report cannot be saved the command prints REPORT NOT SAVED, names the policy as
-saved, and exits 2. A cycle writes its own new folder first and points `latest.json` at it last.
+saved, and exits 2. `jev-plan` removes an earlier `plan.json` before its first card, then saves the
+cards, the manifest proposal and the plan last, so a run that stops partway leaves no plan. A cycle
+writes its own new folder first and points `latest.json` at it last.
 
 The tool's own files are read back under the same rule. The ledger is checked observation by
 observation on load, with the same rules as when an observation is added; one bad entry refuses

@@ -65,9 +65,9 @@ def ready_to_save(*paths):
     so the common failures leave every file as it was."""
     for path in paths:
         if os.path.isdir(path):
-            raise IsADirectoryError(f"{path} is a folder, not a file; nothing was written")
+            raise IsADirectoryError(f"{path} is a folder, not a file; it was not saved")
         if not os.path.isdir(os.path.dirname(os.path.abspath(path))):
-            raise FileNotFoundError(f"the folder for {path} does not exist; nothing was written")
+            raise FileNotFoundError(f"the folder for {path} does not exist; it was not saved")
 
 
 def save(path, obj, sort_keys=False):

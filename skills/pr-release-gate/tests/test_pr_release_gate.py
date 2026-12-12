@@ -2084,6 +2084,15 @@ class ReviewReportPersistenceTests(unittest.TestCase):
                 self.assertIsInstance(last["disk_free_gb_start"], float)
                 self.assertEqual(ledger.stat().st_mode & 0o777, 0o600)
                 self.assertIn("PR_RELEASE_GATE_LEDGER appended=", out.getvalue())
+                # UNI-3922: the PASS line is the last word, after the ledger line, so a reader
+                # that stops at PASS has not stopped before the ledger was written.
+                printed = out.getvalue().splitlines()
+                passes = [i for i, l in enumerate(printed) if l.startswith("PR_RELEASE_GATE_PASS")]
+                ledgers = [i for i, l in enumerate(printed)
+                           if l.startswith("PR_RELEASE_GATE_LEDGER")]
+                self.assertEqual(len(passes), 2, printed)
+                self.assertEqual(len(ledgers), 2, printed)
+                self.assertTrue(all(p > g for p, g in zip(passes, ledgers)), printed)
         finally:
             os.umask(old_umask)
 
@@ -2096,12 +2105,18 @@ class ReviewReportPersistenceTests(unittest.TestCase):
             def broken(line):
                 raise OSError(28, "No space left on device")
             gate.append_ledger = broken
+            out = io.StringIO()
             try:
-                with self.assertRaisesRegex(ValueError, "receipt NOT issued: ledger append failed"):
-                    gate.issue(args)
+                with contextlib.redirect_stdout(out):
+                    with self.assertRaisesRegex(ValueError,
+                                                "receipt NOT issued: ledger append failed"):
+                        gate.issue(args)
             finally:
                 gate.append_ledger = original
             self.assertFalse(gate.receipt_path(repo).exists())
+            # UNI-3922: seen on the PC, a refused issue still printed PR_RELEASE_GATE_PASS,
+            # which a reader or a script takes as a pass.
+            self.assertNotIn("PR_RELEASE_GATE_PASS", out.getvalue())
 
     def test_a_verify_failure_after_the_write_removes_the_receipt_too(self):
         """Independent review round 1 (cursor, P1): the unlink covered only the append, so a
@@ -2110,7 +2125,7 @@ class ReviewReportPersistenceTests(unittest.TestCase):
         with self._issuing() as (repo, head, args):
             original = gate.verify_receipt
 
-            def late_failure(root=None, rerun_tests=True, validated=None):
+            def late_failure(root=None, rerun_tests=True, validated=None, **_):
                 raise ValueError("verify failed after the receipt was written")
             gate.verify_receipt = late_failure
             try:

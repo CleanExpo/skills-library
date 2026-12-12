@@ -164,6 +164,44 @@ class Run(unittest.TestCase):
                             for k, a in calls if k == "gh"))
         self.assertIn("state=failure", self._statuses(calls)[0])
 
+    def _run_unreadable(self, state, pr_head):
+        """The file and base-list reads raise: a run that never needs them must not make them."""
+        calls = []
+        pr = {"state": state, "head": {"sha": pr_head, "repo": {"full_name": "CleanExpo/Unite-Group"}},
+              "base": {"ref": "main"}, "changed_files": 1, "node_id": "PR_x", "labels": []}
+
+        def gh(args):
+            calls.append(("gh", args))
+            return pr if args[-1].endswith("/pulls/1493") else {}
+
+        unreadable = tg.pr_merge_ready.ReadError("files unavailable")
+        with mock.patch.object(tg.auto_merge, "gh_json", side_effect=gh), \
+             mock.patch.object(tg.auto_merge, "changed_paths", side_effect=unreadable) as paths, \
+             mock.patch.object(tg.auto_merge, "read_base_file", side_effect=unreadable) as base, \
+             mock.patch.object(tg.auto_merge, "summary"):
+            rc = tg.main(["--repo", "CleanExpo/Unite-Group", "--pr", "1493", "--head", HEAD,
+                          "--event", "opened"])
+        return rc, calls, paths, base
+
+    def test_closed_pr_reads_nothing_more_and_posts_nothing(self):
+        for state in ("closed", "merged"):
+            with self.subTest(state=state):
+                rc, calls, paths, base = self._run_unreadable(state, HEAD)
+                self.assertEqual(rc, 0)
+                paths.assert_not_called()
+                base.assert_not_called()
+                self.assertEqual(self._statuses(calls), [])
+
+    def test_moved_head_posts_failure_without_reading_files(self):
+        rc, calls, paths, base = self._run_unreadable("open", OTHER)
+        self.assertEqual(rc, 0)
+        paths.assert_not_called()
+        base.assert_not_called()
+        st = self._statuses(calls)
+        self.assertEqual(len(st), 1)
+        self.assertIn(f"repos/CleanExpo/Unite-Group/statuses/{HEAD}", st[0])
+        self.assertIn("state=failure", st[0])
+
     def test_bad_head_is_refused_without_posting(self):
         with mock.patch.object(tg.auto_merge, "gh_json") as gh, \
              mock.patch.object(tg.auto_merge, "summary"):

@@ -87,11 +87,16 @@ def decide(f: dict) -> dict:
 
 # --------------------------------------------------------------------------- GitHub I/O
 
-def gather(repo: str, number: int, event: str) -> tuple[dict, dict]:
+def read_pr(repo: str, number: int) -> dict:
     pr = auto_merge.gh_json(["api", f"repos/{repo}/pulls/{number}"])
     if not isinstance(pr, dict):
         raise pr_merge_ready.ReadError("PR is not an object")
-    facts = {
+    return pr
+
+
+def gather(repo: str, number: int, event: str, pr: dict) -> dict:
+    """The facts decide() needs. Read only for an open PR on the event's own head."""
+    return {
         "paths": auto_merge.changed_paths(repo, number, pr.get("changed_files", -1)),
         "tier1_list": auto_merge.read_base_file(repo, tier_classify.DEFAULT_LIST, pr["base"]["ref"]),
         "labels": [lb.get("name") for lb in pr.get("labels") or []],
@@ -99,7 +104,6 @@ def gather(repo: str, number: int, event: str) -> tuple[dict, dict]:
         "event": event,
         "cross_repo": (pr["head"].get("repo") or {}).get("full_name") != repo,
     }
-    return facts, pr
 
 
 def post_status(repo: str, sha: str, state: str, description: str) -> None:
@@ -109,7 +113,9 @@ def post_status(repo: str, sha: str, state: str, description: str) -> None:
 
 
 def run(repo: str, number: int, head: str, event: str) -> int:
-    facts, pr = gather(repo, number, event)
+    # State and head are checked before any file read: a closed PR or a moved head needs no
+    # paths, so an unreadable file list there must not fail the job.
+    pr = read_pr(repo, number)
     if pr.get("state") != "open":
         auto_merge.summary([f"### {repo}#{number}", f"- PR is {pr.get('state')}: nothing to do"])
         return 0
@@ -119,7 +125,7 @@ def run(repo: str, number: int, head: str, event: str) -> int:
         post_status(repo, head, "failure", "head moved: decided again for the new head")
         auto_merge.summary([f"### {repo}#{number}", f"- head moved from {head[:12]}: failure posted"])
         return 0
-    d = decide(facts)
+    d = decide(gather(repo, number, event, pr))
     # The status goes first: if anything after it fails, the gate is already closed.
     post_status(repo, head, d["state"], d["description"])
     lines = [f"### {repo}#{number} head {head[:12]} tier {d['tier']}: {d['state']}",

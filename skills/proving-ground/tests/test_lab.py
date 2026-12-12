@@ -1692,28 +1692,51 @@ class KnownLimitsLeftAfterTheCleanup(unittest.TestCase):
         base = os.path.join(out, "cards")
         return {os.path.join(d, f) for d, _n, fs in os.walk(base) for f in fs if f.endswith(".md")}
 
-    def test_a_new_plan_in_the_same_folder_leaves_no_card_the_plan_does_not_list(self):
+    @staticmethod
+    def _contents(root):
+        found = {}
+        for d, _n, fs in os.walk(root):
+            for f in fs:
+                with open(os.path.join(d, f), "rb") as fh:
+                    found[os.path.join(d, f)] = fh.read()
+        return found
+
+    def _listed(self, out, plan):
+        return {os.path.join(out, *c["path"].split("/")[2:]) for st in plan["states"] for c in st["cards"]}
+
+    def test_a_new_plan_removes_the_cards_the_earlier_plan_listed_and_it_does_not(self):
         world = wm.compile_file(WORLD)
         out = os.path.join(self.tmp, "jev")
         first = jevplan.plan(world, out, "pg/jev")
         self.assertGreater(len(first["states"]), 1)
         later = jevplan.plan(world, out, "pg/jev", top=1)
-        listed = {os.path.join(out, *c["path"].split("/")[2:]) for st in later["states"] for c in st["cards"]}
-        self.assertEqual(self._cards(out), listed)
-        self.assertEqual(later["removed_stale_cards"], len(self._cards_before(first)) - len(listed))
+        self.assertEqual(self._cards(out), self._listed(out, later))
+        self.assertEqual(later["removed_stale_cards"], len(self._listed(out, first)) - len(self._listed(out, later)))
 
-    def _cards_before(self, first):
-        return [c for st in first["states"] for c in st["cards"]]
-
-    def test_a_file_that_is_not_a_card_is_left_alone_when_stale_cards_go(self):
+    def test_a_markdown_file_the_plan_never_listed_survives_a_new_plan(self):
         world = wm.compile_file(WORLD)
         out = os.path.join(self.tmp, "jev")
         first = jevplan.plan(world, out, "pg/jev")
-        note = os.path.join(out, "cards", "README.txt")
-        with open(note, "w", encoding="utf-8") as f:
-            f.write("mine")
+        slug = jevplan._slug(first["states"][-1]["state"])
+        mine = [os.path.join(out, "cards", "README.md"),
+                os.path.join(out, "cards", slug, "my-notes.md")]
+        for path in mine:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("mine")
+        jevplan.plan(world, out, "pg/jev", top=1)      # drops the last state's cards
+        for path in mine:
+            self.assertTrue(os.path.exists(path), path)
+        self.assertTrue(os.path.isdir(os.path.join(out, "cards", slug)), "a folder that still holds a file stays")
+
+    def test_with_no_readable_earlier_plan_nothing_is_removed(self):
+        world = wm.compile_file(WORLD)
+        out = os.path.join(self.tmp, "jev")
+        first = jevplan.plan(world, out, "pg/jev")
+        before = self._cards(out)
+        with open(os.path.join(out, "plan.json"), "w", encoding="utf-8") as f:
+            f.write("{not json")
         jevplan.plan(world, out, "pg/jev", top=1)
-        self.assertTrue(os.path.exists(note))
+        self.assertLessEqual(before, self._cards(out))
 
     # 2. a planted link --------------------------------------------------------------------------
     def test_a_linked_cards_folder_cannot_send_cards_outside_the_out_folder(self):
@@ -1727,52 +1750,61 @@ class KnownLimitsLeftAfterTheCleanup(unittest.TestCase):
             jevplan.plan(world, out, "pg/jev")
         self.assertEqual(os.listdir(outside), [])
 
-    def test_a_linked_card_folder_for_one_state_cannot_send_cards_outside(self):
+    def test_one_linked_state_folder_stops_the_plan_before_anything_is_written_or_removed(self):
         world = wm.compile_file(WORLD)
         out = os.path.join(self.tmp, "jev")
+        first = jevplan.plan(world, out, "pg/jev")
+        snapshot = self._contents(out)
+        slugs = [jevplan._slug(st["state"]) for st in first["states"]]
+        victim = os.path.join(out, "cards", slugs[-1])
         outside = os.path.join(self.tmp, "outside")
         os.makedirs(outside)
-        os.makedirs(os.path.join(out, "cards"))
-        for sid in world.state_ids:
-            os.symlink(outside, os.path.join(out, "cards", jevplan._slug(sid)))
+        shutil.rmtree(victim)
+        os.symlink(outside, victim)
         with self.assertRaisesRegex(ValueError, "link"):
             jevplan.plan(world, out, "pg/jev")
         self.assertEqual(os.listdir(outside), [])
+        after = self._contents(out)
+        gone = {p for p in snapshot if p.startswith(victim + os.sep)}
+        self.assertEqual({p: v for p, v in snapshot.items() if p not in gone}, after,
+                         "a refused plan wrote or removed a file")
 
-    # 3. a crash between the temporary file and the rename; the folder entry ---------------------
+    # 3. a killed save; the folder entry -----------------------------------------------------------
     def _old(self, path, hours=3):
         t = os.path.getmtime(path) - hours * 3600
         os.utime(path, (t, t))
 
-    def test_a_save_clears_the_temporary_file_a_killed_save_left_for_the_same_name(self):
+    def test_a_save_never_removes_a_temporary_looking_file_it_did_not_make(self):
         from pglab import shapes
-        target = os.path.join(self.tmp, "x.json")
-        left = os.path.join(self.tmp, ".x.json.ab12_cd3.tmp")
-        other_name = os.path.join(self.tmp, ".y.json.ab12_cd3.tmp")
-        odd_name = os.path.join(self.tmp, ".x.json.notrandom.tmp")
-        young = os.path.join(self.tmp, ".x.json.young123.tmp")
-        for p in (left, other_name, odd_name, young):
-            with open(p, "wb") as f:
-                f.write(b"half")
-        for p in (left, other_name, odd_name):
-            self._old(p)
-        shapes.save(target, {"a": 1})
-        self.assertFalse(os.path.exists(left))
-        self.assertTrue(os.path.exists(other_name), "another file's leftover is not this save's to remove")
-        self.assertTrue(os.path.exists(odd_name), "only names this tool makes are removed")
-        self.assertTrue(os.path.exists(young), "a recent file may belong to a save still running")
+        names = [".x.json.personal.tmp", ".x.json.ab12_cd3.tmp", ".x.json.young123.tmp"]
+        for name in names:
+            path = os.path.join(self.tmp, name)
+            with open(path, "wb") as f:
+                f.write(b"mine")
+            self._old(path)
+        shapes.save(os.path.join(self.tmp, "x.json"), {"a": 1})
+        for name in names:
+            self.assertTrue(os.path.exists(os.path.join(self.tmp, name)), name)
 
-    def test_a_save_flushes_the_folder_entry_to_disk(self):
+    def test_a_save_flushes_the_folder_entry_after_the_rename(self):
         from pglab import shapes
-        seen = []
-        real = os.fsync
+        try:
+            os.close(os.open(self.tmp, os.O_RDONLY))
+        except OSError:
+            self.skipTest("this platform cannot open a folder to flush it")
+        events = []
+        real_sync, real_replace = os.fsync, os.replace
 
-        def spy(fd):
-            seen.append(stat.S_ISDIR(os.fstat(fd).st_mode))
-            return real(fd)
-        with mock.patch.object(os, "fsync", spy):
+        def spy_sync(fd):
+            events.append("folder" if stat.S_ISDIR(os.fstat(fd).st_mode) else "file")
+            return real_sync(fd)
+
+        def spy_replace(a, b):
+            events.append("rename")
+            return real_replace(a, b)
+        with mock.patch.object(os, "fsync", spy_sync), mock.patch.object(os, "replace", spy_replace):
             shapes.save(os.path.join(self.tmp, "y.json"), {"a": 1})
-        self.assertIn(True, seen, "no fsync on the folder after the rename")
+        self.assertEqual(events, ["file", "rename", "folder"])
 
     # 4. a mistyped console path -----------------------------------------------------------------
     def test_a_console_path_that_does_not_exist_stops_the_cycle(self):
@@ -1799,17 +1831,63 @@ class KnownLimitsLeftAfterTheCleanup(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertFalse(os.path.exists(state))
 
+    def test_a_state_path_that_is_a_file_still_stops_a_read_only_command(self):
+        state = os.path.join(self.tmp, "state-is-a-file")
+        with open(state, "w", encoding="utf-8") as f:
+            f.write("x")
+        for args in (("journey", WORLD, "--state", state, "--id", "1"),
+                     ("jev-plan", WORLD, "--state", state, "--out", os.path.join(self.tmp, "jev"),
+                      "--repo-prefix", "pg/jev")):
+            with self.subTest(args[0]):
+                r = lab(*args)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn("NOT RUN", r.stdout)
+
     # 6. a cycle that fails part way --------------------------------------------------------------
-    def test_a_cycle_that_fails_after_its_folder_is_made_leaves_no_folder(self):
+    def _cycle_in_process(self, state):
         import lab as lab_module
-        state = os.path.join(self.tmp, "state")
-        with mock.patch.object(pack, "write_events", side_effect=OSError("disk full")), \
-                contextlib.redirect_stdout(io.StringIO()) as out:
+        with contextlib.redirect_stdout(io.StringIO()) as out:
             rc = lab_module.main(["cycle", WORLD, "--state", state, "--journeys", "50"])
-        self.assertEqual(rc, 2, out.getvalue())
+        return rc, out.getvalue()
+
+    def test_a_cycle_that_fails_before_it_is_published_removes_only_what_it_wrote(self):
+        state = os.path.join(self.tmp, "state")
         cycles = os.path.join(state, "cycles")
-        self.assertEqual(os.listdir(cycles) if os.path.isdir(cycles) else [], [])
+
+        def fail(path, _pack):
+            with open(os.path.join(os.path.dirname(path), "notes.txt"), "w", encoding="utf-8") as f:
+                f.write("someone else's file")
+            raise OSError("disk full")
+        with mock.patch.object(pack, "write_events", side_effect=fail):
+            rc, shown = self._cycle_in_process(state)
+        self.assertEqual(rc, 2, shown)
+        (folder,) = os.listdir(cycles)
+        self.assertEqual(os.listdir(os.path.join(cycles, folder)), ["notes.txt"])
         self.assertFalse(os.path.exists(os.path.join(state, "latest.json")))
+
+    def test_a_cycle_that_fails_with_nothing_else_in_its_folder_leaves_no_folder(self):
+        state = os.path.join(self.tmp, "state")
+        with mock.patch.object(pack, "write_events", side_effect=OSError("disk full")):
+            rc, shown = self._cycle_in_process(state)
+        self.assertEqual(rc, 2, shown)
+        self.assertEqual(os.listdir(os.path.join(state, "cycles")), [])
+        self.assertFalse(os.path.exists(os.path.join(state, "latest.json")))
+
+    def test_an_error_after_the_cycle_is_published_leaves_it_whole(self):
+        from pglab import shapes
+        state = os.path.join(self.tmp, "state")
+        real = shapes._sync_folder
+
+        def late(folder):
+            real(folder)
+            if os.path.exists(os.path.join(folder, "latest.json")):
+                raise OSError("closing the folder failed")
+        with mock.patch.object(shapes, "_sync_folder", late):
+            rc, shown = self._cycle_in_process(state)
+        self.assertEqual(rc, 2, shown)
+        with open(os.path.join(state, "latest.json"), encoding="utf-8") as f:
+            named = json.load(f)["cycle"]
+        self.assertTrue(os.path.isfile(os.path.join(named, "sim.json")), "the published cycle was removed")
 
     # 7. a persona's fixed tags --------------------------------------------------------------------
     def test_a_fixed_list_with_anything_but_text_is_refused(self):

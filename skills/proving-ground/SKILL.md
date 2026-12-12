@@ -146,6 +146,16 @@ not be able to mistake a simulated figure for a measured one.
 10. **Merging, production, spend, secrets and visual acceptance are Phill's.** Park them;
     never act on them.
 
+## Known limits of the tool
+
+- The lab deletes only what it can show it wrote: the cards the previous `plan.json` in the same
+  folder listed, and the files and folders it recorded while a cycle was being written. It never
+  deletes by name, age or pattern, and never after a result is published.
+- A temporary file left by a save that was killed (SIGKILL, power cut) is not removed
+  automatically. It is a hidden `.<name>.<random>.tmp` file beside the target; delete it by hand.
+- `jev-plan` and `cycle` do not check that the `--out` or `--state` folder itself, or its parents,
+  are not links; only the folders the tool makes inside them are checked.
+
 ## Provenance
 
 Method and sources are in [references/method.md](references/method.md). The Jev seat follows

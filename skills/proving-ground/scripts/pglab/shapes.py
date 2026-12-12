@@ -8,15 +8,13 @@ count as evidence.
 """
 from __future__ import annotations
 
+import contextlib
 import datetime
 import hashlib
 import json
 import math
 import os
-import re
-import stat
 import tempfile
-import time
 
 
 def strict_object(pairs):
@@ -85,6 +83,47 @@ def save_text(path, text):
     save_bytes(path, text.encode("utf-8"))
 
 
+_journals = []
+
+
+@contextlib.contextmanager
+def recording():
+    """Collect every path this tool publishes or makes (through save_bytes and make_folders) while
+    the block runs. A command that has to undo its own partial work removes exactly these and
+    nothing else: it never deletes what it cannot show it created."""
+    log = []
+    _journals.append(log)
+    try:
+        yield log
+    finally:
+        _journals.remove(log)
+
+
+def _record(path):
+    for log in _journals:
+        log.append(os.path.abspath(path))
+
+
+def make_folders(path):
+    """Like os.makedirs(path, exist_ok=True), recording each folder it makes."""
+    path = os.path.abspath(path)
+    missing = []
+    while not os.path.isdir(path):
+        missing.append(path)
+        parent = os.path.dirname(path)
+        if parent == path:
+            break
+        path = parent
+    for folder in reversed(missing):
+        try:
+            os.mkdir(folder)
+        except FileExistsError:
+            if not os.path.isdir(folder):
+                raise
+            continue
+        _record(folder)
+
+
 def save_bytes(path, data):
     """The one place this tool writes a file. Nothing else opens a file for writing (a test reads
     every module to hold that), so the rules below cover every file the tool leaves behind.
@@ -96,7 +135,6 @@ def save_bytes(path, data):
     target itself rather than writing through it. On any failure only the new file is removed.
     """
     ready_to_save(path)
-    _clear_killed_saves(path)
     fd, tmp = tempfile.mkstemp(prefix=f".{os.path.basename(path)}.", suffix=".tmp",
                                dir=os.path.dirname(os.path.abspath(path)))
     try:
@@ -106,6 +144,7 @@ def save_bytes(path, data):
             os.fsync(f.fileno())           # on disk before it takes the target's name
         os.chmod(tmp, _mode_for(path))     # mkstemp makes 0600
         os.replace(tmp, path)
+        _record(path)                      # the moment it is published, before anything can fail
     except BaseException:
         try:
             os.remove(tmp)
@@ -129,34 +168,6 @@ def _sync_folder(folder):
         pass
     finally:
         os.close(fd)
-
-
-# Age after which a leftover temporary file counts as a killed save, not one still running.
-_KILLED_AFTER_SECONDS = 3600
-
-
-def _clear_killed_saves(path):
-    """A save killed between mkstemp and os.replace (SIGKILL, power cut) leaves its hidden
-    ".<name>.<8 characters>.tmp" file. The next save of the same name removes such a file once it
-    is an hour old: a younger one may belong to a save still running. Only a regular file with
-    exactly this shape and this target name is touched."""
-    folder, base = os.path.split(os.path.abspath(path))
-    shape = re.compile(r"^\." + re.escape(base) + r"\.[a-z0-9_]{8}\.tmp$")
-    try:
-        names = os.listdir(folder)
-    except OSError:
-        return
-    now = time.time()
-    for name in names:
-        if not shape.match(name):
-            continue
-        leftover = os.path.join(folder, name)
-        try:
-            st = os.lstat(leftover)
-            if stat.S_ISREG(st.st_mode) and now - st.st_mtime > _KILLED_AFTER_SECONDS:
-                os.remove(leftover)
-        except OSError:
-            pass
 
 
 def utc_now():

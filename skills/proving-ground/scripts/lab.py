@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import shutil
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -54,6 +53,8 @@ def _state_dir(args, product, create=True):
     d = args.state or os.path.join(os.path.expanduser("~"), ".local", "state", "proving-ground", product)
     if create:
         os.makedirs(d, exist_ok=True)
+    elif os.path.exists(d) and not os.path.isdir(d):
+        raise NotADirectoryError(f"{d} is not a folder")
     return d
 
 
@@ -131,6 +132,26 @@ def summary_lines(w, pk, where=""):
     return lines
 
 
+def _undo(cycle_dir, made):
+    """Remove exactly the files and folders in `made` (what shapes recorded this cycle writing),
+    newest first, then the cycle folder itself only if that leaves it empty."""
+    root = os.path.abspath(cycle_dir) + os.sep
+    for path in reversed(made):
+        if not path.startswith(root):
+            continue
+        try:
+            if os.path.isdir(path) and not os.path.islink(path):
+                os.rmdir(path)
+            else:
+                os.remove(path)
+        except OSError:
+            pass
+    try:
+        os.rmdir(cycle_dir)
+    except OSError:
+        pass
+
+
 def cmd_cycle(a):
     w = _world(a.world)
     bar_problems = gates.validate_bar(w.raw)
@@ -164,23 +185,27 @@ def cmd_cycle(a):
     shapes.ready_to_save(latest)          # before the cycle folder or any file in it is made
     stamp = pk["generated_at"].replace(":", "").replace("-", "")[:15]
     out = pack.new_cycle_dir(sd, stamp, a.seed)
-    try:
-        pack.place_frames(pk, out, embed=a.embed_frames)
-        shapes.save(os.path.join(out, "sim.json"), result)
-        shapes.save(os.path.join(out, "run-pack.json"), pk)
-        pack.write_events(os.path.join(out, "events.jsonl"), pk)
-        where = ""
-        if template:
-            where = os.path.join(out, "console.html")
-            pack.write_console(template, pk, where)
-        lines = summary_lines(w, pk, where)
-        shapes.save_text(os.path.join(out, "summary.txt"), "\n".join(lines) + "\n")
-        # Last: latest.json names this cycle only once every file in it is written.
-        shapes.save(latest, {"cycle": out, "generated_at": pk["generated_at"], "commit": commit})
-    except BaseException:
-        # A folder no latest.json names would only be clutter beside the real cycles: take it away.
-        shutil.rmtree(out, ignore_errors=True)
-        raise
+    with shapes.recording() as made:
+        try:
+            pack.place_frames(pk, out, embed=a.embed_frames)
+            shapes.save(os.path.join(out, "sim.json"), result)
+            shapes.save(os.path.join(out, "run-pack.json"), pk)
+            pack.write_events(os.path.join(out, "events.jsonl"), pk)
+            where = ""
+            if template:
+                where = os.path.join(out, "console.html")
+                pack.write_console(template, pk, where)
+            lines = summary_lines(w, pk, where)
+            shapes.save_text(os.path.join(out, "summary.txt"), "\n".join(lines) + "\n")
+            # Last: latest.json names this cycle only once every file in it is written.
+            shapes.save(latest, {"cycle": out, "generated_at": pk["generated_at"], "commit": commit})
+        except BaseException:
+            # Before latest.json is published the cycle is nobody's; after it, it is a result and
+            # stays whatever fails next. Only what this run made is removed, never the folder as
+            # a whole: anything else in it is not ours to delete.
+            if os.path.abspath(latest) not in made:
+                _undo(out, made)
+            raise
     print("\n".join(lines))
     return 0 if bar["met"] else 1
 

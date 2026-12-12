@@ -232,7 +232,7 @@ def place_frames(pack, out_dir, embed=False, max_embed_bytes=6_000_000):
             else:
                 rel = os.path.join("frames", f"{ri:02d}", f"{n:03d}{ext}")
                 dst = os.path.join(out_dir, rel)
-                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shapes.make_folders(os.path.dirname(dst))
                 if os.path.abspath(src) != os.path.abspath(dst):
                     with open(src, "rb") as f:
                         shapes.save_bytes(dst, f.read())

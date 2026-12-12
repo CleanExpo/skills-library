@@ -36,40 +36,72 @@ RESERVE_USD = 0.002688         # jev_platform reserves this per attempt (64,000 
 # Text the estate's boundary refuses even when approved. Checked here so a plan fails early.
 _REFUSED = re.compile(r"\biicrc\b|standards australia", re.I)
 _SAFE = re.compile(r"[^A-Za-z0-9_.-]+")
+_SAFE_CARD = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*\.md$")
 
 
 def _slug(text):
     return _SAFE.sub("-", text).strip("-") or "all"
 
 
-def _real_folder(root, *parts):
-    """Make (if needed) and return a folder inside root, refusing a link anywhere on the way. A
-    link planted where a card folder belongs would carry the cards to wherever it points."""
+def _refuse_link(root, *parts):
+    """Refuse a link anywhere on the way from root to a card folder. A link planted where a card
+    folder belongs would carry the cards to wherever it points."""
     path = root
     for part in parts:
         path = os.path.join(path, part)
         if os.path.islink(path):
             raise ValueError(f"{path} is a link, not a folder; the plan does not write through links. "
                              "Remove the link or choose another --out folder")
-        os.makedirs(path, exist_ok=True)
     return path
 
 
-def _clear_stale_cards(out_dir, keep):
-    """Remove every card (.md file) under out_dir/cards that the new plan does not list, then any
-    folder that empties. The folder is the tool's own: a card left from an earlier plan would still
-    match a state's glob and be sent to Jev though neither plan.json nor the manifest names it.
-    Only .md files are touched, links are removed as links and never followed. Returns the count."""
-    base = os.path.join(out_dir, "cards")
+def _real_folder(root, *parts):
+    """Make (if needed) and return a folder inside root, refusing a link on the way."""
+    path = _refuse_link(root, *parts)
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def _earlier_cards(out_dir, plan_path):
+    """The card files the PREVIOUS plan in this folder listed, as {path: folder}. Only what that
+    plan.json says the tool wrote is ever a candidate for removal: if it is missing, unreadable or
+    not a plan of this tool, nothing is. Names are rebuilt from the last two parts of each listed
+    path, and anything that is not a plain <folder>/<name>.md of the tool's own spelling is ignored."""
+    try:
+        earlier = shapes.load_json_bytes(plan_path)[0]
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(earlier, dict) or earlier.get("schema") != SCHEMA:
+        return {}
+    found = {}
+    for st in shapes.items(earlier.get("states")):
+        for card in shapes.items(st.get("cards")):
+            path = card.get("path")
+            parts = path.split("/") if isinstance(path, str) else []
+            if len(parts) >= 2 and _slug(parts[-2]) == parts[-2] and parts[-2] not in (".", "..") \
+                    and _SAFE_CARD.match(parts[-1]):
+                found[os.path.join(out_dir, "cards", parts[-2], parts[-1])] = os.path.join(out_dir, "cards", parts[-2])
+    return found
+
+
+def _remove_earlier_cards(earlier, keep):
+    """Remove the earlier plan's cards that the new plan does not write again, then each folder
+    that held them if it is now empty. Nothing else is touched. Returns how many cards went."""
     removed = 0
-    for dirpath, dirnames, names in os.walk(base, topdown=False):
-        for name in names:
-            full = os.path.join(dirpath, name)
-            if name.endswith(".md") and full not in keep:
-                os.remove(full)
+    for path in earlier:
+        if path in keep:
+            continue
+        try:
+            if os.path.isfile(path) or os.path.islink(path):
+                os.remove(path)
                 removed += 1
-        if dirpath != base and not os.listdir(dirpath):
-            os.rmdir(dirpath)
+        except OSError:
+            pass
+    for folder in {f for f in earlier.values()}:
+        try:
+            os.rmdir(folder)                 # fails, harmlessly, unless it is empty
+        except OSError:
+            pass
     return removed
 
 
@@ -137,12 +169,17 @@ def plan(world, out_dir, repo_prefix, sim=None, top=None, usd_per_mtok=0.042):
     "proving-ground/jev". Paths in the plan and the proposal use it.
     """
     os.makedirs(out_dir, exist_ok=True)
-    _real_folder(out_dir, "cards")                       # a linked cards folder stops the plan here
+    # Every card folder is checked before anything is read, written or removed, so a refused plan
+    # leaves the folder exactly as it was.
+    _refuse_link(out_dir, "cards")
+    for s_ in decision_states(world, sim, top):
+        _refuse_link(out_dir, "cards", _slug(world.state_ids[s_]))
     plan_path, manifest_path = os.path.join(out_dir, "plan.json"), os.path.join(out_dir, "manifest-proposal.json")
     shapes.ready_to_save(plan_path, manifest_path)     # before the first card is written
     # The plan is saved last and is what jev-ingest reads. An earlier plan in this folder stops
     # matching once the first card is rewritten, so it goes first: a run that stops partway
     # leaves no plan, never an old plan beside new cards.
+    earlier = _earlier_cards(out_dir, plan_path)         # read before the plan goes
     if os.path.lexists(plan_path):
         os.remove(plan_path)
     problems, files, questions, states, written = [], {}, {}, [], set()
@@ -194,7 +231,7 @@ def plan(world, out_dir, repo_prefix, sim=None, top=None, usd_per_mtok=0.042):
         states.append({"state": sid, "glob": f"{repo_prefix}/cards/{_slug(sid)}/*.md", "templates": ids,
                        "orders": orders, "cards": cards,
                        "max_usd": round(len(cards) * RESERVE_USD + 0.01, 4)})
-    removed = _clear_stale_cards(out_dir, written)
+    removed = _remove_earlier_cards(earlier, written)
     n_cards = sum(len(st["cards"]) for st in states)
     tokens = int(chars / 3) + 1                       # deliberately high: about 4 characters a token
     out = {

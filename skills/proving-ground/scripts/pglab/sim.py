@@ -97,8 +97,19 @@ class _Tables:
             if set(probs) != set(ids):
                 raise ValueError(f"policy cell {W.policy_key(p, s, values)} names options "
                                  f"{sorted(probs)} but the world has {sorted(ids)}")
+            if cell.get("source") not in SOURCES:
+                raise ValueError(f"policy cell {W.policy_key(p, s, values)} must say where its numbers came "
+                                 f"from (source: {', '.join(SOURCES)}); nothing is assumed observed")
+            if not all(isinstance(probs[i], (int, float)) and not isinstance(probs[i], bool)
+                       and math.isfinite(probs[i]) and probs[i] >= 0 for i in ids):
+                raise ValueError(f"policy cell {W.policy_key(p, s, values)}: every weight must be a "
+                                 "number of 0 or more")
+            n = cell.get("n")
+            if cell["source"] == "observed" and (not isinstance(n, int) or isinstance(n, bool) or n < 1):
+                raise ValueError(f"policy cell {W.policy_key(p, s, values)} says observed but gives no "
+                                 "whole count n of observed decisions")
             weights = [float(probs[i]) for i in ids]
-            source = SOURCES.index(cell.get("source", "observed"))
+            source = SOURCES.index(cell["source"])
         total = sum(weights)
         if total <= 0:
             raise ValueError(f"{W.policy_key(p, s, values)}: every option has weight 0, "

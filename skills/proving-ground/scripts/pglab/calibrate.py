@@ -13,6 +13,7 @@ from __future__ import annotations
 import datetime
 import json
 
+from . import world as _world
 from .sim import POLICY_SCHEMA, _Tables
 
 
@@ -23,10 +24,21 @@ def read_observed(path):
         for n, line in enumerate(f, 1):
             if not line.strip():
                 continue
-            r = json.loads(line)
+            r = json.loads(line, object_pairs_hook=_world.strict_object)
+            if not isinstance(r, dict):
+                raise ValueError(f"{path} line {n}: not an object")
             for field in ("persona", "state", "option"):
-                if not isinstance(r.get(field), str):
+                if not isinstance(r.get(field), str) or not r[field].strip():
                     raise ValueError(f"{path} line {n}: needs a text {field}")
+            count = r.get("n", 1)
+            if not isinstance(count, int) or isinstance(count, bool) or count < 1:
+                raise ValueError(f"{path} line {n}: n must be a whole count of 1 or more, not {count!r}")
+            traits = r.get("traits", {})
+            if not isinstance(traits, dict) or not all(isinstance(k, str) and isinstance(v, str)
+                                                       for k, v in traits.items()):
+                raise ValueError(f"{path} line {n}: traits must map trait names to text values")
+            if "source" in r and not isinstance(r["source"], str):
+                raise ValueError(f"{path} line {n}: source must be text")
             extra = set(r) - {"persona", "state", "option", "n", "traits", "source"}
             if extra:
                 raise ValueError(f"{path} line {n}: unexpected field(s) {sorted(extra)}; an observed "
@@ -74,12 +86,20 @@ def calibrate(world, policy, rows, min_n=30):
         ids = [op.id for op in W.options[s]]
         if r["option"] not in ids:
             raise ValueError(f"observed row names option {r['option']!r}, which {r['state']} does not have")
+        count = r.get("n", 1)
+        if not isinstance(count, int) or isinstance(count, bool) or count < 1:
+            raise ValueError(f"observed row n must be a whole count of 1 or more, not {count!r}")
         traits = r.get("traits") or {}
+        if not isinstance(traits, dict):
+            raise ValueError("observed row traits must map trait names to values")
+        for a, v in traits.items():
+            if a not in W.axes or v not in W.axis_values[W.axes.index(a)]:
+                raise ValueError(f"observed row names trait {a}={v!r}, which the world does not have")
         have_all = all(W.axes[a] in traits for a in W.rel_axes[s])
         sig = ",".join(f"{W.axes[a]}={traits[W.axes[a]]}" for a in W.rel_axes[s]) if have_all else None
         key = (p, s, sig, json.dumps({a: traits[a] for a in sorted(traits)}))
         g = groups.setdefault(key, {"counts": [0] * len(ids), "traits": traits})
-        g["counts"][ids.index(r["option"])] += int(r.get("n", 1))
+        g["counts"][ids.index(r["option"])] += r.get("n", 1)
     report, writable = [], {}
     tot_n = tot_bs = tot_base = 0.0
     now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")

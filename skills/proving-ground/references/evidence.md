@@ -57,6 +57,12 @@ results line or report) is refused, as is an outcome table that maps to anything
 fail, gap or unmeasured. One ledger holds results for one version of the map: a changed map
 needs a new `--state` folder, so a renamed or reused cell never inherits old results.
 
+Observed behaviour files and the policy are held to the same rule. An observed row needs a
+whole count `n` of 1 or more and may name only traits and values the map has; a line with a
+name given twice is refused. A policy cell must say where its numbers came from (`source`:
+prior, jev or observed); nothing is assumed observed, an observed cell must carry its whole
+count `n`, and every weight must be a number of 0 or more.
+
 The rule for Playwright, in one line: a test that will not be counted (no tries, a try with no
 time, or a cell that is not on the map) may be left out only when the report itself shows it
 passed or was skipped; otherwise the whole report is refused. A test whose status says it failed

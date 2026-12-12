@@ -17,7 +17,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
-from pglab import gates, jevplan, pack, proof, selftest  # noqa: E402
+from pglab import calibrate, gates, jevplan, pack, proof, selftest, sim  # noqa: E402
 from pglab import world as wm  # noqa: E402
 
 LAB = os.path.join(ROOT, "scripts", "lab.py")
@@ -859,6 +859,48 @@ class SourceFilesAreUntrusted(unittest.TestCase):
         def not_object(raw):
             raw["evidence"] = []
         self._map_refuses(not_object, "evidence must be an object")
+
+    def _observed(self, *rows):
+        path = os.path.join(tempfile.mkdtemp(dir=self.tmp), "observed.jsonl")
+        with open(path, "w", encoding="utf-8") as f:
+            for r in rows:
+                f.write((r if isinstance(r, str) else json.dumps(r)) + "\n")
+        return path
+
+    def test_an_observed_count_must_be_a_whole_count(self):
+        row = {"persona": "owner", "state": "S1", "option": "start_trial"}
+        for n in ("30", True, 2.5, 0, -3, None):
+            path = self._observed(dict(row, n=n))
+            with self.assertRaises(ValueError, msg=repr(n)):
+                calibrate.read_observed(path)
+            with self.assertRaises(ValueError, msg=repr(n)):
+                calibrate.calibrate(self.world, None, [dict(row, n=n)])
+        self.assertEqual(len(calibrate.read_observed(self._observed(dict(row, n=30)))), 1)
+
+    def test_observed_rows_name_only_real_traits_and_are_read_strictly(self):
+        row = {"persona": "owner", "state": "S1", "option": "start_trial", "n": 5}
+        for traits in ({"experience": "expert"}, {"mood": "calm"}, ["novice"], {"experience": 1}):
+            with self.assertRaises(ValueError, msg=repr(traits)):
+                calibrate.calibrate(self.world, None, [dict(row, traits=traits)])
+        for line in ('{"persona": "owner", "state": "S1", "option": "leave", "option": "start_trial"}',
+                     "[1, 2]", '{"persona": " ", "state": "S1", "option": "leave"}'):
+            with self.assertRaises(ValueError, msg=line):
+                calibrate.read_observed(self._observed(line))
+
+    def test_a_policy_cell_never_counts_as_observed_unless_it_says_so_with_a_count(self):
+        key = "owner|S1|"
+        for cell in ({"p": {"start_trial": 0.5, "leave": 0.5}},
+                     {"p": {"start_trial": 0.5, "leave": 0.5}, "source": "observed"},
+                     {"p": {"start_trial": 0.5, "leave": 0.5}, "source": "observed", "n": True},
+                     {"p": {"start_trial": "0.5", "leave": 0.5}, "source": "jev"},
+                     {"p": {"start_trial": float("nan"), "leave": 0.5}, "source": "jev"},
+                     {"p": {"start_trial": -1, "leave": 2}, "source": "jev"}):
+            policy = {"schema": sim.POLICY_SCHEMA, "cells": {key: cell}}
+            with self.assertRaises(ValueError, msg=repr(cell)):
+                sim.simulate(self.world, {}, policy, journeys=50, seed=1, exemplars=0)
+        ok = {"schema": sim.POLICY_SCHEMA, "cells": {key: {"p": {"start_trial": 0.5, "leave": 0.5},
+                                                          "source": "observed", "n": 40}}}
+        sim.simulate(self.world, {}, ok, journeys=50, seed=1, exemplars=0)
 
     def test_a_skipped_test_with_no_tries_is_left_out_quietly(self):
         def skip(report):

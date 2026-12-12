@@ -142,8 +142,12 @@ def cmd_cycle(a):
     policy = _json(os.path.join(sd, "policy.json"))
     table = proof.statuses(led, a.commit or None)
     commit = a.commit or proof.latest_commit(led)
-    result = sim.simulate(w, table, policy, journeys=a.journeys, seed=a.seed,
-                          p_works=w.raw.get("p_works"), exemplars=a.exemplars)
+    try:
+        result = sim.simulate(w, table, policy, journeys=a.journeys, seed=a.seed,
+                              p_works=w.raw.get("p_works"), exemplars=a.exemplars)
+    except ValueError as e:
+        print(f"NOT RUN  {e}")
+        return 2
     drift = None
     if a.surfaces:
         with open(a.surfaces, encoding="utf-8") as f:
@@ -281,7 +285,11 @@ def cmd_calibrate(a):
     sd = _state_dir(a, w.product)
     policy_path = os.path.join(sd, "policy.json")
     policy = _json(policy_path)
-    report, writable = cal.calibrate(w, policy, cal.read_observed(a.observed), a.min_n)
+    try:
+        report, writable = cal.calibrate(w, policy, cal.read_observed(a.observed), a.min_n)
+    except ValueError as e:
+        print(f"NOT CALIBRATED  {e}")
+        return 1
     s = report["summary"]
     if not s["observations"]:
         print("CALIBRATION  no observations")

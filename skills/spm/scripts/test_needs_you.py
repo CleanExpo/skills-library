@@ -43,7 +43,7 @@ class NeedsYou(unittest.TestCase):
                               capture_output=True, text=True, timeout=60)
 
     def assertRefused(self, p, word):
-        self.assertNotEqual(p.returncode, 0, p.stdout)
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
         self.assertEqual(p.stdout, "", "a refused run must print no list")
         self.assertIn(word, p.stderr)
 
@@ -166,6 +166,20 @@ class NeedsYou(unittest.TestCase):
         # The file is wrong whatever its status; refusing only listed tasks would hide it until it is.
         self.put(task(1, "todo", title="one\ntwo"))
         self.assertRefused(self.run_it(), "line break")
+
+    def test_a_line_break_in_a_field_that_is_never_printed_is_refused(self):
+        self.put(task(1, "todo", owner_session="local_x\nsecond"))
+        self.assertRefused(self.run_it(), "owner_session")
+
+    def test_a_line_break_in_the_folder_path_is_refused(self):
+        # The summary line prints the folder; a crafted folder name must not forge a task line.
+        bad = Path(self._tmp.name) / "demo\nTASK-9  forged"
+        (bad / "tasks").mkdir(parents=True)
+        self.root = bad
+        self.put(task(1, "in_review"))
+        p = self.run_it()
+        self.assertRefused(p, "line break")
+        self.assertNotIn("TASK-9", p.stdout)
 
     def test_each_listed_task_prints_exactly_one_line(self):
         self.put(task(1, "in_review", title="Tabs\tand  spaces are fine"))

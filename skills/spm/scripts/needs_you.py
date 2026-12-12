@@ -86,9 +86,9 @@ def load(folder: Path):
         waiting = t.get("waiting_on")
         if waiting is not None and not isinstance(waiting, str):
             problems.append("waiting_on is not text")
-        for field in ("title", "ask", "recommendation", "waiting_on"):
-            if breaks_line(t.get(field)):
-                problems.append(f"{field} holds a line break (each task must print as one line)")
+        for field, value in t.items():          # every field, printed or not
+            if breaks_line(field) or breaks_line(value):
+                problems.append(f"{field!r} holds a line break (each task must print as one line)")
         for k, v in links.items():
             if breaks_line(k) or breaks_line(v):
                 problems.append(f"link {k!r} holds a line break (each task must print as one line)")
@@ -120,6 +120,10 @@ def main(argv) -> int:
         print(__doc__.strip().splitlines()[2].strip(), file=sys.stderr)
         return 2
     folder = Path(argv[0])
+    if breaks_line(str(folder)):                 # the summary line prints it
+        print("needs_you: REFUSED, the folder path holds a line break; this is not an empty list",
+              file=sys.stderr)
+        return 2
     tasks, errors = load(folder)
     if errors:
         print(f"needs_you: REFUSED, {len(errors)} problem(s); this is not an empty list:", file=sys.stderr)

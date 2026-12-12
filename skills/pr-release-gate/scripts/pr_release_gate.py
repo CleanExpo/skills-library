@@ -4483,7 +4483,7 @@ def issue_after_preflight(args: argparse.Namespace, found: dict) -> int:
     validated: dict = {}
     stage = "verification"
     try:
-        result = verify_receipt(root, rerun_tests=False, validated=validated)
+        result = verify_receipt(root, rerun_tests=False, validated=validated, announce=False)
         if "receipt" not in validated:
             return result  # a declared-exempt repository: nothing was verified, nothing is logged
         stage = "ledger append"
@@ -4511,6 +4511,7 @@ def issue_after_preflight(args: argparse.Namespace, found: dict) -> int:
         target.unlink(missing_ok=True)
         raise ValueError(f"receipt NOT issued: {stage} failed: {exc}") from exc
     print(f"PR_RELEASE_GATE_LEDGER appended={path} head={head}")
+    announce_pass(head, receipt)  # last, once nothing left can refuse the receipt (UNI-3922)
     return result
 
 
@@ -4613,7 +4614,11 @@ def verify_receipt(root: Path | None = None, rerun_tests: bool = True,
                    push_command: str | None = None,
                    pushed_commits: list[str] | tuple[str, ...] = (),
                    pre_push_remote: str | None = None,
-                   published: list[str] | None = None) -> int:
+                   published: list[str] | None = None,
+                   announce: bool = True) -> int:
+    # `announce=False` (UNI-3922): a command that writes a receipt and then reads it back
+    # here must not let this print the PASS line, because its own later steps (the ledger
+    # append) can still refuse the receipt. That command prints PASS itself, last.
     # The exemption is decided BEFORE `repo_state`, which resolves `origin/main` and
     # raises without it. A declared repository that has no such ref — a fresh clone, a
     # vault tracking a differently named branch — would otherwise be blocked by a
@@ -4682,8 +4687,14 @@ def verify_receipt(root: Path | None = None, rerun_tests: bool = True,
         run_tests(root, receipt.get("tests", []), receipt.get("heavy_lock"))
         if not clean(root) or run_git("rev-parse", "HEAD", cwd=root) != head:
             raise ValueError("repo changed while verification reran")
-    print(f"PR_RELEASE_GATE_PASS head={head} reviewer={receipt['reviewer_agent']}")
+    if announce:
+        announce_pass(head, receipt)
     return 0
+
+
+def announce_pass(head: str, receipt: dict) -> None:
+    """The one place the PASS line is written. Readers and scripts take it as a pass."""
+    print(f"PR_RELEASE_GATE_PASS head={head} reviewer={receipt['reviewer_agent']}")
 
 
 def log_human_override(command: str) -> None:
@@ -5523,7 +5534,9 @@ def resign_after_update(args) -> int:
             raise ValueError("this repository declares itself exempt; there is no receipt to carry")
         os.chdir(root)
         validated: dict = {}
-        verify_receipt(root, rerun_tests=False, validated=validated)
+        # Silent: this checks the OLD receipt before carrying it, and a PASS line for it
+        # would read as the result of this command (UNI-3922).
+        verify_receipt(root, rerun_tests=False, validated=validated, announce=False)
         old = validated.get("receipt")
         if not old:
             raise ValueError("no authenticated receipt to carry")
@@ -5569,7 +5582,7 @@ def resign_after_update(args) -> int:
         target = write_receipt(root, receipt)
         check: dict = {}
         try:
-            verify_receipt(root, rerun_tests=False, validated=check)
+            verify_receipt(root, rerun_tests=False, validated=check, announce=False)
             if check.get("receipt") != {k: v for k, v in receipt.items() if k != "signature"}:
                 raise ValueError("the receipt read back is not the one written")
             append_ledger({
@@ -5581,6 +5594,7 @@ def resign_after_update(args) -> int:
         except Exception as exc:
             target.unlink(missing_ok=True)
             raise ValueError(f"carried receipt NOT issued: {exc}") from exc
+        announce_pass(new_head, receipt)  # after the ledger line, as in issue (UNI-3922)
         print(f"PR_RELEASE_GATE_RESIGNED head={new_head} reviewed_head={reviewed_head} "
               f"patch_id={patch_id}")
         return publish_if_required(root)

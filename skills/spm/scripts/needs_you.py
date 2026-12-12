@@ -32,6 +32,22 @@ def breaks_line(v) -> bool:
     return isinstance(v, str) and not LINE_BREAKS.isdisjoint(v)
 
 
+def line_break_paths(v, path="task.json"):
+    """Every place in a parsed JSON value where a key or text holds a line break, at any depth.
+    One rule for the whole file, so no field (printed or not, top-level or nested) is missed."""
+    if isinstance(v, dict):
+        for k, x in v.items():
+            here = f"{path}[{k!r}]"
+            if breaks_line(k):
+                yield here + " (key)"
+            yield from line_break_paths(x, here)
+    elif isinstance(v, list):
+        for i, x in enumerate(v):
+            yield from line_break_paths(x, f"{path}[{i}]")
+    elif breaks_line(v):
+        yield path
+
+
 def load(folder: Path):
     """Return (tasks, errors). Never raises for bad input."""
     tasks_dir = folder / "tasks"
@@ -86,12 +102,8 @@ def load(folder: Path):
         waiting = t.get("waiting_on")
         if waiting is not None and not isinstance(waiting, str):
             problems.append("waiting_on is not text")
-        for field, value in t.items():          # every field, printed or not
-            if breaks_line(field) or breaks_line(value):
-                problems.append(f"{field!r} holds a line break (each task must print as one line)")
-        for k, v in links.items():
-            if breaks_line(k) or breaks_line(v):
-                problems.append(f"link {k!r} holds a line break (each task must print as one line)")
+        for where in line_break_paths(t):
+            problems.append(f"{where} holds a line break (each task must print as one line)")
         on_phill = text(waiting).lower() == "phill"
         if on_phill and status in FINISHED:
             problems.append(f"waiting_on Phill but status is {status}")

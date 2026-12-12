@@ -171,6 +171,19 @@ class NeedsYou(unittest.TestCase):
         self.put(task(1, "todo", owner_session="local_x\nsecond"))
         self.assertRefused(self.run_it(), "owner_session")
 
+    def test_a_line_break_anywhere_in_the_file_is_refused_however_deep(self):
+        # One rule for the whole file: a key or text at any depth, in objects or lists.
+        for extra in ({"metadata": {"note": "One\nTASK-9 fake"}},
+                      {"metadata": {"One\nTASK-9 fake": "value"}},
+                      {"metadata": ["ok", ["One\nTASK-9 fake"]]},
+                      {"links": {"pr": "https://x/1", "more": {"deep": "a b"}}}):
+            with self.subTest(extra=extra):
+                for f in (self.root / "tasks").iterdir():
+                    (f / "task.json").unlink()
+                    f.rmdir()
+                self.put(task(1, "in_review", **extra))
+                self.assertRefused(self.run_it(), "line break")
+
     def test_a_line_break_in_the_folder_path_is_refused(self):
         # The summary line prints the folder; a crafted folder name must not forge a task line.
         bad = Path(self._tmp.name) / "demo\nTASK-9  forged"

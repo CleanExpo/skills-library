@@ -1418,25 +1418,55 @@ class AnUnusableInputStopsWithItsReasonNotATraceback(unittest.TestCase):
 
     def test_a_ledger_save_that_fails_after_the_run_list_never_shows_the_run_as_verified(self):
         """Two files cannot be swapped in one step. The run list is saved first and the ledger
-        last; when the ledger save fails the command says so, and the run it listed shows only
-        as unmeasured, because readers check the list against the ledger."""
+        last; when the ledger save fails the run list is put back and the command says nothing
+        was changed. No step can show as verified without the ledger."""
         rc, out = self._in_process("proof.json", "ingest", "walkthrough", os.path.join(SAMPLE, "walkthrough"),
                                    "--world", WORLD, "--state", self.state, "--commit", "c1", "--env", "e")
         self.assertEqual(rc, 2, out)
         self.assertIn("NOT INGESTED", out)
-        self.assertIn("runs.json already lists run", out)
-        self.assertFalse(os.path.exists(os.path.join(self.state, "proof.json")))
-        self.assertEqual(sorted(os.listdir(self.state)), ["runs.json"], "a temporary file was left behind")
-        r = lab("cycle", WORLD, "--state", self.state, "--journeys", "50", "--commit", "c1")
-        self.assertIn(r.returncode, (0, 1), r.stdout + r.stderr)
-        with open(os.path.join(self.state, "latest.json"), encoding="utf-8") as f:
-            cycle = json.load(f)["cycle"]
-        with open(os.path.join(cycle, "run-pack.json"), encoding="utf-8") as f:
-            pk = json.load(f)
-        labels = [st["label"] for run in pk["runs"] for st in run["steps"]]
-        self.assertTrue(labels)
-        self.assertNotIn("VERIFIED", labels)
-        self.assertNotIn("RECORDED", labels)
+        self.assertIn("nothing was changed", out)
+        self.assertEqual(os.listdir(self.state), [], "a file was left behind")
+
+    def test_a_failed_ledger_save_leaves_an_earlier_run_as_it_was(self):
+        """The run list once kept the new record after the ledger save failed, so a run already
+        verified under the same id read as unmeasured."""
+        run = os.path.join(self.tmp, "walk")
+        shutil.copytree(os.path.join(SAMPLE, "walkthrough"), run)
+        args = ("ingest", "walkthrough", run, "--world", WORLD, "--state", self.state,
+                "--commit", "c1", "--env", "e", "--run", "r1")
+        self.assertEqual(lab(*args).returncode, 0)
+        runs = os.path.join(self.state, "runs.json")
+        with open(runs, "rb") as f:
+            before = f.read()
+        with open(os.path.join(run, "results.jsonl"), "a", encoding="utf-8") as f:
+            f.write("\n")
+        rc, out = self._in_process("proof.json", *args)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("nothing was changed", out)
+        with open(runs, "rb") as f:
+            self.assertEqual(f.read(), before, "the earlier run's record was replaced")
+
+    def test_a_save_keeps_the_mode_of_the_file_it_replaces(self):
+        from pglab import shapes as sh
+        target = os.path.join(self.state, "proof.json")
+        sh.save(target, {})
+        os.chmod(target, 0o600)
+        sh.save(target, {"a": 1})
+        self.assertEqual(os.stat(target).st_mode & 0o777, 0o600)
+
+    def test_a_refused_save_target_is_found_before_anything_is_written(self):
+        """cycle and jev-plan once wrote a cycle folder or every card, then found the file they
+        save last could not be saved, and said nothing was written."""
+        os.makedirs(os.path.join(self.state, "latest.json"))
+        r = lab("cycle", WORLD, "--state", self.state, "--journeys", "50")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.state, "cycles")), "a cycle folder was made")
+        out = os.path.join(self.tmp, "jev")
+        os.makedirs(os.path.join(out, "plan.json"))
+        r = lab("jev-plan", WORLD, "--state", self.state, "--out", out,
+                "--repo-prefix", "proving-ground/jev", "--top", "3")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertEqual(os.listdir(out), ["plan.json"], "cards were written")
 
     def test_a_save_never_writes_through_a_link_left_beside_the_target(self):
         """A save once wrote to the fixed name "<file>.tmp" first. A link left at that name sent

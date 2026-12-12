@@ -105,6 +105,9 @@ def plan(world, out_dir, repo_prefix, sim=None, top=None, usd_per_mtok=0.042):
     repo_prefix is out_dir as it will be named inside the product repository, for example
     "proving-ground/jev". Paths in the plan and the proposal use it.
     """
+    os.makedirs(out_dir, exist_ok=True)
+    plan_path, manifest_path = os.path.join(out_dir, "plan.json"), os.path.join(out_dir, "manifest-proposal.json")
+    shapes.ready_to_save(plan_path, manifest_path)     # before the first card is written
     problems, files, questions, states = [], {}, {}, []
     chars = 0
     slug_owner = {}
@@ -169,9 +172,6 @@ def plan(world, out_dir, repo_prefix, sim=None, top=None, usd_per_mtok=0.042):
             "usd_reserve_needed": round(n_cards * RESERVE_USD, 4),
         },
     }
-    os.makedirs(out_dir, exist_ok=True)
-    plan_path, manifest_path = os.path.join(out_dir, "plan.json"), os.path.join(out_dir, "manifest-proposal.json")
-    shapes.ready_to_save(plan_path, manifest_path)
     shapes.save(manifest_path, {"files": files, "questions": questions}, sort_keys=True)
     shapes.save(plan_path, out)     # last: jev-ingest reads the plan, so it exists only once complete
     return out

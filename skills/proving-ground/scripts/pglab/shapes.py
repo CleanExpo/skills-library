@@ -51,6 +51,14 @@ def _new_file_mode():
 _NEW_FILE_MODE = _new_file_mode()
 
 
+def _mode_for(path):
+    """Keep the mode of the file being replaced; a new file gets the usual mode."""
+    try:
+        return os.stat(path).st_mode & 0o7777
+    except FileNotFoundError:
+        return _NEW_FILE_MODE
+
+
 def ready_to_save(*paths):
     """Refuse, before anything is written, a save that could only fail: a target that is a folder,
     or a folder to write in that does not exist. A command checks every file it will save first,
@@ -90,7 +98,9 @@ def save_bytes(path, data):
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
-        os.chmod(tmp, _NEW_FILE_MODE)      # mkstemp makes 0600; a saved file gets the usual mode
+            f.flush()
+            os.fsync(f.fileno())           # on disk before it takes the target's name
+        os.chmod(tmp, _mode_for(path))     # mkstemp makes 0600
         os.replace(tmp, path)
     except BaseException:
         try:

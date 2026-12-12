@@ -79,7 +79,9 @@ replaced, never written through. Two files cannot be swapped in one step, so a c
 it will save can be written (`shapes.ready_to_save`), then saves them one at a time in a fixed
 order: copies the readers check against the main file first, the main file at one commit point,
 reports for people last. `ingest` saves `runs.json` before `proof.json`; a run the ledger does
-not hold shows only as unmeasured. `jev-ingest` and `calibrate --write` save the policy, then their
+not hold shows only as unmeasured, and if `proof.json` cannot be saved the run list is put back
+as it was. A save keeps the mode of the file it replaces and is on disk before it takes the
+target's name. `jev-ingest` and `calibrate --write` save the policy, then their
 report; if the report cannot be saved the command prints REPORT NOT SAVED, names the policy as
 saved, and exits 2. A cycle writes its own new folder first and points `latest.json` at it last.
 

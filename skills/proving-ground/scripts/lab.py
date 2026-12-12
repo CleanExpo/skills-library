@@ -154,6 +154,8 @@ def cmd_cycle(a):
     template = pack.read_console(a.console) if os.path.exists(a.console) else None
     pk = pack.build(w, table, result, bar, runs, label=a.label or w.raw.get("label", ""), commit=commit,
                     drift=drift, world_file=a.world)
+    latest = os.path.join(sd, "latest.json")
+    shapes.ready_to_save(latest)          # before the cycle folder or any file in it is made
     stamp = pk["generated_at"].replace(":", "").replace("-", "")[:15]
     out = pack.new_cycle_dir(sd, stamp, a.seed)
     pack.place_frames(pk, out, embed=a.embed_frames)
@@ -167,7 +169,7 @@ def cmd_cycle(a):
     lines = summary_lines(w, pk, where)
     shapes.save_text(os.path.join(out, "summary.txt"), "\n".join(lines) + "\n")
     # Last: latest.json names this cycle only once every file in it is written.
-    shapes.save(os.path.join(sd, "latest.json"), {"cycle": out, "generated_at": pk["generated_at"], "commit": commit})
+    shapes.save(latest, {"cycle": out, "generated_at": pk["generated_at"], "commit": commit})
     print("\n".join(lines))
     return 0 if bar["met"] else 1
 
@@ -204,6 +206,7 @@ def cmd_ingest(a):
         print(f"NOT INGESTED  the file is not in the expected shape ({type(e).__name__}: {e})")
         return 1
     runs_path = os.path.join(sd, "runs.json")
+    had_runs = os.path.exists(runs_path)
     old_runs = _json(runs_path, [])
     if not isinstance(old_runs, list) or not all(isinstance(r, dict) and "id" in r for r in old_runs):
         print(f"NOT INGESTED  {runs_path} is not a list of runs; fix or move it first")
@@ -211,13 +214,23 @@ def cmd_ingest(a):
     runs = [r for r in old_runs if r["id"] != run["id"]] + [run]
     shapes.ready_to_save(runs_path, ledger_path)
     # The run list first, the ledger last: the ledger is the record. A run the ledger does not hold
-    # shows only as unmeasured (proof.reconcile_runs), so the list may run ahead, never the ledger.
+    # shows only as unmeasured (proof.reconcile_runs), so the list may run ahead, never the ledger;
+    # if the ledger cannot be saved the list is put back as it was.
     shapes.save(runs_path, runs[-12:])
     try:
         proof.save(led, ledger_path)
     except OSError as e:
-        print(f"NOT INGESTED  {e}; {runs_path} already lists run {run['id']}, which shows as unmeasured "
-              "until it is ingested again")
+        # Put the run list back, so a run the ledger already holds under this id keeps its record.
+        try:
+            if had_runs:
+                shapes.save(runs_path, old_runs)
+            else:
+                os.remove(runs_path)
+            print(f"NOT INGESTED  {e}; nothing was changed")
+        except OSError as e2:
+            print(f"NOT INGESTED  {e}; {runs_path} could not be put back ({e2}) and lists run "
+                  f"{run['id']} as it was read this time, which shows as unmeasured until it is "
+                  "ingested again")
         return 2
     tally = {}
     for st in run["steps"]:

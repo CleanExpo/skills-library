@@ -43,6 +43,11 @@ the head again, at most MAX_FAILED_ATTEMPTS times; the last failure then becomes
 `needs-person` with a board card that names the fault. Each retry runs the whole lane,
 the review included. A later success closes the card.
 
+That cap row is about the lane, not the PR, so it stores the lane's own code version
+(UNI-3910). Once the lane's code changes, the head gets one fresh set of attempts; while
+the version is the same, or cannot be read, the row stays final. Every other `needs-person`
+(a reviewer FAIL, no independent builder) is a verdict on the PR and stays final.
+
 Usage (normally called by pr_shepherd.py):
   bot_receipt.py run --repo CleanExpo/Unite-Group --local ~/Unite-Group --pr 1361 \
       --head <sha> --branch dependabot/github_actions/... --title "..." [--dry-run]
@@ -563,8 +568,19 @@ def load_attempts() -> dict:
         return {}
 
 
+def lane_version() -> str | None:
+    """Full commit id of the checkout this script runs from, or None when it cannot be read."""
+    try:
+        r = subprocess.run(["git", "-C", str(SCRIPTS), "rev-parse", "HEAD"],
+                           capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    sha = r.stdout.strip()
+    return sha if r.returncode == 0 and re.fullmatch(r"[0-9a-f]{40,64}", sha) else None
+
+
 def save_attempt(key: str, head: str, result: str, reason: str, card_pending: dict | None = None,
-                 attempts_made: int | None = None) -> None:
+                 attempts_made: int | None = None, version: str | None = None) -> None:
     attempts = load_attempts()
     attempts[key] = {"head": head, "result": result, "reason": reason,
                      "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
@@ -572,6 +588,8 @@ def save_attempt(key: str, head: str, result: str, reason: str, card_pending: di
         attempts[key]["card_pending"] = card_pending
     if attempts_made:
         attempts[key]["attempts"] = attempts_made
+    if version:
+        attempts[key]["lane_version"] = version
     (STATE / "attempts.json").write_text(json.dumps(attempts, indent=1))
 
 
@@ -588,9 +606,16 @@ def settled(prior: dict | None, head: str) -> bool:
     """A verdict is stored for this head, so the lane does not run on it again.
 
     A `needs-person` row stored only because the diff was not a pin-only bump is not a
-    verdict any more (UNI-3874): the general lane now reviews that head."""
+    verdict any more (UNI-3874): the general lane now reviews that head. A `needs-person`
+    row written by the failure cap carries the lane's code version (UNI-3910): it is final
+    only while that version is the running one. A version that cannot be read keeps it final."""
     if not prior or prior.get("head") != head or prior.get("result") not in FINAL_RESULTS:
         return False
+    stored = prior.get("lane_version")
+    if prior.get("result") == "needs-person" and stored:
+        now = lane_version()
+        if now and now != stored:
+            return False
     return not str(prior.get("reason", "")).startswith("not a pin-only bump")
 
 
@@ -622,14 +647,15 @@ def changed_paths(local, base: str, head: str) -> list[str]:
 
 
 def record(key: str, head: str, result: str, reason: str,
-           repo: str, number: int, status: str, text: str) -> str:
+           repo: str, number: int, status: str, text: str, version: str | None = None) -> str:
     """Send the card, then save the attempt with the card marked pending unless it is held.
 
     The attempt is the record that stops a second gate run on a head, so it is written
     after the card and carries whether the card still has to be delivered (review of
     28632901: saving first lost the card for good when the outbox could not hold it)."""
     held, msg = board_card(repo, number, status, text)
-    save_attempt(key, head, result, reason, None if held else {"status": status, "text": text})
+    save_attempt(key, head, result, reason, None if held else {"status": status, "text": text},
+                 version=version)
     return msg
 
 
@@ -724,18 +750,20 @@ def attempt(repo: str, local: str, number: int, head: str, branch: str, title: s
             save_attempt(key, head, "failed", reason, attempts_made=tries)
             return "failed", (f"{reason}; attempt {tries} of {MAX_FAILED_ATTEMPTS}, "
                               "this head is tried again on the next run")
+        cap_version = None
         if result == "failed":
             result = "needs-person"
             text = (f"Bot lane failed {tries} times on head {head[:12]}; last fault: {reason}. "
                     "Owner: macbook-lead fixes that fault and runs the gate on this head by hand.")
             reason = f"bot lane failed {tries} times on this head, last fault: {reason}"
             status = "todo"
+            cap_version = lane_version()  # a fix to the lane earns this head one fresh set of attempts
         elif result == "needs-person":
             status, text = "todo", (f"Head {head[:12]} needs a person: {reason}. Owner: macbook-lead "
                                     "reads the review and runs the gate by hand.")
         else:
             status, text = "done", f"Bot lane published the receipt on head {head[:12]}."
-        return result, f"{reason}; {record(key, head, result, reason, repo, number, status, text)}"
+        return result, f"{reason}; {record(key, head, result, reason, repo, number, status, text, cap_version)}"
     finally:
         fcntl.flock(lock, fcntl.LOCK_UN)
         lock.close()

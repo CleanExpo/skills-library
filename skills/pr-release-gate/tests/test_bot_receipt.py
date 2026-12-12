@@ -419,6 +419,87 @@ def job(minutes):
             f"    timeout-minutes: {minutes}\n    steps:\n      - run: echo ok\n")
 
 
+class CapRowRetriesAfterALaneFix(RealRepoCase):
+    """UNI-3910: a `needs-person` stored because the LANE failed three times says nothing
+    about the PR. #333 stayed stuck on that row after the lane bug was fixed, because the
+    head never changed. The row now carries the lane's code version and is final only
+    while that version is the running one. Every other `needs-person` stays final."""
+
+    A = "a" * 40
+    B = "b" * 40
+
+    def cap_row(self, head, version=A):
+        row = {"head": head, "result": "needs-person", "at": "t",
+               "reason": "bot lane failed 3 times on this head, last fault: lane down"}
+        if version:
+            row["lane_version"] = version
+        return row
+
+    def run_lane(self, head):
+        return bot.attempt("o/r", str(self.local), 7, head, "dependabot/a", "t")
+
+    def test_cap_row_is_settled_on_the_version_that_wrote_it(self):
+        row = self.cap_row("h")
+        with mock.patch.object(bot, "lane_version", return_value=self.A):
+            self.assertTrue(bot.settled(row, "h"))
+
+    def test_cap_row_is_not_settled_on_another_version_and_counts_no_failures(self):
+        row = self.cap_row("h")
+        with mock.patch.object(bot, "lane_version", return_value=self.B):
+            self.assertFalse(bot.settled(row, "h"))
+        self.assertEqual(bot.failed_attempts(row, "h"), 0)
+
+    def test_a_findings_verdict_stays_settled_on_any_version(self):
+        row = {"head": "h", "result": "needs-person", "at": "t",
+               "reason": "reviewer codex FAIL, 1 blocking: pin is a tag"}
+        with mock.patch.object(bot, "lane_version", return_value=self.B):
+            self.assertTrue(bot.settled(row, "h"))
+
+    def test_cap_row_stays_settled_when_a_version_cannot_be_read(self):
+        row = self.cap_row("h")
+        with mock.patch.object(bot, "lane_version", return_value=None):
+            self.assertTrue(bot.settled(row, "h"))
+        no_stored = self.cap_row("h", version=None)
+        with mock.patch.object(bot, "lane_version", return_value=self.B):
+            self.assertTrue(bot.settled(no_stored, "h"), "a row with no stored version is final as before")
+
+    def test_the_failure_cap_writes_the_lane_version_and_a_fix_earns_a_fresh_set(self):
+        head = self.branch("dependabot/a", wf(NEW))
+        with mock.patch.object(bot, "lane_version", return_value=self.A), \
+                mock.patch.object(bot, "_run_gate", return_value=("failed", "lane down")) as gate, \
+                mock.patch.object(bot, "board_card", return_value=(True, "board stub")):
+            results = [self.run_lane(head)[0] for _ in range(4)]
+            row = json.loads((bot.STATE / "attempts.json").read_text())["o/r#7"]
+            self.assertEqual(results, ["failed", "failed", "needs-person", "done-before"])
+            self.assertEqual(gate.call_count, 3)
+            self.assertEqual(row["result"], "needs-person")
+            self.assertEqual(row["lane_version"], self.A)
+            with mock.patch.object(bot, "lane_version", return_value=self.B):
+                again, why = self.run_lane(head)
+        self.assertEqual(again, "failed", why)
+        self.assertIn("attempt 1 of 3", why)
+        self.assertEqual(gate.call_count, 4)
+
+    def test_a_reviewer_verdict_row_carries_no_lane_version(self):
+        head = self.branch("dependabot/a", wf(NEW))
+        with mock.patch.object(bot, "lane_version", return_value=self.A), \
+                mock.patch.object(bot, "_run_gate", return_value=("needs-person", "reviewer codex FAIL")), \
+                mock.patch.object(bot, "board_card", return_value=(True, "board stub")):
+            self.run_lane(head)
+        row = json.loads((bot.STATE / "attempts.json").read_text())["o/r#7"]
+        self.assertNotIn("lane_version", row)
+
+
+class LaneVersionReading(unittest.TestCase):
+    def test_reads_a_full_sha_from_the_scripts_own_checkout_or_none(self):
+        v = bot.lane_version()
+        self.assertTrue(v is None or len(v) >= 40)
+
+    def test_git_failure_is_none(self):
+        with mock.patch.object(bot.subprocess, "run", side_effect=OSError("no git")):
+            self.assertIsNone(bot.lane_version())
+
+
 class IssueTimeLimitTests(RealRepoCase):
     """`issue` runs the CI mirror, which allows each job its declared limit, up to twice (the
     head, then the head merged with main). The lane's own limit on `issue` follows from those

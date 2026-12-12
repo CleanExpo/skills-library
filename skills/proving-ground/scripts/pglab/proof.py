@@ -208,7 +208,7 @@ def read_walkthrough(run_dir, outcomes=None):
         run_ids.add(rec["runId"])
         result = outcomes[rec["outcome"]]
         note = str(rec.get("note") or "")
-        if result in ("fail", "gap") and not exercised(rec):
+        if result in ("pass", "fail", "gap") and not exercised(rec):
             result, note = "unmeasured", ("recorded as " + rec["outcome"] + " but the step reached no network, "
                                           "so nothing was measured. " + note)
         steps.append({

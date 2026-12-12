@@ -220,6 +220,50 @@ class SampleRun(unittest.TestCase):
         self.assertTrue(all(st["frame"] == "" for st in run["steps"]))
 
 
+class UnexercisedPass(unittest.TestCase):
+    """A PASS that never reached the product is unmeasured, never proven."""
+
+    def _copy_run(self, edit):
+        tmp = tempfile.mkdtemp(prefix="pg-walk-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        run = os.path.join(tmp, "walkthrough")
+        shutil.copytree(os.path.join(SAMPLE, "walkthrough"), run)
+        path = os.path.join(run, "results.jsonl")
+        with open(path, encoding="utf-8") as f:
+            recs = [json.loads(ln) for ln in f if ln.strip()]
+        for r in recs:
+            if r["step"] == "S1":
+                edit(r)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("".join(json.dumps(r) + "\n" for r in recs))
+        return run
+
+    def _ingest(self, run):
+        world = wm.compile_file(WORLD)
+        led = proof.new_ledger(world.product)
+        out = proof.ingest_walkthrough(led, world, run, "commit-A", "sample-local")
+        return out, proof.statuses(led, "commit-A")
+
+    def test_an_unexercised_pass_is_unmeasured_and_proves_no_cell(self):
+        def strip(r):
+            r.update(observed=0, requests=[], badResponses=[], screenshot="")
+            r.pop("status", None)
+        _, base = self._ingest(self._copy_run(lambda r: None))
+        run, table = self._ingest(self._copy_run(strip))
+        s1 = [st for st in run["steps"] if st["key"] == "S1"][0]
+        self.assertEqual(s1["result"], "unmeasured")
+        self.assertEqual(s1["outcome"], "PASS")
+        lost = [k for k in base if proof.status_of(base, k) == "proven" and proof.status_of(table, k) != "proven"]
+        self.assertTrue(lost, "the unexercised S1 pass still proves its cell")
+        gained = [k for k in table if proof.status_of(table, k) == "proven" and proof.status_of(base, k) != "proven"]
+        self.assertEqual(gained, [])
+
+    def test_an_exercised_pass_still_proves(self):
+        run, table = self._ingest(self._copy_run(lambda r: None))
+        s1 = [st for st in run["steps"] if st["key"] == "S1"][0]
+        self.assertEqual(s1["result"], "pass")
+
+
 class StarterWorld(unittest.TestCase):
     def test_restoreassist_starter_is_usable_and_never_proven_from_a_document(self):
         world = wm.compile_file(os.path.join(STARTER, "world.json"))

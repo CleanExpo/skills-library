@@ -345,6 +345,41 @@ class InternalExecRootTests(unittest.TestCase):
             self.assertIn("/Volumes", str(cm.exception))
 
 
+def _stand_in_compiler():
+    """The command that builds the seal tests' stand-in program, or None when there is none.
+
+    Through `xcrun --sdk macosx` where xcrun exists, so the SDK and the linker come from one
+    toolchain. A bare `cc` takes the selected Xcode's linker and the host's default SDK, and
+    those can disagree: on the Mac mini (12/12/2026, UNI-3927) Xcode 26.4.1's ld met the
+    Command Line Tools MacOSX27.2 SDK ("tapi error ... unknown architecture arm64e.x1-macos"),
+    so all three linked-tool tests errored and every receipt there failed the mirror. Calling
+    the cc that `xcrun --sdk macosx --find cc` names does not help: run directly it gets no
+    SDK at all ("library 'System' not found"). The xcrun wrapper is what passes the SDK on.
+    """
+    xcrun = shutil.which("xcrun")
+    if xcrun:
+        return [xcrun, "--sdk", "macosx", "cc"]
+    cc = shutil.which("cc")
+    return [cc] if cc else None
+
+
+class StandInCompilerTests(unittest.TestCase):
+    def _which(self, present):
+        return lambda name: f"/usr/bin/{name}" if name in present else None
+
+    def test_xcrun_names_the_sdk_so_sdk_and_linker_agree(self):
+        with mock.patch.object(shutil, "which", self._which({"xcrun", "cc"})):
+            self.assertEqual(_stand_in_compiler(), ["/usr/bin/xcrun", "--sdk", "macosx", "cc"])
+
+    def test_without_xcrun_the_path_cc_is_used(self):
+        with mock.patch.object(shutil, "which", self._which({"cc"})):
+            self.assertEqual(_stand_in_compiler(), ["/usr/bin/cc"])
+
+    def test_without_any_compiler_there_is_none(self):
+        with mock.patch.object(shutil, "which", self._which(set())):
+            self.assertIsNone(_stand_in_compiler())
+
+
 def _repo_with_workflow(d: Path, run: str) -> Path:
     """A repository on a `feature` branch whose one pull_request step runs `run`."""
     import subprocess
@@ -529,7 +564,7 @@ class AccountFileSealTests(unittest.TestCase):
     def _linked_tool(self, install_name: str, rpath: str = "") -> Path:
         """A stand-in for such a client: bin/probe-tool loading lib/libprobe.1.dylib, which is
         a link to the versioned file, as installed libraries are."""
-        cc = shutil.which("cc")
+        cc = _stand_in_compiler()
         if not cc:
             self.skipTest("no C compiler to build the stand-in program")
         lib = self.home / ".local" / "lib"
@@ -541,12 +576,12 @@ class AccountFileSealTests(unittest.TestCase):
                                           'int main(void) { printf("probe %d\\n", probe()); '
                                           'return 0; }\n')
         real = lib / "libprobe.1.0.dylib"
-        subprocess.run([cc, "-dynamiclib", "-o", str(real), "-install_name", install_name,
+        subprocess.run([*cc, "-dynamiclib", "-o", str(real), "-install_name", install_name,
                         str(self.base / "probe.c")], check=True)
         (lib / "libprobe.1.dylib").symlink_to(real.name)
         (lib / "secret.txt").write_text("installed")  # a sibling that must stay hidden
         extra = ["-Wl,-rpath," + rpath] if rpath else []
-        subprocess.run([cc, "-o", str(tools / "probe-tool"), str(self.base / "main.c"),
+        subprocess.run([*cc, "-o", str(tools / "probe-tool"), str(self.base / "main.c"),
                         str(lib / "libprobe.1.dylib"), *extra], check=True)
         return tools
 

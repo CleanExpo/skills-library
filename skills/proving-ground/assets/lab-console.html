@@ -5,9 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Nexus Simulation Lab</title>
 <meta name="claude:search" content="Nexus Simulation Lab is a control-room console for watching a software product being proven. It replays a recorded test journey step by step in a browser window, with the expected and actual result beside it and a replay strip of screenshots below. It also shows simulated customers on the product's decision map and lists what to fix or prove next. Light engineering layout with orange accents. Also known as a simulation theatre or test replay console.">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<!-- Offline by rule: the browser refuses every request to another site. Fonts are the
+     reader's own; screenshots and packs come only from this page's own folder or the pack. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'none'; base-uri 'none'; form-action 'none'">
 <style>
 /* Simulation Theatre, after the founder's benchmark image of 12/12/2026: journey steps left, the browser
    window centre, expected against actual right, a replay strip of screenshots below.
@@ -40,7 +40,7 @@ button:focus-visible,select:focus-visible,[tabindex]:focus-visible{outline:2px s
 .mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
 .muted{color:var(--muted)} .dim{color:var(--dim)}
 .tag{font:500 10px/1 var(--mono);letter-spacing:.07em;padding:3px 5px;border-radius:3px;border:1px solid var(--line);color:var(--dim);white-space:nowrap}
-.tag.sim{border-style:dashed} .tag.ver{border-color:var(--text);color:var(--text)}
+.tag.sim{border-style:dashed} .tag.ver{border-color:var(--text);color:var(--text)} .tag.rec{border-color:var(--muted);color:var(--muted)}
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;min-height:0;overflow:hidden;display:flex;flex-direction:column}
 .pt{font:700 19px/1.2 var(--sans);margin:0}
 h2.k{font:600 11px/1 var(--mono);letter-spacing:.09em;text-transform:uppercase;color:var(--dim);margin:0}
@@ -290,7 +290,10 @@ tr.row{cursor:pointer}tr.row:hover{background:var(--hover)}tr.row[aria-selected=
 
   /* ---------- loading ---------- */
   function usable(d) { return d && d.schema === 'proving-ground.pack/1' && d.states && d.cells; }
-  function getJson(path) { return fetch(path, { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }); }
+  /* Only a path inside this page's own folder: no scheme, no leading slash, no "//", no "..". */
+  function local(p) { return typeof p === 'string' && p !== '' && !/^[a-z][a-z0-9+.-]*:/i.test(p) && !/^[\\/]/.test(p) && p.indexOf('//') < 0 && !/(^|[\\/])\.\.([\\/]|$)/.test(p); }
+  function safeFrame(f) { return local(f) || (typeof f === 'string' && /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+\/=]+$/.test(f)); }
+  function getJson(path) { if (!local(path)) { return Promise.resolve(null); } return fetch(path, { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }); }
   function boot() {
     var d = null;
     try { d = JSON.parse($('#pack').textContent); } catch (e) { d = null; }
@@ -298,6 +301,7 @@ tr.row{cursor:pointer}tr.row:hover{background:var(--hover)}tr.row[aria-selected=
     if (location.protocol.indexOf('http') !== 0) { empty(''); return; }
     /* Served over the web: packs.json may list several packs ([{title, path}]); otherwise run-pack.json. */
     getJson('packs.json').then(function (list) {
+      if (Array.isArray(list)) { list = list.filter(function (x) { return x && local(x.path); }); }
       if (Array.isArray(list) && list.length && list[0].path) {
         var sel = $('#packs');
         sel.innerHTML = list.map(function (x, i) { return '<option value="' + i + '">' + esc(x.title || x.path) + '</option>'; }).join('');
@@ -320,7 +324,7 @@ tr.row{cursor:pointer}tr.row:hover{background:var(--hover)}tr.row[aria-selected=
     if (!S.live || !S.pack || !S.path) { return; }
     getJson(S.path).then(function (j) { if (usable(j) && j.generated_at !== S.pack.generated_at) { use(j); } else { header(); } });
   }
-  function src(frame) { return /^(data:|https?:|\/)/.test(frame) ? frame : S.root + frame; }
+  function src(frame) { return !safeFrame(frame) ? '' : /^data:/.test(frame) ? frame : S.root + frame; }
   function readFile(input, done) {
     var f = input.files && input.files[0];
     if (!f) { return; }
@@ -338,6 +342,7 @@ tr.row{cursor:pointer}tr.row:hover{background:var(--hover)}tr.row[aria-selected=
     S.pack = d; S.item = 0; S.step = 0; S.pick = null; S.note = ''; S.items = [];
     (d.runs || []).forEach(function (run) {
       var groups = {}, order = [];
+      run.steps.forEach(function (st) { if (!safeFrame(st.frame)) { st.frame = ''; } });
       run.steps.forEach(function (st) { var w = st.persona || ''; if (!groups[w]) { groups[w] = []; order.push(w); } groups[w].push(st); });
       order.forEach(function (w) { S.items.push({ kind: 'run', run: run, who: w, steps: groups[w] }); });
     });
@@ -371,7 +376,7 @@ tr.row{cursor:pointer}tr.row:hover{background:var(--hover)}tr.row[aria-selected=
     if (!it) { return []; }
     if (it.kind === 'run') {
       return it.steps.map(function (st) {
-        return { title: st.title, action: '', cls: st.result, outcome: st.outcome, cell: st.cell, frame: st.frame, note: st.note, url: st.url, ms: st.ms,
+        return { title: st.title, action: '', cls: st.result, result: st.result, outcome: st.outcome, cell: st.cell, frame: st.frame, note: st.note, url: st.url, ms: st.ms,
           errs: st.console_errors || [], bad: st.bad_responses || [], ok: st.result === 'pass', key: st.key };
       });
     }
@@ -407,8 +412,19 @@ tr.row{cursor:pointer}tr.row:hover{background:var(--hover)}tr.row[aria-selected=
     if (x.status === 'none') { return x.action; }
     return 'Assumed to work · ' + x.status;
   }
+  /* The same rule as pack.step_label, worked out here too, so a pack's own label is never trusted. */
+  function stepKind(run, st) {
+    if (!st || ['pass', 'fail', 'gap'].indexOf(st.result) < 0) { return 'unm'; }
+    return run && run.commit && run.commit === S.pack.commit ? 'ver' : 'rec';
+  }
+  function runKind(it) {
+    var kinds = steps(it).map(function (st) { return stepKind(it.run, st); });
+    return kinds.indexOf('ver') >= 0 ? 'ver' : kinds.indexOf('rec') >= 0 ? 'rec' : 'unm';
+  }
   function label(kind) {
-    var t = { sim: ['SIMULATED', 'sim', 'Produced by the crowd model. A ranking aid, never proof.'], ver: ['VERIFIED', 'ver', 'Observed on the real product by a run whose evidence file is named.'],
+    var t = { sim: ['SIMULATED', 'sim', 'Produced by the crowd model. A ranking aid, never proof.'], ver: ['VERIFIED', 'ver', 'Measured on the real product by a run on this commit whose evidence file is named.'],
+      rec: ['RECORDED', 'rec', 'Measured by a run on another commit; not re-run on this one.'],
+      unm: ['UNMEASURED', 'sim', 'Tried, but nothing was measured.'],
       ass: ['ASSUMED', 'sim', 'A stated guess nobody has measured.'] }[kind];
     return '<span class="tag ' + t[1] + '" title="' + esc(t[2]) + '">' + t[0] + '</span>';
   }
@@ -502,7 +518,7 @@ tr.row{cursor:pointer}tr.row:hover{background:var(--hover)}tr.row[aria-selected=
     var it = S.items[S.item], st = steps(it), cur = st[S.step], h = '';
     if (!it) { $('#stage').innerHTML = '<div class="empty"><h2>Nothing to show yet</h2><p>This pack has no recorded run and no simulation. Ingest a run, then run a lab cycle.</p></div>'; return; }
     if (it.kind === 'run') {
-      $('#stage').innerHTML = chrome(S.pack.title + ' — ' + (cur ? cur.title : ''), cur && cur.url ? cur.url : 'no address recorded', 'ver',
+      $('#stage').innerHTML = chrome(S.pack.title + ' — ' + (cur ? cur.title : ''), cur && cur.url ? cur.url : 'no address recorded', stepKind(it.run, cur),
         cur && cur.frame ? '<img alt="Screenshot recorded at the end of this step" src="' + esc(src(cur.frame)) + '">' : '<div class="none">No screenshot was recorded for this step, or it sat outside the run folder and was not used.</div>');
       return;
     }
@@ -556,7 +572,7 @@ tr.row{cursor:pointer}tr.row:hover{background:var(--hover)}tr.row[aria-selected=
       '<h3>Expected</h3><div class="box exp">' + (expected(cur.cell) ? esc(expected(cur.cell)) : 'This step names no cell on the map, so the lab has no expectation for it and cannot count it. Map it, or tag the test with its cell.') + '</div>' + act +
       '<div class="box"><div class="rows">' + rows + '</div></div>' +
       (c ? '<button class="primary" data-inspect="' + esc(cur.cell) + '">' + (it.kind === 'run' && !cur.ok ? 'Inspect failure' : 'Inspect cell') + '</button>' : '') +
-      '<div class="labline">' + (it.kind === 'run' ? label('ver') : label('sim')) + ' ' + (p.bar ? 'Lab bar ' + p.bar.passed + ' of ' + p.bar.total + ' gates · ' : '') + (p.counts.proven || 0) + ' cells proven · <button class="linkish" data-view="engineering-recovery">what to fix and prove next</button></div></div>';
+      '<div class="labline">' + (it.kind === 'run' ? label(stepKind(it.run, cur)) : label('sim')) + ' ' + (p.bar ? 'Lab bar ' + p.bar.passed + ' of ' + p.bar.total + ' gates · ' : '') + (p.counts.proven || 0) + ' cells proven · <button class="linkish" data-view="engineering-recovery">what to fix and prove next</button></div></div>';
     $('#right').innerHTML = h;
   }
 
@@ -683,7 +699,7 @@ tr.row{cursor:pointer}tr.row:hover{background:var(--hover)}tr.row[aria-selected=
       if (solo >= 0 && n !== solo) { return; }
       var st = steps(it), i = st.length ? S.wallTick % st.length : 0, cur = st[i];
       var word = !cur ? '' : it.kind === 'run' ? cur.outcome : cur.halted ? 'stopped' : cur.beyond ? 'not reached' : cur.status === 'none' ? 'leaves' : cur.status;
-      h += '<div class="tile"><div class="hd"><span class="pill">' + (n + 1) + '</span><b>' + esc(itemTitle(it)) + '</b>' + label(it.kind === 'run' ? 'ver' : 'sim') + '</div>';
+      h += '<div class="tile"><div class="hd"><span class="pill">' + (n + 1) + '</span><b>' + esc(itemTitle(it)) + '</b>' + label(it.kind === 'run' ? runKind(it) : 'sim') + '</div>';
       if (it.kind === 'run' && cur && cur.frame) { h += '<div class="bd"><img alt="" src="' + esc(src(cur.frame)) + '"></div>'; }
       else { h += '<div class="bd sim"><b>' + esc(cur ? cur.title : 'No steps') + '</b><div class="mini">' + st.map(function (x, k) { return '<i class="' + esc(x.cls) + (x.beyond ? ' beyond' : '') + (k === i ? ' on' : '') + '"></i>'; }).join('') + '</div></div>'; }
       h += '<div class="ft"><span class="pill ' + esc(cur && !cur.beyond ? cur.cls : '') + '">' + esc(word) + '</span><span class="tx">' + esc(cur ? (it.kind === 'run' ? cur.title : cur.action) : '') + '</span><span class="dim mono">' + (st.length ? (i + 1) + '/' + st.length : '') + '</span></div></div>';

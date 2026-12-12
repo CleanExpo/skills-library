@@ -349,6 +349,64 @@ class EveryResultIsKept(unittest.TestCase):
             proof.add(led, "S1/start_trial", "pass", "run", "2026-12-01T00:00:00Z", "r", run="r", commit="c")
 
 
+class LabelsFollowTheResult(unittest.TestCase):
+    """Every label the lab exports is worked out from the result, never stamped."""
+
+    def _pack(self):
+        world = wm.compile_file(WORLD)
+        led = proof.new_ledger(world.product)
+        run = proof.ingest_walkthrough(led, world, os.path.join(SAMPLE, "walkthrough"), "c1", "e")
+        run["steps"][0]["result"] = "unmeasured"
+        old = json.loads(json.dumps(run))
+        old["id"], old["commit"] = "older", "c0"
+        return pack.build(world, proof.statuses(led, "c1"), None, None, [run, old], commit="c1")
+
+    def test_step_events_carry_the_label_of_their_result(self):
+        pk = self._pack()
+        got = {(e["run"], e["key"]): e["label"] for e in pack.events(pk) if e["type"] == "step"}
+        first = pk["runs"][0]["steps"]
+        self.assertEqual(got[(pk["runs"][0]["id"], first[0]["key"])], "UNMEASURED")
+        measured = [st for st in first if st["result"] in ("pass", "fail", "gap")]
+        self.assertTrue(measured)
+        for st in measured:
+            self.assertEqual(got[(pk["runs"][0]["id"], st["key"])], "VERIFIED")
+        for st in pk["runs"][1]["steps"][1:]:
+            if st["result"] in ("pass", "fail", "gap"):
+                self.assertEqual(got[("older", st["key"])], "RECORDED")
+
+    def test_the_pack_and_its_events_agree(self):
+        pk = self._pack()
+        events = [e for e in pack.events(pk) if e["type"] == "step"]
+        stored = [st["label"] for run in pk["runs"] for st in run["steps"]]
+        self.assertEqual([e["label"] for e in events], stored)
+
+
+class ConsoleIsOffline(unittest.TestCase):
+    """The console page asks the network for nothing: no fonts, no outside images, no outside packs."""
+
+    def setUp(self):
+        with open(os.path.join(ROOT, "assets", "lab-console.html"), encoding="utf-8") as f:
+            self.html = f.read()
+
+    def test_no_outside_address_anywhere_in_the_page(self):
+        import re
+        self.assertEqual(re.findall(r"(?i)\b(?:https?:)?//[a-z0-9.-]+\.[a-z]{2,}", self.html), [])
+
+    def test_the_page_forbids_the_network_itself(self):
+        import re
+        m = re.search(r'<meta http-equiv="Content-Security-Policy" content="([^"]+)"', self.html)
+        self.assertIsNotNone(m, "no Content-Security-Policy")
+        rules = dict((p.split()[0], p.split()[1:]) for p in m.group(1).split(";") if p.strip())
+        self.assertEqual(rules.get("default-src"), ["'none'"])
+        for name in ("img-src", "connect-src", "font-src"):
+            for source in rules.get(name, []):
+                self.assertNotIn(source, ("*", "https:", "http:"), name)
+
+    def test_run_items_are_not_stamped_verified(self):
+        self.assertNotIn("label(it.kind === 'run' ? 'ver'", self.html)
+        self.assertNotIn("it.kind === 'run' ? label('ver')", self.html)
+
+
 class StarterWorld(unittest.TestCase):
     def test_restoreassist_starter_is_usable_and_never_proven_from_a_document(self):
         world = wm.compile_file(os.path.join(STARTER, "world.json"))

@@ -9,6 +9,10 @@ one:
   RECORDED    written down in a document or seen on an earlier commit; not re-run
   SIMULATED   produced by the crowd model
   ASSUMED     a prior or a stated probability nobody has measured
+  UNMEASURED  a recorded step that was tried but measured nothing
+
+A recorded step's label is always worked out by `step_label` from its result and commit; it is
+never stamped.
 """
 from __future__ import annotations
 
@@ -44,6 +48,21 @@ def new_cycle_dir(state_dir, stamp, seed):
             return path
         except FileExistsError:
             n += 1
+
+
+MEASURED = ("pass", "fail", "gap")
+
+
+def step_label(run, step, pack_commit):
+    """The one rule for a recorded step's label.
+
+    VERIFIED    measured (pass, fail or gap) by a run on the pack's commit
+    RECORDED    measured, but by a run on another commit
+    UNMEASURED  tried, but nothing was measured
+    """
+    if step.get("result") not in MEASURED:
+        return "UNMEASURED"
+    return "VERIFIED" if run.get("commit") and run.get("commit") == pack_commit else "RECORDED"
 
 
 def build(world, table, sim, bar, runs, label="", commit="", drift=None, world_file=""):
@@ -89,6 +108,9 @@ def build(world, table, sim, bar, runs, label="", commit="", drift=None, world_f
         for st in run["steps"]:
             if st.get("persona") not in world.pidx:
                 st["persona"] = reach.get(st["cell"].split("/")[0], "") if st.get("cell") else ""
+    for run in runs or []:
+        for st in run["steps"]:
+            st["label"] = step_label(run, st, commit)
     counts = {}
     for c in cells.values():
         counts[c["status"]] = counts.get(c["status"], 0) + 1
@@ -125,7 +147,7 @@ def events(pack):
             out.append({"v": v, "type": "step", "run": run["id"], "lane": run["lane"], "cell": st["cell"],
                         "key": st["key"], "title": st["title"], "outcome": st["outcome"],
                         "result": st["result"], "at": st["at"], "ms": st["ms"], "frame": st["frame"],
-                        "label": "VERIFIED"})
+                        "label": step_label(run, st, pack["commit"])})
     if pack["sim"]:
         out.append({"v": v, "type": "sim", "at": pack["generated_at"], "journeys": pack["sim"]["journeys"],
                     "seed": pack["sim"]["seed"], "band": pack["sim"]["band"],

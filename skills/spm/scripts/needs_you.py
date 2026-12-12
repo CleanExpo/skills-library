@@ -5,7 +5,8 @@
 
 Reads every tasks/TASK-<n>/task.json under the folder (references/workstreams.md). Prints one
 line per task in `in_review`, or not finished and `waiting_on` Phill: id, title, the question,
-the lead's one recommendation and a link. Everything is checked before anything is printed; one
+the lead's one recommendation and a link. A line break inside any of those fields is refused, so
+a task can never print over two lines. Everything is checked before anything is printed; one
 unreadable, unknown or contradictory file stops the run with exit 2 and a reason on stderr, so a
 folder it could not read never reads as "nothing needs you". Stdlib only.
 """
@@ -18,10 +19,17 @@ STATUSES = ("todo", "in_progress", "in_review", "done", "canceled")
 FINISHED = ("done", "canceled")
 TASK_ID = re.compile(r"TASK-[1-9][0-9]*")
 LINK_ORDER = ("pr", "linear", "branch")
+# Every character str.splitlines() breaks on (UNI-3933): one of these in a field would print one
+# task over two lines, or forge a second "TASK-n" line in the list.
+LINE_BREAKS = frozenset("\n\r\x0b\x0c\x1c\x1d\x1e\x85  ")
 
 
 def text(v) -> str:
     return v.strip() if isinstance(v, str) else ""
+
+
+def breaks_line(v) -> bool:
+    return isinstance(v, str) and not LINE_BREAKS.isdisjoint(v)
 
 
 def load(folder: Path):
@@ -78,6 +86,12 @@ def load(folder: Path):
         waiting = t.get("waiting_on")
         if waiting is not None and not isinstance(waiting, str):
             problems.append("waiting_on is not text")
+        for field in ("title", "ask", "recommendation", "waiting_on"):
+            if breaks_line(t.get(field)):
+                problems.append(f"{field} holds a line break (each task must print as one line)")
+        for k, v in links.items():
+            if breaks_line(k) or breaks_line(v):
+                problems.append(f"link {k!r} holds a line break (each task must print as one line)")
         on_phill = text(waiting).lower() == "phill"
         if on_phill and status in FINISHED:
             problems.append(f"waiting_on Phill but status is {status}")

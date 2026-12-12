@@ -18,7 +18,7 @@
   "scripts/contract_lock.py": "e7e27e1fdf6d8bfaf33ee76b7e564310bc337f3b6dbb668a282e647be2674413",
   "scripts/gitleaks.toml": "2412ea90097ded3f11f1e06fd5b8d441bbebc0c1405da6d1bcffae344b80e56a",
   "scripts/journal_event.py": "a42fd61203c972e1c384b962a6b21bc3d90fafc0d582729943526bbc00c1d0a1",
-  "scripts/needs_you.py": "e83cdcfb5fe5ca6cf86450c127cc0cc51be71b89cd05d232bc872fa9b8ce460f",
+  "scripts/needs_you.py": "8bd5935f5b3ce00cf336b2925b023609f6b526d9d34b00c8e32a2714404c7b9f",
   "scripts/preflight.py": "94b1de36f79ce6984054c4a50a89a5cb706fa32750c93fa427383362e26bc87b",
   "scripts/tier.py": "1fbbf31f8ca341b6d6840c5c2303c859749b16abd1750d3d640db310309fdd9c"
 }

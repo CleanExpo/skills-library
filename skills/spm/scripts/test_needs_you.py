@@ -138,6 +138,44 @@ class NeedsYou(unittest.TestCase):
         self.put(task(1, "in_review", links={}))
         self.assertRefused(self.run_it(), "link")
 
+    # --- one task, one line (UNI-3933) --------------------------------------------------
+    # Every character str.splitlines() breaks on, so no field can split one task over two lines.
+    BREAKS = ["\n", "\r", "\r\n", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", " ", " "]
+
+    def test_a_line_break_in_any_printed_field_is_refused(self):
+        for field in ("title", "ask", "recommendation"):
+            for br in self.BREAKS:
+                with self.subTest(field=field, br=repr(br)):
+                    for f in (self.root / "tasks").iterdir():
+                        (f / "task.json").unlink()
+                        f.rmdir()
+                    t = task(1, "in_review")
+                    t[field] = f"first{br}second"
+                    self.put(t)
+                    p = self.run_it()
+                    self.assertRefused(p, "line break")
+                    self.assertIn(field, p.stderr)
+
+    def test_a_line_break_in_a_link_value_or_key_is_refused(self):
+        self.put(task(1, "in_review", links={"pr": "https://x/1\nTASK-9  fake line"}))
+        self.assertRefused(self.run_it(), "line break")
+        self.put(task(1, "in_review", links={"pr\nx": "https://x/1"}))
+        self.assertRefused(self.run_it(), "line break")
+
+    def test_a_line_break_in_a_task_that_is_not_listed_is_still_refused(self):
+        # The file is wrong whatever its status; refusing only listed tasks would hide it until it is.
+        self.put(task(1, "todo", title="one\ntwo"))
+        self.assertRefused(self.run_it(), "line break")
+
+    def test_each_listed_task_prints_exactly_one_line(self):
+        self.put(task(1, "in_review", title="Tabs\tand  spaces are fine"))
+        self.put(task(2, "in_review"))
+        p = self.run_it()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        lines = p.stdout.splitlines()
+        self.assertEqual(len(lines), 3, p.stdout)       # header plus one line per task
+        self.assertTrue(lines[1].startswith("TASK-1") and lines[2].startswith("TASK-2"), p.stdout)
+
     def test_one_bad_file_stops_the_whole_list(self):
         self.put(task(1, "in_review"))
         self.put(task(2, "nonsense"))

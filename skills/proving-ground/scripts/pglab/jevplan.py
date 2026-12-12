@@ -42,6 +42,37 @@ def _slug(text):
     return _SAFE.sub("-", text).strip("-") or "all"
 
 
+def _real_folder(root, *parts):
+    """Make (if needed) and return a folder inside root, refusing a link anywhere on the way. A
+    link planted where a card folder belongs would carry the cards to wherever it points."""
+    path = root
+    for part in parts:
+        path = os.path.join(path, part)
+        if os.path.islink(path):
+            raise ValueError(f"{path} is a link, not a folder; the plan does not write through links. "
+                             "Remove the link or choose another --out folder")
+        os.makedirs(path, exist_ok=True)
+    return path
+
+
+def _clear_stale_cards(out_dir, keep):
+    """Remove every card (.md file) under out_dir/cards that the new plan does not list, then any
+    folder that empties. The folder is the tool's own: a card left from an earlier plan would still
+    match a state's glob and be sent to Jev though neither plan.json nor the manifest names it.
+    Only .md files are touched, links are removed as links and never followed. Returns the count."""
+    base = os.path.join(out_dir, "cards")
+    removed = 0
+    for dirpath, dirnames, names in os.walk(base, topdown=False):
+        for name in names:
+            full = os.path.join(dirpath, name)
+            if name.endswith(".md") and full not in keep:
+                os.remove(full)
+                removed += 1
+        if dirpath != base and not os.listdir(dirpath):
+            os.rmdir(dirpath)
+    return removed
+
+
 def decision_states(world, sim=None, top=None):
     """States where a person chooses among two or more options, busiest first."""
     out = []
@@ -106,6 +137,7 @@ def plan(world, out_dir, repo_prefix, sim=None, top=None, usd_per_mtok=0.042):
     "proving-ground/jev". Paths in the plan and the proposal use it.
     """
     os.makedirs(out_dir, exist_ok=True)
+    _real_folder(out_dir, "cards")                       # a linked cards folder stops the plan here
     plan_path, manifest_path = os.path.join(out_dir, "plan.json"), os.path.join(out_dir, "manifest-proposal.json")
     shapes.ready_to_save(plan_path, manifest_path)     # before the first card is written
     # The plan is saved last and is what jev-ingest reads. An earlier plan in this folder stops
@@ -113,7 +145,7 @@ def plan(world, out_dir, repo_prefix, sim=None, top=None, usd_per_mtok=0.042):
     # leaves no plan, never an old plan beside new cards.
     if os.path.lexists(plan_path):
         os.remove(plan_path)
-    problems, files, questions, states = [], {}, {}, []
+    problems, files, questions, states, written = [], {}, {}, [], set()
     chars = 0
     slug_owner = {}
     for s in decision_states(world, sim, top):
@@ -150,9 +182,9 @@ def plan(world, out_dir, repo_prefix, sim=None, top=None, usd_per_mtok=0.042):
                     continue
                 if _REFUSED.search(text):
                     problems.append(f"{rel}: contains text the Jev boundary refuses (a standards body's name)")
-                full = os.path.join(out_dir, "cards", _slug(sid), name)
-                os.makedirs(os.path.dirname(full), exist_ok=True)
+                full = os.path.join(_real_folder(out_dir, "cards", _slug(sid)), name)
                 shapes.save_text(full, text)
+                written.add(full)
                 files[rel] = hashlib.sha256(text.encode("utf-8")).hexdigest()
                 chars += len(text) + sum(len(json.dumps(q)) for q in qs.values())
                 cards.append({"path": rel, "persona": world.personas[p].id, "sig": sig,
@@ -162,12 +194,13 @@ def plan(world, out_dir, repo_prefix, sim=None, top=None, usd_per_mtok=0.042):
         states.append({"state": sid, "glob": f"{repo_prefix}/cards/{_slug(sid)}/*.md", "templates": ids,
                        "orders": orders, "cards": cards,
                        "max_usd": round(len(cards) * RESERVE_USD + 0.01, 4)})
+    removed = _clear_stale_cards(out_dir, written)
     n_cards = sum(len(st["cards"]) for st in states)
     tokens = int(chars / 3) + 1                       # deliberately high: about 4 characters a token
     out = {
         "schema": SCHEMA, "product": world.product, "world_sha256": world.sha256,
         "made": shapes.utc_now(),
-        "states": states, "problems": problems,
+        "states": states, "problems": problems, "removed_stale_cards": removed,
         "totals": {
             "states": len(states), "cards": n_cards,
             "questions": sum(len(st["cards"]) * len(st["templates"]) for st in states),

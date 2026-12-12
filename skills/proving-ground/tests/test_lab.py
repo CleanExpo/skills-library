@@ -7,13 +7,17 @@ cover the Playwright report reader, the route lister, the map comparison and the
 line as an agent would actually call it.
 """
 import ast
+import contextlib
+import io
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
@@ -1547,6 +1551,15 @@ class OnlyShapesWritesFiles(unittest.TestCase):
             return True                      # a mode worked out at run time could be a write
         return any(c in mode.value for c in "wax+")
 
+    @staticmethod
+    def _opens_a_folder_read_only(call, owner):
+        """shapes.py alone may call os.open(path, os.O_RDONLY): that is how a folder is flushed."""
+        fn = call.func
+        flags = call.args[1] if len(call.args) > 1 else None
+        return (owner and isinstance(fn, ast.Attribute) and getattr(fn.value, "id", "") == "os"
+                and isinstance(flags, ast.Attribute) and flags.attr == "O_RDONLY"
+                and getattr(flags.value, "id", "") == "os" and len(call.args) == 2 and not call.keywords)
+
     def offences(self, root):
         found = []
         for dirpath, _, names in os.walk(root):
@@ -1564,6 +1577,8 @@ class OnlyShapesWritesFiles(unittest.TestCase):
                     fn = node.func
                     called = fn.attr if isinstance(fn, ast.Attribute) else getattr(fn, "id", "")
                     where = f"{rel}:{node.lineno}"
+                    if self._opens_a_folder_read_only(node, owner):
+                        continue
                     if called == "open" and self._write_mode(node):
                         found.append(f"{where} opens a file for writing")
                     elif called in self.WRITERS:
@@ -1662,6 +1677,164 @@ class ANumberInTheMapMustBeFinite(unittest.TestCase):
                 self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
                 self.assertIn("WORLD NOT USABLE", r.stdout)
                 self.assertIn(message, r.stdout)
+
+
+class KnownLimitsLeftAfterTheCleanup(unittest.TestCase):
+    """UNI-3930: limits the earlier cleanup (UNI-3926) knew about and left. Each test failed on the
+    code as it was before its fix."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="pg-limits-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    # 1. cards from an earlier plan -------------------------------------------------------------
+    def _cards(self, out):
+        base = os.path.join(out, "cards")
+        return {os.path.join(d, f) for d, _n, fs in os.walk(base) for f in fs if f.endswith(".md")}
+
+    def test_a_new_plan_in_the_same_folder_leaves_no_card_the_plan_does_not_list(self):
+        world = wm.compile_file(WORLD)
+        out = os.path.join(self.tmp, "jev")
+        first = jevplan.plan(world, out, "pg/jev")
+        self.assertGreater(len(first["states"]), 1)
+        later = jevplan.plan(world, out, "pg/jev", top=1)
+        listed = {os.path.join(out, *c["path"].split("/")[2:]) for st in later["states"] for c in st["cards"]}
+        self.assertEqual(self._cards(out), listed)
+        self.assertEqual(later["removed_stale_cards"], len(self._cards_before(first)) - len(listed))
+
+    def _cards_before(self, first):
+        return [c for st in first["states"] for c in st["cards"]]
+
+    def test_a_file_that_is_not_a_card_is_left_alone_when_stale_cards_go(self):
+        world = wm.compile_file(WORLD)
+        out = os.path.join(self.tmp, "jev")
+        first = jevplan.plan(world, out, "pg/jev")
+        note = os.path.join(out, "cards", "README.txt")
+        with open(note, "w", encoding="utf-8") as f:
+            f.write("mine")
+        jevplan.plan(world, out, "pg/jev", top=1)
+        self.assertTrue(os.path.exists(note))
+
+    # 2. a planted link --------------------------------------------------------------------------
+    def test_a_linked_cards_folder_cannot_send_cards_outside_the_out_folder(self):
+        world = wm.compile_file(WORLD)
+        out = os.path.join(self.tmp, "jev")
+        outside = os.path.join(self.tmp, "outside")
+        os.makedirs(outside)
+        os.makedirs(out)
+        os.symlink(outside, os.path.join(out, "cards"))
+        with self.assertRaisesRegex(ValueError, "link"):
+            jevplan.plan(world, out, "pg/jev")
+        self.assertEqual(os.listdir(outside), [])
+
+    def test_a_linked_card_folder_for_one_state_cannot_send_cards_outside(self):
+        world = wm.compile_file(WORLD)
+        out = os.path.join(self.tmp, "jev")
+        outside = os.path.join(self.tmp, "outside")
+        os.makedirs(outside)
+        os.makedirs(os.path.join(out, "cards"))
+        for sid in world.state_ids:
+            os.symlink(outside, os.path.join(out, "cards", jevplan._slug(sid)))
+        with self.assertRaisesRegex(ValueError, "link"):
+            jevplan.plan(world, out, "pg/jev")
+        self.assertEqual(os.listdir(outside), [])
+
+    # 3. a crash between the temporary file and the rename; the folder entry ---------------------
+    def _old(self, path, hours=3):
+        t = os.path.getmtime(path) - hours * 3600
+        os.utime(path, (t, t))
+
+    def test_a_save_clears_the_temporary_file_a_killed_save_left_for_the_same_name(self):
+        from pglab import shapes
+        target = os.path.join(self.tmp, "x.json")
+        left = os.path.join(self.tmp, ".x.json.ab12_cd3.tmp")
+        other_name = os.path.join(self.tmp, ".y.json.ab12_cd3.tmp")
+        odd_name = os.path.join(self.tmp, ".x.json.notrandom.tmp")
+        young = os.path.join(self.tmp, ".x.json.young123.tmp")
+        for p in (left, other_name, odd_name, young):
+            with open(p, "wb") as f:
+                f.write(b"half")
+        for p in (left, other_name, odd_name):
+            self._old(p)
+        shapes.save(target, {"a": 1})
+        self.assertFalse(os.path.exists(left))
+        self.assertTrue(os.path.exists(other_name), "another file's leftover is not this save's to remove")
+        self.assertTrue(os.path.exists(odd_name), "only names this tool makes are removed")
+        self.assertTrue(os.path.exists(young), "a recent file may belong to a save still running")
+
+    def test_a_save_flushes_the_folder_entry_to_disk(self):
+        from pglab import shapes
+        seen = []
+        real = os.fsync
+
+        def spy(fd):
+            seen.append(stat.S_ISDIR(os.fstat(fd).st_mode))
+            return real(fd)
+        with mock.patch.object(os, "fsync", spy):
+            shapes.save(os.path.join(self.tmp, "y.json"), {"a": 1})
+        self.assertIn(True, seen, "no fsync on the folder after the rename")
+
+    # 4. a mistyped console path -----------------------------------------------------------------
+    def test_a_console_path_that_does_not_exist_stops_the_cycle(self):
+        state = os.path.join(self.tmp, "state")
+        r = lab("cycle", WORLD, "--state", state, "--journeys", "50",
+                "--console", os.path.join(self.tmp, "no-such-console.html"))
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertIn("NOT RUN", r.stdout)
+        self.assertIn("no-such-console.html", r.stdout)
+        self.assertFalse(os.path.exists(state), "a refused cycle made a folder")
+
+    # 5. read-only commands make no folder -------------------------------------------------------
+    def test_a_journey_does_not_create_the_state_folder(self):
+        state = os.path.join(self.tmp, "state")
+        r = lab("journey", WORLD, "--state", state, "--id", "3")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse(os.path.exists(state))
+
+    def test_jev_plan_does_not_create_the_state_folder(self):
+        state = os.path.join(self.tmp, "state")
+        out = os.path.join(self.tmp, "jev")
+        r = lab("jev-plan", WORLD, "--state", state, "--out", out, "--repo-prefix", "pg/jev", "--top", "2")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse(os.path.exists(state))
+
+    # 6. a cycle that fails part way --------------------------------------------------------------
+    def test_a_cycle_that_fails_after_its_folder_is_made_leaves_no_folder(self):
+        import lab as lab_module
+        state = os.path.join(self.tmp, "state")
+        with mock.patch.object(pack, "write_events", side_effect=OSError("disk full")), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            rc = lab_module.main(["cycle", WORLD, "--state", state, "--journeys", "50"])
+        self.assertEqual(rc, 2, out.getvalue())
+        cycles = os.path.join(state, "cycles")
+        self.assertEqual(os.listdir(cycles) if os.path.isdir(cycles) else [], [])
+        self.assertFalse(os.path.exists(os.path.join(state, "latest.json")))
+
+    # 7. a persona's fixed tags --------------------------------------------------------------------
+    def test_a_fixed_list_with_anything_but_text_is_refused(self):
+        cases = {
+            "not a number": [float("nan")],
+            "infinity": [float("inf")],
+            "huge number": [1e308],
+            "plain number": [7],
+            "blank text": ["  "],
+            "a text, not a list": "paid",
+            "a number, not a list": 5,
+        }
+        for what, fixed in cases.items():
+            with self.subTest(what):
+                with open(WORLD, encoding="utf-8") as f:
+                    raw = json.load(f)
+                pid = next(iter(raw["personas"]))
+                raw["personas"][pid]["fixed"] = fixed
+                path = os.path.join(self.tmp, "world.json")
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(raw, f)
+                r = lab("validate", path)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertNotIn("Traceback", r.stderr)
+                self.assertIn(f"persona {pid}: fixed must be a list of text tags", r.stdout)
 
 
 if __name__ == "__main__":

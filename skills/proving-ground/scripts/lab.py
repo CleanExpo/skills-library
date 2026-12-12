@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -47,9 +48,12 @@ def _world(path):
         raise SystemExit(2)
 
 
-def _state_dir(args, product):
+def _state_dir(args, product, create=True):
+    """The state folder. A command that only reads passes create=False, so looking at a product
+    never leaves an empty folder behind."""
     d = args.state or os.path.join(os.path.expanduser("~"), ".local", "state", "proving-ground", product)
-    os.makedirs(d, exist_ok=True)
+    if create:
+        os.makedirs(d, exist_ok=True)
     return d
 
 
@@ -133,6 +137,8 @@ def cmd_cycle(a):
     if bar_problems:
         print("BAR NOT USABLE\n  - " + "\n  - ".join(bar_problems))
         return 1
+    if not os.path.isfile(a.console):
+        raise FileNotFoundError(f"the console page {a.console} does not exist; check --console")
     sd = _state_dir(a, w.product)
     led = proof.load(os.path.join(sd, "proof.json"), w.product)
     held = led.get("world_sha256")
@@ -151,25 +157,30 @@ def cmd_cycle(a):
             drift = gates.drift(w, [ln.strip() for ln in f if ln.strip()])
     bar = gates.evaluate(w, table, result, drift)
     runs = proof.reconcile_runs(led, _json(os.path.join(sd, "runs.json"), []))
-    template = pack.read_console(a.console) if os.path.exists(a.console) else None
+    template = pack.read_console(a.console)
     pk = pack.build(w, table, result, bar, runs, label=a.label or w.raw.get("label", ""), commit=commit,
                     drift=drift, world_file=a.world)
     latest = os.path.join(sd, "latest.json")
     shapes.ready_to_save(latest)          # before the cycle folder or any file in it is made
     stamp = pk["generated_at"].replace(":", "").replace("-", "")[:15]
     out = pack.new_cycle_dir(sd, stamp, a.seed)
-    pack.place_frames(pk, out, embed=a.embed_frames)
-    shapes.save(os.path.join(out, "sim.json"), result)
-    shapes.save(os.path.join(out, "run-pack.json"), pk)
-    pack.write_events(os.path.join(out, "events.jsonl"), pk)
-    where = ""
-    if template:
-        where = os.path.join(out, "console.html")
-        pack.write_console(template, pk, where)
-    lines = summary_lines(w, pk, where)
-    shapes.save_text(os.path.join(out, "summary.txt"), "\n".join(lines) + "\n")
-    # Last: latest.json names this cycle only once every file in it is written.
-    shapes.save(latest, {"cycle": out, "generated_at": pk["generated_at"], "commit": commit})
+    try:
+        pack.place_frames(pk, out, embed=a.embed_frames)
+        shapes.save(os.path.join(out, "sim.json"), result)
+        shapes.save(os.path.join(out, "run-pack.json"), pk)
+        pack.write_events(os.path.join(out, "events.jsonl"), pk)
+        where = ""
+        if template:
+            where = os.path.join(out, "console.html")
+            pack.write_console(template, pk, where)
+        lines = summary_lines(w, pk, where)
+        shapes.save_text(os.path.join(out, "summary.txt"), "\n".join(lines) + "\n")
+        # Last: latest.json names this cycle only once every file in it is written.
+        shapes.save(latest, {"cycle": out, "generated_at": pk["generated_at"], "commit": commit})
+    except BaseException:
+        # A folder no latest.json names would only be clutter beside the real cycles: take it away.
+        shutil.rmtree(out, ignore_errors=True)
+        raise
     print("\n".join(lines))
     return 0 if bar["met"] else 1
 
@@ -248,7 +259,7 @@ def cmd_ingest(a):
 
 def cmd_journey(a):
     w = _world(a.world)
-    sd = _state_dir(a, w.product)
+    sd = _state_dir(a, w.product, create=False)
     table = proof.statuses(proof.load(os.path.join(sd, "proof.json"), w.product), a.commit or None)
     j = sim.replay(w, table, _json(os.path.join(sd, "policy.json"), None), a.seed, a.id, w.raw.get("p_works"))
     print(f"SIMULATED customer {j['id']} (seed {a.seed}): {j['persona']}"
@@ -264,7 +275,7 @@ def cmd_journey(a):
 
 def cmd_jev_plan(a):
     w = _world(a.world)
-    sd = _state_dir(a, w.product)
+    sd = _state_dir(a, w.product, create=False)
     latest = _json(os.path.join(sd, "latest.json"), None)
     last_sim = _json(os.path.join(latest["cycle"], "sim.json"), None) if isinstance(latest, dict) \
         and isinstance(latest.get("cycle"), str) else None
@@ -277,6 +288,8 @@ def cmd_jev_plan(a):
           f"at US${t['usd_per_million_tokens']} per million (re-read the price before you send)")
     print(f"  budget to allow  US${t['usd_reserve_needed']:.2f} in reservations across the scout runs")
     print(f"  written  {a.out}/plan.json, {a.out}/manifest-proposal.json, {a.out}/cards/")
+    if p["removed_stale_cards"]:
+        print(f"  removed  {p['removed_stale_cards']} card(s) left by an earlier plan that this plan does not list")
     print("  nothing was sent. A human reviews the cards, commits the proposal into .jev-approved.json, "
           "and the estate's jev skill runs scout.")
     for msg in p["problems"]:

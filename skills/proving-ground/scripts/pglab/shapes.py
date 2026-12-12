@@ -13,7 +13,10 @@ import hashlib
 import json
 import math
 import os
+import re
+import stat
 import tempfile
+import time
 
 
 def strict_object(pairs):
@@ -93,6 +96,7 @@ def save_bytes(path, data):
     target itself rather than writing through it. On any failure only the new file is removed.
     """
     ready_to_save(path)
+    _clear_killed_saves(path)
     fd, tmp = tempfile.mkstemp(prefix=f".{os.path.basename(path)}.", suffix=".tmp",
                                dir=os.path.dirname(os.path.abspath(path)))
     try:
@@ -108,6 +112,51 @@ def save_bytes(path, data):
         except OSError:
             pass
         raise
+    _sync_folder(os.path.dirname(os.path.abspath(path)))
+
+
+def _sync_folder(folder):
+    """Flush the folder entry so the rename survives a power cut. The file is already in place, so
+    a platform that cannot open a folder this way (Windows) skips it rather than call a finished
+    save a failure."""
+    try:
+        fd = os.open(folder, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+# Age after which a leftover temporary file counts as a killed save, not one still running.
+_KILLED_AFTER_SECONDS = 3600
+
+
+def _clear_killed_saves(path):
+    """A save killed between mkstemp and os.replace (SIGKILL, power cut) leaves its hidden
+    ".<name>.<8 characters>.tmp" file. The next save of the same name removes such a file once it
+    is an hour old: a younger one may belong to a save still running. Only a regular file with
+    exactly this shape and this target name is touched."""
+    folder, base = os.path.split(os.path.abspath(path))
+    shape = re.compile(r"^\." + re.escape(base) + r"\.[a-z0-9_]{8}\.tmp$")
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return
+    now = time.time()
+    for name in names:
+        if not shape.match(name):
+            continue
+        leftover = os.path.join(folder, name)
+        try:
+            st = os.lstat(leftover)
+            if stat.S_ISREG(st.st_mode) and now - st.st_mtime > _KILLED_AFTER_SECONDS:
+                os.remove(leftover)
+        except OSError:
+            pass
 
 
 def utc_now():

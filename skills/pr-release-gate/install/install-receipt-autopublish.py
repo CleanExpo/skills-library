@@ -26,6 +26,9 @@ LOG = HOME / "Library/Logs/receipt-autopublish.log"
 MARKER_KEY = "X-Installed-By"
 MARKER = "pr-release-gate/install-receipt-autopublish.py"
 SCRIPT_SUFFIX = "skills/pr-release-gate/scripts/receipt_autopublish.py"
+# The job runs the script from the verified read-only copy of origin/main through the stable
+# launcher release_copy.py install puts here (UNI-3944), never from the live ~/.claude.
+LAUNCHER = HOME / ".claude-release" / "release_copy.py"
 
 
 def is_ours(path: Path) -> bool:
@@ -35,9 +38,11 @@ def is_ours(path: Path) -> bool:
     except Exception:
         return False
     args = data.get("ProgramArguments")
-    return (data.get("Label") == LABEL and data.get(MARKER_KEY) == MARKER
-            and isinstance(args, list) and len(args) == 2
-            and str(args[1]).endswith(SCRIPT_SUFFIX))
+    if not (data.get("Label") == LABEL and data.get(MARKER_KEY) == MARKER and isinstance(args, list)):
+        return False
+    live = len(args) == 2 and str(args[1]).endswith(SCRIPT_SUFFIX)  # written before UNI-3944
+    copy = len(args) == 4 and args[2] == "run" and args[3] == SCRIPT_SUFFIX
+    return live or copy
 
 
 def launchctl(*args: str) -> subprocess.CompletedProcess:
@@ -72,13 +77,17 @@ def main() -> int:
         PLIST.unlink(missing_ok=True)
         print(f"receipt-autopublish: removed {PLIST}")
         return 0
+    if not LAUNCHER.is_file():
+        print(f"receipt-autopublish: no release copy launcher at {LAUNCHER}; run "
+              f"python3 {SCRIPT.with_name('release_copy.py')} install first. Nothing changed.")
+        return 1
     python = shutil.which("python3", path="/opt/homebrew/bin:/usr/local/bin:/usr/bin") or "/usr/bin/python3"
     PLIST.parent.mkdir(parents=True, exist_ok=True)
     LOG.parent.mkdir(parents=True, exist_ok=True)
     payload = plistlib.dumps({
         "Label": LABEL,
         MARKER_KEY: MARKER,
-        "ProgramArguments": [python, str(SCRIPT)],
+        "ProgramArguments": [python, str(LAUNCHER), "run", SCRIPT_SUFFIX],
         "StartInterval": 120,
         "RunAtLoad": True,
         "StandardOutPath": str(LOG),

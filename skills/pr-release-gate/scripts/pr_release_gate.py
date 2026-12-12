@@ -32,8 +32,10 @@ CI_MIRROR = Path(__file__).resolve().parent / "ci_mirror.py"
 # gh pr ready is refused unless GitHub's own checks for the PR head are all in this set.
 REMOTE_OK = {"SUCCESS", "SKIPPED", "NEUTRAL"}
 KEY_PATH = STATE_DIR / "attestation.key"
+# Beside this skill, not under ~/.claude: run from a release copy (release_copy.py, UNI-3944),
+# the gate must load the engineering gate of the same commit, never the live checkout's.
 ENGINEERING_GATE = (
-    Path.home() / ".claude" / "skills" / "engineering-requirements"
+    Path(__file__).resolve().parents[2] / "engineering-requirements"
     / "scripts" / "engineering_gate.py"
 )
 # The schema-1 coverage field. Kept because schema-1 reports still exist and

@@ -203,6 +203,8 @@ class Installer(unittest.TestCase):
         self.addCleanup(self.home.cleanup)
         self.inst = load("install_receipt_autopublish", "install/install-receipt-autopublish.py")
         self.inst.PLIST.parent.mkdir(parents=True)
+        self.inst.LAUNCHER.parent.mkdir(parents=True)  # release_copy.py install ran (UNI-3944)
+        self.inst.LAUNCHER.write_text("# launcher\n")
 
     def run_main(self, rc=0):
         calls = []

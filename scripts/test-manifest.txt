@@ -148,6 +148,7 @@ run  skills/pr-release-gate/tests/test_bot_receipt.py
 run  skills/pr-release-gate/tests/test_bot_receipt_general.py
 run  skills/pr-release-gate/tests/test_board_outbox.py
 run  skills/pr-release-gate/tests/test_pr_shepherd.py
+run  skills/pr-release-gate/tests/test_release_copy.py
 run  skills/pr-release-gate/tests/test_state_write.py
 run  skills/pr-release-gate/tests/test_ci_mirror_command_files.py
 run  skills/pr-release-gate/tests/test_clean_env.py

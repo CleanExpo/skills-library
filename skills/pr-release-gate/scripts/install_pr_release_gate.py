@@ -19,6 +19,9 @@ from tool_call import MATCHER, RETIRED_SHELLS  # noqa: E402
 HOME = home()     # HOME first on every OS: a test that sets HOME must never reach the real file
 SETTINGS = HOME / ".claude" / "settings.json"
 GATE = HOME / ".claude" / "skills" / "pr-release-gate" / "scripts" / "pr_release_gate.py"
+# The stable launcher release_copy.py install puts outside the live checkout (UNI-3944).
+LAUNCHER = HOME / ".claude-release" / "release_copy.py"
+GATE_REL = "skills/pr-release-gate/scripts/pr_release_gate.py"
 DEFAULT_HOOKS = HOME / ".config" / "git" / "hooks"
 KEY = HOME / ".local" / "state" / "pr-release-gate" / "attestation.key"
 MARKER = "# pr-release-gate-managed"
@@ -225,7 +228,9 @@ esac
 # checked-out branch: `git push origin HEAD:other` publishes to `other` (UNI-3381).
 # The remote name goes too, so the first push to an empty private repository can be told
 # apart (UNI-3613); the gate reads it only alongside the ref lines.
-/usr/bin/env python3 "{GATE}" verify --pre-push-refs "$payload" --pre-push-remote "${{1:-}}"
+# The gate runs from the verified read-only copy of origin/main (release_copy.py, UNI-3944),
+# so a conflicted ~/.claude cannot change it. No copy: the launcher exits 3 and the push stops.
+/usr/bin/env python3 "{LAUNCHER}" run {GATE_REL} verify --pre-push-refs "$payload" --pre-push-remote "${{1:-}}"
 '''
 
 
@@ -244,6 +249,10 @@ def install_git_hook() -> None:
 def main() -> None:
     if not GATE.exists():
         raise SystemExit(f"missing gate: {GATE}")
+    # The pre-push hook calls the release-copy launcher; without it every push would stop.
+    if not LAUNCHER.exists():
+        raise SystemExit(f"missing release copy launcher: {LAUNCHER}; run "
+                         f"python3 {GATE.with_name('release_copy.py')} install first")
     # Every refusal before any write: a relative core.hooksPath must stop the run before
     # settings.json or the key is touched, not after (UNI-3774).
     active_hooks_path()

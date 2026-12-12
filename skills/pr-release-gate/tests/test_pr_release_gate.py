@@ -2326,7 +2326,7 @@ class PrePushHookExemptionTests(unittest.TestCase):
         installer = load("install_pr_release_gate", ROOT / "scripts" / "install_pr_release_gate.py")
         stub = base / "gate_stub.py"
         stub.write_text("import sys\nsys.exit(3)\n")
-        installer.GATE = stub
+        installer.LAUNCHER = stub  # the hook calls the release-copy launcher (UNI-3944)
         self.hook = base / "pre-push"
         self.hook.write_text(installer.render_hook(base / "no-previous-hook"))
         self.repo = base / "repo"

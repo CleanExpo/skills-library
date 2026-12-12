@@ -39,11 +39,14 @@ import tempfile
 
 REPO = "openai/codex"
 INSTALLER_PATH = "scripts/install/install.sh"
-TAG_RE = re.compile(r"^rust-v(\d+\.\d+\.\d+)$")  # stable only: no -alpha / -rc suffix
-VERSION_RE = re.compile(r"\b(\d+\.\d+\.\d+)\b")
+# One bounded version pattern, used wherever a version is read (tag, argument, folder, manifest, --version).
+VERSION = r"\d{1,6}\.\d{1,6}\.\d{1,6}"
+VERSION_FULL_RE = re.compile(VERSION)
+VERSION_IN_TEXT_RE = re.compile(r"(?<![\d.])(%s)(?![\d.])" % VERSION)
+TAG_RE = re.compile(r"rust-v(%s)" % VERSION)  # stable only: no -alpha / -rc suffix
 TARGETS = {("darwin", "arm64"): "aarch64-apple-darwin", ("darwin", "x86_64"): "x86_64-apple-darwin"}
-# Settings of Codex's installer that would change what it installs or where. Never inherited.
-SCRUBBED_ENV = ("CODEX_RELEASE", "CODEX_INSTALL_DEFER_SELECTION", "CODEX_INSTALL_DAEMON_ONLY")
+# The installer reads many CODEX_* switches (some make it exit 0 without installing). It gets none
+# from the parent: every CODEX_* variable is dropped and only these four are set.
 EXIT_REFUSED, EXIT_SKIP = 1, 3
 
 
@@ -91,7 +94,7 @@ class Runner:
 
     def binary_version(self, path):
         res = self._run([path, "--version"], "codex --version", 60)
-        found = VERSION_RE.search(res.stdout + res.stderr)
+        found = VERSION_IN_TEXT_RE.search(res.stdout + res.stderr)
         return found.group(1) if res.returncode == 0 and found else ""
 
 
@@ -99,6 +102,8 @@ class Runner:
 
 
 def parse_version(text):
+    if not isinstance(text, str) or not VERSION_FULL_RE.fullmatch(text):
+        raise Refusal("%r is not a version like 0.177.0" % (text if isinstance(text, str) and len(text) < 40 else "that"))
     return tuple(int(p) for p in text.split("."))
 
 
@@ -150,7 +155,7 @@ def read_package(release_dir, triple):
             or meta.get("entrypoint") != "bin/codex" or meta.get("target") != triple:
         raise Refusal("%s does not describe a supported codex package for %s" % (meta_path, triple))
     version = str(meta.get("version", ""))
-    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+    if not VERSION_FULL_RE.fullmatch(version):
         raise Refusal("%s has no usable version" % meta_path)
     if os.path.basename(release_dir) != "%s-%s" % (version, triple):
         raise Refusal("release folder name %s does not match its package metadata" % os.path.basename(release_dir))
@@ -210,20 +215,34 @@ def resolve_codex_home(root, override):
 def latest_stable(runner):
     rel = runner.latest_release()
     tag = rel.get("tag_name") if isinstance(rel, dict) else None
-    match = TAG_RE.match(tag) if isinstance(tag, str) else None
+    match = TAG_RE.fullmatch(tag) if isinstance(tag, str) else None
     if not match or rel.get("draft") or rel.get("prerelease"):
         raise Refusal("GitHub's latest release (%r) is missing or not a stable rust-vX.Y.Z release" % (tag,))
     return match.group(1)
 
 
+def installed_state(ctx):
+    """(manifest version, version the executable reports, note, comparable version).
+    The executable is the truth. If it disagrees with codex-package.json the install is not trusted
+    as up to date: the comparable version is 0.0.0 so an update always runs."""
+    _, manifest = inspect_layout(ctx["root"], ctx["bin_link"], ctx["triple"])
+    reported = ctx["runner"].binary_version(os.path.join(ctx["root"], "current", "bin", "codex"))
+    if reported and reported == manifest:
+        return manifest, reported, "", reported
+    note = " (codex-package.json says %s but the executable reports %s: they disagree, so this is not treated as up to date)" \
+        % (manifest, reported or "no version")
+    return manifest, reported, note, "0.0.0"
+
+
 def do_check(ctx, out):
-    _, installed = inspect_layout(ctx["root"], ctx["bin_link"], ctx["triple"])
+    manifest, reported, note, comparable = installed_state(ctx)
     ctx["runner"].require_tools()
     latest = latest_stable(ctx["runner"])
-    if parse_version(latest) > parse_version(installed):
-        out("codex %s installed; %s is available. Run this script without --check to update." % (installed, latest))
+    if parse_version(latest) > parse_version(comparable):
+        out("codex %s installed%s; %s is available. Run this script without --check to update."
+            % (reported or manifest, note, latest))
     else:
-        out("codex %s installed; up to date (latest stable is %s)." % (installed, latest))
+        out("codex %s installed; up to date (latest stable is %s)." % (reported, latest))
 
 
 def run_codex_installer(ctx, version, installed):
@@ -233,7 +252,7 @@ def run_codex_installer(ctx, version, installed):
     home = resolve_codex_home(root, ctx["codex_home"])
     tag = "rust-v%s" % version
     script = runner.fetch_installer(tag)
-    env = {k: v for k, v in os.environ.items() if k not in SCRUBBED_ENV}
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("CODEX_")}
     env.update({"CODEX_NON_INTERACTIVE": "1", "CODEX_INSTALLER_USE_RELEASES_OPENAI_COM": "0",
                 "CODEX_HOME": home, "CODEX_INSTALL_DIR": os.path.dirname(ctx["bin_link"])})
     with tempfile.TemporaryDirectory(prefix="codex-installer-") as tmp:
@@ -257,30 +276,29 @@ def run_codex_installer(ctx, version, installed):
 
 
 def do_update(ctx, out):
-    _, installed = inspect_layout(ctx["root"], ctx["bin_link"], ctx["triple"])
+    installed, reported, note, comparable = installed_state(ctx)
     ctx["runner"].require_tools()
     latest = latest_stable(ctx["runner"])
-    if parse_version(latest) <= parse_version(installed):
-        out("codex %s installed; nothing newer than %s. No change." % (installed, latest))
+    if parse_version(latest) <= parse_version(comparable):
+        out("codex %s installed; nothing newer than %s. No change." % (reported, latest))
         return
     run_codex_installer(ctx, latest, installed)
-    out("updated codex %s -> %s. Older releases stay in %s; roll back with --rollback VERSION."
-        % (installed, latest, os.path.join(ctx["root"], "releases")))
+    out("updated codex %s%s -> %s. Older releases stay in %s; roll back with --rollback VERSION."
+        % (reported or installed, note, latest, os.path.join(ctx["root"], "releases")))
 
 
 def do_rollback(ctx, out):
     version = ctx["rollback"]
     root = ctx["root"]
-    _, installed = inspect_layout(root, ctx["bin_link"], ctx["triple"])
-    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
-        raise Refusal("%r is not a version like 0.177.0" % version)
+    manifest, reported, _, _ = installed_state(ctx)
+    installed = reported or manifest
     if parse_version(version) >= parse_version(installed):
         raise Refusal("%s is not older than the installed %s" % (version, installed))
     meta = read_package(os.path.join(root, "releases", "%s-%s" % (version, ctx["triple"])), ctx["triple"])
     if meta["version"] != version:
         raise Refusal("the %s folder holds version %s" % (version, meta["version"]))
     ctx["runner"].require_tools()
-    run_codex_installer(ctx, version, installed)
+    run_codex_installer(ctx, version, manifest)
     out("rolled back codex %s -> %s. The release you left stays in %s." % (installed, version, os.path.join(root, "releases")))
 
 

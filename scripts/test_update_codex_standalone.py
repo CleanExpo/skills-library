@@ -273,6 +273,71 @@ class UpdateMode(Fixture):
         self.assertEqual(runner.runs, [])
 
 
+class InstalledVersionIsWhatTheBinaryReports(Fixture):
+    def test_manifest_and_executable_disagreeing_is_reported_and_not_up_to_date(self):
+        (self.root / "releases" / ("0.177.3-" + TRIPLE) / "bin" / "codex").write_text("VERSION 0.177.0\n")
+        runner = self.runner("0.177.3")
+        self.assertEqual(self.run_main(runner, "--check"), 0)
+        self.assertIn("0.177.0", self.out[0])
+        self.assertIn("disagree", self.out[0])
+        self.assertIn("0.177.3 is available", self.out[0])
+
+    def test_update_proceeds_when_the_executable_is_older_than_its_manifest(self):
+        (self.root / "releases" / ("0.177.3-" + TRIPLE) / "bin" / "codex").write_text("VERSION 0.177.0\n")
+        runner = self.runner("0.177.3", installer=lambda v: (self.make_release("0.177.4"), self.point_current("0.177.4")))
+        # the installer runs for the latest even though the manifest already says 0.177.3
+        self.assertEqual(runner.latest["tag_name"], "rust-v0.177.3")
+        code = self.run_main(runner)
+        self.assertEqual(runner.runs[0]["argv"][2:], ["--release", "0.177.3"])
+        self.assertEqual(code, 1)  # the fake installer put 0.177.4 there, so the post-check refuses
+
+    def test_executable_that_reports_nothing_is_not_up_to_date(self):
+        (self.root / "releases" / ("0.177.3-" + TRIPLE) / "bin" / "codex").write_text("garbage\n")
+        self.assertEqual(self.run_main(self.runner("0.177.3"), "--check"), 0)
+        self.assertIn("available", self.out[0])
+
+
+class InstallerEnvironmentIsAnAllowList(Fixture):
+    def test_no_inherited_codex_variable_reaches_the_installer(self):
+        parent = {"CODEX_INSTALL_IF_LATEST": "1", "CODEX_UPDATE_FROM_RELEASE": "0.177.3",
+                  "CODEX_ANYTHING": "x", "PATH": os.environ.get("PATH", "")}
+        runner = self.runner()
+        with mock.patch.dict(os.environ, parent):
+            self.assertEqual(self.run_main(runner), 0, self.err)
+        codex = {k for k in runner.runs[0]["env"] if k.startswith("CODEX_")}
+        self.assertEqual(codex, {"CODEX_NON_INTERACTIVE", "CODEX_INSTALLER_USE_RELEASES_OPENAI_COM",
+                                 "CODEX_HOME", "CODEX_INSTALL_DIR"})
+        self.assertEqual(runner.runs[0]["env"]["PATH"], parent["PATH"])
+
+
+class VersionsAreBounded(Fixture):
+    HUGE = "9" * 5000
+
+    def test_oversized_tag_is_a_skip_in_check_and_a_refusal_in_update(self):
+        reply = {"tag_name": "rust-v%s.0.0" % self.HUGE}
+        self.assertEqual(self.run_main(FakeRunner(self, latest=reply), "--check"), 3)
+        self.assertEqual(self.run_main(FakeRunner(self, latest=reply)), 1)
+
+    def test_oversized_rollback_argument_is_a_refusal(self):
+        runner = FakeRunner(self)
+        self.assertEqual(self.run_main(runner, "--rollback", "%s.0.0" % self.HUGE), 1)
+        self.assertEqual(runner.calls, [])
+
+    def test_seven_digit_part_is_refused_everywhere_a_version_is_read(self):
+        self.assertEqual(self.run_main(FakeRunner(self, latest={"tag_name": "rust-v1234567.0.0"}), "--check"), 3)
+        self.assertEqual(self.run_main(FakeRunner(self), "--rollback", "1234567.0.0"), 1)
+
+    def test_oversized_manifest_version_is_a_skip(self):
+        (self.root / "releases" / ("0.177.3-" + TRIPLE) / "codex-package.json").write_bytes(
+            package_json("%s.0.0" % self.HUGE))
+        self.assertEqual(self.run_main(self.runner(), "--check"), 3)
+
+    def test_oversized_version_output_is_not_a_version(self):
+        reply = subprocess.CompletedProcess([], 0, "codex-cli %s.0.0\n" % self.HUGE, "")
+        with mock.patch.object(updater.subprocess, "run", return_value=reply):
+            self.assertEqual(updater.Runner().binary_version("/x/codex"), "")
+
+
 class LayoutRefusals(Fixture):
     def refuse_layout(self, **kw):
         runner = self.runner()

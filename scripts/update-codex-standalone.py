@@ -42,7 +42,7 @@ INSTALLER_PATH = "scripts/install/install.sh"
 # One bounded version pattern, used wherever a version is read (tag, argument, folder, manifest, --version).
 VERSION = r"\d{1,6}\.\d{1,6}\.\d{1,6}"
 VERSION_FULL_RE = re.compile(VERSION)
-VERSION_IN_TEXT_RE = re.compile(r"(?<![\d.])(%s)(?![\d.])" % VERSION)
+BINARY_VERSION_RE = re.compile(r"codex-cli (%s)" % VERSION)  # the whole of `codex --version`, stable only
 TAG_RE = re.compile(r"rust-v(%s)" % VERSION)  # stable only: no -alpha / -rc suffix
 TARGETS = {("darwin", "arm64"): "aarch64-apple-darwin", ("darwin", "x86_64"): "x86_64-apple-darwin"}
 # The installer reads many CODEX_* switches (some make it exit 0 without installing). It gets none
@@ -94,7 +94,7 @@ class Runner:
 
     def binary_version(self, path):
         res = self._run([path, "--version"], "codex --version", 60)
-        found = VERSION_IN_TEXT_RE.search(res.stdout + res.stderr)
+        found = BINARY_VERSION_RE.fullmatch(res.stdout.strip())
         return found.group(1) if res.returncode == 0 and found else ""
 
 

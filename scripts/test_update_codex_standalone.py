@@ -466,6 +466,17 @@ class RealRunner(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("note", output)
 
+    def test_binary_version_accepts_only_the_exact_stable_form(self):
+        ok = self.completed(out="codex-cli 0.177.3\n")
+        with mock.patch.object(updater.subprocess, "run", return_value=ok):
+            self.assertEqual(updater.Runner().binary_version("/x/codex"), "0.177.3")
+        for text in ("codex-cli 0.177.3-alpha.1\n", "codex-cli 0.177.3-rc.1\n", "codex-cli 0.177.3+local\n",
+                     "codex-cli 0.177.3 (0.176.0)\n", "0.177.3\n", "codex-cli 0.177.3\nextra 0.1.2\n"):
+            with self.subTest(text=text):
+                reply = self.completed(out=text)
+                with mock.patch.object(updater.subprocess, "run", return_value=reply):
+                    self.assertEqual(updater.Runner().binary_version("/x/codex"), "")
+
     def test_latest_release_with_non_json_is_a_refusal(self):
         with mock.patch.object(updater.subprocess, "run", return_value=self.completed(out="<html>")):
             with self.assertRaises(updater.Refusal):

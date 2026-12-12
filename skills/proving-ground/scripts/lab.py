@@ -173,7 +173,7 @@ def cmd_ingest(a):
     led["product"] = w.product
     try:
         if a.kind == "records":
-            n = proof.ingest_records(led, _json(a.source, []), default_ref=a.source)
+            n = proof.ingest_records(led, _json(a.source, []), default_ref=a.source, world=w)
             proof.save(led, ledger_path)
             print(f"RECORDED  {n} observation(s) from a document. They show as stale or as known "
                   f"failures; nothing from a document counts as proven.")
@@ -190,6 +190,11 @@ def cmd_ingest(a):
             run = proof.ingest_playwright(led, w, a.source, a.run, a.commit, a.env)
     except (proof.LedgerError, OSError, ValueError) as e:
         print(f"NOT INGESTED  {e}")
+        return 1
+    except (TypeError, AttributeError, KeyError) as e:
+        # A source file shaped in a way the readers did not foresee: refused before the ledger
+        # is written, never half-counted.
+        print(f"NOT INGESTED  the file is not in the expected shape ({type(e).__name__}: {e})")
         return 1
     proof.save(led, ledger_path)
     runs_path = os.path.join(sd, "runs.json")

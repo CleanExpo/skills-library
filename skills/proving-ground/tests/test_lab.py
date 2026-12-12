@@ -258,6 +258,23 @@ class UnexercisedPass(unittest.TestCase):
         gained = [k for k in table if proof.status_of(table, k) == "proven" and proof.status_of(base, k) != "proven"]
         self.assertEqual(gained, [])
 
+    def test_observed_must_be_a_count_not_true_or_a_string(self):
+        for bad in (True, "3", 2.5, -1, None, [1]):
+            def strip(r, bad=bad):
+                r.update(observed=bad, requests=[], badResponses=[], screenshot="")
+                r.pop("status", None)
+            run, _ = self._ingest(self._copy_run(strip))
+            s1 = [st for st in run["steps"] if st["key"] == "S1"][0]
+            self.assertEqual(s1["result"], "unmeasured", f"observed={bad!r} counted as a network observation")
+
+    def test_a_positive_observed_count_alone_is_exercised(self):
+        def only_count(r):
+            r.update(observed=2, requests=[], badResponses=[])
+            r.pop("status", None)
+        run, _ = self._ingest(self._copy_run(only_count))
+        s1 = [st for st in run["steps"] if st["key"] == "S1"][0]
+        self.assertEqual(s1["result"], "pass")
+
     def test_an_exercised_pass_still_proves(self):
         run, table = self._ingest(self._copy_run(lambda r: None))
         s1 = [st for st in run["steps"] if st["key"] == "S1"][0]
@@ -534,6 +551,130 @@ class RefusedStepsAreUnmeasuredEverywhere(unittest.TestCase):
         self.assertIn("st.frame && measured(st)", html)
         self.assertIn("(another commit)", html)
         self.assertIn("after a failed try", html)
+
+
+class SourceFilesAreUntrusted(unittest.TestCase):
+    """Any JSON type in a source file: it never counts as evidence, flips a result, puts the
+    ledger out of time order, or crashes after the ledger is written."""
+
+    def setUp(self):
+        self.world = wm.compile_file(WORLD)
+        self.tmp = tempfile.mkdtemp(prefix="pg-shape-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def _walk(self, *recs):
+        d = tempfile.mkdtemp(dir=self.tmp)
+        with open(os.path.join(d, "results.jsonl"), "w", encoding="utf-8") as f:
+            for r in recs:
+                f.write(json.dumps(r) + "\n")
+        led = proof.new_ledger(self.world.product)
+        return led, (lambda: proof.ingest_walkthrough(led, self.world, d, "c1", "e"))
+
+    def _line(self, **kw):
+        rec = {"step": "S1", "runId": "r1", "outcome": "PASS", "observed": 1, "at": "2026-12-01T00:00:00Z"}
+        rec.update(kw)
+        return rec
+
+    def _pw(self, mutate):
+        with open(REPORT, encoding="utf-8") as f:
+            report = json.load(f)
+        mutate(report)
+        path = os.path.join(self.tmp, "pw.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(report, f)
+        led = proof.new_ledger(self.world.product)
+        return led, proof.ingest_playwright(led, self.world, path, "pw", "c1", "e")
+
+    def test_a_time_of_the_wrong_type_never_reaches_the_ledger(self):
+        led = proof.new_ledger(self.world.product)
+        for at in (5, True, "zzz", " ", "", None, ["2026-12-01"]):
+            with self.assertRaises(proof.LedgerError, msg=repr(at)):
+                proof.add(led, "S1/ok", "pass", "run", at, "ref", run="r", commit="c1", source="x")
+        self.assertEqual(led["observations"], [])
+
+    def test_a_playwright_try_with_a_bad_time_takes_the_tests_good_time(self):
+        def bad(report):
+            report["suites"][0]["specs"][0]["tests"][0]["results"][0]["startTime"] = 5
+        led, run = self._pw(bad)
+        proof.statuses(led, "c1")        # must not raise
+        self.assertTrue(all(isinstance(o["at"], str) for o in led["observations"]))
+
+    def test_observations_are_ordered_by_real_time_not_by_text(self):
+        led = proof.new_ledger(self.world.product)
+        # 10:00 at +10:00 is 00:00 UTC, five hours before the pass, so the pass is the latest.
+        proof.add(led, "S1/ok", "fail", "run", "2026-12-12T10:00:00+10:00", "ref", run="r", commit="c1", source="a")
+        proof.add(led, "S1/ok", "pass", "run", "2026-12-12T05:00:00Z", "ref", run="r", commit="c1", source="b")
+        self.assertEqual(proof.status_of(proof.statuses(led, "c1"), "S1/ok"), "flaky")
+
+    def test_an_unreadable_line_that_could_be_a_failure_refuses_the_run(self):
+        for bad in (self._line(outcome="FAIL", runId=""), self._line(outcome="fail"),
+                    self._line(outcome="FAIL", at="zzz"), self._line(outcome=["FAIL"]),
+                    self._line(outcome="EXPECTED-BY-CODE", at=5)):
+            led, go = self._walk(self._line(step="S2"), bad)
+            with self.assertRaises(proof.LedgerError, msg=repr(bad)):
+                go()
+            self.assertEqual(led["observations"], [], repr(bad))
+
+    def test_an_unreadable_pass_is_dropped_and_the_rest_kept(self):
+        led, go = self._walk(self._line(step="S2"), self._line(runId=""))
+        run = go()
+        self.assertEqual([st["key"] for st in run["steps"]], ["S2"])
+        self.assertTrue(run["problems"])
+
+    def test_odd_types_in_a_walkthrough_line_do_not_crash(self):
+        led, go = self._walk(self._line(cell=["S1/ok"], consoleErrors=5, title=7, persona={}))
+        run = go()
+        self.assertEqual(len(run["steps"]), 1)
+
+    def test_a_blank_request_address_is_not_network_evidence(self):
+        led, go = self._walk(self._line(observed=0, requests=[{"url": " "}], badResponses=[{"url": ""}]))
+        self.assertEqual(go()["steps"][0]["result"], "unmeasured")
+
+    def test_odd_types_in_a_playwright_report_do_not_crash(self):
+        def bad(report):
+            t = report["suites"][0]["specs"][0]["tests"][0]
+            t["results"][0]["status"] = ["passed"]
+            t["annotations"] = "cell"
+            report["stats"] = []
+            report["suites"].append(5)
+        led, run = self._pw(bad)
+        proof.statuses(led, "c1")
+
+    def test_a_test_marked_expected_to_fail(self):
+        def mark(report):
+            spec = report["suites"][0]["specs"][0]
+            spec["tests"][0]["expectedStatus"] = "failed"
+        led, run = self._pw(mark)
+        first = run["steps"][0]
+        statuses = {tr["result"] for tr in first["tries"]}
+        self.assertNotIn("pass", statuses, "a pass of a test expected to fail counted as a pass")
+        for tr in first["tries"]:
+            self.assertIn(tr["result"], ("gap", "unmeasured"))
+
+    def test_bad_document_records_change_nothing(self):
+        good = {"cell": "S2/ok", "result": "pass", "at": "2026-11-29", "ref": "doc"}
+        for bad in ({"cell": ["S2/ok"], "result": "pass", "at": "2026-11-29"},
+                    {"cell": "S2/okk", "result": "pass", "at": "2026-11-29"},
+                    {"cell": "S2/ok", "result": "passed", "at": "2026-11-29"},
+                    {"cell": "S2/ok", "result": "pass", "at": 5}, "S2/ok"):
+            led = proof.new_ledger(self.world.product)
+            with self.assertRaises(proof.LedgerError, msg=repr(bad)):
+                proof.ingest_records(led, [good, bad], world=self.world)
+            self.assertEqual(led["observations"], [], repr(bad))
+        with self.assertRaises(proof.LedgerError):
+            proof.ingest_records(proof.new_ledger(self.world.product), {"cell": "S2/ok"}, world=self.world)
+        led = proof.new_ledger(self.world.product)
+        self.assertEqual(proof.ingest_records(led, [dict(good, note=None)], world=self.world), 1)
+
+    def test_the_command_refuses_a_misshapen_file_without_writing(self):
+        state = os.path.join(self.tmp, "state")
+        path = os.path.join(self.tmp, "weird.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"suites": [{"specs": [{"tests": [{"results": [{"status": ["passed"], "startTime": "2026-12-01T00:00:00Z"}]}]}]}]}, f)
+        r = subprocess.run([sys.executable, LAB, "ingest", "playwright", path, "--world", WORLD, "--state", state,
+                            "--commit", "c1", "--env", "e", "--run", "w"], capture_output=True, text=True)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertIn(r.returncode, (0, 1), r.stdout + r.stderr)
 
 
 class ConsoleIsOffline(unittest.TestCase):

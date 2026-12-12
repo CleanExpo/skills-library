@@ -18,6 +18,7 @@ Statuses, from strongest to weakest evidence that the cell works:
 """
 from __future__ import annotations
 
+import datetime
 import hashlib
 import json
 import os
@@ -65,6 +66,50 @@ def save(led, path):
     os.replace(tmp, path)
 
 
+# ---------------------------------------------------------------- reading untrusted values
+# Source files are untrusted JSON of any type. Every value read from one goes through these, so
+# a wrong type can never count as evidence, flip a result or crash after the ledger is written.
+def _text(x):
+    """A non-blank string, stripped; anything else is ''."""
+    return x.strip() if isinstance(x, str) and x.strip() else ""
+
+
+def _items(x):
+    """The dict entries of a list; anything else is []."""
+    return [d for d in x if isinstance(d, dict)] if isinstance(x, list) else []
+
+
+def _obj(x):
+    return x if isinstance(x, dict) else {}
+
+
+def _whole(x):
+    """A whole number from a source file. True and False are not counts, though Python's bool is
+    an int; every count or code read from a record goes through here."""
+    return isinstance(x, int) and not isinstance(x, bool)
+
+
+def _when(x):
+    """An ISO 8601 date or date-time as an aware datetime (no zone means UTC), else None."""
+    t = _text(x)
+    if not t:
+        return None
+    try:
+        d = datetime.datetime.fromisoformat(t[:-1] + "+00:00" if t[-1] in "Zz" else t)
+    except ValueError:
+        return None
+    return d if d.tzinfo else d.replace(tzinfo=datetime.timezone.utc)
+
+
+_NEVER = datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
+
+
+def _order(o):
+    """Sort key for observations: real time order. A time that does not parse (only possible in
+    a ledger written before times were checked) sorts first, so it can never be the latest."""
+    return _when(o.get("at")) or _NEVER
+
+
 def add(led, cell, result, basis, at, ref, run="", commit="", env="", note="", lane="", extra=None,
         source=""):
     """Append one observation. Returns False when this exact source record is already there.
@@ -82,8 +127,11 @@ def add(led, cell, result, basis, at, ref, run="", commit="", env="", note="", l
     if basis == "run" and not (run and commit):
         raise LedgerError("a run observation needs a run id and the commit it ran against; "
                           "evidence that cannot be tied to a commit proves no release")
-    if not at or not ref:
-        raise LedgerError("an observation needs a time (at) and a reference (ref) to its evidence")
+    if not _when(at) or not _text(ref):
+        raise LedgerError("an observation needs a time (at, an ISO 8601 date or date-time) and a "
+                          "reference (ref) to its evidence")
+    if not _text(cell) or not isinstance(note, str):
+        raise LedgerError("an observation needs a cell name, and its note must be text")
     if basis == "run" and not source:
         raise LedgerError("a run observation needs its source record (a line or a try in the evidence file)")
     obs = {"cell": cell, "result": result, "basis": basis, "at": at, "ref": ref, "run": run,
@@ -112,7 +160,7 @@ def add(led, cell, result, basis, at, ref, run="", commit="", env="", note="", l
 def latest_commit(led):
     """The commit of the most recent run observation, or '' when there is none."""
     runs = [o for o in led["observations"] if o["basis"] == "run"]
-    return max(runs, key=lambda o: o["at"])["commit"] if runs else ""
+    return max(runs, key=_order)["commit"] if runs else ""
 
 
 def statuses(led, commit=None):
@@ -128,7 +176,7 @@ def statuses(led, commit=None):
         by_cell.setdefault(o["cell"], []).append(o)
     out = {}
     for cell, obs in by_cell.items():
-        obs.sort(key=lambda o: o["at"])
+        obs.sort(key=_order)
         decisive = [o for o in obs if o["result"] != "unmeasured"]
         fresh = [o for o in decisive if o["basis"] == "run" and target and o["commit"] == target]
         counted = fresh if fresh else decisive      # judge the target commit on its own runs
@@ -161,23 +209,44 @@ def status_of(table, cell):
 
 
 # ---------------------------------------------------------------- ingest: documents
-def ingest_records(led, records, default_ref=""):
-    """Add observations transcribed from a document. They can never count as proven."""
-    added = 0
+def ingest_records(led, records, default_ref="", world=None):
+    """Add observations transcribed from a document. They can never count as proven.
+
+    All or nothing: every record is checked before any is added, so one bad record leaves the
+    ledger as it was.
+    """
+    if not isinstance(records, list):
+        raise LedgerError("a records file must be a list of records")
+    rows, bad = [], []
     for n, r in enumerate(records, 1):
-        added += add(led, r["cell"], r["result"], "document", r["at"], r.get("ref", default_ref),
-                     note=r.get("note", ""), env=r.get("env", ""), lane=r.get("lane", ""),
-                     source=str(r.get("source") or f"record {n}"))
+        r = r if isinstance(r, dict) else None
+        cell = _text(r.get("cell")) if r else ""
+        why = ("not an object" if r is None else
+               "no cell" if not cell else
+               f"cell {cell!r} is not on the map" if world is not None and cell not in world.cells else
+               f"result {r.get('result')!r} is not one of {RESULTS}" if r.get("result") not in RESULTS else
+               "no usable time (an ISO 8601 date or date-time)" if not _when(r.get("at")) else "")
+        if why:
+            bad.append(f"record {n}: {why}")
+            continue
+        rows.append((n, cell, r))
+    if bad:
+        raise LedgerError("nothing recorded; " + "; ".join(bad[:5]))
+    added = 0
+    for n, cell, r in rows:
+        added += add(led, cell, r["result"], "document", r["at"], _text(r.get("ref")) or default_ref,
+                     note=_text(r.get("note")), env=_text(r.get("env")), lane=_text(r.get("lane")),
+                     source=_text(r.get("source")) or f"record {n}")
     return added
 
 
 # ---------------------------------------------------------------- ingest: walkthrough
 def _http_status(x):
-    return isinstance(x, int) and not isinstance(x, bool) and 100 <= x <= 599
+    return _whole(x) and 100 <= x <= 599
 
 
 def _usable(entries):
-    return [d for d in entries or [] if isinstance(d, dict) and isinstance(d.get("url"), str) and d["url"]]
+    return [d for d in _items(entries) if _text(d.get("url"))]
 
 
 def exercised(rec):
@@ -188,7 +257,7 @@ def exercised(rec):
     """
     return (_http_status(rec.get("status")) or bool(_usable(rec.get("badResponses")))
             or bool(_usable(rec.get("requests")))
-            or (isinstance(rec.get("observed"), int) and rec["observed"] > 0))
+            or (_whole(rec.get("observed")) and rec["observed"] > 0))
 
 
 def _safe_frame(run_dir, rel):
@@ -209,7 +278,7 @@ def read_walkthrough(run_dir, outcomes=None):
     path = os.path.join(run_dir, "results.jsonl")
     with open(path, "rb") as f:
         blob = f.read()
-    steps, problems, run_ids = [], [], set()
+    steps, problems, run_ids, unsafe = [], [], set(), []
     for n, line in enumerate(blob.decode("utf-8", errors="replace").splitlines(), 1):
         if not line.strip():
             continue
@@ -218,33 +287,45 @@ def read_walkthrough(run_dir, outcomes=None):
         except ValueError:
             problems.append(f"line {n}: not JSON")
             continue
-        if not isinstance(rec, dict) or not isinstance(rec.get("step"), str) or rec.get("outcome") not in outcomes:
-            problems.append(f"line {n}: missing step or unknown outcome {rec.get('outcome')!r}"
+        outcome = rec.get("outcome") if isinstance(rec, dict) else None
+        if isinstance(rec, dict) and _text(rec.get("step")):
+            rec["step"] = _text(rec["step"])
+        if not isinstance(rec, dict) or not _text(rec.get("step")) or not isinstance(outcome, str) \
+                or outcome not in outcomes:
+            problems.append(f"line {n}: missing step or unknown outcome {outcome!r}"
                             if isinstance(rec, dict) else f"line {n}: not an object")
+            unsafe.append(n)    # cannot tell what it recorded, so it could be a failure
             continue
-        if not isinstance(rec.get("runId"), str) or not rec["runId"]:
-            problems.append(f"line {n} ({rec['step']}): no runId, so it cannot be tied to a run")
+        why = ("no runId, so it cannot be tied to a run" if not _text(rec.get("runId")) else
+               "no usable time (an ISO 8601 date-time)" if not _when(rec.get("at")) else "")
+        if why:
+            problems.append(f"line {n} ({rec['step']}): {why}")
+            if outcomes[outcome] != "pass":
+                unsafe.append(n)    # dropping a failure or a gap would overstate the run
             continue
-        if not isinstance(rec.get("at"), str) or not rec["at"]:
-            problems.append(f"line {n} ({rec['step']}): no time")
-            continue
-        run_ids.add(rec["runId"])
+        run_ids.add(_text(rec["runId"]))
         result = outcomes[rec["outcome"]]
         note = str(rec.get("note") or "")
         if result in ("pass", "fail", "gap") and not exercised(rec):
+            # A step that reached no network ran nothing, so it measured nothing either way
+            # (RestoreAssist e2e/walkthrough/verify.mjs uses the same rule).
             result, note = "unmeasured", ("recorded as " + rec["outcome"] + " but the step reached no network, "
                                           "so nothing was measured. " + note)
         steps.append({
-            "line": n, "key": rec["step"], "cell": rec.get("cell", ""), "title": str(rec.get("title") or rec["step"]),
+            "line": n, "key": rec["step"], "cell": _text(rec.get("cell")), "title": _text(rec.get("title")) or rec["step"],
             "outcome": rec["outcome"], "result": result, "note": note[:500], "at": rec["at"],
             "ms": rec.get("ms") if isinstance(rec.get("ms"), (int, float)) else None,
             "url": rec.get("pageUrl") if isinstance(rec.get("pageUrl"), str) else "",
             "frame": _safe_frame(run_dir, rec.get("screenshot")),
-            "console_errors": [str(x)[:300] for x in (rec.get("consoleErrors") or [])][:5],
+            "console_errors": [str(x)[:300] for x in (rec.get("consoleErrors") if isinstance(rec.get("consoleErrors"), list) else [])][:5],
             "bad_responses": [{"status": d.get("status"), "method": d.get("method"), "url": d["url"][:300]}
                               for d in _usable(rec.get("badResponses"))][:5],
-            "persona": rec.get("persona", ""),
+            "persona": _text(rec.get("persona")),
         })
+    if unsafe:
+        raise LedgerError(f"results.jsonl has {len(unsafe)} line(s) that could record a failure but "
+                          f"cannot be read (lines {', '.join(map(str, unsafe[:10]))}); nothing ingested. "
+                          + "; ".join(problems[:5]))
     if len(run_ids) > 1:
         raise LedgerError(f"results.jsonl mixes {len(run_ids)} runs ({', '.join(sorted(run_ids))}); "
                           "one file proves one run")
@@ -313,12 +394,24 @@ _PW_TRY = {"passed": "pass", "failed": "fail", "timedOut": "fail", "interrupted"
 
 
 def _walk_suites(suites, trail=()):
-    for s in suites or []:
-        here = trail + ((s.get("title") or ""),)
-        for spec in s.get("specs", []) or []:
-            yield here, spec, s.get("file") or spec.get("file") or ""
+    for s in _items(suites):
+        here = trail + (_text(s.get("title")),)
+        for spec in _items(s.get("specs")):
+            yield here, spec, _text(s.get("file")) or _text(spec.get("file"))
         for item in _walk_suites(s.get("suites"), here):
             yield item
+
+
+def _try_result(status, expected):
+    """One try's result. A test marked expected to fail (test.fail()) that fails is a known gap;
+    one that passes is unexpected, so it measures nothing until someone looks at it."""
+    if status not in _PW_TRY:
+        return "unmeasured"
+    if expected in ("", "passed"):
+        return _PW_TRY[status]
+    if expected == "failed":
+        return "gap" if _PW_TRY[status] == "fail" else "unmeasured"
+    return "unmeasured"
 
 
 def read_playwright(report):
@@ -329,38 +422,42 @@ def read_playwright(report):
     is kept in `tries`, so a test that failed and then passed on retry is recorded as both.
     """
     steps = []
+    report = _obj(report)
     for _trail, spec, file in _walk_suites(report.get("suites")):
-        title = spec.get("title", "")
-        words = title.split() + [str(t) for t in (spec.get("tags") or [])]
-        for t in spec.get("tests", []) or []:
+        title = _text(spec.get("title"))
+        tags = spec.get("tags") if isinstance(spec.get("tags"), list) else []
+        words = title.split() + [t for t in tags if isinstance(t, str)]
+        for t in _items(spec.get("tests")):
             cell = ""
-            for a in t.get("annotations", []) or []:
-                if a.get("type") == "cell" and isinstance(a.get("description"), str):
-                    cell = a["description"].strip()
+            for a in _items(t.get("annotations")):
+                if a.get("type") == "cell" and _text(a.get("description")):
+                    cell = _text(a["description"])
             for word in words:
                 word = word.lstrip("@")
                 if not cell and word.startswith("cell:"):
                     cell = word[len("cell:"):]
-            results = t.get("results", []) or []
+            results = _items(t.get("results"))
             last = results[-1] if results else {}
             frame = ""
-            for att in last.get("attachments", []) or []:
-                if str(att.get("contentType", "")).startswith("image/") and att.get("path"):
-                    frame = att["path"]
-            err = _ANSI.sub("", (last.get("error") or {}).get("message") or "")
+            for att in _items(last.get("attachments")):
+                if _text(att.get("contentType")).startswith("image/") and _text(att.get("path")):
+                    frame = _text(att["path"])
+            err = _ANSI.sub("", _text(_obj(last.get("error")).get("message")))
+            expected = _text(t.get("expectedStatus"))
             # A try with no start time takes the test's last known start time rather than being
             # dropped: dropping a failed try would leave only the pass.
-            fallback = next((r.get("startTime") for r in reversed(results) if r.get("startTime")),
-                            report.get("stats", {}).get("startTime") or "")
-            tries = [{"result": _PW_TRY.get(r.get("status"), "unmeasured"),
-                      "at": r.get("startTime") or fallback, "n": i} for i, r in enumerate(results)]
+            fallback = next((_text(r.get("startTime")) for r in reversed(results) if _when(r.get("startTime"))),
+                            _text(_obj(report.get("stats")).get("startTime")) if _when(_obj(report.get("stats")).get("startTime")) else "")
+            tries = [{"result": _try_result(r.get("status") if isinstance(r.get("status"), str) else "", expected),
+                      "at": _text(r.get("startTime")) if _when(r.get("startTime")) else fallback, "n": i}
+                     for i, r in enumerate(results)]
             final = tries[-1]["result"] if tries else "unmeasured"
             steps.append({
                 "key": f"{file}::{title}", "cell": cell, "title": title,
-                "outcome": t.get("status", ""), "result": final,
-                "note": str(err)[:500], "at": last.get("startTime") or "",
-                "ms": last.get("duration"), "url": "", "frame": frame, "console_errors": [],
-                "bad_responses": [], "persona": t.get("projectName", ""), "tries": tries,
+                "outcome": _text(t.get("status")), "result": final,
+                "note": err[:500], "at": tries[-1]["at"] if tries else "",
+                "ms": last.get("duration") if _whole(last.get("duration")) else None, "url": "", "frame": frame,
+                "console_errors": [], "bad_responses": [], "persona": _text(t.get("projectName")), "tries": tries,
             })
     return steps
 
@@ -370,6 +467,8 @@ def ingest_playwright(led, world, report_path, run_id, commit, env, lane="L3"):
     with open(report_path, "rb") as f:
         blob = f.read()
     report = json.loads(blob)
+    if not isinstance(report, dict):
+        raise LedgerError("a Playwright report must be a JSON object")
     digest = hashlib.sha256(blob).hexdigest()
     ref = f"{report_path} sha256:{digest}"
     steps = read_playwright(report)

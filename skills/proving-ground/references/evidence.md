@@ -29,7 +29,20 @@ figure, in a report, a ticket or a message to Phill.
 A recorded step's label is worked out from its result and commit by `pack.step_label` (and the
 same rule in the console), never stamped: measured on the pack's commit is VERIFIED, measured on
 another commit is RECORDED, nothing measured is UNMEASURED. Only a step the ledger took in
-(`admitted`) can be VERIFIED or RECORDED. The console page makes no network
+(`admitted`) can be VERIFIED or RECORDED. A step the ledger refuses (no matching cell, no
+tries, a try with no start time) is rewritten at that point by `proof.refuse`: its `result`
+becomes `unmeasured`, the source file's claim moves to `claimed`, and `refused` gives the
+reason, so every display and export follows the ledger rather than the source file. A run
+saved without an admission record is treated the same way when a pack is built. The console
+marks a pass after a failed try and a result from another commit in the step's own words.
+
+Source files are untrusted. Every value read from one is type-checked (`_text`, `_items`,
+`_whole`, `_when` in proof.py), and every observation needs an ISO 8601 time; observations are
+ordered by real time, not text. A walkthrough line that cannot be read and could record a
+failure or gap refuses the whole run; an unreadable PASS line is only dropped. A document
+records file is all or nothing and every cell must be on the map. A Playwright test marked
+expected to fail (`test.fail()`) records a failing try as a known gap and a passing try as
+unmeasured. A file in a shape the readers do not expect is refused before the ledger is written. The console page makes no network
 request: its Content-Security-Policy refuses other sites, it uses the reader's own fonts, and it
 shows only screenshots from its own folder or embedded in the pack.
 

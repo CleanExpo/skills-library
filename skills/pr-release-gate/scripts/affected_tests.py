@@ -44,7 +44,8 @@ from git at run time and also counts uncommitted working-tree edits.
 PYTHON (skills-library and repos with scripts/test-manifest.txt): the touched test files that
 the manifest runs, plus every manifest `run` suite under the same `skills/<name>/` directory as
 a touched file. A touched file outside any `skills/<name>/` directory (scripts/, hooks/, the
-root) runs the whole manifest suite (`scripts/run-estate-checks.py`).
+root) runs the whole manifest suite (`scripts/run-estate-checks.py`). The selected suites run
+through that same runner (`--suite <path>`), exactly as CI runs each one (UNI-3903).
 
     python3 affected_tests.py plan --base B --head H            # JSON plan, runs nothing
     python3 affected_tests.py run  --base B --head H [--heavy-lock L] [--lock-timeout S]
@@ -79,7 +80,6 @@ ROOT_CONFIG_PATTERNS = (
 ROOT_CONFIG_DIRS = (".github/", ".husky/", ".circleci/")
 JS_SOURCE = re.compile(r"\.(?:[cm]?[jt]sx?)$")
 NO_TESTS_TEXT = "No test files found"
-PYTEST_NO_TESTS = 5  # pytest's exit status when nothing was collected
 
 DEFAULT_LOCK_TIMEOUT = 14400.0
 # Set, to the lock path, in the environment of a command that already runs holding that lock
@@ -282,7 +282,11 @@ def plan(root: Path, base: str, head: str, full_override: str | None = None) -> 
         return untraceable("no touched skill directory holds a manifest suite "
                            f"({', '.join(sorted(set(skipped))[:5])})")
     files = sorted(selected)
-    return affected(files, "python3 -m pytest -q " + " ".join(shlex.quote(f) for f in files),
+    # UNI-3903: through CI's own runner, never `python3 -m pytest`. CI runs each manifest suite
+    # as `python3 <file>`; script-style suites (the guardian tests take a `tmp` argument their
+    # own __main__ supplies) error under pytest, which went red on every skills/guardian PR.
+    return affected(files, full_command(root, runner, None) + "".join(
+                        f" --suite {shlex.quote(f)}" for f in files),
                     f"{len(files)} manifest suite(s) beside the change", sorted(set(skipped)))
 
 
@@ -341,7 +345,10 @@ def run(root: Path, base: str, head: str, lock: str, timeout: float,
         sys.stdout.write(line)
         seen_no_tests = seen_no_tests or NO_TESTS_TEXT in line
     status = proc.wait()
-    no_tests = (seen_no_tests if decided["runner"] == "vitest" else status == PYTEST_NO_TESTS)
+    # Only Vitest can report "found zero tests" and exit 0. The manifest runner refuses an
+    # empty selection with exit 1 itself, so any non-zero status there is a failure: reading
+    # status 5 as "pytest collected nothing" let a suite that exits 5 pass (UNI-3903).
+    no_tests = seen_no_tests if decided["runner"] == "vitest" else False
     if no_tests and decided.get("github_checks"):
         # UNI-3681: not a pass here either. It adds no local full run: the declared check
         # proves the full suite, and no receipt status or PR goes out until it has succeeded.

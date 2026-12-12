@@ -15,6 +15,7 @@ a suite can be unrun is if somebody wrote down why.
 
     python3 scripts/run-estate-checks.py              # run the manifest's `run` set
     python3 scripts/run-estate-checks.py --list       # print the plan, run nothing
+    python3 scripts/run-estate-checks.py --suite <path> [--suite <path> ...]  # only these
     python3 scripts/run-estate-checks.py --self-test  # prove the coverage and cap checks can fail
     python3 scripts/run-estate-checks.py --check-limits  # caps in suite-time-limits.json vs 2x run time
 
@@ -926,6 +927,17 @@ def main(argv: list[str]) -> int:
         return 0
 
     to_run, skipped, hosted_skipped = plan(found, decisions)
+    # UNI-3903: `--suite <path>` (repeatable) runs only the named suites, each exactly as the
+    # full run does (same interpreter, cwd, temp folder, env and time cap). The gate's
+    # --affected-tests calls this, so a local affected run and CI cannot disagree about HOW a
+    # suite runs. A named suite must be one this run would run; anything else refuses.
+    wanted = [argv[i + 1] for i, a in enumerate(argv) if a == "--suite" and i + 1 < len(argv)]
+    if "--suite" in argv:
+        unknown = [s for s in wanted if s not in to_run]
+        if argv.count("--suite") != len(wanted) or not wanted or unknown:
+            problems.append("--suite must name suites this run would run (`run` in "
+                            f"{MANIFEST.name}); not runnable here: {unknown or 'missing path'}")
+        to_run, skipped, hosted_skipped = [f for f in to_run if f in wanted], [], []
 
     print(f"discovered {len(found)} suite(s): {len(to_run)} to run, {len(skipped)} "
           f"declared skipped" + (f", {len(hosted_skipped)} hosted-skip" if hosted_skipped else ""))

@@ -4,8 +4,8 @@ by GitHub, the full local fallback under the heavy lock, and the Node check befo
 What these tests hold, each against the real code path:
 
 1. A one-file change runs only the tests related to that file (Vitest: `vitest related --run
-   <file>`, recorded by a stand-in `npx`; Python manifest repos: real pytest runs only the
-   suite beside the file).
+   <file>`, recorded by a stand-in `npx`; Python manifest repos: CI's own runner,
+   `scripts/run-estate-checks.py --suite <file>`, runs only the suite beside the file).
 2. A package.json change, a deleted file, a missing full-suite declaration, and an affected
    run that finds zero tests each run the FULL suite, and the full suite runs while the
    per-repo heavy lock is held (probed from inside the command with the system lock tool).
@@ -328,18 +328,27 @@ class ZeroTestsWithoutGithubProof(Fixture):
         self.assertTrue(self.npx_calls()[1]["lock_held"])
 
 
+CI_RUNNER = ROOT.parents[1] / "scripts" / "run-estate-checks.py"
+
+# A manifest suite as CI runs it: `python3 <file>`, its own __main__ supplying the argument
+# (the guardian suites' shape). Under `python3 -m pytest` `tmp` is an unknown fixture (UNI-3903).
+SCRIPT_SUITE = textwrap.dedent("""\
+    import os, sys, tempfile
+    def test_x(tmp):
+        with open(os.environ["RAN_MARKER"], "a") as fh:
+            fh.write("{name}\\n")
+    if __name__ == "__main__":
+        test_x(tempfile.mkdtemp())
+    """)
+
+
 class PythonManifestSelection(Fixture):
     def setUp(self):
         super().setUp()
         self.marker = self.tmp / "ran.txt"
-        test = textwrap.dedent("""\
-            import os
-            def test_x():
-                with open(os.environ["RAN_MARKER"], "a") as fh:
-                    fh.write("{name}\\n")
-            """)
-        self.write("skills/a/tests/test_a.py", test.format(name="a"))
-        self.write("skills/b/tests/test_b.py", test.format(name="b"))
+        self.write("scripts/run-estate-checks.py", CI_RUNNER.read_text(encoding="utf-8"))
+        self.write("skills/a/tests/test_a.py", SCRIPT_SUITE.format(name="a"))
+        self.write("skills/b/tests/test_b.py", SCRIPT_SUITE.format(name="b"))
         self.write("skills/a/tool.py", "X = 1\n")
         self.write("scripts/test-manifest.txt",
                    "run  skills/a/tests/test_a.py\nrun  skills/b/tests/test_b.py\n")
@@ -348,11 +357,51 @@ class PythonManifestSelection(Fixture):
 
     @unittest.skipIf(LOCK_TOOL, LOCK_TOOL or "")
     def test_one_file_change_runs_only_the_suite_beside_it(self):
+        # Also the UNI-3903 guard: the suite's test takes an argument its __main__ supplies,
+        # so this passes only when the suite runs as CI runs it, not under pytest.
         self.write("skills/a/tool.py", "X = 2\n")
         head = self.commit("one file")
         done = self.run_affected(self.base, head, RAN_MARKER=str(self.marker))
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(self.marker.read_text().split(), ["a"])
+
+    @unittest.skipIf(LOCK_TOOL, LOCK_TOOL or "")
+    def test_a_selected_suite_that_exits_5_fails_the_run(self):
+        # UNI-3903: status 5 was read as "pytest collected nothing" and, with a declared
+        # GitHub check, returned 0. A suite with no pytest-collectable test that exits 5 as
+        # a script is a failed suite.
+        self.write("skills/a/tests/test_a.py",
+                   "import sys\nif __name__ == '__main__':\n    sys.exit(5)\n")
+        head = self.commit("a suite that exits 5")
+        done = self.run_affected(self.base, head, RAN_MARKER=str(self.marker))
+        self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_the_affected_command_is_the_ci_runner_with_the_selected_suites(self):
+        affected = _load("affected_tests_plan_ci", SCRIPT)
+        self.write("skills/a/tool.py", "X = 4\n")
+        head = self.commit("one file")
+        decided = affected.plan(self.repo, self.base, head)
+        self.assertEqual(decided["command"], "python3 scripts/run-estate-checks.py "
+                                             "--suite skills/a/tests/test_a.py")
+
+    def test_the_ci_runner_runs_only_the_named_suite(self):
+        done = subprocess.run(
+            [sys.executable, "scripts/run-estate-checks.py", "--suite",
+             "skills/b/tests/test_b.py"], cwd=self.repo, text=True, capture_output=True,
+            timeout=120, env={**self.env, "RAN_MARKER": str(self.marker)})
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.marker.read_text().split(), ["b"])
+
+    def test_the_ci_runner_refuses_a_suite_it_would_not_run(self):
+        for argv in (["--suite", "skills/c/tests/test_c.py"], ["--suite"]):
+            with self.subTest(argv=argv):
+                done = subprocess.run(
+                    [sys.executable, "scripts/run-estate-checks.py", *argv], cwd=self.repo,
+                    text=True, capture_output=True, timeout=120,
+                    env={**self.env, "RAN_MARKER": str(self.marker)})
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertIn("--suite must name suites", done.stdout)
+                self.assertFalse(self.marker.exists(), "a refused --suite still ran a suite")
 
     def test_change_outside_a_skill_in_a_declared_repo_is_left_to_the_github_check(self):
         affected = _load("affected_tests_plan3", SCRIPT)

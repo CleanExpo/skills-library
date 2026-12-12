@@ -587,6 +587,12 @@ def lane_version() -> str | None:
 def save_attempt(key: str, head: str, result: str, reason: str, card_pending: dict | None = None,
                  attempts_made: int | None = None, version=NO_VERSION) -> None:
     attempts = load_attempts()
+    prior = attempts.get(key)
+    if (version is NO_VERSION and isinstance(prior, dict) and "lane_version" in prior
+            and (prior.get("head"), prior.get("result"), prior.get("reason")) == (head, result, reason)):
+        # A rewrite of the same row (a card retry) keeps its version: dropping it would turn a
+        # versioned cap row into a legacy one and grant a fresh set with no lane change (UNI-3910).
+        version = prior["lane_version"]
     attempts[key] = {"head": head, "result": result, "reason": reason,
                      "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     if card_pending:

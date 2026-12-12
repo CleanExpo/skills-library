@@ -477,6 +477,24 @@ class CapRowRetriesAfterALaneFix(RealRepoCase):
         self.assertIn("attempt 1 of 3", why)
         self.assertEqual(gate.call_count, 4)
 
+    def test_a_pending_card_retry_keeps_the_version_and_the_cap(self):
+        head = self.branch("dependabot/a", wf(NEW))
+        with mock.patch.object(bot, "lane_version", return_value=self.A), \
+                mock.patch.object(bot, "_run_gate", return_value=("failed", "lane down")) as gate:
+            with mock.patch.object(bot, "board_card", return_value=(True, "board stub")):
+                self.run_lane(head)
+                self.run_lane(head)
+            with mock.patch.object(bot, "board_card", return_value=(False, "queued")):
+                self.assertEqual(self.run_lane(head)[0], "needs-person")  # cap row, card pending
+                self.assertEqual(self.run_lane(head)[0], "done-before")   # card retried, still queued
+            row = json.loads((bot.STATE / "attempts.json").read_text())["o/r#7"]
+            self.assertIn("card_pending", row)
+            self.assertEqual(row["lane_version"], self.A)
+            self.assertTrue(bot.settled(row, head))
+            with mock.patch.object(bot, "board_card", return_value=(True, "board stub")):
+                self.assertEqual(self.run_lane(head)[0], "done-before")
+        self.assertEqual(gate.call_count, 3)
+
     def test_legacy_cap_row_without_a_version_is_not_settled_and_counts_no_failures(self):
         row = self.cap_row("h", version=None)
         for now in (self.A, None):

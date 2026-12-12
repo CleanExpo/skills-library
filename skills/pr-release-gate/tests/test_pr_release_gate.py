@@ -1272,6 +1272,38 @@ class ReviewChecklistTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "reviewed is empty"):
                         self._load(path, repo, base, head)
 
+    # --- RA-9097: joined names and a path both read and not read ---------------------------
+    def test_a_joined_spelling_of_the_implementing_agent_is_not_independent(self):
+        for primary, name in (("claude", "ClaudeCode"), ("claude", "claudecode"),
+                              ("claude", "claude_opus5"), ("claude", "anthropicclaude"),
+                              ("codex", "codexreviewer"), ("codex", "OpenAICodex")):
+            with self.subTest(primary=primary, reviewer=name):
+                problem = gate.reviewer_independence_problem(primary, name)
+                self.assertIsNotNone(problem)
+                self.assertIn("independent", problem)
+
+    def test_control_estate_lane_names_are_still_independent_of_both_primaries(self):
+        with_model = [f"{lane}/some-model-1.5" for lane in gate.REASONING_ONLY_LANES]
+        lanes = ["codex", "cursor", "minimax", "deepseek", "kimi", "codexish",
+                 *gate.REASONING_ONLY_LANES, *with_model]
+        for name in lanes:
+            with self.subTest(primary="claude", reviewer=name):
+                self.assertIsNone(gate.reviewer_independence_problem("claude", name))
+        for name in ("claude", "cursor", "kimi", "deepseek", *with_model):
+            with self.subTest(primary="codex", reviewer=name):
+                self.assertIsNone(gate.reviewer_independence_problem("codex", name))
+
+    def test_a_path_listed_as_both_reviewed_and_not_reviewed_is_refused(self):
+        review = {"coverage": {"reviewed": ["one.py"],
+                               "not_reviewed": [{"path": "one.py", "reason": "skipped"}]}}
+        with self.assertRaisesRegex(ValueError, r"both reviewed and not_reviewed.*one\.py"):
+            gate.check_review_coverage(review, {"one.py"})
+
+    def test_control_disjoint_reviewed_and_not_reviewed_paths_are_accepted(self):
+        review = {"coverage": {"reviewed": ["one.py"],
+                               "not_reviewed": [{"path": "two.py", "reason": "lockfile"}]}}
+        self.assertEqual(gate.check_review_coverage(review, {"one.py", "two.py"}), ["two.py"])
+
     def test_a_lockfile_heavy_pass_with_one_file_read_is_still_accepted(self):
         # No percentage threshold: one file read, the rest declared with reasons, is allowed.
         with self._repo() as (repo, base, head):

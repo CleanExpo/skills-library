@@ -2457,6 +2457,14 @@ def reviewer_independence_problem(primary: str, reviewer: object) -> str | None:
     if shared:
         return (f"reviewer {str(reviewer).strip()!r} shares the name {shared} with the "
                 f"primary agent {primary!r}: not a different independent agent")
+    # RA-9097: name_tokens splits on non-alphanumerics only, so a joined spelling
+    # ("ClaudeCode") shares no whole token with "claude" yet is the same agent. A reviewer
+    # token that starts with or contains a primary token of 4+ characters is refused too.
+    joined = sorted({p for p in primary_tokens if len(p) >= 4
+                     for r in reviewer_tokens if p in r})
+    if joined:
+        return (f"reviewer {str(reviewer).strip()!r} contains the name {joined} of the "
+                f"primary agent {primary!r}: not a different independent agent")
     return None
 
 
@@ -2488,6 +2496,13 @@ def check_review_coverage(review: dict, changed: set[str]) -> list[str]:
         raise ValueError(
             f"coverage.reviewed is empty for a diff of {len(changed)} changed file(s): a "
             "PASS that read no file is not a review. List the files actually read.")
+    both = sorted({p.strip() for p in reviewed if p.strip()} & set(skipped_paths))
+    if both:
+        # RA-9097: one file cannot be both read and not read; the ledger would claim a read
+        # of a file the reviewer also declared it skipped.
+        raise ValueError(
+            f"coverage ledger lists {len(both)} path(s) as both reviewed and not_reviewed: "
+            f"{both[:10]}{' ...' if len(both) > 10 else ''}. A file was either read or not.")
     accounted = set(reviewed) | set(skipped_paths)
     unaccounted = sorted(changed - accounted)
     if unaccounted:
@@ -2712,6 +2727,18 @@ def pipefail_argv(command: str) -> list[str] | None:
 NO_OP_TESTS = frozenset({"true", ":", "exit 0", "exit"})
 
 
+def _is_no_op_command(command: str) -> bool:
+    """True when every part of `command` cannot fail (RA-9097). A trailing ` #` comment is
+    dropped, then the command is split on `&&`, `||` and `;`; `true && true` and
+    `true # placeholder` are no-ops, `pytest -q; true` has a real part and is not.
+    Named limit: the ` #` and operator splits are textual and ignore quoting, so a quoted
+    `&&` or ` #` is split too; that can only make a no-op look chained, never hide a real part."""
+    text = re.split(r"(?:^|\s)#", command, maxsplit=1)[0]
+    parts = [" ".join(part.split()).lower() for part in re.split(r"&&|\|\||;", text)]
+    parts = [part for part in parts if part]
+    return not parts or all(part in NO_OP_TESTS for part in parts)
+
+
 def check_recorded_tests(tests: object) -> None:
     """The receipt's recorded results, read on EVERY verify, whether or not anything is run
     again (UNI-3566). A verify that runs nothing rests on these records alone, so they are an
@@ -2729,7 +2756,7 @@ def check_recorded_tests(tests: object) -> None:
             for test in tests):
         raise ValueError("receipt contains missing or failed tests")
     for test in tests:
-        if " ".join(test["command"].replace(";", " ; ").split()).strip(" ;") in NO_OP_TESTS:
+        if _is_no_op_command(test["command"]):
             raise ValueError(
                 f"verification command {test['command'].strip()!r} cannot fail, so its exit "
                 "code 0 verifies nothing; pass the repository's real type-check, lint or "

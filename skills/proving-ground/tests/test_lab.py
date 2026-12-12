@@ -1796,7 +1796,7 @@ class KnownLimitsLeftAfterTheCleanup(unittest.TestCase):
             f.write("mine")
         # no earlier card is matched by any of this plan's globs
         for st in later["states"]:
-            hits = {os.path.join(repo, h) for h in glob.glob(st["glob"], root_dir=repo)}
+            hits = set(glob.glob(os.path.join(repo, st["glob"])))
             self.assertFalse(hits & old_cards, hits & old_cards)
         # answers for an earlier card and for the added card count nowhere
         stale_rel = first["states"][0]["cards"][0]["path"]

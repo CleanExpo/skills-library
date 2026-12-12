@@ -48,6 +48,12 @@ unmeasured. A file in a shape the readers do not expect is refused before the le
 is not on the map, a Playwright test naming two cells, and a file already ingested under
 another commit are refused too; one evidence file proves one commit.
 
+The rule for Playwright, in one line: a test that will not be counted (no tries, a try with no
+time, or a cell that is not on the map) may be left out only when the report itself shows it
+passed or was skipped; otherwise the whole report is refused. A test whose status says it failed
+while its tries say it passed, report totals that count more failing or flaky tests than the
+tests show, and run errors outside any test refuse the report too.
+
 Stated limits (rules of the ledger, kept on purpose):
 
 - A walkthrough step that reached no network is unmeasured whatever it recorded, pass or

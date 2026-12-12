@@ -723,6 +723,44 @@ class SourceFilesAreUntrusted(unittest.TestCase):
             with self.assertRaises(proof.LedgerError, msg=repr(status)):
                 self._pw(bad)
 
+    def test_a_failed_test_with_no_tries_refuses_the_report(self):
+        for status in ("unexpected", "flaky", ""):
+            def add(report, status=status):
+                spec = report["suites"][0]["specs"][0]
+                twin = json.loads(json.dumps(spec["tests"][0]))
+                twin["results"] = []
+                twin["status"] = status
+                spec["tests"].append(twin)
+            with self.assertRaises(proof.LedgerError, msg=repr(status)):
+                self._pw(add)
+
+    def test_a_test_whose_status_disagrees_with_its_tries_refuses_the_report(self):
+        def say(report):
+            t = report["suites"][0]["specs"][0]["tests"][0]
+            t["status"] = "unexpected"
+            for r in t["results"]:
+                r["status"] = "passed"
+        with self.assertRaises(proof.LedgerError):
+            self._pw(say)
+
+    def test_report_totals_or_errors_that_show_a_missing_failure_refuse_the_report(self):
+        cases = [lambda r: r.__setitem__("errors", [{"message": "global setup failed"}]),
+                 lambda r: r["stats"].__setitem__("unexpected", 2),
+                 lambda r: r["stats"].__setitem__("flaky", 1),
+                 lambda r: r["stats"].__setitem__("unexpected", "1")]
+        for i, change in enumerate(cases):
+            with self.assertRaises(proof.LedgerError, msg=i):
+                self._pw(change)
+
+    def test_a_skipped_test_with_no_tries_is_left_out_quietly(self):
+        def skip(report):
+            spec = report["suites"][0]["specs"][0]
+            twin = json.loads(json.dumps(spec["tests"][0]))
+            twin["results"] = []
+            twin["status"] = "skipped"
+            spec["tests"].append(twin)
+        self._pw(skip)
+
     def test_a_timeless_test_that_failed_refuses_the_report(self):
         def bad(report):
             report.get("stats", {}).pop("startTime", None)

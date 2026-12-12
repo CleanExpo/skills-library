@@ -501,17 +501,38 @@ def ingest_playwright(led, world, report_path, run_id, commit, env, lane="L3"):
     if bad:
         raise LedgerError(f"the report holds {len(bad)} item(s) that cannot be read safely "
                           f"({', '.join(sorted(set(bad))[:5])}); they could record failures, so nothing ingested")
-    lost = [f"{st['key']} ({st['cell']})" for st in steps if st["cell"] and st["cell"] not in world.cells
-            and any(tr["result"] in ("fail", "gap") for tr in st["tries"])]
-    if lost:
-        raise LedgerError(f"{len(lost)} failing test(s) name a cell that is not on the map "
-                          f"({', '.join(lost[:5])}); fix the cell names, nothing ingested")
-    hidden = [st["key"] for st in steps if st["cell"] in world.cells and st["tries"]
-              and any(not tr["at"] for tr in st["tries"])
-              and any(tr["result"] in ("fail", "gap") for tr in st["tries"])]
-    if hidden:
-        raise LedgerError(f"{len(hidden)} test(s) recorded a failure but have no start time, so the "
-                          f"failure cannot be placed in time ({', '.join(hidden[:5])}); nothing ingested")
+    errors = report.get("errors")
+    if errors not in (None, []):
+        raise LedgerError("the report lists run errors outside any test (for example a failed setup), so "
+                          "tests may be missing from it; nothing ingested")
+    stats = report.get("stats") if isinstance(report.get("stats"), dict) else {}
+    for word in ("unexpected", "flaky"):
+        claimed = stats.get(word, 0)
+        seen = sum(1 for st in steps if st["outcome"] == word)
+        if claimed is not None and (not _whole(claimed) or claimed > seen):
+            raise LedgerError(f"the report's totals say {claimed!r} {word} test(s) but its tests show {seen}; "
+                              f"a failure is missing from the tests, so nothing ingested")
+    # One rule for every test that would not be counted: it may be left out only when the report
+    # itself shows it could not have failed. Anything else refuses the whole report.
+    def could_fail(st):
+        if any(tr["result"] in ("fail", "gap") for tr in st["tries"]):
+            return True
+        if st["outcome"]:
+            return st["outcome"] not in ("expected", "skipped")
+        return not st["tries"]            # no test status and no tries: nothing shows it passed
+    left_out = []
+    for st in steps:
+        named = bool(st["cell"])
+        on_map = st["cell"] in world.cells
+        countable = on_map and st["tries"] and all(tr["at"] for tr in st["tries"])
+        if (named or on_map) and not countable and could_fail(st):
+            left_out.append(f"{st['key']} ({st['cell'] if not on_map else 'cannot be counted'})")
+        elif countable and st["outcome"] in ("unexpected", "flaky") \
+                and not any(tr["result"] in ("fail", "gap", "unmeasured") for tr in st["tries"]):
+            left_out.append(f"{st['key']} (test says {st['outcome']}, its tries say pass)")
+    if left_out:
+        raise LedgerError(f"{len(left_out)} test(s) could record a failure that would not be counted "
+                          f"({', '.join(left_out[:5])}); fix the report or the cell names, nothing ingested")
     added, unmapped, problems = 0, [], []
     for t_index, st in enumerate(steps):
         if not st["cell"] or st["cell"] not in world.cells:

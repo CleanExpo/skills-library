@@ -1277,7 +1277,9 @@ def _preflight_prompt(nonce: str, platform: str | None = None) -> str:
             f"{tools} | ForEach-Object {{ "
             "(Get-Command $_ -CommandType Application -ErrorAction SilentlyContinue "
             "| Select-Object -First 1).Source } "
-            f'| Set-Content -Encoding ascii "$env:TMPDIR\\tools-{nonce}.txt"')
+            # -LiteralPath: TMPDIR sits under the --out folder, and PowerShell reads [ ] in a
+            # -Path value as a wildcard, so a folder like [release] got no tools file.
+            f'| Set-Content -Encoding ascii -LiteralPath "$env:TMPDIR\\tools-{nonce}.txt"')
         return head.format(shell="PowerShell") + command + tail
     command = (
         f'mkdir "$TMPDIR/preflight-{nonce}" && node -e "require(\'fs\').mkdtempSync('

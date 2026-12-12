@@ -59,6 +59,7 @@ def _surfaces(state):
 def validate(raw):
     """Check a raw world. Returns (errors, warnings); an empty errors list means usable."""
     err, warn = [], []
+    key_owner = {}
     if not isinstance(raw, dict):
         return ["the world file is not a JSON object"], warn
     if raw.get("schema") != SCHEMA:
@@ -143,6 +144,12 @@ def validate(raw):
                 err.append(f"{where}: a fault is something the world does; put it in a by:world state")
             if not isinstance(o.get("keys", []), list) or not all(isinstance(k, str) for k in o.get("keys", [])):
                 err.append(f"{where}: keys must be a list of evidence keys")
+            else:
+                for k in o.get("keys", []):
+                    if k in key_owner and key_owner[k] != where:
+                        err.append(f"{where}: evidence key {k!r} is already listed by {key_owner[k]}; "
+                                   "one key, one cell, or a result could prove the wrong cell")
+                    key_owner.setdefault(k, where)
             if o.get("rank", "other") not in RANKS:
                 err.append(f"{where}: rank must be one of {', '.join(RANKS)}")
             if o.get("impact", "blocks") not in IMPACTS:

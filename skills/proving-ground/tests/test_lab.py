@@ -18,6 +18,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
 from pglab import gates, jevplan, pack, proof, selftest  # noqa: E402
+from pglab import world as worldmod  # noqa: E402
 from pglab import world as wm  # noqa: E402
 
 LAB = os.path.join(ROOT, "scripts", "lab.py")
@@ -751,6 +752,19 @@ class SourceFilesAreUntrusted(unittest.TestCase):
         for i, change in enumerate(cases):
             with self.assertRaises(proof.LedgerError, msg=i):
                 self._pw(change)
+
+    def test_one_evidence_key_cannot_name_two_cells(self):
+        with open(WORLD, encoding="utf-8") as f:
+            raw = json.load(f)
+        owner = next((sid, oid, o["keys"][0]) for sid, st in raw["states"].items()
+                     for oid, o in st.get("options", {}).items() if o.get("keys"))
+        other = next((sid, oid) for sid, st in raw["states"].items()
+                     for oid in st.get("options", {}) if (sid, oid) != owner[:2])
+        raw["states"][other[0]]["options"][other[1]].setdefault("keys", []).append(owner[2])
+        errors, _ = worldmod.validate(raw)
+        self.assertTrue(any("already listed" in e for e in errors), errors)
+        with self.assertRaises(worldmod.WorldError):
+            worldmod.World(raw, "x")
 
     def test_a_skipped_test_with_no_tries_is_left_out_quietly(self):
         def skip(report):

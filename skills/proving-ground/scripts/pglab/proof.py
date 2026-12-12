@@ -344,6 +344,9 @@ def cell_index(world):
     for sid, st in raw_states.items():
         for oid, o in st.get("options", {}).items():
             for k in o.get("keys", []):
+                if index.get(k, f"{sid}/{oid}") != f"{sid}/{oid}":
+                    raise LedgerError(f"evidence key {k!r} is listed by both {index[k]} and {sid}/{oid}; "
+                                      "one key, one cell")
                 index[k] = f"{sid}/{oid}"
     return index
 

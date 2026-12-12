@@ -50,10 +50,11 @@ Compare by the time written inside the file, then by file time. Name the file yo
 the homes you searched; "no handoff found" is true only for the homes listed.
 
 **Claim it straight after choosing it (UNI-3935).** On 13/12/2026 two sessions resumed one
-handoff and both acted on it. Run, with your own session id:
+handoff and both acted on it. Run (the session id comes from `CLAUDE_CODE_SESSION_ID`, which
+Claude Code sets; pass `--session <id>` only where that variable is absent):
 
 ```bash
-python3 ~/.claude/skills/resume-from-handoff/scripts/handoff_claim.py acquire <handoff-file> --session <your session id>
+python3 ~/.claude/skills/resume-from-handoff/scripts/handoff_claim.py acquire <handoff-file>
 ```
 
 Exit 0 means the file is yours for two hours (run it again to renew while you work). Exit 2

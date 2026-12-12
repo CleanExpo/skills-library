@@ -24,7 +24,7 @@ flock. Independently synced copies of a folder cannot guarantee it.
 
 Usage: handoff_claim.py {acquire|release|status} <handoff-file> [--session ID] [--ttl SECONDS]
        [--now ISO-UTC]   (--now exists for tests)
-Session id defaults to $CLAUDE_SESSION_ID.
+Session id defaults to $CLAUDE_CODE_SESSION_ID, which Claude Code sets in every session.
 """
 import argparse
 import json
@@ -160,7 +160,7 @@ def _describe(claim):
 
 def _need_session(session):
     if not session or not session.strip():
-        raise ClaimError(3, "no session identity (pass --session or set CLAUDE_SESSION_ID); refusing")
+        raise ClaimError(3, "no session identity (pass --session or set CLAUDE_CODE_SESSION_ID); refusing")
     return session.strip()
 
 
@@ -226,7 +226,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Exclusive claim on a session handoff.")
     parser.add_argument("command", choices=("acquire", "release", "status"))
     parser.add_argument("handoff")
-    parser.add_argument("--session", default=os.environ.get("CLAUDE_SESSION_ID", ""))
+    parser.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID", ""))
     parser.add_argument("--ttl", type=int, default=TTL_SECONDS)
     parser.add_argument("--now", default=None)
     args = parser.parse_args(argv)

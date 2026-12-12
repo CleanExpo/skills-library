@@ -61,10 +61,24 @@ class HandoffClaim(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.dir, ignore_errors=True)
 
-    def cli(self, *args):
+    def cli(self, *args, session_env=""):
+        # The real session's id must never leak into a test, so the variable is always set here.
+        env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID")}
+        env["CLAUDE_CODE_SESSION_ID"] = session_env
         r = subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True,
-                           timeout=60, env={**os.environ, "CLAUDE_SESSION_ID": ""})
+                           timeout=60, env=env)
         return r.returncode, r.stdout + r.stderr
+
+    def test_cli_takes_the_session_id_claude_code_sets(self):
+        # Claude Code sets CLAUDE_CODE_SESSION_ID; the skills run acquire/release without --session.
+        code, out = self.cli("acquire", str(self.handoff), session_env="sess-real-1")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(json.loads(self.sidecar.read_text())["session_id"], "sess-real-1")
+        code, out = self.cli("acquire", str(self.handoff), session_env="sess-other-2")
+        self.assertEqual(code, 2, out)
+        self.assertIn("sess-real-1", out)
+        code, out = self.cli("release", str(self.handoff), session_env="sess-real-1")
+        self.assertEqual(code, 0, out)
 
     def test_unclaimed_handoff_gets_sidecar_with_three_fields(self):
         outcome, _ = hc.acquire(str(self.handoff), "A", hostname="mini", now=T0)

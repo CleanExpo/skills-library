@@ -119,8 +119,16 @@ def plan(world, out_dir, repo_prefix, sim=None, top=None, usd_per_mtok=0.042):
     """
     problems, files, questions, states = [], {}, {}, []
     chars = 0
+    slug_owner = {}
     for s in decision_states(world, sim, top):
         sid = world.state_ids[s]
+        # A card's folder, its glob and its question ids are named from the state's slug. Two
+        # states with one slug would write over each other's cards, so the second is refused.
+        if _slug(sid) in slug_owner:
+            problems.append(f"{sid}: shares the same file name '{_slug(sid)}' with state "
+                            f"{slug_owner[_slug(sid)]}; rename one in the world file")
+            continue
+        slug_owner[_slug(sid)] = sid
         ids, qs, orders = templates(world, s)
         for tid, q in qs.items():
             sent = json.dumps({"type": "choice", "instructions": q["question"], "criteria": q["options"]})
@@ -140,6 +148,10 @@ def plan(world, out_dir, repo_prefix, sim=None, top=None, usd_per_mtok=0.042):
                 name = f"{world.personas[p].id}__{_slug(sig)}.md"
                 rel = f"{repo_prefix}/cards/{_slug(sid)}/{name}"
                 text = card_text(world, p, s, pairs)
+                if rel in files:
+                    problems.append(f"{rel}: two cards would share the same file name; "
+                                    f"rename a persona, an axis or a value in the world file")
+                    continue
                 if _REFUSED.search(text):
                     problems.append(f"{rel}: contains text the Jev boundary refuses (a standards body's name)")
                 full = os.path.join(out_dir, "cards", _slug(sid), name)

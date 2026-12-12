@@ -17,7 +17,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
-from pglab import gates, pack, proof, selftest  # noqa: E402
+from pglab import gates, jevplan, pack, proof, selftest  # noqa: E402
 from pglab import world as wm  # noqa: E402
 
 LAB = os.path.join(ROOT, "scripts", "lab.py")
@@ -294,6 +294,23 @@ class CommandLine(unittest.TestCase):
         self.assertTrue(all(p.startswith("proving-ground/jev/cards/") for p in proposal["files"]))
         self.assertTrue(all(len(v) == 64 for v in proposal["files"].values()))
         self.assertFalse(os.path.exists(os.path.join(self.state, "policy.json")))
+
+    def test_jev_plan_refuses_two_states_that_share_a_file_name(self):
+        with open(WORLD, encoding="utf-8") as f:
+            text = f.read()
+        text = text.replace('"S1"', '"S1:x"').replace('"S2"', '"S1-x"')   # both slug to S1-x
+        bad = os.path.join(self.state, "clash.json")
+        with open(bad, "w", encoding="utf-8") as f:
+            f.write(text)
+        world = wm.compile_file(bad)
+        self.assertIn("S1:x", world.state_ids)
+        self.assertIn("S1-x", world.state_ids)
+        out = os.path.join(self.state, "jev-clash")
+        pl = jevplan.plan(world, out, "proving-ground/jev")
+        clash = [p for p in pl["problems"] if "same file name" in p]
+        self.assertTrue(clash, pl["problems"])
+        paths = [c["path"] for st in pl["states"] for c in st["cards"]]
+        self.assertEqual(len(paths), len(set(paths)), "no two cards may share a path")
 
 
 if __name__ == "__main__":

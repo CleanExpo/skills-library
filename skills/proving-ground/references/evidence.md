@@ -24,11 +24,12 @@ figure, in a report, a ticket or a message to Phill.
 | RECORDED | written in a document, or seen on an earlier commit; not re-run | "21 walkthrough steps passed on 29/11/2026" |
 | SIMULATED | produced by the crowd model | "62% of customers finish" |
 | ASSUMED | a prior or a stated chance nobody has measured | "untested cells work 60% of the time" |
-| UNMEASURED | a recorded step that was tried but measured nothing | "step 2: not measured" |
+| UNMEASURED | a recorded step that measured nothing, or that the ledger did not take in (no cell, no time) | "step 2: not measured" |
 
 A recorded step's label is worked out from its result and commit by `pack.step_label` (and the
 same rule in the console), never stamped: measured on the pack's commit is VERIFIED, measured on
-another commit is RECORDED, nothing measured is UNMEASURED. The console page makes no network
+another commit is RECORDED, nothing measured is UNMEASURED. Only a step the ledger took in
+(`admitted`) can be VERIFIED or RECORDED. The console page makes no network
 request: its Content-Security-Policy refuses other sites, it uses the reader's own fonts, and it
 shows only screenshots from its own folder or embedded in the pack.
 

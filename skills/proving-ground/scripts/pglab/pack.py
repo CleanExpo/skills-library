@@ -9,7 +9,7 @@ one:
   RECORDED    written down in a document or seen on an earlier commit; not re-run
   SIMULATED   produced by the crowd model
   ASSUMED     a prior or a stated probability nobody has measured
-  UNMEASURED  a recorded step that was tried but measured nothing
+  UNMEASURED  a recorded step that measured nothing, or whose result the ledger did not take in
 
 A recorded step's label is always worked out by `step_label` from its result and commit; it is
 never stamped.
@@ -58,9 +58,11 @@ def step_label(run, step, pack_commit):
 
     VERIFIED    measured (pass, fail or gap) by a run on the pack's commit
     RECORDED    measured, but by a run on another commit
-    UNMEASURED  tried, but nothing was measured
+    UNMEASURED  nothing was measured, or the ledger did not take the step in (no cell, no time)
+    A step counts only if the ingest that read it set `admitted`: a label is never stronger than
+    what the ledger holds.
     """
-    if step.get("result") not in MEASURED:
+    if not step.get("admitted") or step.get("result") not in MEASURED:
         return "UNMEASURED"
     return "VERIFIED" if run.get("commit") and run.get("commit") == pack_commit else "RECORDED"
 

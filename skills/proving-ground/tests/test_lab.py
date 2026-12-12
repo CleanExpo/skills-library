@@ -381,6 +381,54 @@ class LabelsFollowTheResult(unittest.TestCase):
         self.assertEqual([e["label"] for e in events], stored)
 
 
+class OnlyAdmittedStepsAreVerified(unittest.TestCase):
+    """A step the ledger did not take in is never labelled VERIFIED, whatever its result says."""
+
+    def setUp(self):
+        self.world = wm.compile_file(WORLD)
+        self.tmp = tempfile.mkdtemp(prefix="pg-admit-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def _labels(self, run, led):
+        pk = pack.build(self.world, proof.statuses(led, "c1"), None, None, [run], commit="c1")
+        events = {e["key"]: e["label"] for e in pack.events(pk) if e["type"] == "step"}
+        return {st["key"]: (st["label"], events[st["key"]]) for st in pk["runs"][0]["steps"]}
+
+    def test_a_playwright_test_refused_for_no_time_is_not_verified(self):
+        with open(REPORT, encoding="utf-8") as f:
+            report = json.load(f)
+        report.get("stats", {}).pop("startTime", None)
+        spec = report["suites"][0]["specs"][0]
+        for r in spec["tests"][0]["results"]:
+            r.pop("startTime", None)
+        path = os.path.join(self.tmp, "pw.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(report, f)
+        led = proof.new_ledger(self.world.product)
+        run = proof.ingest_playwright(led, self.world, path, "pw", "c1", "e")
+        key = f"{spec.get('file') or report['suites'][0]['file']}::{spec['title']}"
+        self.assertTrue(run["problems"])
+        self.assertEqual(self._labels(run, led)[key], ("UNMEASURED", "UNMEASURED"))
+
+    def test_a_walkthrough_step_with_no_cell_is_not_verified(self):
+        d = os.path.join(self.tmp, "walk")
+        os.makedirs(d)
+        rec = {"step": "no-such-screen", "runId": "r1", "outcome": "PASS", "observed": 1,
+               "at": "2026-12-01T00:00:00Z"}
+        with open(os.path.join(d, "results.jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps(rec) + "\n")
+        led = proof.new_ledger(self.world.product)
+        run = proof.ingest_walkthrough(led, self.world, d, "c1", "e")
+        self.assertEqual(run["unmapped"], ["no-such-screen"])
+        self.assertNotEqual(self._labels(run, led)["no-such-screen"][0], "VERIFIED")
+
+    def test_the_console_asks_whether_the_step_was_taken_in(self):
+        with open(os.path.join(ROOT, "assets", "lab-console.html"), encoding="utf-8") as f:
+            html = f.read()
+        self.assertIn("if (!st || !st.admitted ||", html)
+        self.assertIn("admitted: st.admitted", html)
+
+
 class ConsoleIsOffline(unittest.TestCase):
     """The console page asks the network for nothing: no fonts, no outside images, no outside packs."""
 

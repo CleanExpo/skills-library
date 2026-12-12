@@ -282,9 +282,11 @@ def ingest_walkthrough(led, world, run_dir, commit, env, lane="L3"):
     for st in steps:
         cell = resolve_cell(world, index, st["key"], st["cell"])
         st["cell"] = cell
+        st["admitted"] = False      # set True only once the ledger holds this step's observation
         if not cell:
             unmapped.append(st["key"])
             continue
+        st["admitted"] = True
         added += add(led, cell, st["result"], "run", st["at"], ref, run=run_id, commit=commit, env=env,
                      note=st["note"], lane=lane, source=f"line {st['line']}")
     return {"id": run_id, "kind": "walkthrough", "lane": lane, "commit": commit, "env": env,
@@ -360,6 +362,7 @@ def ingest_playwright(led, world, report_path, run_id, commit, env, lane="L3"):
     steps = read_playwright(report)
     added, unmapped, problems = 0, [], []
     for t_index, st in enumerate(steps):
+        st["admitted"] = False      # set True only once the ledger holds this test's tries
         if not st["cell"] or st["cell"] not in world.cells:
             unmapped.append(st["key"])
             st["cell"] = ""
@@ -372,6 +375,7 @@ def ingest_playwright(led, world, report_path, run_id, commit, env, lane="L3"):
             added += add(led, st["cell"], tr["result"], "run", tr["at"], ref, run=run_id,
                          commit=commit, env=env, note=st["note"], lane=lane,
                          source=f"test {t_index} try {tr['n']}")
+        st["admitted"] = bool(st["tries"])
     return {"id": run_id, "kind": "playwright", "lane": lane, "commit": commit, "env": env,
             "source": report_path, "sha256": digest, "steps": steps, "added": added,
             "unmapped": unmapped, "problems": problems}

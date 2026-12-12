@@ -56,7 +56,7 @@ from collections import Counter
 from contextlib import contextmanager
 import urllib.request
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 # The registry sits beside this file. Insert its directory explicitly rather than relying
 # on sys.path[0]: that holds only when this script is the entry point, and pr_release_gate
@@ -1258,6 +1258,42 @@ CODEX_PREFLIGHT_TOOLS = ("node", "python3", "git")
 CODEX_PREFLIGHT_TIMEOUT_S = 300
 
 
+def _preflight_prompt(nonce: str, platform: str | None = None) -> str:
+    """The one command the preflight asks Codex to run, in the shell Codex uses on this host.
+
+    Codex on Windows runs commands in PowerShell, where the POSIX line (`&&`, `command -v`,
+    `$TMPDIR`) makes nothing, so every PC review stopped at the preflight (UNI-3876). The
+    PowerShell line does the same three things to the same files: a folder in the temp folder,
+    a Node mkdtemp there (lane_environment sets TEMP and TMP, which Node reads on Windows), and
+    where each tool resolves."""
+    head = ("Environment check, not a review. Run this ONE {shell} command exactly as written, "
+            "from the directory you are in, then reply with the single word DONE.\n\n")
+    tail = "\n\nDo not change anything else and do not read other files.\n"
+    if (platform or sys.platform) == "win32":
+        tools = ",".join(f"'{t}'" for t in CODEX_PREFLIGHT_TOOLS)
+        command = (
+            f'New-Item -ItemType Directory -Path "$env:TMPDIR\\preflight-{nonce}" | Out-Null; '
+            "node -e \"require('fs').mkdtempSync(require('os').tmpdir() + '/node-')\"; "
+            f"{tools} | ForEach-Object {{ "
+            "(Get-Command $_ -CommandType Application -ErrorAction SilentlyContinue "
+            "| Select-Object -First 1).Source } "
+            f'| Set-Content -Encoding ascii "$env:TMPDIR\\tools-{nonce}.txt"')
+        return head.format(shell="PowerShell") + command + tail
+    command = (
+        f'mkdir "$TMPDIR/preflight-{nonce}" && node -e "require(\'fs\').mkdtempSync('
+        f'require(\'os\').tmpdir() + \'/node-\')" && for t in {" ".join(CODEX_PREFLIGHT_TOOLS)}; '
+        f'do command -v "$t"; done > "$TMPDIR/tools-{nonce}.txt"')
+    return head.format(shell="shell") + command + tail
+
+
+def _preflight_tool_names(text: str, platform: str | None = None) -> list[str]:
+    """Tool names from the preflight's tools file. Windows lists full paths ending in .exe
+    (and CRLF line ends), so the name there is the stem: C:\\...\\node.exe is `node`."""
+    windows = (platform or sys.platform) == "win32"
+    return [(PureWindowsPath(x.strip()).stem if windows else Path(x).name)
+            for x in text.split("\n") if x.strip()]
+
+
 def _codex_tmp_preflight(workdir: Path, out: Path) -> str | None:
     """None when a Codex run can really create temp folders and find its tools; else the reason.
 
@@ -1278,13 +1314,7 @@ def _codex_tmp_preflight(workdir: Path, out: Path) -> str | None:
     if refusal:
         return refusal
     nonce = uuid.uuid4().hex[:12]
-    prompt = (
-        "Environment check, not a review. Run this ONE shell command exactly as written, from the "
-        "directory you are in, then reply with the single word DONE.\n\n"
-        f'mkdir "$TMPDIR/preflight-{nonce}" && node -e "require(\'fs\').mkdtempSync('
-        f'require(\'os\').tmpdir() + \'/node-\')" && for t in {" ".join(CODEX_PREFLIGHT_TOOLS)}; '
-        f'do command -v "$t"; done > "$TMPDIR/tools-{nonce}.txt"\n\n'
-        "Do not change anything else and do not read other files.\n")
+    prompt = _preflight_prompt(nonce)
     try:
         # Same isolation as the review (UNI-3363): a disposable copy at the candidate's HEAD,
         # with the temp folder and writable roots judged against the candidate.
@@ -1302,7 +1332,7 @@ def _codex_tmp_preflight(workdir: Path, out: Path) -> str | None:
             made = tmp / f"preflight-{nonce}"
             tools_file = tmp / f"tools-{nonce}.txt"
             node_made = [p for p in tmp.iterdir() if p.name.startswith("node-")] if tmp.is_dir() else []
-            found = ([Path(x).name for x in tools_file.read_text(errors="replace").split("\n") if x.strip()]
+            found = (_preflight_tool_names(tools_file.read_text(errors="replace"))
                      if tools_file.is_file() else [])
             problems = []
             if not made.is_dir():

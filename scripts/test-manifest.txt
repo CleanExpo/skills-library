@@ -326,3 +326,4 @@ run  skills/gatehouse/tests/test_ops_tick.py
 run  skills/system-state/tests/test_system_state.py
 run  skills/repo-captain/tests/test_repo_captain.py
 run  skills/slop-sweep/tests/test_slop_sweep.py
+run  skills/proving-ground/tests/test_lab.py

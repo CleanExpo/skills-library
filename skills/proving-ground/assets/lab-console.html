@@ -1,0 +1,789 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nexus Simulation Lab</title>
+<meta name="claude:search" content="Nexus Simulation Lab is a control-room console for watching a software product being proven. It replays a recorded test journey step by step in a browser window, with the expected and actual result beside it and a replay strip of screenshots below. It also shows simulated customers on the product's decision map and lists what to fix or prove next. Light engineering layout with orange accents. Also known as a simulation theatre or test replay console.">
+<!-- Offline by rule: the browser refuses every request to another site. Fonts are the
+     reader's own; screenshots and packs come only from this page's own folder or the pack. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'none'; base-uri 'none'; form-action 'none'">
+<style>
+/* Simulation Theatre, after the founder's benchmark image of 12/12/2026: journey steps left, the browser
+   window centre, expected against actual right, a replay strip of screenshots below.
+   Colours are Mission Control's light tokens (Pi-Dev-Ops dashboard/app/globals.css). */
+:root{
+  --bg:#f5f6f8; --panel:#fbfbfc; --soft:#f1f2f4; --hover:#e9e9ec; --line:#d4d4d8; --line-2:#e4e4e7;
+  --text:#09090b; --muted:#52525b; --dim:#63636b; --accent:#b23c0b; --mark:#ea580c; --accent-soft:rgba(234,88,12,.09);
+  --ok:#166534; --ok-mark:#16a34a; --ok-soft:#e7f3ea; --warn:#854d0e; --warn-mark:#d97706; --warn-soft:#fbf1dc;
+  --bad:#b91c1c; --bad-mark:#dc2626; --bad-soft:#fdeaea; --on-accent:#fff; --r:8px;
+  --sans:"Inter",system-ui,-apple-system,"Segoe UI",sans-serif; --mono:"JetBrains Mono",ui-monospace,"SF Mono",Menlo,monospace;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;
+  --bg:#0e1014; --panel:#151a21; --soft:#1a2029; --hover:#232a35; --line:#2e3542; --line-2:#1f2530;
+  --text:#e7e9ee; --muted:#a3a9b6; --dim:#8b92a1; --accent:#d9541a; --mark:#ff8a1f; --accent-soft:rgba(255,138,31,.12);
+  --ok:#3ddc97; --ok-mark:#16a34a; --ok-soft:#12261c; --warn:#ffb020; --warn-mark:#d97706; --warn-soft:#2b2210;
+  --bad:#ff6b77; --bad-mark:#dc2626; --bad-soft:#2d1518; --on-accent:#fff}}
+:root[data-theme="dark"]{color-scheme:dark;
+  --bg:#0e1014; --panel:#151a21; --soft:#1a2029; --hover:#232a35; --line:#2e3542; --line-2:#1f2530;
+  --text:#e7e9ee; --muted:#a3a9b6; --dim:#8b92a1; --accent:#d9541a; --mark:#ff8a1f; --accent-soft:rgba(255,138,31,.12);
+  --ok:#3ddc97; --ok-mark:#16a34a; --ok-soft:#12261c; --warn:#ffb020; --warn-mark:#d97706; --warn-soft:#2b2210;
+  --bad:#ff6b77; --bad-mark:#dc2626; --bad-soft:#2d1518; --on-accent:#fff}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--text);font:14px/1.45 var(--sans);display:flex;flex-direction:column;overflow:hidden}
+button,select{font:inherit;color:inherit}
+button{background:none;border:0;padding:0;cursor:pointer;text-align:left}
+button:focus-visible,select:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--mark);outline-offset:2px}
+.mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.muted{color:var(--muted)} .dim{color:var(--dim)}
+.tag{font:500 10px/1 var(--mono);letter-spacing:.07em;padding:3px 5px;border-radius:3px;border:1px solid var(--line);color:var(--dim);white-space:nowrap}
+.tag.sim{border-style:dashed} .tag.ver{border-color:var(--text);color:var(--text)} .tag.rec{border-color:var(--muted);color:var(--muted)}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;min-height:0;overflow:hidden;display:flex;flex-direction:column}
+.pt{font:700 19px/1.2 var(--sans);margin:0}
+h2.k{font:600 11px/1 var(--mono);letter-spacing:.09em;text-transform:uppercase;color:var(--dim);margin:0}
+.primary{background:var(--accent);color:var(--on-accent);font-weight:600;padding:10px 16px;border-radius:var(--r);text-align:center}
+.primary:hover{filter:brightness(1.08)}
+.tool{padding:9px 12px;border:1px solid var(--line);border-radius:var(--r);color:var(--muted);font-weight:500;white-space:nowrap;background:var(--panel)}
+.tool:hover{background:var(--hover)}
+.chip{display:inline-flex;gap:6px;align-items:center;font-weight:600;font-size:13px;padding:4px 10px;border-radius:6px;background:var(--soft);color:var(--muted);white-space:nowrap}
+.chip.pass,.chip.proven{background:var(--ok-soft);color:var(--ok)} .chip.fail,.chip.stop{background:var(--bad-soft);color:var(--bad)}
+.chip.gap{background:var(--warn-soft);color:var(--warn)} .chip.halt{background:var(--text);color:var(--bg)}
+.pill{font:600 10px/1 var(--mono);letter-spacing:.05em;padding:3px 6px;border-radius:3px;background:var(--soft);color:var(--muted);white-space:nowrap}
+.pill.pass,.pill.proven,.pill.PASS,.pill.goal{background:transparent;color:var(--ok);box-shadow:inset 0 0 0 1px var(--ok)}
+.pill.fail,.pill.defect,.pill.FAIL,.pill.blocked{background:var(--bad-mark);color:#fff}
+.pill.gap{background:var(--warn-mark);color:#fff} .pill.halt{background:var(--text);color:var(--bg)}
+.pill.UNKNOWN,.pill.unmeasured,.pill.untested,.pill.stale,.pill.flaky,.pill.lost{box-shadow:inset 0 0 0 1px var(--line)}
+.dot{width:10px;height:10px;border-radius:2px;border:1.5px solid var(--dim);flex:none;display:inline-block}
+.dot.proven{background:var(--ok-mark);border-color:var(--ok-mark)} .dot.defect{background:var(--bad-mark);border-color:var(--bad-mark)}
+.dot.gap{background:var(--warn-mark);border-color:var(--warn-mark)} .dot.stale{border-color:var(--ok-mark)}
+.dot.flaky{border-color:var(--ok-mark);background:repeating-linear-gradient(135deg,var(--ok-mark) 0 2px,transparent 2px 4px)}
+.dot.unmeasured{border-style:dashed}
+</style>
+</head>
+<body>
+
+<style>
+.nav{display:flex;align-items:stretch;gap:28px;height:52px;padding:0 20px;border-bottom:1px solid var(--line);background:var(--panel);flex:none}
+.brand{display:flex;align-items:center;font:700 19px/1 var(--sans);letter-spacing:.04em;padding-right:28px;border-right:1px solid var(--line);margin:12px 0}
+.tabs{display:flex;gap:6px;flex:1;min-width:0;overflow-x:auto}
+.tabs button{padding:0 14px;font-size:15px;color:var(--muted);border-bottom:3px solid transparent;white-space:nowrap}
+.tabs button[aria-current="page"]{color:var(--text);font-weight:600;border-bottom-color:var(--mark)}
+.nav .demo{align-self:center;border:1.5px solid var(--mark);color:var(--accent);font-weight:600;padding:5px 12px;border-radius:999px;font-size:13px;white-space:nowrap}
+.sub{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;padding:14px 20px 12px;flex:none;flex-wrap:wrap}
+.crumb{font:500 11px/1 var(--mono);letter-spacing:.14em;color:var(--dim);text-transform:uppercase;margin-bottom:6px}
+h1{font:700 26px/1.1 var(--sans);margin:0;letter-spacing:-.01em}
+.ctl{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.sel{padding:9px 12px;border:1px solid var(--line);border-radius:var(--r);background:var(--panel);font-weight:500;min-width:150px}
+.env{display:inline-flex;align-items:center;gap:8px;padding:0 6px 0 12px;border-left:1px solid var(--line);color:var(--muted);white-space:nowrap}
+.env i{width:10px;height:10px;border-radius:50%;background:var(--mark);display:inline-block}
+.strip{margin:0 20px 10px;padding:7px 12px;border:1px solid var(--line-2);border-radius:var(--r);font-size:13px;color:var(--muted);background:var(--soft)}
+.strip.note{border-left:3px solid var(--mark)}
+.strip code{font:12px var(--mono);color:var(--text);word-break:break-all}
+</style>
+<header class="nav">
+  <div class="brand">NEXUS</div>
+  <nav class="tabs" aria-label="Views">
+    <button data-view="simulation-lab" aria-current="page">Simulation Lab</button>
+    <button data-view="engineering-recovery">Engineering Recovery</button>
+    <button data-view="operations-centre">Operations Centre</button>
+  </nav>
+  <span class="demo" id="demo" hidden></span>
+</header>
+<div class="sub">
+  <div><div class="crumb">Mission Control / Proving Ground</div><h1 id="title">Simulation Lab</h1></div>
+  <div class="ctl">
+    <select class="sel" id="packs" aria-label="Product" hidden></select>
+    <span class="sel" id="product" hidden></span>
+    <span class="env" id="env" hidden></span>
+    <button class="primary" id="runcmd" hidden>Copy run command</button>
+    <label class="tool" tabindex="0" id="openlabel">Open run pack<input id="open" type="file" accept=".json,application/json" hidden></label>
+    <label class="tool" tabindex="0" id="cmplabel">Compare with<input id="cmp" type="file" accept=".json,application/json" hidden></label>
+  </div>
+</div>
+<div id="banner"></div>
+
+<style>
+#app{flex:1;min-height:0;display:grid;gap:12px;padding:0 20px 16px;grid-template-columns:296px minmax(0,1fr) 312px;grid-template-rows:minmax(0,1fr) auto;grid-template-areas:"left stage right" "time time time"}
+#left{grid-area:left} #stage{grid-area:stage} #right{grid-area:right;overflow:auto} #time{grid-area:time}
+.ph{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:16px 16px 10px}
+.jsel{font:700 19px/1.2 var(--sans);border:0;background:transparent;width:100%;padding:2px 0;cursor:pointer;text-overflow:ellipsis}
+.steps{list-style:none;margin:0;padding:0 8px 10px;overflow:auto;flex:1}
+.st{display:grid;grid-template-columns:30px minmax(0,1fr);gap:12px;width:100%;padding:8px 8px 14px;border-radius:8px;position:relative}
+.st:hover{background:var(--hover)} .st[aria-current="true"]{box-shadow:inset 0 0 0 1.5px var(--mark)}
+.st.fail{background:var(--bad-soft)} .st.gap{background:var(--warn-soft)} .st.halt{background:var(--soft)}
+.ic{width:28px;height:28px;border-radius:50%;border:2px solid var(--line);display:grid;place-items:center;font:700 14px/1 var(--sans);color:transparent;background:var(--panel);position:relative;z-index:1}
+li:not(:last-child) .st::after{content:"";position:absolute;left:21px;top:38px;bottom:-8px;width:2px;background:var(--line-2)}
+.st.pass .ic,.st.proven .ic{background:var(--ok-mark);border-color:var(--ok-mark);color:#fff}
+.st.fail .ic{background:var(--bad-mark);border-color:var(--bad-mark);color:#fff}
+.st.gap .ic{background:var(--warn-mark);border-color:var(--warn-mark);color:#fff}
+.st.halt .ic{background:var(--text);border-color:var(--text);color:var(--bg)}
+.st.unmeasured .ic{border-style:dashed;border-color:var(--dim);color:var(--dim)}
+.st.assumed .ic{border-color:var(--dim);color:var(--dim)}
+.st b{display:block;font-size:15px;line-height:1.3}
+.st small{display:block;font-size:12.5px;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.st.fail b,.st.fail small{color:var(--bad)} .st.gap b,.st.gap small{color:var(--warn)} .st.beyond{opacity:.5}
+</style>
+<main id="app">
+  <section class="panel" id="left" aria-label="Journey"></section>
+  <section class="panel" id="stage" aria-label="Stage"></section>
+  <section class="panel" id="right" aria-label="This step"></section>
+  <section class="panel" id="time" aria-label="Replay"></section>
+</main>
+
+<style>
+.tabsrow{display:flex;align-items:flex-end;gap:10px;padding:8px 12px 0;background:var(--soft);border-bottom:1px solid var(--line-2)}
+.lights{display:flex;gap:7px;padding:0 4px 10px}.lights i{width:11px;height:11px;border-radius:50%;display:block}
+.lights .r{background:#ff5f57}.lights .y{background:#febc2e}.lights .g{background:#28c840}
+.btab{display:flex;gap:10px;align-items:center;max-width:60%;padding:8px 12px;background:var(--panel);border:1px solid var(--line-2);border-bottom:0;border-radius:8px 8px 0 0;font-size:13px}
+.btab span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.addr{display:flex;align-items:center;gap:12px;padding:8px 12px;border-bottom:1px solid var(--line-2);color:var(--dim)}
+.addr .url{flex:1;min-width:0;padding:6px 12px;border-radius:999px;background:var(--bg);border:1px solid var(--line-2);font:13px var(--mono);color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.view{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;background:var(--bg);padding:14px;overflow:auto}
+.view img{max-width:100%;max-height:100%;border-radius:6px;border:1px solid var(--line);box-shadow:0 10px 30px rgba(0,0,0,.08)}
+.view .none{color:var(--dim);text-align:center;max-width:46ch}
+.mapwrap{align-self:stretch;width:100%;display:flex;flex-direction:column;gap:12px}
+.board{display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:8px}
+.node{border:1px solid var(--line);border-radius:8px;background:var(--panel);padding:9px 10px 8px;display:flex;flex-direction:column;gap:6px;min-height:82px}
+.node.seen{border-color:var(--text)} .node.cur{border-color:var(--mark);box-shadow:0 0 0 3px var(--accent-soft)}
+.node.stop{border-color:var(--bad-mark)} .node.end{border-style:dashed;background:transparent}
+.node .n{font:600 10px var(--mono);color:var(--dim);display:flex;justify-content:space-between}
+.node .ttl{font-weight:600;font-size:13px;line-height:1.25}
+.node .cells{display:flex;gap:3px;flex-wrap:wrap;margin-top:auto}
+.node .reach{height:3px;border-radius:2px;background:var(--line-2);overflow:hidden}.node .reach i{display:block;height:100%;background:var(--dim)}
+.card{border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:12px 14px}
+.opts{display:grid;gap:4px;margin-top:8px}
+.opt{display:grid;grid-template-columns:10px minmax(0,1fr) auto auto;gap:8px;align-items:center;padding:5px 6px;border-radius:4px;font-size:13px}
+.opt.took{background:var(--accent-soft)}
+.empty{margin:auto;max-width:56ch;text-align:center;color:var(--muted);padding:24px}
+.empty h2{font:600 20px/1.3 var(--sans);color:var(--text);margin:0 0 8px;text-wrap:balance}
+.drop{margin-top:16px;padding:22px;border:1.5px dashed var(--line);border-radius:10px}
+</style>
+
+<style>
+.rbody{padding:0 16px 14px;display:flex;flex-direction:column;gap:8px}
+.rbody h3{font:600 15px/1.2 var(--sans);margin:6px 0 0}
+.box{border:1px solid var(--line);border-radius:8px;padding:9px 12px;background:var(--soft);font-size:14px;overflow-wrap:anywhere}
+.box.exp{background:var(--ok-soft);border-color:color-mix(in srgb,var(--ok-mark) 35%,var(--line))}
+.box.fail{background:var(--bad-soft);border-color:color-mix(in srgb,var(--bad-mark) 40%,var(--line))}
+.box.gap{background:var(--warn-soft);border-color:color-mix(in srgb,var(--warn-mark) 40%,var(--line))}
+.rows{display:grid;grid-template-columns:auto minmax(0,1fr);gap:5px 12px;font-size:13px}
+.rows span{color:var(--muted)} .rows b{font-weight:500;overflow-wrap:anywhere}
+.ref{font:11px/1.4 var(--mono);color:var(--dim);word-break:break-all}
+.labline{margin-top:4px;padding-top:10px;border-top:1px solid var(--line-2);font-size:12.5px;color:var(--muted)}
+.linkish{color:var(--accent);font-weight:600;text-decoration:underline;text-underline-offset:2px}
+textarea.copy{width:100%;height:110px;margin-top:8px;font:11px var(--mono);border:1px solid var(--line);border-radius:var(--r);background:var(--bg);color:var(--text);padding:8px}
+.thumb{display:block;max-width:100%;max-height:150px;border:1px solid var(--line);border-radius:4px}
+.toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:var(--text);color:var(--bg);padding:9px 16px;border-radius:var(--r);font-weight:500;z-index:5}
+</style>
+
+<style>
+.rp{display:flex;align-items:center;gap:14px;padding:12px 16px 4px}
+.playbtn{width:44px;height:36px;border-radius:8px;background:var(--accent);color:var(--on-accent);display:grid;place-items:center;font-size:14px;flex:none}
+.clock{font:500 14px var(--mono);white-space:nowrap}
+.ruler{position:relative;flex:1;min-width:200px;height:44px;margin:0 8px}
+.ruler .track{position:absolute;left:0;right:0;bottom:8px;height:3px;border-radius:2px;background:var(--line)}
+.ruler .fill{position:absolute;left:0;bottom:8px;height:3px;border-radius:2px;background:var(--mark)}
+.ruler .head{position:absolute;bottom:1px;width:17px;height:17px;margin-left:-8px;border-radius:50%;background:var(--mark);border:3px solid var(--panel);pointer-events:none}
+.ruler .lab{position:absolute;top:4px;transform:translateX(-50%);font:11px var(--mono);color:var(--dim);white-space:nowrap}
+.ruler .tk{position:absolute;bottom:11px;width:1px;height:7px;background:var(--line)}
+.ruler .mk{position:absolute;bottom:4px;width:11px;height:11px;margin-left:-5px;border-radius:50%;border:2px solid var(--panel);background:var(--dim)}
+.ruler .mk.pass,.ruler .mk.proven{background:var(--ok-mark)} .ruler .mk.fail{background:var(--bad-mark)} .ruler .mk.gap{background:var(--warn-mark)} .ruler .mk.halt{background:var(--text)}
+.ruler .flag{position:absolute;top:-4px;transform:translateX(-50%);background:var(--bad-mark);color:#fff;font:600 11px var(--mono);padding:3px 7px;border-radius:4px;white-space:nowrap;z-index:1}
+.seg{display:flex;border:1px solid var(--line);border-radius:var(--r);overflow:hidden;flex:none}
+.seg button{padding:6px 9px;font:500 11px var(--mono);color:var(--muted)}
+.seg button[aria-pressed="true"]{background:var(--text);color:var(--bg)}
+.film{display:flex;align-items:center;gap:6px;padding:6px 8px 12px}
+.arrow{width:26px;height:60px;display:grid;place-items:center;color:var(--dim);font-size:20px;border-radius:6px;flex:none}.arrow:hover{background:var(--hover)}
+.filmstrip{display:flex;gap:12px;overflow-x:auto;scroll-snap-type:x mandatory;flex:1;min-width:0;padding:4px}
+.th{flex:none;width:176px;scroll-snap-align:start;display:flex;flex-direction:column;gap:5px}
+.th .im{height:92px;border:1px solid var(--line);border-radius:6px;background:var(--bg);overflow:hidden;display:grid;place-items:center;color:var(--dim);font:600 11px var(--mono)}
+.th .im img{width:100%;height:100%;object-fit:cover;object-position:top}
+.th[aria-current="true"] .im{border-color:var(--mark);box-shadow:0 0 0 2px var(--mark)}
+.th .cap{display:flex;gap:6px;justify-content:center;align-items:center;font-size:12.5px;white-space:nowrap;overflow:hidden}
+.th .cap span{overflow:hidden;text-overflow:ellipsis}
+.th.beyond{opacity:.45}
+.g-pass{color:var(--ok-mark)} .g-fail{color:var(--bad-mark)} .g-gap{color:var(--warn-mark)} .g-none{color:var(--dim)}
+</style>
+
+<style>
+#app.recovery{grid-template-columns:minmax(0,1fr) 380px;grid-template-rows:minmax(0,1fr);grid-template-areas:"stage right"}
+#app.recovery #left,#app.recovery #time,#app.ops #left,#app.ops #right,#app.ops #time{display:none}
+#app.recovery #stage,#app.ops #stage{background:transparent;border:0;border-radius:0;overflow:auto;gap:12px}
+#app.ops{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);grid-template-areas:"stage"}
+.tcard{padding:14px 16px;border-bottom:1px solid var(--line-2)}
+.tcard .head{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
+.big{font:600 26px/1 var(--mono);letter-spacing:-.02em}
+.band{position:relative;height:34px;margin:14px 14px 22px}
+.band .rail{position:absolute;left:0;right:0;top:14px;height:6px;border-radius:3px;background:var(--line-2)}
+.band .span{position:absolute;top:14px;height:6px;border-radius:3px;background:repeating-linear-gradient(135deg,var(--dim) 0 3px,transparent 3px 6px)}
+.band .tick{position:absolute;top:8px;width:2px;height:18px;background:var(--text)}
+.band .tick.c{background:var(--line);height:26px;top:4px}
+.band .lab{position:absolute;top:30px;transform:translateX(-50%);font:10px var(--mono);color:var(--dim);white-space:nowrap}
+.kv{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 10px;align-items:baseline;font-size:13px}
+.kv b{font:600 12px var(--mono)}
+.stack{display:flex;height:10px;border-radius:3px;overflow:hidden;border:1px solid var(--line);margin:8px 0}
+.stack i{display:block;height:100%}
+.stack .proven{background:var(--ok-mark)}.stack .defect{background:var(--bad-mark)}.stack .gap{background:var(--warn-mark)}
+.stack .stale{background:repeating-linear-gradient(135deg,var(--ok-mark) 0 2px,var(--panel) 2px 5px)}
+.stack .flaky{background:repeating-linear-gradient(90deg,var(--ok-mark) 0 3px,var(--warn-mark) 3px 6px)}
+.stack .unmeasured{background:repeating-linear-gradient(135deg,var(--dim) 0 2px,var(--panel) 2px 5px)}
+.stack .untested{background:var(--panel)}
+.legend{display:flex;flex-wrap:wrap;gap:4px 10px;font-size:11px;color:var(--muted)}
+.legend span{display:inline-flex;gap:5px;align-items:center}
+.delta{font:600 10px var(--mono);margin-left:6px}.delta.up{color:var(--ok)}.delta.down{color:var(--bad)}
+.chips{display:flex;gap:4px;flex-wrap:wrap;margin:10px 0 8px}
+.chips i{width:22px;height:10px;border-radius:2px;border:1.5px solid var(--dim);display:block}
+.chips i.PASS{background:var(--ok-mark);border-color:var(--ok-mark)}.chips i.FAIL{background:var(--bad-mark);border-color:var(--bad-mark)}.chips i.UNKNOWN{border-style:dashed}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{font:600 10px var(--mono);letter-spacing:.07em;text-transform:uppercase;color:var(--dim);text-align:left;padding:6px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:8px 10px;border-bottom:1px solid var(--line-2);vertical-align:top}
+td.num,th.num{text-align:right;font-family:var(--mono);font-variant-numeric:tabular-nums}
+tr.row{cursor:pointer}tr.row:hover{background:var(--hover)}tr.row[aria-selected="true"]{background:var(--accent-soft)}
+.tablewrap{overflow-x:auto}
+.tiles{flex:1;min-height:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-auto-rows:minmax(230px,1fr);gap:12px}
+.tiles.solo{grid-template-columns:minmax(0,1fr)}
+.tile{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:12px;background:var(--panel);overflow:hidden;min-height:0}
+.tile .hd{display:flex;gap:8px;align-items:center;padding:9px 12px;border-bottom:1px solid var(--line-2)}
+.tile .hd b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1}
+.tile .bd{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:10px;background:var(--bg)}
+.tile .bd img{max-width:100%;max-height:100%;border-radius:4px;border:1px solid var(--line)}
+.tile .bd.sim{flex-direction:column;gap:16px}.tile .bd.sim b{font-size:16px;text-align:center;text-wrap:balance;max-width:28ch}
+.tile .ft{padding:8px 12px;border-top:1px solid var(--line-2);display:flex;gap:8px;align-items:center}
+.tile .ft .tx{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1}
+.mini{display:flex;gap:4px;flex-wrap:wrap;justify-content:center;max-width:90%}
+.mini i{width:22px;height:22px;border-radius:50%;border:2px solid var(--line);display:block}
+.mini i.on{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--mark)}
+.mini i.proven,.mini i.pass{border-color:var(--ok-mark);background:var(--ok-mark)}.mini i.fail{border-color:var(--bad-mark);background:var(--bad-mark)}
+.mini i.gap{border-color:var(--warn-mark);background:var(--warn-mark)}.mini i.unmeasured{border-style:dashed}
+.mini i.halt{border-color:var(--text);background:var(--text)}.mini i.beyond{opacity:.3}
+@media (max-width:1100px){html,body{height:auto}body{display:block;overflow:auto}
+  #app,#app.recovery,#app.ops{display:flex;flex-direction:column;padding:0 12px 16px}#app>.panel{flex:none}#right{overflow:visible}
+  .steps{max-height:340px}.view{min-height:280px}.rp{flex-wrap:wrap}.ruler{flex-basis:100%;order:5;margin-top:10px}
+  .tiles{grid-template-columns:minmax(0,1fr);grid-auto-rows:320px}.nav{gap:12px;padding:0 12px}.brand{padding-right:12px}.sub{padding:12px}.strip{margin:0 12px 10px}}
+/* A wide window that is too short for the whole control room scrolls. It never squashes the stage. */
+@media (min-width:1101px) and (max-height:899px){html,body{height:auto}body{display:block;overflow:auto}
+  #app{grid-template-rows:520px auto}#app.recovery,#app.ops{grid-template-rows:auto}
+  #app.recovery #stage,#app.ops #stage{overflow:visible}#app.recovery #right{overflow:visible;align-self:start}
+  .tiles{grid-auto-rows:300px}.sub{padding:10px 20px 8px}h1{font-size:22px}}
+</style>
+
+<script id="pack" type="application/json">null</script>
+<script>
+(function () {
+  'use strict';
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+  var MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+  function esc(s) { return String(s === null || s === undefined ? '' : s).replace(/[&<>"']/g, function (c) { return MAP[c]; }); }
+  function pct(x, d) { return (100 * x).toFixed(d === undefined ? 1 : d) + '%'; }
+  function num(x) { return Number(x || 0).toLocaleString('en-AU'); }
+  function secs(ms) { return (ms / 1000).toFixed(1) + ' s'; }
+  function clock(ms) { var t = Math.max(0, ms) / 1000, m = Math.floor(t / 60), s = t - 60 * m; return (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s.toFixed(1); }
+  var ORDER = ['proven', 'flaky', 'stale', 'unmeasured', 'untested', 'gap', 'defect'];
+  var WORDS = { proven: 'it is proven on this commit', flaky: 'it passes and fails by turns', stale: 'it passed before, but not on this commit',
+    unmeasured: 'it was tried but could not be measured', untested: 'it has never been tried', gap: 'it is known not to work yet', defect: 'it is failing in the latest run', none: 'there is nothing to prove here' };
+  var VIEWS = { 'simulation-lab': 'Simulation Lab', 'engineering-recovery': 'Engineering Recovery', 'operations-centre': 'Operations Centre' };
+  var GLYPH = { pass: '✓', proven: '✓', fail: '✕', gap: '!', halt: '■', unmeasured: '?', assumed: '·' };
+  var S = { pack: null, base: null, root: '', path: '', view: 'simulation-lab', hash: '', items: [], item: 0, step: 0, scenario: 'pessimistic', playing: false, speed: 1, pick: null, live: false, timer: null, wallTick: 0, note: '' };
+
+  /* ---------- loading ---------- */
+  function usable(d) { return d && d.schema === 'proving-ground.pack/1' && d.states && d.cells; }
+  /* Only a path inside this page's own folder: no scheme, no leading slash, no "//", no "..". */
+  function local(p) { return typeof p === 'string' && p !== '' && !/^[a-z][a-z0-9+.-]*:/i.test(p) && !/^[\\/]/.test(p) && p.indexOf('//') < 0 && !/(^|[\\/])\.\.([\\/]|$)/.test(p); }
+  function safeFrame(f) { return local(f) || (typeof f === 'string' && /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+\/=]+$/.test(f)); }
+  function getJson(path) { if (!local(path)) { return Promise.resolve(null); } return fetch(path, { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }); }
+  function boot() {
+    var d = null;
+    try { d = JSON.parse($('#pack').textContent); } catch (e) { d = null; }
+    if (usable(d)) { use(d); return; }
+    if (location.protocol.indexOf('http') !== 0) { empty(''); return; }
+    /* Served over the web: packs.json may list several packs ([{title, path}]); otherwise run-pack.json. */
+    getJson('packs.json').then(function (list) {
+      if (Array.isArray(list)) { list = list.filter(function (x) { return x && local(x.path); }); }
+      if (Array.isArray(list) && list.length && list[0].path) {
+        var sel = $('#packs');
+        sel.innerHTML = list.map(function (x, i) { return '<option value="' + i + '">' + esc(x.title || x.path) + '</option>'; }).join('');
+        sel.hidden = false;
+        sel.addEventListener('change', function () { S.base = null; fetchPack(list[+sel.value].path); });
+        fetchPack(list[0].path);
+      } else { fetchPack('run-pack.json'); }
+    });
+    setInterval(poll, 20000);
+  }
+  function fetchPack(path) {
+    S.path = path;
+    getJson(path).then(function (j) {
+      if (!usable(j)) { empty(''); return; }
+      S.live = true; S.root = path.indexOf('/') >= 0 ? path.slice(0, path.lastIndexOf('/') + 1) : '';
+      use(j);
+    });
+  }
+  function poll() {
+    if (!S.live || !S.pack || !S.path) { return; }
+    getJson(S.path).then(function (j) { if (usable(j) && j.generated_at !== S.pack.generated_at) { use(j); } else { header(); } });
+  }
+  function src(frame) { return !safeFrame(frame) ? '' : /^data:/.test(frame) ? frame : S.root + frame; }
+  function readFile(input, done) {
+    var f = input.files && input.files[0];
+    if (!f) { return; }
+    var rd = new FileReader();
+    rd.onload = function () {
+      var d = null;
+      try { d = JSON.parse(String(rd.result)); } catch (e) { d = null; }
+      if (usable(d)) { done(d); } else { empty('That file is not a Proving Ground run pack. Choose the run-pack.json a lab cycle wrote.'); }
+    };
+    rd.readAsText(f);
+    input.value = '';
+  }
+  function use(d) {
+    stop();
+    S.pack = d; S.item = 0; S.step = 0; S.pick = null; S.note = ''; S.items = [];
+    (d.runs || []).forEach(function (run) {
+      var groups = {}, order = [];
+      run.steps.forEach(function (st) { if (!safeFrame(st.frame)) { st.frame = ''; } });
+      run.steps.forEach(function (st) { var w = st.persona || ''; if (!groups[w]) { groups[w] = []; order.push(w); } groups[w].push(st); });
+      order.forEach(function (w) { S.items.push({ kind: 'run', run: run, who: w, steps: groups[w] }); });
+    });
+    ((d.sim || {}).exemplars || []).forEach(function (j) { S.items.push({ kind: 'journey', j: j }); });
+    render();
+  }
+  function empty(msg) {
+    S.pack = null;
+    $('#app').className = 'ops';
+    ['#left', '#right', '#time', '#banner'].forEach(function (id) { $(id).innerHTML = ''; });
+    ['#product', '#env', '#runcmd', '#demo'].forEach(function (id) { $(id).hidden = true; });
+    $('#stage').innerHTML = '<div class="empty"><h2>No run pack is open</h2><p>' +
+      (msg ? esc(msg) : 'This console shows one snapshot of the lab: recorded runs, the simulated crowd and the lab bar. Open the run-pack.json a lab cycle wrote, or drop it anywhere on this page.') +
+      '</p><div class="drop">Drop run-pack.json here</div></div>';
+  }
+
+  /* ---------- shared pieces ---------- */
+  function who(id) { var p = S.pack.personas[id]; return p ? (p.name || id) : (id || ''); }
+  function opOf(cellId) {
+    var parts = String(cellId || '').split('/'), state = S.pack.states[parts[0]];
+    return { state: state || { title: parts[0], options: {} }, op: (state && state.options[parts[1]]) || null };
+  }
+  function expected(cellId) {
+    var x = opOf(cellId), to;
+    if (!x.op) { return ''; }
+    if (x.op.consequence) { return x.op.consequence; }
+    to = S.pack.states[x.op.to];
+    return to ? (to.end === 'goal' ? 'Reaches the goal: ' : 'Carries on to: ') + to.title + '.' : '';
+  }
+  function measured(st) { return !!st && st.admitted === true && ['pass', 'fail', 'gap'].indexOf(st.result) >= 0; }
+  function steps(it) {
+    if (!it) { return []; }
+    if (it.kind === 'run') {
+      return it.steps.map(function (st) {
+        // Every chip, tick, colour and word below reads `cls`, which is the result only for a step
+        // the ledger took in; anything else shows as not measured, whatever the source file said.
+        var shown = measured(st) ? st.result : 'unmeasured';
+        var retried = shown === 'pass' && (st.tries || []).some(function (t) { return t.result === 'fail'; });
+        var other = shown !== 'unmeasured' && !(it.run.commit && it.run.commit === S.pack.commit);
+        var qual = (retried ? ' after a failed try' : '') + (other ? ' (another commit)' : '');
+        return { title: st.title, action: '', cls: shown, result: st.result, admitted: st.admitted, outcome: st.outcome, cell: st.cell, frame: st.frame, note: st.note, url: st.url, ms: st.ms,
+          errs: st.console_errors || [], bad: st.bad_responses || [], ok: shown === 'pass' && !retried, qual: qual, key: st.key };
+      });
+    }
+    /* A simulated customer is shown as the whole lap they set out on. The scenario decides where they are stopped. */
+    var ideal = it.j.scenarios.ideal.steps, sc = it.j.scenarios[S.scenario].steps, k = -1, same = true, i;
+    for (i = 0; i < sc.length; i += 1) {
+      if (!ideal[i] || ideal[i].state !== sc[i].state || ideal[i].option !== sc[i].option) { same = false; break; }
+      if (!sc[i].ok) { k = i; break; }
+    }
+    var lap = same && (k < 0 ? sc.length === ideal.length : sc.length === k + 1);
+    return (lap ? ideal : sc).map(function (st, n) {
+      var state = S.pack.states[st.state] || { title: st.state, options: {} }, op = state.options[st.option] || { label: st.option };
+      var halted = lap ? n === k : !st.ok, beyond = lap && k >= 0 && n > k;
+      var cls = beyond ? 'none' : halted ? (st.status === 'gap' ? 'gap' : st.status === 'defect' ? 'fail' : 'halt') : st.status === 'proven' ? 'proven' : st.status === 'none' ? 'none' : 'assumed';
+      return { title: state.title, action: op.label, cls: cls, cell: st.state + '/' + st.option, state: st.state, option: st.option, status: st.status, ok: !halted, halted: halted, beyond: beyond, stopAt: k };
+    });
+  }
+  function itemTitle(it) {
+    if (it.kind === 'run') { return (it.who ? who(it.who) + ' journey' : it.run.kind === 'walkthrough' ? 'Persona walkthrough' : 'Browser tests'); }
+    return who(it.j.persona) + ' · simulated customer ' + num(it.j.id);
+  }
+  function subline(x, it) {
+    if (it.kind === 'run') {
+      var short = (x.note || '').slice(0, 60);
+      if (x.cls === 'pass') { return 'Completed' + (x.qual || '') + (x.ms ? ' · ' + secs(x.ms) : ''); }
+      if (x.cls === 'fail') { return 'Failed' + (x.qual || '') + ' · ' + short; }
+      if (x.cls === 'gap') { return 'Known gap' + (x.qual || '') + ' · ' + short; }
+      return 'Not measured · ' + short;
+    }
+    if (x.beyond) { return 'Not reached'; }
+    if (x.halted) { return 'Stopped · ' + x.status; }
+    if (x.status === 'proven') { return 'Proven · ' + x.action; }
+    if (x.status === 'none') { return x.action; }
+    return 'Assumed to work · ' + x.status;
+  }
+  /* The same rule as pack.step_label, worked out here too, so a pack's own label is never trusted. */
+  function stepKind(run, st) {
+    if (!measured(st)) { return 'unm'; }
+    return run && run.commit && run.commit === S.pack.commit ? 'ver' : 'rec';
+  }
+  function runKind(it) {
+    var kinds = steps(it).map(function (st) { return stepKind(it.run, st); });
+    return kinds.indexOf('ver') >= 0 ? 'ver' : kinds.indexOf('rec') >= 0 ? 'rec' : 'unm';
+  }
+  function label(kind) {
+    var t = { sim: ['SIMULATED', 'sim', 'Produced by the crowd model. A ranking aid, never proof.'], ver: ['VERIFIED', 'ver', 'Measured on the real product by a run on this commit whose evidence file is named.'],
+      rec: ['RECORDED', 'rec', 'Measured by a run on another commit; not re-run on this one.'],
+      unm: ['UNMEASURED', 'sim', 'Nothing was measured, or the ledger did not take this step in.'],
+      ass: ['ASSUMED', 'sim', 'A stated guess nobody has measured.'] }[kind];
+    return '<span class="tag ' + t[1] + '" title="' + esc(t[2]) + '">' + t[0] + '</span>';
+  }
+  function age() {
+    var ms = Date.now() - Date.parse(S.pack.generated_at);
+    if (!isFinite(ms)) { return { text: 'at an unknown time', stale: true }; }
+    var m = Math.max(0, Math.round(ms / 60000));
+    return { text: m < 1 ? 'just now' : m < 90 ? m + ' min ago' : m < 2880 ? Math.round(m / 60) + ' h ago' : Math.round(m / 1440) + ' days ago', stale: m > 30 };
+  }
+  function delta(now, was, points) {
+    if (!S.base || was === undefined || was === null) { return ''; }
+    var d = now - was;
+    if (Math.abs(d) < 1e-9) { return '<span class="delta">no change</span>'; }
+    return '<span class="delta ' + (d > 0 ? 'up' : 'down') + '">' + (d > 0 ? '+' : '') + (points ? (100 * d).toFixed(1) + ' pts' : d) + '</span>';
+  }
+  function evidenceFrame(cellId) {
+    var hit = null;
+    (S.pack.runs || []).forEach(function (run) { run.steps.forEach(function (st) { if (st.cell === cellId && st.frame && measured(st)) { hit = st; } }); });
+    return hit;
+  }
+  function runCommand() {
+    var it = S.items[S.item];
+    if (!it) { return ''; }
+    if (it.kind === 'journey') { return 'lab.py journey ' + (S.pack.world_file || '<world.json>') + ' --id ' + it.j.id + ' --seed ' + S.pack.sim.seed + ' --scenario ' + S.scenario; }
+    return (S.pack.rerun || {})[it.run.kind] || '';
+  }
+
+  /* ---------- header ---------- */
+  function header() {
+    var p = S.pack, a = age(), it = S.items[S.item], b = '';
+    $('#title').textContent = VIEWS[S.view];
+    document.title = VIEWS[S.view] + ' · ' + p.title;
+    $('#product').hidden = !$('#packs').hidden; $('#product').textContent = p.title;
+    $('#demo').hidden = !p.label; $('#demo').textContent = p.label ? p.label.split(/[.,:;]/)[0].toLowerCase().replace(/^./, function (c) { return c.toUpperCase(); }) : '';
+    $('#env').hidden = S.view !== 'simulation-lab' || !it;
+    if (it) { $('#env').innerHTML = '<i></i>' + esc(it.kind === 'run' ? (it.run.env || 'environment not named') : 'Simulated'); }
+    $('#runcmd').hidden = S.view !== 'simulation-lab' || !runCommand();
+    b += '<div class="strip' + (p.label ? ' note' : '') + '">' + (p.label ? esc(p.label) + ' ' : '') + (p.commit ? 'Commit <span class="mono">' + esc(p.commit.slice(0, 16)) + '</span>' : 'No commit named') + ' · snapshot taken ' + esc(a.text) +
+      (a.stale ? (S.live ? '. No newer one has arrived.' : '. This page does not update itself; run a lab cycle for a current one.') : (S.live ? ' · looks for a newer one every 20 s' : '')) +
+      (S.base ? ' · compared with ' + esc((S.base.commit || 'an earlier pack').slice(0, 16)) : '') + '</div>';
+    if (S.note) { b += '<div class="strip">Copy this: <code>' + esc(S.note) + '</code></div>'; }
+    $('#banner').innerHTML = b;
+    Array.prototype.forEach.call(document.querySelectorAll('.tabs button'), function (btn) { if (btn.dataset.view === S.view) { btn.setAttribute('aria-current', 'page'); } else { btn.removeAttribute('aria-current'); } });
+  }
+
+  /* ---------- left: the journey ---------- */
+  function left() {
+    var it = S.items[S.item], st = steps(it), runs = '', sims = '', h;
+    S.items.forEach(function (x, i) {
+      var o = '<option value="' + i + '"' + (i === S.item ? ' selected' : '') + '>' + esc(itemTitle(x)) + '</option>';
+      if (x.kind === 'run') { runs += o; } else { sims += o; }
+    });
+    h = '<div class="ph"><select class="jsel" id="journey" aria-label="Journey">' + (runs ? '<optgroup label="Recorded runs">' + runs + '</optgroup>' : '') +
+      (sims ? '<optgroup label="Simulated customers">' + sims + '</optgroup>' : '') + '</select></div><ol class="steps">';
+    st.forEach(function (x, i) {
+      h += '<li><button class="st ' + esc(x.cls) + (x.beyond ? ' beyond' : '') + '" data-step="' + i + '" aria-current="' + (i === S.step) + '"><span class="ic">' + (GLYPH[x.cls] || '') + '</span><span><b>' + (i + 1) + '. ' + esc(x.title) +
+        '</b><small>' + esc(subline(x, it)) + '</small></span></button></li>';
+    });
+    if (!st.length) { h += '<li class="muted" style="padding:8px">No steps.</li>'; }
+    $('#left').innerHTML = h + '</ol>';
+    var now = $('#left [aria-current="true"]');
+    if (now && now.scrollIntoView) { now.scrollIntoView({ block: 'nearest' }); }
+  }
+
+  /* ---------- stage ---------- */
+  function boardOrder(persona) {
+    var p = S.pack.personas[persona], seen = {}, flow = [], ends = [], q = [p ? p.start : Object.keys(S.pack.states)[0]], later = [];
+    while (q.length || later.length) {
+      var s = q.length ? q.shift() : later.shift();
+      if (seen[s] || !S.pack.states[s]) { continue; }
+      seen[s] = 1;
+      (S.pack.states[s].end ? ends : flow).push(s);
+      var o = S.pack.states[s].options || {};
+      Object.keys(o).forEach(function (k) { q.push(o[k].to); if (o[k].on_fail) { later.push(o[k].on_fail); } });
+    }
+    return flow.concat(ends);
+  }
+  function cellDots(sid) {
+    var o = S.pack.states[sid].options || {}, h = '';
+    Object.keys(o).forEach(function (k) {
+      var c = S.pack.cells[sid + '/' + k];
+      if (c) { h += '<span class="dot ' + c.status + '" title="' + esc(o[k].label + ': ' + WORDS[c.status]) + '"></span>'; }
+    });
+    return h;
+  }
+  function chrome(tab, url, kind, body) {
+    return '<div class="tabsrow"><div class="lights"><i class="r"></i><i class="y"></i><i class="g"></i></div><div class="btab"><span>' + esc(tab) + '</span></div></div>' +
+      '<div class="addr"><span aria-hidden="true">← → ↻</span><div class="url">' + esc(url) + '</div>' + label(kind) + '</div><div class="view">' + body + '</div>';
+  }
+  function stage() {
+    var it = S.items[S.item], st = steps(it), cur = st[S.step], h = '';
+    if (!it) { $('#stage').innerHTML = '<div class="empty"><h2>Nothing to show yet</h2><p>This pack has no recorded run and no simulation. Ingest a run, then run a lab cycle.</p></div>'; return; }
+    if (it.kind === 'run') {
+      $('#stage').innerHTML = chrome(S.pack.title + ' — ' + (cur ? cur.title : ''), cur && cur.url ? cur.url : 'no address recorded', stepKind(it.run, cur),
+        cur && cur.frame ? '<img alt="Screenshot recorded at the end of this step" src="' + esc(src(cur.frame)) + '">' : '<div class="none">No screenshot was recorded for this step, or it sat outside the run folder and was not used.</div>');
+      return;
+    }
+    var visited = {}, order = boardOrder(it.j.persona), reach = S.pack.sim.states || {};
+    st.slice(0, S.step + 1).forEach(function (x, i) { if (visited[x.state] === undefined) { visited[x.state] = i + 1; } });
+    h += '<div class="mapwrap"><div class="board">';
+    order.forEach(function (sid) {
+      var s = S.pack.states[sid], isCur = cur && cur.state === sid, share = reach[sid] ? reach[sid].share : 0;
+      h += '<div class="node' + (visited[sid] ? ' seen' : '') + (isCur ? ' cur' : '') + (isCur && cur.halted ? ' stop' : '') + (s.end ? ' end' : '') + '"><div class="n"><span>' + esc(sid) + '</span><span>' +
+        (visited[sid] ? 'step ' + visited[sid] : '') + '</span></div><div class="ttl">' + esc(s.title) + '</div><div class="cells">' + (s.end ? '<span class="pill ' + esc(s.end) + '">' + esc(s.end) + '</span>' : cellDots(sid)) +
+        '</div><div class="reach" title="' + pct(share) + ' of simulated customers reach this screen"><i style="width:' + Math.min(100, 100 * share).toFixed(1) + '%"></i></div></div>';
+    });
+    h += '</div>';
+    if (cur) {
+      var opts = (S.pack.states[cur.state] || { options: {} }).options;
+      h += '<div class="card"><h2 class="k">What a customer can do at this screen</h2><div class="opts">';
+      Object.keys(opts).forEach(function (k) {
+        var c = S.pack.cells[cur.state + '/' + k];
+        h += '<div class="opt' + (k === cur.option ? ' took' : '') + '"><span class="dot ' + (c ? c.status : '') + '"></span><span>' + esc(opts[k].label) + '</span><span class="dim mono">' + (c ? pct(c.share) + ' of customers' : '') +
+          '</span><span class="pill ' + (c ? c.status : '') + '">' + esc(c ? c.status : 'nothing to prove') + '</span></div>';
+      });
+      h += '</div></div>';
+    }
+    $('#stage').innerHTML = chrome('Decision map — ' + who(it.j.persona), 'simulated customer ' + num(it.j.id) + ' · not a recording', 'sim', h + '</div>');
+  }
+
+  /* ---------- right: this step ---------- */
+  function right() {
+    var it = S.items[S.item], st = steps(it), cur = st[S.step], p = S.pack, h, chip, c, rows = '', act;
+    if (!cur) { $('#right').innerHTML = '<div class="ph"><h2 class="pt">No step</h2></div>'; return; }
+    c = p.cells[cur.cell];
+    if (it.kind === 'run') {
+      chip = { pass: ['pass', '✓ Passed'], fail: ['fail', '✕ Failed'], gap: ['gap', '! Known gap'], unmeasured: ['', '? Not measured'] }[cur.cls] || ['', cur.cls];
+      chip = [chip[0], chip[1] + (cur.qual || '')];
+      act = '<h3>Actual</h3><div class="box ' + (cur.cls === 'fail' ? 'fail' : cur.cls === 'gap' ? 'gap' : '') + '">' + esc(cur.note || cur.outcome) +
+        (cur.errs.length ? '<div class="ref">' + cur.errs.length + ' console error(s): ' + esc(cur.errs[0]) + '</div>' : '') +
+        (cur.bad.length ? '<div class="ref">' + cur.bad.length + ' failed response(s): ' + esc(cur.bad[0].status + ' ' + cur.bad[0].url) + '</div>' : '') + '</div>';
+      rows = '<span>Where</span><b>' + esc(it.run.env || 'not named') + '</b><span>Commit</span><b class="mono">' + esc((it.run.commit || '').slice(0, 16)) + '</b><span>Run</span><b class="mono">' + esc(it.run.id) + '</b>' +
+        (it.who ? '<span>Persona</span><b>' + esc((p.personas[it.who] || {}).label || it.who) + '</b>' : '') + (cur.ms ? '<span>Took</span><b>' + secs(cur.ms) + '</b>' : '') +
+        '<span>Source file said</span><b class="mono">' + esc(cur.outcome) + '</b>';
+    } else {
+      chip = cur.beyond ? ['', 'Not reached'] : cur.halted ? [cur.cls === 'halt' ? 'halt' : 'stop', '■ Stopped'] : cur.status === 'proven' ? ['proven', '✓ Proven'] : cur.status === 'none' ? ['', 'No proof needed'] : ['', 'Assumed'];
+      act = '<h3>Evidence</h3><div class="box ' + (cur.cls === 'fail' ? 'fail' : cur.cls === 'gap' ? 'gap' : '') + '">' +
+        (cur.beyond ? 'Not reached in the ' + esc(S.scenario) + ' scenario: this customer was stopped at step ' + (cur.stopAt + 1) + '.' :
+          (cur.halted ? 'Stopped here in the ' + esc(S.scenario) + ' scenario, because ' : cur.status !== 'proven' && cur.status !== 'none' ? 'The ' + esc(S.scenario) + ' scenario lets this through, although ' : 'The customer carries on: ') + esc(WORDS[cur.status] || cur.status) + '.') +
+        (c && c.note ? '<div class="ref">' + esc(c.note) + '</div>' : '') + '</div>';
+      rows = '<span>Persona</span><b>' + esc((p.personas[it.j.persona] || {}).label || it.j.persona) + '</b>' + (it.j.traits.length ? '<span>Traits</span><b>' + esc(it.j.traits.join(', ')) + '</b>' : '') +
+        '<span>Does</span><b>' + esc(cur.action) + '</b><span>Customer</span><b class="mono">' + esc(it.j.id) + ' · seed ' + esc(p.sim.seed) + '</b>' +
+        (c ? '<span>Pass through</span><b>' + pct(c.share) + ' of customers</b>' : '');
+    }
+    h = '<div class="ph"><h2 class="pt">Step ' + (S.step + 1) + ' of ' + st.length + '</h2><span class="chip ' + chip[0] + '">' + esc(chip[1]) + '</span></div><div class="rbody">' +
+      '<h3>Expected</h3><div class="box exp">' + (expected(cur.cell) ? esc(expected(cur.cell)) : 'This step names no cell on the map, so the lab has no expectation for it and cannot count it. Map it, or tag the test with its cell.') + '</div>' + act +
+      '<div class="box"><div class="rows">' + rows + '</div></div>' +
+      (c ? '<button class="primary" data-inspect="' + esc(cur.cell) + '">' + (it.kind === 'run' && !cur.ok ? 'Inspect failure' : 'Inspect cell') + '</button>' : '') +
+      '<div class="labline">' + (it.kind === 'run' ? label(stepKind(it.run, cur)) : label('sim')) + ' ' + (p.bar ? 'Lab bar ' + p.bar.passed + ' of ' + p.bar.total + ' gates · ' : '') + (p.counts.proven || 0) + ' cells proven · <button class="linkish" data-view="engineering-recovery">what to fix and prove next</button></div></div>';
+    $('#right').innerHTML = h;
+  }
+
+  /* ---------- replay ---------- */
+  function timeModel(st) {
+    var starts = [], t = 0, timed = st.length > 0 && st.every(function (x) { return typeof x.ms === 'number' && x.ms >= 0; });
+    st.forEach(function (x, i) { starts.push(timed ? t : i); t += timed ? x.ms : 0; });
+    return { timed: timed, starts: starts, total: timed ? Math.max(t, 1) : Math.max(st.length - 1, 1) };
+  }
+  function replay() {
+    var it = S.items[S.item], st = steps(it), tm = timeModel(st), h, pos = function (v) { return (100 * v / tm.total).toFixed(2) + '%'; }, flagged = false, i, step, n;
+    if (!it) { $('#time').innerHTML = ''; return; }
+    h = '<div class="rp"><b class="pt">Replay</b><button class="playbtn" data-act="play" aria-label="' + (S.playing ? 'Pause' : 'Play') + '">' + (S.playing ? '❚❚' : '▶') + '</button><span class="clock">' +
+      (tm.timed ? clock(tm.starts[S.step] || 0) + ' / ' + clock(tm.total) : 'step ' + (st.length ? S.step + 1 : 0) + ' / ' + st.length) + '</span><div class="ruler"><div class="track"></div><div class="fill" style="width:' + pos(tm.starts[S.step] || 0) + '"></div>';
+    if (tm.timed) {
+      step = [500, 1000, 2000, 5000, 10000, 30000, 60000, 300000].filter(function (v) { return tm.total / v <= 10; })[0] || 600000;
+      for (i = 0; i * step <= tm.total; i += 1) { h += '<span class="lab" style="left:clamp(20px,' + pos(i * step) + ',calc(100% - 20px))">' + clock(i * step).slice(0, step < 1000 ? 7 : 5) + '</span><span class="tk" style="left:' + pos(i * step) + '"></span>'; }
+    }
+    st.forEach(function (x, k) {
+      h += '<button class="mk ' + esc(x.cls) + '" style="left:' + pos(tm.starts[k]) + '" data-step="' + k + '" aria-label="Step ' + (k + 1) + ': ' + esc(x.title) + '"></button>';
+      if (!flagged && !x.ok && !x.beyond && (x.cls === 'fail' || x.cls === 'halt' || x.cls === 'gap')) {
+        flagged = true;
+        h += '<span class="flag" style="left:clamp(70px,' + pos(tm.starts[k]) + ',calc(100% - 70px))">✕ ' + (tm.timed ? clock(tm.starts[k]) + ' ' : '') + '(Step ' + (k + 1) + ')</span>';
+      }
+    });
+    h += '<span class="head" style="left:' + pos(tm.starts[S.step] || 0) + '"></span></div><div class="seg" aria-label="Speed">' + [0.5, 1, 2].map(function (v) { return '<button data-speed="' + v + '" aria-pressed="' + (S.speed === v) + '">' + v + 'x</button>'; }).join('') + '</div>';
+    if (it.kind === 'journey') {
+      h += '<div class="seg" aria-label="Scenario">' + ['ideal', 'optimistic', 'expected', 'pessimistic'].map(function (v) { return '<button data-scenario="' + v + '" aria-pressed="' + (S.scenario === v) + '">' + v + '</button>'; }).join('') + '</div>';
+    }
+    h += '</div><div class="film"><button class="arrow" data-film="-1" aria-label="Earlier steps">‹</button><div class="filmstrip" id="filmstrip">';
+    st.forEach(function (x, k) {
+      n = x.cls === 'pass' || x.cls === 'proven' ? ['g-pass', '✓'] : x.cls === 'fail' ? ['g-fail', '✕'] : x.cls === 'gap' ? ['g-gap', '!'] : x.cls === 'halt' ? ['', '■'] : ['g-none', '○'];
+      h += '<button class="th' + (x.beyond ? ' beyond' : '') + '" data-step="' + k + '" aria-current="' + (k === S.step) + '"><span class="im">' + (x.frame ? '<img alt="" loading="lazy" src="' + esc(src(x.frame)) + '">' : esc(x.cell || 'no screenshot')) +
+        '</span><span class="cap"><span>' + (k + 1) + '. ' + esc(x.title) + '</span><b class="' + n[0] + '">' + n[1] + '</b></span></button>';
+    });
+    $('#time').innerHTML = h + '</div><button class="arrow" data-film="1" aria-label="Later steps">›</button></div>';
+    var now = $('#filmstrip [aria-current="true"]'), strip = $('#filmstrip');
+    if (now && strip) { strip.scrollLeft = Math.max(0, now.offsetLeft - strip.offsetLeft - strip.clientWidth / 2 + now.offsetWidth / 2); }
+  }
+
+  /* ---------- engineering recovery ---------- */
+  function barCard() {
+    var b = S.pack.bar, B = S.base, n = { PASS: 0, FAIL: 0, UNKNOWN: 0 }, h;
+    if (!b) { return ''; }
+    b.gates.forEach(function (g) { n[g.result] += 1; });
+    h = '<div class="tcard"><div class="head"><h2 class="k">Lab bar</h2><span class="pill ' + (b.met ? 'PASS' : 'FAIL') + '">' + (b.met ? 'MET' : 'NOT MET') + '</span></div><div class="big">' + b.passed + '<span class="dim" style="font-size:15px"> of ' + b.total + ' gates</span>' +
+      delta(b.passed, B && B.bar ? B.bar.passed : null) + '</div><div class="chips">';
+    b.gates.forEach(function (g) { h += '<i class="' + esc(g.result) + '" title="' + esc(g.result + ': ' + (g.says || g.id) + ' (' + g.text + ')') + '"></i>'; });
+    return h + '</div><div class="muted" style="font-size:13px">' + n.PASS + ' pass · ' + n.FAIL + ' fail · ' + n.UNKNOWN + ' not measured</div><p class="dim" style="margin:8px 0 0;font-size:11px">Meeting the lab bar is not a release decision. That verdict is readiness-architect\'s, then Phill\'s.</p></div>';
+  }
+  function bandCard() {
+    var s = S.pack.sim, B = S.base;
+    if (!s) { return '<div class="tcard"><div class="head"><h2 class="k">Customers who finish</h2></div><p class="muted">No simulation in this pack.</p></div>'; }
+    var bd = s.band, x = function (v) { return (100 * v).toFixed(1) + '%'; };
+    return '<div class="tcard"><div class="head"><h2 class="k">Customers who finish</h2>' + label('sim') + '</div><div class="band"><div class="rail"></div><div class="span" style="left:' + x(bd.low) + ';width:' + x(Math.max(0, bd.high - bd.low)) + '"></div>' +
+      '<div class="tick c" style="left:' + x(bd.ceiling) + '" title="The ceiling"></div><div class="tick" style="left:' + x(bd.low) + '"></div><div class="tick" style="left:' + x(bd.high) + '"></div>' +
+      '<div class="lab" style="left:' + x(bd.low) + '">' + pct(bd.low, 0) + '</div><div class="lab" style="left:' + x(bd.high) + '">' + pct(bd.high, 0) + '</div></div><div class="kv">' +
+      '<span>If everything worked (the ceiling)</span><b>' + pct(bd.ceiling) + '</b>' +
+      '<span>With today\'s known defects</span><b>' + pct(bd.high) + delta(bd.high, B && B.sim ? B.sim.band.high : null, true) + '</b>' +
+      '<span>Counting only what is proven</span><b>' + pct(bd.low) + delta(bd.low, B && B.sim ? B.sim.band.low : null, true) + '</b>' +
+      '<span>Swing caused by the unproven</span><b>' + (100 * bd.width).toFixed(1) + ' pts</b>' +
+      '<span>Would-be finishers on proven cells only</span><b>' + pct(s.vouched.share) + '</b>' +
+      '<span>Decisions resting on a guess ' + label('ass') + '</span><b>' + pct(s.policy_sources.prior) + '</b></div>' +
+      '<p class="dim" style="margin:8px 0 0;font-size:11px">' + num(s.journeys) + ' simulated customers, seed ' + esc(s.seed) + '. A model for ranking what to prove next. It measures nothing.</p></div>';
+  }
+  function evidenceCard() {
+    var p = S.pack, B = S.base, total = 0, h;
+    ORDER.forEach(function (k) { total += p.counts[k] || 0; });
+    h = '<div class="tcard"><div class="head"><h2 class="k">Evidence by cell</h2></div><div class="big">' + (p.counts.proven || 0) + '<span class="dim" style="font-size:15px"> of ' + total + ' proven</span> ' + label('ver') +
+      delta(p.counts.proven || 0, B ? (B.counts.proven || 0) : null) + '</div><div class="stack">';
+    ORDER.forEach(function (k) { if (p.counts[k]) { h += '<i class="' + k + '" style="width:' + (100 * p.counts[k] / total) + '%" title="' + p.counts[k] + ' ' + k + '"></i>'; } });
+    h += '</div><div class="legend">';
+    ORDER.forEach(function (k) { if (p.counts[k]) { h += '<span title="' + esc(WORDS[k]) + '"><i class="dot ' + k + '"></i>' + p.counts[k] + ' ' + k + '</span>'; } });
+    return h + '</div></div>';
+  }
+  function detail() {
+    var cellId = S.pick, c = S.pack.cells[cellId], x, shot;
+    if (!cellId || !c) { return '<div class="tcard"><div class="head"><h2 class="k">Selected cell</h2></div><p class="muted">Choose a row to see its evidence.</p></div>'; }
+    x = opOf(cellId); shot = evidenceFrame(cellId);
+    return '<div class="tcard"><div class="head"><h2 class="k">Cell ' + esc(cellId) + '</h2><span class="pill ' + c.status + '">' + esc(c.status) + '</span></div><p style="margin:0 0 8px"><b>' + esc(x.state.title) + '.</b> ' + esc(x.op ? x.op.label : '') + '. In short: ' + esc(WORDS[c.status]) + '.</p>' +
+      '<div class="box exp" style="margin-bottom:8px"><b>Expected.</b> ' + esc(expected(cellId)) + '</div><div class="kv">' +
+      '<span>Ship-blocking rank</span><b>' + esc(c.rank) + '</b><span>Passes / failures counted</span><b>' + c.passes + ' / ' + c.fails + '</b><span>Last observed</span><b>' + esc((c.last || 'never').slice(0, 16)) + '</b>' +
+      '<span>Where</span><b>' + esc(c.env || 'nowhere yet') + '</b><span>Customers who pass through ' + label('sim') + '</span><b>' + pct(c.share) + '</b><span>Would-be finishers at risk ' + label('sim') + '</span><b>' + num(c.at_risk) + '</b></div>' +
+      (c.note ? '<p class="muted" style="margin:8px 0 0">' + esc(c.note) + '</p>' : '') + (shot ? '<img class="thumb" style="margin-top:10px" alt="Screenshot from the run that observed this cell" src="' + esc(src(shot.frame)) + '">' : '') +
+      (c.refs && c.refs.length ? '<div class="ref" style="margin-top:6px">' + esc(c.refs[c.refs.length - 1]) + '</div>' : '<div class="ref" style="margin-top:6px">no evidence file</div>') +
+      '<div style="margin-top:10px"><button class="tool" id="copy">Copy this as a brief</button></div><div id="copyout"></div></div>';
+  }
+  function brief() {
+    var cellId = S.pick, c = S.pack.cells[cellId], x = opOf(cellId);
+    if (!c) { return ''; }
+    return ['Product: ' + S.pack.title + ' (commit ' + (S.pack.commit || 'none named') + ')', 'Cell: ' + cellId + ' [' + c.rank + '] status ' + c.status,
+      'Screen: ' + x.state.title, 'What the person does: ' + (x.op ? x.op.label : ''), 'Expected: ' + expected(cellId),
+      'Evidence: ' + (c.refs && c.refs.length ? c.refs[c.refs.length - 1] : 'none') + (c.note ? ' | ' + c.note : ''),
+      'SIMULATED exposure: ' + pct(c.share) + ' of customers pass through; ' + num(c.at_risk) + ' would-be finishers at risk (seed ' + (S.pack.sim ? S.pack.sim.seed : 'n/a') + ')',
+      'Done when: this cell passes on the target commit' + (c.rank === 'exposed' || c.rank === 'legal' ? ' three times' : '') + ', with the run ingested into the lab.'].join('\n');
+  }
+  function recovery() {
+    var q = S.pack.queues || { proof: [], defects: [] }, b = S.pack.bar, h = '';
+    function table(title, rows, stopKey, note) {
+      var t = '<div class="card" style="padding:0"><div style="display:flex;gap:10px;align-items:center;padding:14px 16px 10px;flex-wrap:wrap"><h2 class="pt">' + title + '</h2>' + label('sim') + '<span class="muted">' + note + '</span></div><div class="tablewrap"><table><thead><tr><th>Cell</th><th>What the person does</th><th>Rank</th><th>Status</th><th class="num">Finishers at risk</th><th class="num">First stop for</th></tr></thead><tbody>';
+      if (!rows.length) { t += '<tr><td colspan="6" class="muted">Nothing in this queue.</td></tr>'; }
+      rows.forEach(function (r) {
+        t += '<tr class="row" tabindex="0" data-cell="' + esc(r.cell) + '" aria-selected="' + (S.pick === r.cell) + '"><td class="mono">' + esc(r.cell) + '</td><td>' + esc(r.label) + '</td><td>' + esc(r.rank) + '</td><td><span class="pill ' + esc(r.status) + '">' + esc(r.status) + '</span></td><td class="num">' + num(r.at_risk) + '</td><td class="num">' + num(r[stopKey]) + '</td></tr>';
+      });
+      return t + '</tbody></table></div></div>';
+    }
+    h += table('Fix next', q.defects, 'stops_optimistic', 'Failing or a known gap. Ship-blocking rank first, then customers lost.');
+    h += table('Prove next', q.proof, 'stops_pessimistic', 'Not proven on this commit. Ship-blocking rank first, then finishers at risk.');
+    if (b) {
+      h += '<div class="card" style="padding:0"><div style="padding:14px 16px 10px"><h2 class="pt">Lab bar, gate by gate</h2></div><div class="tablewrap"><table><thead><tr><th>Result</th><th>Gate</th><th>Now</th><th>Held up by</th></tr></thead><tbody>';
+      b.gates.forEach(function (g) {
+        h += '<tr><td><span class="pill ' + esc(g.result) + '">' + esc(g.result) + '</span></td><td>' + esc(g.says || g.id) + '</td><td class="mono">' + esc(g.text) + '</td><td class="mono dim">' + esc(g.result === 'PASS' ? '' : g.detail) + '</td></tr>';
+      });
+      h += '</tbody></table></div></div>';
+    }
+    $('#stage').innerHTML = h;
+    $('#right').innerHTML = detail() + barCard() + bandCard() + evidenceCard();
+  }
+
+  /* ---------- operations centre ---------- */
+  function ops() {
+    var m = S.hash.match(/^operations-centre-(\d+)$/), solo = m ? parseInt(m[1], 10) - 1 : -1, list = S.items.slice(0, 6), h = '<div class="tiles' + (solo >= 0 ? ' solo' : '') + '">';
+    list.forEach(function (it, n) {
+      if (solo >= 0 && n !== solo) { return; }
+      var st = steps(it), i = st.length ? S.wallTick % st.length : 0, cur = st[i];
+      var word = !cur ? '' : it.kind === 'run' ? ({ pass: 'passed', fail: 'failed', gap: 'known gap' }[cur.cls] || 'not measured') + (cur.qual || '') : cur.halted ? 'stopped' : cur.beyond ? 'not reached' : cur.status === 'none' ? 'leaves' : cur.status;
+      h += '<div class="tile"><div class="hd"><span class="pill">' + (n + 1) + '</span><b>' + esc(itemTitle(it)) + '</b>' + label(it.kind === 'run' ? runKind(it) : 'sim') + '</div>';
+      if (it.kind === 'run' && cur && cur.frame) { h += '<div class="bd"><img alt="" src="' + esc(src(cur.frame)) + '"></div>'; }
+      else { h += '<div class="bd sim"><b>' + esc(cur ? cur.title : 'No steps') + '</b><div class="mini">' + st.map(function (x, k) { return '<i class="' + esc(x.cls) + (x.beyond ? ' beyond' : '') + (k === i ? ' on' : '') + '"></i>'; }).join('') + '</div></div>'; }
+      h += '<div class="ft"><span class="pill ' + esc(cur && !cur.beyond ? cur.cls : '') + '">' + esc(word) + '</span><span class="tx">' + esc(cur ? (it.kind === 'run' ? cur.title : cur.action) : '') + '</span><span class="dim mono">' + (st.length ? (i + 1) + '/' + st.length : '') + '</span></div></div>';
+    });
+    if (!list.length) { h += '<div class="empty"><h2>Nothing to show</h2><p>This pack has no recorded run and no simulation.</p></div>'; }
+    $('#stage').innerHTML = h + '</div>';
+  }
+
+  /* ---------- control ---------- */
+  function render() {
+    if (!S.pack) { return; }
+    S.hash = (location.hash || '').replace('#', '');
+    Object.keys(VIEWS).forEach(function (v) { if (S.hash.indexOf(v) === 0) { S.view = v; } });
+    $('#app').className = S.view === 'simulation-lab' ? '' : S.view === 'engineering-recovery' ? 'recovery' : 'ops';
+    header();
+    if (S.view === 'operations-centre') { ops(); return; }
+    if (S.view === 'engineering-recovery') { recovery(); return; }
+    left(); stage(); right(); replay();
+  }
+  function stop() { S.playing = false; if (S.timer) { clearInterval(S.timer); S.timer = null; } }
+  function play() {
+    stop(); S.playing = true;
+    S.timer = setInterval(function () {
+      if (S.step >= steps(S.items[S.item]).length - 1) { stop(); } else { S.step += 1; }
+      render();
+    }, 1600 / S.speed);
+  }
+  function toast(msg) { var t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; document.body.appendChild(t); setTimeout(function () { t.remove(); }, 1800); }
+  function go(view, cell) { stop(); S.view = view; S.pick = cell || null; S.note = ''; if (location.hash !== '#' + view) { location.hash = view; } else { render(); } }
+  function copy(text, done, fall) { if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(text).then(done, fall); } else { fall(); } }
+
+  document.addEventListener('click', function (e) {
+    var t = e.target.closest('button,tr.row'), n, st;
+    if (!t) { return; }
+    if (t.dataset.view) { go(t.dataset.view); return; }
+    if (!S.pack) { return; }
+    if (t.dataset.inspect) { go('engineering-recovery', t.dataset.inspect); return; }
+    if (t.dataset.film) { $('#filmstrip').scrollBy({ left: +t.dataset.film * 560, behavior: 'smooth' }); return; }
+    if (t.id === 'runcmd') { n = runCommand(); copy(n, function () { toast('Run command copied'); }, function () { S.note = n; header(); }); return; }
+    if (t.id === 'copy') {
+      n = brief();
+      copy(n, function () { toast('Brief copied'); }, function () { $('#copyout').innerHTML = '<textarea class="copy" readonly aria-label="Brief to copy"></textarea>'; $('#copyout textarea').value = n; $('#copyout textarea').select(); });
+      return;
+    }
+    if (t.dataset.step !== undefined) { stop(); S.step = +t.dataset.step; }
+    else if (t.dataset.speed) { S.speed = +t.dataset.speed; if (S.playing) { play(); } }
+    else if (t.dataset.scenario) { stop(); S.scenario = t.dataset.scenario; S.step = 0; }
+    else if (t.dataset.cell) { S.pick = t.dataset.cell; }
+    else if (t.dataset.act === 'play') { st = steps(S.items[S.item]); if (S.playing) { stop(); } else { if (S.step >= st.length - 1) { S.step = 0; } play(); } }
+    else { return; }
+    render();
+  });
+  document.addEventListener('change', function (e) { if (e.target.id === 'journey') { stop(); S.item = +e.target.value; S.step = 0; S.note = ''; render(); } });
+  document.addEventListener('keydown', function (e) {
+    var tag = e.target.tagName, n;
+    if (e.key === 'Enter' && (e.target.id === 'openlabel' || e.target.id === 'cmplabel')) { e.target.querySelector('input').click(); return; }
+    if (e.key === 'Enter' && e.target.matches && e.target.matches('tr.row')) { S.pick = e.target.dataset.cell; render(); return; }
+    if (!S.pack || S.view !== 'simulation-lab' || tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT') { return; }
+    n = steps(S.items[S.item]).length;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') { e.preventDefault(); stop(); S.step = Math.min(n - 1, S.step + 1); render(); }
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') { e.preventDefault(); stop(); S.step = Math.max(0, S.step - 1); render(); }
+    else if (e.key === ' ' && tag !== 'BUTTON') { e.preventDefault(); if (S.playing) { stop(); } else { if (S.step >= n - 1) { S.step = 0; } play(); } render(); }
+  });
+  $('#open').addEventListener('change', function () { readFile(this, function (d) { S.base = null; S.live = false; S.root = ''; S.path = ''; use(d); }); });
+  $('#cmp').addEventListener('change', function () { readFile(this, function (d) { if (S.pack) { S.base = d; render(); } }); });
+  document.addEventListener('dragover', function (e) { e.preventDefault(); });
+  document.addEventListener('drop', function (e) {
+    e.preventDefault();
+    var f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (f) { readFile({ files: [f], value: '' }, function (d) { S.base = null; S.live = false; S.root = ''; S.path = ''; use(d); }); }
+  });
+  window.addEventListener('hashchange', render);
+  setInterval(function () { if (S.pack && S.view === 'operations-centre') { S.wallTick += 1; ops(); } }, 2400);
+  setInterval(function () { if (S.pack) { header(); } }, 60000);
+  boot();
+}());
+</script>
+</body>
+</html>

@@ -1,0 +1,297 @@
+"""Jev's seat in the lab: decision cards out, answers in.
+
+Jev is asked one kind of question: "this person, at this screen, with these options and what
+each one leads to. Which do they take?" Code writes every word of the card from the reviewed
+world file, so no model-written text is sent. Code also owns what each option leads to; Jev
+only chooses among options it is shown.
+
+This module never calls Jev and never edits `.jev-approved.json`. It writes cards and a
+manifest *proposal* for a human to review and commit, and it reads the JSON the estate's
+`jev_platform scout` command prints. See references/jev.md.
+
+Known Jev behaviour this module is built around (docs.typesafe.ai, read 12/12/2026):
+  - a choice leans toward the option listed first, so every card is asked once per rotation
+    of the option order and the answers are averaged;
+  - the same call can return different numbers, so a card whose rotations disagree by more
+    than `max_spread` is reported as unstable and its prior is kept.
+"""
+from __future__ import annotations
+
+import datetime
+import hashlib
+import json
+import math
+import os
+import re
+
+from .sim import POLICY_SCHEMA, check_policy
+
+SCHEMA = "proving-ground.jev-plan/1"
+QUESTION = ("The content describes one person at one screen of a product, and what each "
+            "option leads to. Which option does this person take next?")
+MAX_TEMPLATE_CHARS = 1000      # jev_platform.ask.MAX_TEMPLATE_CHARS
+MAX_QUESTIONS = 8              # jev_platform.ask.MAX_QUESTIONS
+MAX_SCOUT_FILES = 255          # jev_platform.scout.MAX_SCOUT_FILES
+RESERVE_USD = 0.002688         # jev_platform reserves this per attempt (64,000 tokens at the list price)
+# Text the estate's boundary refuses even when approved. Checked here so a plan fails early.
+_REFUSED = re.compile(r"\biicrc\b|standards australia", re.I)
+_SAFE = re.compile(r"[^A-Za-z0-9_.-]+")
+
+
+def _slug(text):
+    return _SAFE.sub("-", text).strip("-") or "all"
+
+
+def _reach(world, p):
+    seen, todo = set(), [world.personas[p].start]
+    while todo:
+        s = todo.pop()
+        if s in seen:
+            continue
+        seen.add(s)
+        for op in world.options[s]:
+            if op.weight > 0:
+                todo.extend((op.to, op.on_fail))
+    return seen
+
+
+def decision_states(world, sim=None, top=None):
+    """States where a person chooses among two or more options, busiest first."""
+    out = []
+    for s, row in enumerate(world.options):
+        if world.by_world[s] or sum(op.weight > 0 for op in row) < 2:
+            continue
+        traffic = (sim or {}).get("states", {}).get(world.state_ids[s], {}).get("journeys", 0)
+        out.append((-traffic, s))
+    out.sort()
+    return [s for _, s in out][:top]
+
+
+def _sigs(world, p, s):
+    """Every combination of the trait values that matter at state s, for persona p."""
+    combos = [[]]
+    for a in world.rel_axes[s]:
+        live = [v for v, cum, prev in zip(world.axis_values[a], world.personas[p].axis_cum[a],
+                                          [0.0] + world.personas[p].axis_cum[a][:-1]) if cum > prev]
+        combos = [c + [(a, v)] for c in combos for v in live]
+    return combos
+
+
+def card_text(world, p, s, pairs):
+    """The card Jev reads. Built only from the world file; deterministic."""
+    per = world.personas[p]
+    lines = [f"PERSON: {per.label}."]
+    if per.about:
+        lines.append(per.about.strip())
+    for a, v in pairs:
+        lines.append(f"- {world.phrases.get(v, f'{world.axes[a]}: {v}')}")
+    lines += ["", f"SCREEN: {world.titles[s]}."]
+    if world.context[s]:
+        lines.append(world.context[s].strip())
+    lines += ["", "OPTIONS, AND WHAT EACH LEADS TO (worked out from the product's rules):"]
+    for op in world.options[s]:
+        if op.weight <= 0:
+            continue
+        leads = op.consequence.strip() or f"Next: {world.titles[op.to]}."
+        lines.append(f"- {op.id}: {op.label}. {leads}")
+    return "\n".join(lines) + "\n"
+
+
+def templates(world, s):
+    """One choice template per rotation of the option order. Returns (ids, questions, orders)."""
+    opts = [op for op in world.options[s] if op.weight > 0]
+    ids, qs, orders = [], {}, []
+    for r in range(min(len(opts), MAX_QUESTIONS)):
+        order = opts[r:] + opts[:r]
+        tid = f"pg-{_slug(world.state_ids[s])}-r{r}"
+        q = {"type": "choice", "question": QUESTION, "state": ["content"],
+             "options": {op.id: op.label for op in order}}
+        ids.append(tid)
+        qs[tid] = q
+        orders.append([op.id for op in order])
+    return ids, qs, orders
+
+
+def plan(world, out_dir, repo_prefix, sim=None, top=None, usd_per_mtok=0.042):
+    """Write cards and a manifest proposal under out_dir. Returns the plan dict.
+
+    repo_prefix is out_dir as it will be named inside the product repository, for example
+    "proving-ground/jev". Paths in the plan and the proposal use it.
+    """
+    problems, files, questions, states = [], {}, {}, []
+    chars = 0
+    slug_owner = {}
+    for s in decision_states(world, sim, top):
+        sid = world.state_ids[s]
+        # A card's folder, its glob and its question ids are named from the state's slug. Two
+        # states with one slug would write over each other's cards, so the second is refused.
+        if _slug(sid) in slug_owner:
+            problems.append(f"{sid}: shares the same file name '{_slug(sid)}' with state "
+                            f"{slug_owner[_slug(sid)]}; rename one in the world file")
+            continue
+        slug_owner[_slug(sid)] = sid
+        ids, qs, orders = templates(world, s)
+        for tid, q in qs.items():
+            sent = json.dumps({"type": "choice", "instructions": q["question"], "criteria": q["options"]})
+            if len(sent) > MAX_TEMPLATE_CHARS:
+                problems.append(f"{sid}: question {tid} is {len(sent)} characters; the limit is "
+                                f"{MAX_TEMPLATE_CHARS}. Shorten the option labels.")
+            if _REFUSED.search(sent):
+                problems.append(f"{sid}: question {tid} contains text the Jev boundary refuses")
+        questions.update(qs)
+        cards = []
+        for p in range(len(world.personas)):
+            if s not in _reach(world, p):
+                continue
+            for pairs in _sigs(world, p, s):
+                values_by_axis = dict(pairs)
+                sig = ",".join(f"{world.axes[a]}={values_by_axis[a]}" for a in world.rel_axes[s])
+                name = f"{world.personas[p].id}__{_slug(sig)}.md"
+                rel = f"{repo_prefix}/cards/{_slug(sid)}/{name}"
+                text = card_text(world, p, s, pairs)
+                if rel in files:
+                    problems.append(f"{rel}: two cards would share the same file name; "
+                                    f"rename a persona, an axis or a value in the world file")
+                    continue
+                if _REFUSED.search(text):
+                    problems.append(f"{rel}: contains text the Jev boundary refuses (a standards body's name)")
+                full = os.path.join(out_dir, "cards", _slug(sid), name)
+                os.makedirs(os.path.dirname(full), exist_ok=True)
+                with open(full, "w", encoding="utf-8") as f:
+                    f.write(text)
+                files[rel] = hashlib.sha256(text.encode("utf-8")).hexdigest()
+                chars += len(text) + sum(len(json.dumps(q)) for q in qs.values())
+                cards.append({"path": rel, "persona": world.personas[p].id, "sig": sig,
+                              "key": f"{world.personas[p].id}|{sid}|{sig}"})
+        if len(cards) > MAX_SCOUT_FILES:
+            problems.append(f"{sid}: {len(cards)} cards; one scout run takes at most {MAX_SCOUT_FILES}")
+        states.append({"state": sid, "glob": f"{repo_prefix}/cards/{_slug(sid)}/*.md", "templates": ids,
+                       "orders": orders, "cards": cards,
+                       "max_usd": round(len(cards) * RESERVE_USD + 0.01, 4)})
+    n_cards = sum(len(st["cards"]) for st in states)
+    tokens = int(chars / 3) + 1                       # deliberately high: about 4 characters a token
+    out = {
+        "schema": SCHEMA, "product": world.product, "world_sha256": world.sha256,
+        "made": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+        "states": states, "problems": problems,
+        "totals": {
+            "states": len(states), "cards": n_cards,
+            "questions": sum(len(st["cards"]) * len(st["templates"]) for st in states),
+            "tokens_estimate": tokens,
+            "usd_per_million_tokens": usd_per_mtok,
+            "usd_estimate": round(tokens * usd_per_mtok / 1e6, 6),
+            "usd_reserve_needed": round(n_cards * RESERVE_USD, 4),
+        },
+    }
+    os.makedirs(out_dir, exist_ok=True)
+    with open(os.path.join(out_dir, "plan.json"), "w", encoding="utf-8") as f:
+        json.dump(out, f, indent=1)
+    with open(os.path.join(out_dir, "manifest-proposal.json"), "w", encoding="utf-8") as f:
+        json.dump({"files": files, "questions": questions}, f, indent=1, sort_keys=True)
+    return out
+
+
+def ingest(world, plan_doc, answer_docs, max_spread=0.25, floor=0.01):
+    """Turn scout outputs into policy cells. Returns (policy cells, report).
+
+    answer_docs are the parsed JSON objects `jev_platform scout` printed. A card becomes a
+    policy cell only if every rotation answered and the rotations agree within max_spread.
+    """
+    if not isinstance(plan_doc, dict) or plan_doc.get("product") != world.product \
+            or (world.sha256 and plan_doc.get("world_sha256") != world.sha256):
+        raise ValueError("the plan was made for another product or another version of the map; "
+                         "make a new plan from this map")
+    if not isinstance(answer_docs, list) or not all(isinstance(d, dict) and isinstance(d.get("results", []), list)
+                                                     and all(isinstance(r, dict) for r in d.get("results", []))
+                                                     for d in answer_docs):
+        raise ValueError("each answers file must be an object whose results are a list of objects")
+    seen_paths = set()
+    by_path, order_of = {}, {}
+    for st in plan_doc["states"]:
+        if st.get("state") not in world.sidx or not set(st["orders"][0]) <= \
+                {op.id for op in world.options[world.sidx[st["state"]]]}:
+            raise ValueError(f"the plan asks about {st.get('state')!r} options the map does not have; "
+                             "make a new plan from this map")
+        for tid, order in zip(st["templates"], st["orders"]):
+            order_of[tid] = order
+        for card in st["cards"]:
+            by_path[card["path"]] = (card, st)
+    cells, report = {}, {"written": [], "unstable": [], "unavailable": [], "does_not_fit": [],
+                         "unknown_paths": [], "actual_usd": 0.0}
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    for doc in answer_docs:
+        usd = doc.get("actual_usd", 0)
+        if usd is None:
+            usd = 0
+        if not isinstance(usd, (int, float)) or isinstance(usd, bool) or not math.isfinite(usd) or usd < 0:
+            raise ValueError(f"actual_usd must be a spend of 0 or more, not {usd!r}")
+        report["actual_usd"] += float(usd)
+        for res in doc.get("results", []):
+            if res.get("path") in seen_paths:
+                raise ValueError(f"card {res.get('path')!r} is answered twice across the answers files; "
+                                 "give each card's answer once")
+            seen_paths.add(res.get("path"))
+            hit = by_path.get(res.get("path"))
+            if not hit:
+                report["unknown_paths"].append(res.get("path"))
+                continue
+            card, st = hit
+            answers = res.get("answers")
+            if not isinstance(answers, dict) or set(answers) != set(st["templates"]):
+                report["unavailable"].append({"key": card["key"], "reason": res.get("unavailable", "incomplete")})
+                continue
+            ids = st["orders"][0]
+            vectors, others = [], []
+            def share(x):
+                return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) and 0 <= x <= 1
+            usable = all(isinstance(answers[tid], dict) and isinstance(answers[tid].get("probabilities", {}), dict)
+                         and all(share(v) for v in answers[tid].get("probabilities", {}).values())
+                         for tid in st["templates"])
+            if not usable:
+                report["unavailable"].append({"key": card["key"],
+                                              "reason": "a rotation gave a probability that is not a share from 0 to 1"})
+                continue
+            for tid in st["templates"]:
+                probs = answers[tid].get("probabilities", {})
+                kept = [max(0.0, float(probs.get(i, 0.0))) for i in ids]
+                total = sum(kept)
+                others.append(max(0.0, float(probs.get("other", 0.0))))
+                vectors.append([k / total for k in kept] if total > 0 else None)
+            if any(v is None for v in vectors):
+                report["unavailable"].append({"key": card["key"], "reason": "a rotation gave no usable probabilities"})
+                continue
+            other = sum(others) / len(others)
+            spread = max(max(v[i] for v in vectors) - min(v[i] for v in vectors) for i in range(len(ids)))
+            tops = {max(range(len(ids)), key=lambda i: v[i]) for v in vectors}
+            mean = [sum(v[i] for v in vectors) / len(vectors) for i in range(len(ids))]
+            row = {"key": card["key"], "spread": round(spread, 4), "flips": len(tops) > 1, "other": round(other, 4)}
+            if other > 0.5:
+                report["does_not_fit"].append(row)   # Jev expects something the map does not offer
+                continue
+            if spread > max_spread:
+                report["unstable"].append(row)
+                continue
+            floored = [max(m, floor) for m in mean]
+            total = sum(floored)
+            probs = {op.id: 0.0 for op in world.options[world.sidx[st["state"]]]}   # options never asked stay at 0
+            probs.update({i: round(f / total, 6) for i, f in zip(ids, floored)})
+            cells[card["key"]] = {
+                "p": probs,
+                "source": "jev", "n": len(vectors), "spread": round(spread, 4), "other": round(other, 4),
+                "model": str(res.get("model", "unknown")), "at": now,
+                "note": "advisory: Jev's reading of this person, not observed behaviour",
+            }
+            report["written"].append(row)
+    return cells, report
+
+
+def merge_policy(policy, product, cells):
+    """Add cells to a policy document, never overwriting observed behaviour with a Jev answer."""
+    policy = check_policy(policy, product) or {"schema": POLICY_SCHEMA, "product": product, "cells": {}}
+    kept = 0
+    for key, cell in cells.items():
+        if policy["cells"].get(key, {}).get("source") == "observed" and cell["source"] != "observed":
+            kept += 1
+            continue
+        policy["cells"][key] = cell
+    return policy, kept

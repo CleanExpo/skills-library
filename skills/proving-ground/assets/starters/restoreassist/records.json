@@ -1,0 +1,362 @@
+[
+ {
+  "cell": "O1/ok",
+  "result": "pass",
+  "at": "2026-11-29",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, results rows dated 29/11/2026, RestoreAssist at 320b3c9a56b4",
+  "env": "local machine",
+  "lane": "walkthrough",
+  "note": "O1 PASS in the walkthrough run recorded on 29/11/2026 (local machine)."
+ },
+ {
+  "cell": "O2/ok",
+  "result": "pass",
+  "at": "2026-11-29",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, results rows dated 29/11/2026, RestoreAssist at 320b3c9a56b4",
+  "env": "local machine",
+  "lane": "walkthrough",
+  "note": "O2 PASS in the walkthrough run recorded on 29/11/2026 (local machine)."
+ },
+ {
+  "cell": "O3/ok",
+  "result": "pass",
+  "at": "2026-11-29",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, results rows dated 29/11/2026, RestoreAssist at 320b3c9a56b4",
+  "env": "local machine",
+  "lane": "walkthrough",
+  "note": "O3 PASS in the walkthrough run recorded on 29/11/2026 (local machine)."
+ },
+ {
+  "cell": "O5/addon_first",
+  "result": "gap",
+  "at": "2026-11-29",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, results rows dated 29/11/2026, RestoreAssist at 320b3c9a56b4",
+  "env": "local machine",
+  "lane": "walkthrough",
+  "note": "O4 EXPECTED-BY-CODE on 29/11/2026. A trial owner cannot buy an add-on (403 \"Active subscription required\"). (App rule.)"
+ },
+ {
+  "cell": "O5/ok",
+  "result": "unmeasured",
+  "at": "2026-11-29",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, results rows dated 29/11/2026, RestoreAssist at 320b3c9a56b4",
+  "env": "local machine",
+  "lane": "walkthrough",
+  "note": "O5 BYPASS on 29/11/2026. Checkout answers 500 and the webhook rejects a simulated event: the local stack has no Stripe keys. (Environment.)"
+ },
+ {
+  "cell": "O6/ok",
+  "result": "unmeasured",
+  "at": "2026-11-29",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, results rows dated 29/11/2026, RestoreAssist at 320b3c9a56b4",
+  "env": "local machine",
+  "lane": "walkthrough",
+  "note": "O6 BYPASS on 29/11/2026. Checkout answers 500 and the webhook rejects a simulated event: the local stack has no Stripe keys. (Environment.)"
+ },
+ {
+  "cell": "O7/ok",
+  "result": "unmeasured",
+  "at": "2026-11-29",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, results rows dated 29/11/2026, RestoreAssist at 320b3c9a56b4",
+  "env": "local machine",
+  "lane": "walkthrough",
+  "note": "O7 BYPASS on 29/11/2026. Checkout answers 500 and the webhook rejects a simulated event: the local stack has no Stripe keys. (Environment.)"
+ },
+ {
+  "cell": "O8/ok",
+  "result": "unmeasured",
+  "at": "2026-11-29",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, results rows dated 29/11/2026, RestoreAssist at 320b3c9a56b4",
+  "env": "local machine",
+  "lane": "walkthrough",
+  "note": "O8 FAIL on 29/11/2026. Job File Audit checkout answers 500: no Stripe keys. (Environment.)"
+ },
+ {
+  "cell": "O9/ok",
+  "result": "pass",
+  "at": "2026-11-29",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, results rows dated 29/11/2026, RestoreAssist at 320b3c9a56b4",
+  "env": "local machine",
+  "lane": "walkthrough",
+  "note": "O9 PASS in the walkthrough run recorded on 29/11/2026 (local machine)."
+ },
+ {
+  "cell": "O10/ok",
+  "result": "pass",
+  "at": "2026-11-29",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, results rows dated 29/11/2026, RestoreAssist at 320b3c9a56b4",
+  "env": "local machine",
+  "lane": "walkthrough",
+  "note": "O10 PASS in the walkthrough run recorded on 29/11/2026 (local machine)."
+ },
+ {
+  "cell": "O11/ok",
+  "result": "pass",
+  "at": "2026-11-29",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, results rows dated 29/11/2026, RestoreAssist at 320b3c9a56b4",
+  "env": "local machine",
+  "lane": "walkthrough",
+  "note": "O11 PASS in the walkthrough run recorded on 29/11/2026 (local machine)."
+ },
+ {
+  "cell": "O12/ok",
+  "result": "unmeasured",
+  "at": "2026-11-29",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, results rows dated 29/11/2026, RestoreAssist at 320b3c9a56b4",
+  "env": "local machine",
+  "lane": "walkthrough",
+  "note": "O12 FAIL on 29/11/2026. Billing portal: \"No billing account found\", because no real Stripe customer exists locally. (Environment.)"
+ },
+ {
+  "cell": "O13/ok",
+  "result": "pass",
+  "at": "2026-11-29",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, results rows dated 29/11/2026, RestoreAssist at 320b3c9a56b4",
+  "env": "local machine",
+  "lane": "walkthrough",
+  "note": "O13 PASS in the walkthrough run recorded on 29/11/2026 (local machine)."
+ },
+ {
+  "cell": "O14/isolated",
+  "result": "pass",
+  "at": "2026-11-29",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, results rows dated 29/11/2026, RestoreAssist at 320b3c9a56b4",
+  "env": "local machine",
+  "lane": "walkthrough",
+  "note": "O14 PASS in the walkthrough run recorded on 29/11/2026 (local machine)."
+ },
+ {
+  "cell": "T1/ok",
+  "result": "pass",
+  "at": "2026-11-29",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, results rows dated 29/11/2026, RestoreAssist at 320b3c9a56b4",
+  "env": "local machine",
+  "lane": "walkthrough",
+  "note": "T1 PASS in the walkthrough run recorded on 29/11/2026 (local machine)."
+ },
+ {
+  "cell": "T2/ok",
+  "result": "pass",
+  "at": "2026-11-29",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, results rows dated 29/11/2026, RestoreAssist at 320b3c9a56b4",
+  "env": "local machine",
+  "lane": "walkthrough",
+  "note": "T2 PASS in the walkthrough run recorded on 29/11/2026 (local machine)."
+ },
+ {
+  "cell": "T3/ok",
+  "result": "pass",
+  "at": "2026-11-29",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, results rows dated 29/11/2026, RestoreAssist at 320b3c9a56b4",
+  "env": "local machine",
+  "lane": "walkthrough",
+  "note": "T3 PASS in the walkthrough run recorded on 29/11/2026 (local machine)."
+ },
+ {
+  "cell": "T4/ok",
+  "result": "pass",
+  "at": "2026-11-29",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, results rows dated 29/11/2026, RestoreAssist at 320b3c9a56b4",
+  "env": "local machine",
+  "lane": "walkthrough",
+  "note": "T4 PASS in the walkthrough run recorded on 29/11/2026 (local machine)."
+ },
+ {
+  "cell": "T5/ok",
+  "result": "unmeasured",
+  "at": "2026-11-29",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, results rows dated 29/11/2026, RestoreAssist at 320b3c9a56b4",
+  "env": "local machine",
+  "lane": "walkthrough",
+  "note": "T5 EXPECTED-BY-CODE on 29/11/2026. AI meter read, voice transcription and AI scope need the workspace's own AI key (402). (Environment and app rule.)"
+ },
+ {
+  "cell": "T6/ok",
+  "result": "pass",
+  "at": "2026-11-29",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, results rows dated 29/11/2026, RestoreAssist at 320b3c9a56b4",
+  "env": "local machine",
+  "lane": "walkthrough",
+  "note": "T6 PASS in the walkthrough run recorded on 29/11/2026 (local machine)."
+ },
+ {
+  "cell": "T7/ok",
+  "result": "unmeasured",
+  "at": "2026-11-29",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, results rows dated 29/11/2026, RestoreAssist at 320b3c9a56b4",
+  "env": "local machine",
+  "lane": "walkthrough",
+  "note": "T7 FAIL on 29/11/2026. Photo upload answers 500: no Cloudinary keys locally. (Environment.)"
+ },
+ {
+  "cell": "T8/ok",
+  "result": "pass",
+  "at": "2026-11-29",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, results rows dated 29/11/2026, RestoreAssist at 320b3c9a56b4",
+  "env": "local machine",
+  "lane": "walkthrough",
+  "note": "T8 PASS in the walkthrough run recorded on 29/11/2026 (local machine)."
+ },
+ {
+  "cell": "T9/ok",
+  "result": "unmeasured",
+  "at": "2026-11-29",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, results rows dated 29/11/2026, RestoreAssist at 320b3c9a56b4",
+  "env": "local machine",
+  "lane": "walkthrough",
+  "note": "T9 EXPECTED-BY-CODE on 29/11/2026. AI meter read, voice transcription and AI scope need the workspace's own AI key (402). (Environment and app rule.)"
+ },
+ {
+  "cell": "T10/ok",
+  "result": "unmeasured",
+  "at": "2026-11-29",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, results rows dated 29/11/2026, RestoreAssist at 320b3c9a56b4",
+  "env": "local machine",
+  "lane": "walkthrough",
+  "note": "T10 EXPECTED-BY-CODE on 29/11/2026. AI meter read, voice transcription and AI scope need the workspace's own AI key (402). (Environment and app rule.)"
+ },
+ {
+  "cell": "T11/ok",
+  "result": "unmeasured",
+  "at": "2026-11-29",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, results rows dated 29/11/2026, RestoreAssist at 320b3c9a56b4",
+  "env": "local machine",
+  "lane": "walkthrough",
+  "note": "T11 FAIL on 29/11/2026. A job in DRAFT cannot be signed (409). The walkthrough signs before processing is complete. (App rule.)"
+ },
+ {
+  "cell": "T12/offline",
+  "result": "pass",
+  "at": "2026-11-29",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, results rows dated 29/11/2026, RestoreAssist at 320b3c9a56b4",
+  "env": "local machine",
+  "lane": "walkthrough",
+  "note": "T12 PASS in the walkthrough run recorded on 29/11/2026 (local machine)."
+ },
+ {
+  "cell": "T13/ok",
+  "result": "unmeasured",
+  "at": "2026-11-29",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, results rows dated 29/11/2026, RestoreAssist at 320b3c9a56b4",
+  "env": "local machine",
+  "lane": "walkthrough",
+  "note": "T13 EXPECTED-BY-CODE on 29/11/2026. No Bluetooth meter can pair in a test browser. (Environment.)"
+ },
+ {
+  "cell": "T14/ok",
+  "result": "unmeasured",
+  "at": "2026-11-29",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, results rows dated 29/11/2026, RestoreAssist at 320b3c9a56b4",
+  "env": "local machine",
+  "lane": "walkthrough",
+  "note": "T14 FAIL on 29/11/2026. Submit needs photos (blocked by T7); a technician cannot close a job (MANAGER/ADMIN only). (Environment and app rule.)"
+ },
+ {
+  "cell": "C1/ok",
+  "result": "pass",
+  "at": "2026-11-29",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, results rows dated 29/11/2026, RestoreAssist at 320b3c9a56b4",
+  "env": "local machine",
+  "lane": "walkthrough",
+  "note": "C1 PASS in the walkthrough run recorded on 29/11/2026 (local machine)."
+ },
+ {
+  "cell": "C2/ok",
+  "result": "pass",
+  "at": "2026-11-29",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, results rows dated 29/11/2026, RestoreAssist at 320b3c9a56b4",
+  "env": "local machine",
+  "lane": "walkthrough",
+  "note": "C2 PASS in the walkthrough run recorded on 29/11/2026 (local machine)."
+ },
+ {
+  "cell": "C3/ok",
+  "result": "unmeasured",
+  "at": "2026-11-29",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, results rows dated 29/11/2026, RestoreAssist at 320b3c9a56b4",
+  "env": "local machine",
+  "lane": "walkthrough",
+  "note": "C3 FAIL on 29/11/2026. No client authority-form template: `prisma/seed-authority-forms.ts` was not run on the local database. (Environment.)"
+ },
+ {
+  "cell": "C4/ok",
+  "result": "unmeasured",
+  "at": "2026-11-29",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, results rows dated 29/11/2026, RestoreAssist at 320b3c9a56b4",
+  "env": "local machine",
+  "lane": "walkthrough",
+  "note": "C4 FAIL on 29/11/2026. Portal photo upload answers 500: no Cloudinary keys locally. (Environment.)"
+ },
+ {
+  "cell": "C5/ok",
+  "result": "pass",
+  "at": "2026-11-29",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, results rows dated 29/11/2026, RestoreAssist at 320b3c9a56b4",
+  "env": "local machine",
+  "lane": "walkthrough",
+  "note": "C5 PASS in the walkthrough run recorded on 29/11/2026 (local machine)."
+ },
+ {
+  "cell": "C6/ok",
+  "result": "unmeasured",
+  "at": "2026-11-29",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, results rows dated 29/11/2026, RestoreAssist at 320b3c9a56b4",
+  "env": "local machine",
+  "lane": "walkthrough",
+  "note": "C6 FAIL on 29/11/2026. The report stays DRAFT without an AI key, so it cannot be downloaded or shared with an insurer. (Environment.)"
+ },
+ {
+  "cell": "C7/ok",
+  "result": "pass",
+  "at": "2026-11-29",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, results rows dated 29/11/2026, RestoreAssist at 320b3c9a56b4",
+  "env": "local machine",
+  "lane": "walkthrough",
+  "note": "C7 PASS in the walkthrough run recorded on 29/11/2026 (local machine)."
+ },
+ {
+  "cell": "C8/ok",
+  "result": "pass",
+  "at": "2026-11-29",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, results rows dated 29/11/2026, RestoreAssist at 320b3c9a56b4",
+  "env": "local machine",
+  "lane": "walkthrough",
+  "note": "C8 PASS in the walkthrough run recorded on 29/11/2026 (local machine)."
+ },
+ {
+  "cell": "C9/revoked",
+  "result": "pass",
+  "at": "2026-11-29",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, results rows dated 29/11/2026, RestoreAssist at 320b3c9a56b4",
+  "env": "local machine",
+  "lane": "walkthrough",
+  "note": "C9 PASS in the walkthrough run recorded on 29/11/2026 (local machine)."
+ },
+ {
+  "cell": "C10/sent",
+  "result": "unmeasured",
+  "at": "2026-11-29",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, results rows dated 29/11/2026, RestoreAssist at 320b3c9a56b4",
+  "env": "local machine",
+  "lane": "walkthrough",
+  "note": "C10 EXPECTED-BY-CODE on 29/11/2026. Restoration Pulse is off by default and sends nothing without an email provider. (Environment and app rule.)"
+ },
+ {
+  "cell": "C11/ok",
+  "result": "unmeasured",
+  "at": "2026-11-29",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, results rows dated 29/11/2026, RestoreAssist at 320b3c9a56b4",
+  "env": "local machine",
+  "lane": "walkthrough",
+  "note": "C11 FAIL on 29/11/2026. The report stays DRAFT without an AI key, so it cannot be downloaded or shared with an insurer. (Environment.)"
+ },
+ {
+  "cell": "O3/no_abn",
+  "result": "gap",
+  "at": "2026-11-30",
+  "ref": "docs/testing/SECTION-TEST-MATRIX.md, 'Citation removed on 30/11/2026 (RA-8691)'",
+  "env": "",
+  "lane": "product",
+  "note": "The ABN-free signup spec is switched off with test.skip because the screen it drives is not built."
+ }
+]

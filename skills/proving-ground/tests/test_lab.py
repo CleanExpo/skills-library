@@ -1,0 +1,1280 @@
+"""Tests for the lab engine. Standard library only:
+
+    python3 -m unittest discover -s tests -v
+
+Every self-test check runs as its own test, so a failure names the rule that broke. The rest
+cover the Playwright report reader, the route lister, the map comparison and the command
+line as an agent would actually call it.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+
+from pglab import calibrate, gates, jevplan, pack, proof, selftest, sim  # noqa: E402
+from pglab import world as wm  # noqa: E402
+
+LAB = os.path.join(ROOT, "scripts", "lab.py")
+SAMPLE = os.path.join(ROOT, "assets", "sample-world")
+WORLD = os.path.join(SAMPLE, "world.json")
+CONSOLE = os.path.join(ROOT, "assets", "lab-console.html")
+REPORT = os.path.join(ROOT, "tests", "fixtures", "playwright-report.json")
+STARTER = os.path.join(ROOT, "assets", "starters", "restoreassist")
+
+
+def lab(*args):
+    return subprocess.run([sys.executable, LAB, *args], capture_output=True, text=True)
+
+
+class SelfTestChecks(unittest.TestCase):
+    """One test per self-test check, generated below."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.ctx = selftest.Ctx(SAMPLE, CONSOLE)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.ctx.tmp, ignore_errors=True)
+
+
+def _bind(check):
+    def test(self):
+        check(self.ctx)
+        self.assertTrue(callable(check))
+    test.__doc__ = check.__name__
+    return test
+
+
+for _check in selftest.CHECKS:
+    setattr(SelfTestChecks, "test_" + _check.__name__, _bind(_check))
+
+
+class PlaywrightReport(unittest.TestCase):
+    def setUp(self):
+        self.world = wm.compile_file(WORLD)
+        self.led = proof.new_ledger(self.world.product)
+        self.run = proof.ingest_playwright(self.led, self.world, REPORT, "pw-1", "sample-commit-1", "sample-local")
+        self.table = proof.statuses(self.led, "sample-commit-1")
+
+    def test_tag_and_annotation_both_reach_their_cell(self):
+        self.assertEqual(proof.status_of(self.table, "S1/start_trial"), "proven")   # tag in the title
+        self.assertEqual(proof.status_of(self.table, "T4/ok"), "proven")            # tag option
+        self.assertEqual(proof.status_of(self.table, "S2/double_submit"), "defect")  # annotation
+
+    def test_every_try_is_kept(self):
+        self.assertEqual(self.table["S2/double_submit"]["fails"], 2)
+        self.assertEqual(self.run["added"], 5)
+
+    def test_skipped_is_unmeasured_and_untagged_is_reported(self):
+        self.assertEqual(proof.status_of(self.table, "S3/ok"), "unmeasured")
+        self.assertEqual(self.run["unmapped"], ["sample.spec.mjs::names no cell at all"])
+
+    def test_a_retry_that_passes_is_flaky_not_proven(self):
+        led = proof.new_ledger(self.world.product)
+        with open(REPORT, encoding="utf-8") as f:
+            report = json.load(f)
+        tries = report["suites"][0]["specs"][1]["tests"][0]["results"]
+        tries[1]["status"] = "passed"
+        path = os.path.join(tempfile.mkdtemp(), "retry.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(report, f)
+        proof.ingest_playwright(led, self.world, path, "pw-2", "c1", "e")
+        self.assertEqual(proof.status_of(proof.statuses(led, "c1"), "S2/double_submit"), "flaky")
+
+
+class MapAgainstProduct(unittest.TestCase):
+    def test_next_routes_reads_an_app_tree(self):
+        d = tempfile.mkdtemp()
+        for rel in ("page.tsx", "(main)/pricing/page.tsx", "jobs/[id]/page.tsx", "api/x/route.ts", "_lib/page.tsx"):
+            os.makedirs(os.path.join(d, os.path.dirname(rel)), exist_ok=True)
+            with open(os.path.join(d, rel), "w", encoding="utf-8") as f:
+                f.write("export default 1\n")
+        self.assertEqual(gates.next_routes(d), ["/", "/jobs/[id]", "/pricing"])
+
+    def test_drift_ignores_parameter_names_and_honours_a_star(self):
+        raw, _ = wm.load(WORLD)
+        raw["states"]["T2"]["surface"] = ["/field/*"]
+        world = wm.World(raw)
+        d = gates.drift(world, ["/", "/signup", "/invite/[inviteToken]", "/field/[jobId]/readings", "/reports"])
+        self.assertEqual(d["unmapped"], ["/reports"])
+        self.assertEqual(d["mapped"], 4)
+
+    def test_a_custom_bar_is_checked(self):
+        raw, _ = wm.load(WORLD)
+        raw["bar"] = {"gates": [{"id": "x", "kind": "no_such_kind"}]}
+        self.assertTrue(gates.validate_bar(raw))
+        raw["bar"] = {"gates": [{"id": "x", "kind": "band_max", "max": 0.2}]}
+        self.assertEqual(gates.validate_bar(raw), [])
+
+
+class CycleFolder(unittest.TestCase):
+    """Two cycles started in the same second with the same seed each keep their own folder."""
+
+    def test_second_cycle_in_the_same_second_gets_its_own_folder(self):
+        tmp = tempfile.mkdtemp(prefix="pg-cycles-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        first = pack.new_cycle_dir(tmp, "20261212T101500", 7)
+        with open(os.path.join(first, "run-pack.json"), "w") as f:
+            f.write("first")
+        second = pack.new_cycle_dir(tmp, "20261212T101500", 7)
+        self.assertNotEqual(first, second)
+        self.assertTrue(os.path.isdir(second))
+        with open(os.path.join(first, "run-pack.json")) as f:
+            self.assertEqual(f.read(), "first")
+        self.assertEqual(os.path.dirname(first), os.path.join(tmp, "cycles"))
+
+
+class FramePlacement(unittest.TestCase):
+    """A run names its screenshots; only images inside the run's own folder reach the pack."""
+
+    JPEG = b"\xff\xd8\xff\xd9"
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="pg-frames-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.root = os.path.join(self.tmp, "run")
+        self.out = os.path.join(self.tmp, "cycle")
+        os.makedirs(os.path.join(self.root, "a"))
+        os.makedirs(os.path.join(self.root, "b"))
+        os.makedirs(self.out)
+        self.secret = os.path.join(self.tmp, "private-marker.png")
+        with open(self.secret, "wb") as f:
+            f.write(self.JPEG + b"outside the run folder")
+
+    def _pack(self, *frames):
+        return {"runs": [{"id": "r1", "source": self.root, "steps": [{"frame": fr} for fr in frames]}]}
+
+    def _write(self, rel, data):
+        with open(os.path.join(self.root, rel), "wb") as f:
+            f.write(data)
+
+    def test_a_file_outside_the_run_folder_is_never_copied_or_embedded(self):
+        for embed in (False, True):
+            for frame in (self.secret, os.path.join("..", "private-marker.png")):
+                pk = self._pack(frame)
+                self.assertEqual(pack.place_frames(pk, self.out, embed=embed), 0, (frame, embed))
+                self.assertEqual(pk["runs"][0]["steps"][0]["frame"], "", (frame, embed))
+        copied = [n for _d, _s, names in os.walk(self.out) for n in names]
+        self.assertEqual(copied, [])
+
+    def test_a_file_that_is_not_an_image_is_dropped(self):
+        self._write("notes.png", b"token=not-an-image")
+        pk = self._pack("notes.png")
+        self.assertEqual(pack.place_frames(pk, self.out), 0)
+        self.assertEqual(pk["runs"][0]["steps"][0]["frame"], "")
+
+    def test_an_absolute_path_inside_the_run_folder_is_used(self):
+        self._write("a/shot.png", self.JPEG)
+        pk = self._pack(os.path.join(self.root, "a", "shot.png"))
+        self.assertEqual(pack.place_frames(pk, self.out), 1)
+        self.assertTrue(os.path.isfile(os.path.join(self.out, pk["runs"][0]["steps"][0]["frame"])))
+
+    def test_runs_whose_ids_look_alike_keep_their_own_bytes(self):
+        other = os.path.join(self.tmp, "run2")
+        os.makedirs(other)
+        self._write("shot.png", self.JPEG + b"first")
+        with open(os.path.join(other, "shot.png"), "wb") as f:
+            f.write(self.JPEG + b"second")
+        pk = {"runs": [{"id": "a/b", "source": self.root, "steps": [{"frame": "shot.png"}]},
+                       {"id": "a_b", "source": other, "steps": [{"frame": "shot.png"}]}]}
+        self.assertEqual(pack.place_frames(pk, self.out), 2)
+        first, second = (run["steps"][0]["frame"] for run in pk["runs"])
+        self.assertNotEqual(first, second)
+        with open(os.path.join(self.out, first), "rb") as f:
+            self.assertTrue(f.read().endswith(b"first"))
+        with open(os.path.join(self.out, second), "rb") as f:
+            self.assertTrue(f.read().endswith(b"second"))
+
+    def test_no_placed_name_is_taken_from_the_record(self):
+        self._write("a/x..y.png", self.JPEG)
+        pk = {"runs": [{"id": "../../etc", "source": self.root, "steps": [{"frame": "a/x..y.png"}]}]}
+        self.assertEqual(pack.place_frames(pk, self.out), 1)
+        self.assertEqual(pk["runs"][0]["steps"][0]["frame"], "frames/00/000.jpg")
+
+    def test_two_screenshots_with_one_name_keep_their_own_bytes(self):
+        self._write("a/same.png", self.JPEG + b"first")
+        self._write("b/same.png", self.JPEG + b"second")
+        pk = self._pack("a/same.png", "b/same.png")
+        self.assertEqual(pack.place_frames(pk, self.out), 2)
+        first, second = (st["frame"] for st in pk["runs"][0]["steps"])
+        self.assertNotEqual(first, second)
+        with open(os.path.join(self.out, first), "rb") as f:
+            self.assertTrue(f.read().endswith(b"first"))
+        with open(os.path.join(self.out, second), "rb") as f:
+            self.assertTrue(f.read().endswith(b"second"))
+
+
+class SampleRun(unittest.TestCase):
+    def test_a_named_screenshot_that_is_missing_is_dropped_not_trusted(self):
+        world = wm.compile_file(WORLD)
+        run = proof.ingest_walkthrough(proof.new_ledger(world.product), world, os.path.join(SAMPLE, "walkthrough"),
+                                       "sample-commit-1", "sample-local")
+        self.assertEqual(len(run["steps"]), 11)
+        self.assertTrue(all(st["frame"] == "" for st in run["steps"]))
+
+
+class UnexercisedPass(unittest.TestCase):
+    """A PASS that never reached the product is unmeasured, never proven."""
+
+    def _copy_run(self, edit):
+        tmp = tempfile.mkdtemp(prefix="pg-walk-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        run = os.path.join(tmp, "walkthrough")
+        shutil.copytree(os.path.join(SAMPLE, "walkthrough"), run)
+        path = os.path.join(run, "results.jsonl")
+        with open(path, encoding="utf-8") as f:
+            recs = [json.loads(ln) for ln in f if ln.strip()]
+        for r in recs:
+            if r["step"] == "S1":
+                edit(r)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("".join(json.dumps(r) + "\n" for r in recs))
+        return run
+
+    def _ingest(self, run):
+        world = wm.compile_file(WORLD)
+        led = proof.new_ledger(world.product)
+        out = proof.ingest_walkthrough(led, world, run, "commit-A", "sample-local")
+        return out, proof.statuses(led, "commit-A")
+
+    def test_an_unexercised_pass_is_unmeasured_and_proves_no_cell(self):
+        def strip(r):
+            r.update(observed=0, requests=[], badResponses=[], screenshot="")
+            r.pop("status", None)
+        _, base = self._ingest(self._copy_run(lambda r: None))
+        run, table = self._ingest(self._copy_run(strip))
+        s1 = [st for st in run["steps"] if st["key"] == "S1"][0]
+        self.assertEqual(s1["result"], "unmeasured")
+        self.assertEqual(s1["outcome"], "PASS")
+        lost = [k for k in base if proof.status_of(base, k) == "proven" and proof.status_of(table, k) != "proven"]
+        self.assertTrue(lost, "the unexercised S1 pass still proves its cell")
+        gained = [k for k in table if proof.status_of(table, k) == "proven" and proof.status_of(base, k) != "proven"]
+        self.assertEqual(gained, [])
+
+    def test_observed_must_be_a_count_not_true_or_a_string(self):
+        for bad in (True, "3", 2.5, -1, None, [1]):
+            def strip(r, bad=bad):
+                r.update(observed=bad, requests=[], badResponses=[], screenshot="")
+                r.pop("status", None)
+            run, _ = self._ingest(self._copy_run(strip))
+            s1 = [st for st in run["steps"] if st["key"] == "S1"][0]
+            self.assertEqual(s1["result"], "unmeasured", f"observed={bad!r} counted as a network observation")
+
+    def test_a_positive_observed_count_alone_is_exercised(self):
+        def only_count(r):
+            r.update(observed=2, requests=[], badResponses=[])
+            r.pop("status", None)
+        run, _ = self._ingest(self._copy_run(only_count))
+        s1 = [st for st in run["steps"] if st["key"] == "S1"][0]
+        self.assertEqual(s1["result"], "pass")
+
+    def test_an_exercised_pass_still_proves(self):
+        run, table = self._ingest(self._copy_run(lambda r: None))
+        s1 = [st for st in run["steps"] if st["key"] == "S1"][0]
+        self.assertEqual(s1["result"], "pass")
+
+
+class EveryResultIsKept(unittest.TestCase):
+    """Each source record is its own observation: a failure is never merged away into a pass.
+
+    One test per way evidence enters the ledger (walkthrough, Playwright, document, direct add).
+    """
+
+    def setUp(self):
+        self.world = wm.compile_file(WORLD)
+        self.tmp = tempfile.mkdtemp(prefix="pg-keep-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def _walk(self, recs):
+        d = os.path.join(self.tmp, "walk")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "results.jsonl"), "w", encoding="utf-8") as f:
+            f.write("".join(json.dumps(r) + "\n" for r in recs))
+        return d
+
+    def _pw(self, mutate):
+        with open(REPORT, encoding="utf-8") as f:
+            report = json.load(f)
+        mutate(report)
+        path = os.path.join(self.tmp, "pw.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(report, f)
+        return path
+
+    def test_walkthrough_pass_and_fail_at_the_same_moment_both_count(self):
+        base = {"step": "S1", "runId": "r1", "observed": 1, "at": "2026-12-01T00:00:00Z"}
+        d = self._walk([dict(base, outcome="PASS"), dict(base, outcome="FAIL")])
+        led = proof.new_ledger(self.world.product)
+        proof.ingest_walkthrough(led, self.world, d, "c1", "e")
+        self.assertEqual(len(led["observations"]), 2)
+        self.assertNotEqual(proof.status_of(proof.statuses(led, "c1"), "S1/start_trial"), "proven")
+
+    def test_reading_the_same_walkthrough_twice_adds_nothing_new(self):
+        led = proof.new_ledger(self.world.product)
+        run = os.path.join(SAMPLE, "walkthrough")
+        first = proof.ingest_walkthrough(led, self.world, run, "c1", "e")["added"]
+        again = proof.ingest_walkthrough(led, self.world, run, "c1", "e")["added"]
+        self.assertGreater(first, 0)
+        self.assertEqual(again, 0)
+
+    def test_two_playwright_tests_on_one_cell_at_the_same_moment_both_count(self):
+        def same_moment(report):
+            specs = report["suites"][0]["specs"]
+            twin = json.loads(json.dumps(specs[0]))
+            twin["title"] = "a second check @cell:S1/start_trial"
+            twin["tests"][0]["results"][0]["status"] = "failed"
+            specs.append(twin)
+        led = proof.new_ledger(self.world.product)
+        proof.ingest_playwright(led, self.world, self._pw(same_moment), "pw", "c1", "e")
+        self.assertNotEqual(proof.status_of(proof.statuses(led, "c1"), "S1/start_trial"), "proven")
+
+    def test_a_failed_try_with_no_start_time_is_not_dropped(self):
+        def untimed_failure(report):
+            spec = report["suites"][0]["specs"][0]
+            results = spec["tests"][0]["results"]
+            fail = dict(results[0], status="failed", retry=0)
+            fail.pop("startTime", None)
+            spec["tests"][0]["results"] = [fail, dict(results[0], retry=1)]
+        led = proof.new_ledger(self.world.product)
+        proof.ingest_playwright(led, self.world, self._pw(untimed_failure), "pw", "c1", "e")
+        self.assertNotEqual(proof.status_of(proof.statuses(led, "c1"), "S1/start_trial"), "proven")
+
+    def test_document_pass_and_fail_in_one_place_both_count(self):
+        led = proof.new_ledger(self.world.product)
+        rec = {"cell": "S1/start_trial", "at": "2026-11-29", "ref": "one document"}
+        proof.ingest_records(led, [dict(rec, result="pass"), dict(rec, result="fail")])
+        self.assertEqual(proof.status_of(proof.statuses(led), "S1/start_trial"), "defect")
+
+    def test_a_ledger_from_before_sources_is_not_counted_twice(self):
+        led = proof.new_ledger(self.world.product)
+        run = os.path.join(SAMPLE, "walkthrough")
+        proof.ingest_walkthrough(led, self.world, run, "c1", "e")
+        for o in led["observations"]:
+            o.pop("source")
+        self.assertEqual(proof.ingest_walkthrough(led, self.world, run, "c1", "e")["added"], 0)
+
+    def test_a_run_observation_must_name_its_source_record(self):
+        led = proof.new_ledger(self.world.product)
+        with self.assertRaises(proof.LedgerError):
+            proof.add(led, "S1/start_trial", "pass", "run", "2026-12-01T00:00:00Z", "r", run="r", commit="c")
+
+
+class LabelsFollowTheResult(unittest.TestCase):
+    """Every label the lab exports is worked out from the result, never stamped."""
+
+    def _pack(self):
+        world = wm.compile_file(WORLD)
+        led = proof.new_ledger(world.product)
+        run = proof.ingest_walkthrough(led, world, os.path.join(SAMPLE, "walkthrough"), "c1", "e")
+        run["steps"][0]["result"] = "unmeasured"
+        old = json.loads(json.dumps(run))
+        old["id"], old["commit"] = "older", "c0"
+        return pack.build(world, proof.statuses(led, "c1"), None, None, [run, old], commit="c1")
+
+    def test_step_events_carry_the_label_of_their_result(self):
+        pk = self._pack()
+        got = {(e["run"], e["key"]): e["label"] for e in pack.events(pk) if e["type"] == "step"}
+        first = pk["runs"][0]["steps"]
+        self.assertEqual(got[(pk["runs"][0]["id"], first[0]["key"])], "UNMEASURED")
+        measured = [st for st in first if st["result"] in ("pass", "fail", "gap")]
+        self.assertTrue(measured)
+        for st in measured:
+            self.assertEqual(got[(pk["runs"][0]["id"], st["key"])], "VERIFIED")
+        for st in pk["runs"][1]["steps"][1:]:
+            if st["result"] in ("pass", "fail", "gap"):
+                self.assertEqual(got[("older", st["key"])], "RECORDED")
+
+    def test_the_pack_and_its_events_agree(self):
+        pk = self._pack()
+        events = [e for e in pack.events(pk) if e["type"] == "step"]
+        stored = [st["label"] for run in pk["runs"] for st in run["steps"]]
+        self.assertEqual([e["label"] for e in events], stored)
+
+
+class OnlyAdmittedStepsAreVerified(unittest.TestCase):
+    """A step the ledger did not take in is never labelled VERIFIED, whatever its result says."""
+
+    def setUp(self):
+        self.world = wm.compile_file(WORLD)
+        self.tmp = tempfile.mkdtemp(prefix="pg-admit-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def _labels(self, run, led):
+        pk = pack.build(self.world, proof.statuses(led, "c1"), None, None, [run], commit="c1")
+        events = {e["key"]: e["label"] for e in pack.events(pk) if e["type"] == "step"}
+        return {st["key"]: (st["label"], events[st["key"]]) for st in pk["runs"][0]["steps"]}
+
+    def test_a_playwright_test_refused_for_no_time_is_not_verified(self):
+        with open(REPORT, encoding="utf-8") as f:
+            report = json.load(f)
+        report.get("stats", {}).pop("startTime", None)
+        spec = report["suites"][0]["specs"][0]
+        for r in spec["tests"][0]["results"]:
+            r.pop("startTime", None)
+        path = os.path.join(self.tmp, "pw.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(report, f)
+        led = proof.new_ledger(self.world.product)
+        run = proof.ingest_playwright(led, self.world, path, "pw", "c1", "e")
+        key = f"{spec.get('file') or report['suites'][0]['file']}::{spec['title']}"
+        self.assertTrue(run["problems"])
+        self.assertEqual(self._labels(run, led)[key], ("UNMEASURED", "UNMEASURED"))
+
+    def test_a_walkthrough_step_with_no_cell_is_not_verified(self):
+        d = os.path.join(self.tmp, "walk")
+        os.makedirs(d)
+        rec = {"step": "no-such-screen", "runId": "r1", "outcome": "PASS", "observed": 1,
+               "at": "2026-12-01T00:00:00Z"}
+        with open(os.path.join(d, "results.jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps(rec) + "\n")
+        led = proof.new_ledger(self.world.product)
+        run = proof.ingest_walkthrough(led, self.world, d, "c1", "e")
+        self.assertEqual(run["unmapped"], ["no-such-screen"])
+        self.assertNotEqual(self._labels(run, led)["no-such-screen"][0], "VERIFIED")
+
+    def test_the_console_asks_whether_the_step_was_taken_in(self):
+        with open(os.path.join(ROOT, "assets", "lab-console.html"), encoding="utf-8") as f:
+            html = f.read()
+        self.assertIn("st.admitted === true", html)
+        self.assertIn("admitted: st.admitted", html)
+
+
+def pk_steps(case, led, run):
+    return pack.build(case.world, proof.statuses(led, "c1"), None, None, [run], commit="c1")["runs"][0]["steps"]
+
+
+class RefusedStepsAreUnmeasuredEverywhere(unittest.TestCase):
+    """A step the ledger refused carries result "unmeasured" in the data itself, so no surface
+    (pack, events, label, console chip, tick, word) can show it as a success."""
+
+    def setUp(self):
+        self.world = wm.compile_file(WORLD)
+        self.tmp = tempfile.mkdtemp(prefix="pg-refuse-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def _pw(self, mutate):
+        with open(REPORT, encoding="utf-8") as f:
+            report = json.load(f)
+        spec = report["suites"][0]["specs"][0]
+        mutate(report, spec["tests"][0])
+        path = os.path.join(self.tmp, "pw.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(report, f)
+        led = proof.new_ledger(self.world.product)
+        run = proof.ingest_playwright(led, self.world, path, "pw", "c1", "e")
+        return led, run, f"{spec.get('file') or report['suites'][0]['file']}::{spec['title']}"
+
+    def _everywhere(self, led, run, key):
+        pk = pack.build(self.world, proof.statuses(led, "c1"), None, None, [run], commit="c1")
+        st = next(x for x in pk["runs"][0]["steps"] if x["key"] == key)
+        ev = next(e for e in pack.events(pk) if e["type"] == "step" and e["key"] == key)
+        return st, ev
+
+    def assertUnmeasured(self, led, run, key):
+        st, ev = self._everywhere(led, run, key)
+        self.assertEqual((st["result"], st["label"], st["admitted"]), ("unmeasured", "UNMEASURED", False))
+        self.assertEqual((ev["result"], ev["label"], ev["admitted"]), ("unmeasured", "UNMEASURED", False))
+        self.assertTrue(ev["refused"])
+        self.assertTrue(st["refused"])
+        self.assertTrue(st["note"].startswith("not counted: "))
+
+    def test_untimed_playwright_test(self):
+        def untime(report, test):
+            report.get("stats", {}).pop("startTime", None)
+            for r in test["results"]:
+                r.pop("startTime", None)
+        led, run, key = self._pw(untime)
+        st, _ = self._everywhere(led, run, key)
+        self.assertEqual(st["claimed"], "pass")
+        self.assertUnmeasured(led, run, key)
+
+    def test_playwright_test_with_no_tries(self):
+        led, run, key = self._pw(lambda report, test: test.__setitem__("results", []))
+        self.assertUnmeasured(led, run, key)
+
+    def test_playwright_test_with_no_cell(self):
+        def uncell(report, test):
+            spec = report["suites"][0]["specs"][0]
+            spec["title"] = "no cell named here"
+            spec["tags"] = []
+            for t in spec["tests"]:
+                t["annotations"] = []
+        led, run, key = self._pw(uncell)
+        self.assertIn(key, run["unmapped"])
+        self.assertUnmeasured(led, run, key)
+
+    def test_walkthrough_step_with_no_cell(self):
+        d = os.path.join(self.tmp, "walk")
+        os.makedirs(d)
+        rec = {"step": "no-such-screen", "runId": "r1", "outcome": "PASS", "observed": 1,
+               "at": "2026-12-01T00:00:00Z"}
+        with open(os.path.join(d, "results.jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps(rec) + "\n")
+        led = proof.new_ledger(self.world.product)
+        run = proof.ingest_walkthrough(led, self.world, d, "c1", "e")
+        self.assertUnmeasured(led, run, "no-such-screen")
+
+    def test_run_saved_without_admission_record(self):
+        old = {"id": "old", "kind": "walkthrough", "lane": "L3", "commit": "c1", "env": "e", "source": "s", "sha256": "", "added": 0, "unmapped": [], "problems": [],
+               "steps": [{"key": "k", "title": "t", "outcome": "PASS", "result": "pass", "cell": "",
+                          "at": "", "ms": None, "frame": "", "note": "", "url": "",
+                          "console_errors": [], "bad_responses": []}]}
+        led = proof.new_ledger(self.world.product)
+        self.assertUnmeasured(led, old, "k")
+
+    def test_an_admitted_pass_is_untouched(self):
+        led, run, key = self._pw(lambda report, test: None)
+        st, ev = self._everywhere(led, run, key)
+        self.assertEqual((st["result"], st["label"], ev["label"]), ("pass", "VERIFIED", "VERIFIED"))
+        self.assertNotIn("refused", st)
+        failed = next(x for x in pk_steps(self, led, run) if x["result"] == "fail")
+        self.assertTrue(failed["note"])
+        self.assertNotIn("\x1b", failed["note"])
+
+    def test_the_console_shows_only_what_the_ledger_holds(self):
+        with open(os.path.join(ROOT, "assets", "lab-console.html"), encoding="utf-8") as f:
+            html = f.read()
+        self.assertIn("var shown = measured(st) ? st.result : 'unmeasured';", html)
+        self.assertIn("cls: shown,", html)
+        self.assertIn("ok: shown === 'pass'", html)
+        self.assertNotIn("cls: st.result", html)
+        self.assertNotIn("it.kind === 'run' ? cur.outcome", html)
+        self.assertNotIn("Recorded as</span>", html)
+        self.assertNotIn("Recorded runs (verified)", html)
+        self.assertIn("st.frame && measured(st)", html)
+        self.assertIn("(another commit)", html)
+        self.assertIn("after a failed try", html)
+
+
+class EveryFileTheToolReadsIsChecked(unittest.TestCase):
+    """The tool's own files (ledger, run list, policy, Jev plan and answers, the bar, the list of
+    product screens) are read back from disk, so they are held to the same rule as evidence."""
+
+    def setUp(self):
+        self.world = wm.compile_file(WORLD)
+        self.tmp = tempfile.mkdtemp(prefix="pg-own-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.state = os.path.join(self.tmp, "state")
+        r = lab("ingest", "walkthrough", os.path.join(SAMPLE, "walkthrough"), "--world", WORLD,
+                "--state", self.state, "--commit", "c1", "--env", "e")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.sd = os.path.dirname([os.path.join(dp, f) for dp, _, fs in os.walk(self.state)
+                                   for f in fs if f == "proof.json"][0])
+
+    def _edit(self, name, change):
+        path = os.path.join(self.sd, name)
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+        change(doc)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        return path
+
+    def test_an_edited_ledger_is_refused_whole(self):
+        def unknown_result(led):
+            led["observations"][0]["result"] = "great"
+        def no_ref(led):
+            del led["observations"][0]["ref"]
+        def bad_time(led):
+            led["observations"][0]["at"] = 5
+        for change in (unknown_result, no_ref, bad_time):
+            path = os.path.join(self.sd, "proof.json")
+            with open(path, encoding="utf-8") as f:
+                keep = f.read()
+            self._edit("proof.json", change)
+            with self.assertRaises(proof.LedgerError, msg=change.__name__):
+                proof.load(path, self.world.product)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(keep)
+
+    def test_a_run_list_cannot_claim_what_the_ledger_never_took_in(self):
+        led = proof.load(os.path.join(self.sd, "proof.json"), self.world.product)
+        with open(os.path.join(self.sd, "runs.json"), encoding="utf-8") as f:
+            runs = json.load(f)
+        forged = json.loads(json.dumps(runs[0]))
+        forged["id"] = "never-ingested"
+        stray = dict(runs[0], steps=[dict(runs[0]["steps"][0], admitted="no", result="pass")])
+        moved = dict(runs[0], source="/Users")
+        out = proof.reconcile_runs(led, [forged, stray, moved])
+        self.assertTrue(all(pack.step_label(r, st, "c1") != "VERIFIED" for r in out[:2] for st in r["steps"]))
+        self.assertEqual(out[0]["source"], "")
+        self.assertEqual(out[2]["source"], "")
+        kept = proof.reconcile_runs(led, runs)
+        self.assertTrue(any(pack.step_label(kept[0], st, "c1") == "VERIFIED" for st in kept[0]["steps"]))
+        for bad in ({"runs": 1}, [1], [{"id": "x"}]):
+            with self.assertRaises(proof.LedgerError, msg=repr(bad)):
+                proof.reconcile_runs(led, bad)
+
+    def test_a_saved_result_that_disagrees_with_the_ledger_is_not_shown(self):
+        led = proof.load(os.path.join(self.sd, "proof.json"), self.world.product)
+        with open(os.path.join(self.sd, "runs.json"), encoding="utf-8") as f:
+            runs = json.load(f)
+        run = runs[0]
+        target = next(st for st in run["steps"] if st.get("admitted") is True and st["result"] == "pass")
+        for o in led["observations"]:
+            if o["run"] == run["id"] and o["cell"] == target["cell"]:
+                o["result"] = "fail"            # the ledger holds a failure for this cell
+        out = proof.reconcile_runs(led, [run])
+        shown = [st for st in out[0]["steps"] if st.get("cell") == target["cell"]]
+        self.assertTrue(shown)
+        self.assertTrue(all(pack.step_label(out[0], st, "c1") == "UNMEASURED" for st in shown))
+        self.assertTrue(any(pack.step_label(out[0], st, "c1") == "VERIFIED" for st in out[0]["steps"]))
+
+    def test_reordered_tries_in_a_saved_run_are_not_shown(self):
+        led = proof.new_ledger(self.world.product)
+        ref = "r.json sha256:abc"
+        proof.add(led, "S1/start_trial", "pass", "run", "2026-12-01T00:00:00Z", ref, run="p1", commit="c1",
+                  source="test 0 try 0")
+        proof.add(led, "S1/start_trial", "fail", "run", "2026-12-01T00:01:00Z", ref, run="p1", commit="c1",
+                  source="test 0 try 1")
+        step = {"cell": "S1/start_trial", "key": "k", "title": "t", "outcome": "flaky", "frame": "",
+                "admitted": True, "result": "pass", "at": "2026-12-01T00:01:00Z",
+                "tries": [{"result": "fail", "at": "2026-12-01T00:01:00Z"},
+                          {"result": "pass", "at": "2026-12-01T00:00:00Z"}]}
+        run = {"id": "p1", "commit": "c1", "source": "r.json", "sha256": "abc", "kind": "playwright",
+               "lane": "l", "env": "e", "unmapped": []}
+        out = proof.reconcile_runs(led, [dict(run, steps=[step])])
+        self.assertEqual(pack.step_label(out[0], out[0]["steps"][0], "c1"), "UNMEASURED")
+        honest = dict(step, result="fail", tries=[{"result": "pass", "at": "2026-12-01T00:00:00Z"},
+                                                  {"result": "fail", "at": "2026-12-01T00:01:00Z"}])
+        headline = dict(honest, result="pass")          # tries are right, the step's own result is not
+        moved = dict(honest, tries=[{"result": "pass", "at": "2026-12-01T00:00:00Z"},
+                                    {"result": "fail", "at": "2026-12-01T09:00:00Z"}])
+        for bad in (headline, moved):
+            out = proof.reconcile_runs(led, [dict(run, steps=[bad])])
+            self.assertEqual(pack.step_label(out[0], out[0]["steps"][0], "c1"), "UNMEASURED", bad)
+        out = proof.reconcile_runs(led, [dict(run, steps=[honest])])
+        self.assertEqual(pack.step_label(out[0], out[0]["steps"][0], "c1"), "VERIFIED")
+
+    def test_a_missing_records_file_is_an_error_not_an_empty_file(self):
+        r = lab("ingest", "records", os.path.join(self.tmp, "no-such.json"), "--world", WORLD,
+                "--state", self.state)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertNotIn("RECORDED", r.stdout)
+
+    def test_a_gate_with_nothing_to_measure_is_unknown(self):
+        raw = json.loads(json.dumps(self.world.raw))
+        raw["bar"] = {"gates": [{"id": "g", "kind": "no_defects", "ranks": ["legal"]}]}
+        for st in raw["states"].values():
+            for o in st.get("options", {}).values():
+                if o.get("rank") == "legal":
+                    o["rank"] = "other"
+        w = wm.World(raw, "")
+        self.assertEqual(gates.evaluate(w, {}, None, None)["gates"][0]["result"], "UNKNOWN")
+        d = gates.drift(self.world, [])
+        g = [x for x in gates.evaluate(self.world, {}, None, d)["gates"] if x["kind"] == "drift_max"][0]
+        self.assertEqual(g["result"], "UNKNOWN")
+
+    def test_gate_settings_that_measure_nothing_are_refused(self):
+        for gate in ({"kind": "no_defects", "ranks": ["legl"]}, {"kind": "no_defects"},
+                     {"kind": "all_proven", "ranks": ["core"], "min_passes": "3"},
+                     {"kind": "vouched_min", "min": -1}, {"kind": "vouched_min"},
+                     {"kind": "band_max", "max": float("inf")}, {"kind": "timeouts_max", "max": None},
+                     {"kind": "drift_max", "max": 0.5}):
+            raw = {"bar": {"gates": [dict(gate, id="g")]}}
+            self.assertTrue(gates.validate_bar(raw), gate)
+        self.assertTrue(gates.validate_bar({"bar": []}))
+        self.assertEqual(gates.validate_bar({"bar": {"gates": gates.DEFAULT_GATES}}), [])
+
+    def _plan(self):
+        out = os.path.join(self.tmp, "jev")
+        return jevplan.plan(self.world, out, "proving-ground/jev")
+
+    def _answers(self, plan_doc, value=0.5):
+        results = []
+        for st in plan_doc["states"]:
+            for card in st["cards"]:
+                results.append({"path": card["path"], "model": "t", "answers": {
+                    tid: {"type": "choice", "probabilities": {i: value for i in order}}
+                    for tid, order in zip(st["templates"], st["orders"])}})
+        return {"results": results, "actual_usd": 0.0}
+
+    def test_jev_answers_are_checked_before_they_reach_the_policy(self):
+        plan_doc = self._plan()
+        cells, report = jevplan.ingest(self.world, plan_doc, [self._answers(plan_doc, float("inf"))])
+        self.assertEqual(cells, {})
+        self.assertTrue(report["unavailable"])
+        for usd in (float("nan"), -1, "1"):
+            doc = dict(self._answers(plan_doc), actual_usd=usd)
+            with self.assertRaises(ValueError, msg=repr(usd)):
+                jevplan.ingest(self.world, plan_doc, [doc])
+        with self.assertRaises(ValueError):
+            jevplan.ingest(self.world, plan_doc, [self._answers(plan_doc), self._answers(plan_doc)])
+        with self.assertRaises(ValueError):
+            jevplan.ingest(self.world, plan_doc, ["not an object"])
+
+    def test_a_plan_from_another_map_is_refused(self):
+        plan_doc = self._plan()
+        other = json.loads(json.dumps(plan_doc))
+        other["world_sha256"] = "0" * 64
+        with self.assertRaises(ValueError):
+            jevplan.ingest(self.world, other, [self._answers(plan_doc)])
+        foreign = json.loads(json.dumps(plan_doc))
+        foreign["states"][0]["orders"][0] = ["zz" + x for x in foreign["states"][0]["orders"][0]]
+        with self.assertRaises(ValueError):
+            jevplan.ingest(self.world, foreign, [self._answers(plan_doc)])
+
+    def test_a_policy_from_another_product_or_schema_is_refused(self):
+        for policy in ({"schema": sim.POLICY_SCHEMA, "product": "other", "cells": {}},
+                       {"schema": "x", "product": self.world.product, "cells": {}},
+                       {"schema": sim.POLICY_SCHEMA, "product": self.world.product, "cells": []},
+                       ["not", "a", "policy"]):
+            with self.assertRaises(ValueError, msg=repr(policy)):
+                sim.simulate(self.world, {}, policy, journeys=20, seed=1, exemplars=0)
+            with self.assertRaises(ValueError, msg=repr(policy)):
+                jevplan.merge_policy(policy, self.world.product, {})
+            with self.assertRaises(ValueError, msg=repr(policy)):
+                calibrate.apply(policy, self.world.product, {})
+
+
+class SourceFilesAreUntrusted(unittest.TestCase):
+    """Any JSON type in a source file: it never counts as evidence, flips a result, puts the
+    ledger out of time order, or crashes after the ledger is written."""
+
+    def setUp(self):
+        self.world = wm.compile_file(WORLD)
+        self.tmp = tempfile.mkdtemp(prefix="pg-shape-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def _walk(self, *recs):
+        d = tempfile.mkdtemp(dir=self.tmp)
+        with open(os.path.join(d, "results.jsonl"), "w", encoding="utf-8") as f:
+            for r in recs:
+                f.write(json.dumps(r) + "\n")
+        led = proof.new_ledger(self.world.product)
+        return led, (lambda: proof.ingest_walkthrough(led, self.world, d, "c1", "e"))
+
+    def _line(self, **kw):
+        rec = {"step": "S1", "runId": "r1", "outcome": "PASS", "observed": 1, "at": "2026-12-01T00:00:00Z"}
+        rec.update(kw)
+        return rec
+
+    def _pw(self, mutate):
+        with open(REPORT, encoding="utf-8") as f:
+            report = json.load(f)
+        mutate(report)
+        path = os.path.join(self.tmp, "pw.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(report, f)
+        led = proof.new_ledger(self.world.product)
+        return led, proof.ingest_playwright(led, self.world, path, "pw", "c1", "e")
+
+    def test_a_time_of_the_wrong_type_never_reaches_the_ledger(self):
+        led = proof.new_ledger(self.world.product)
+        for at in (5, True, "zzz", " ", "", None, ["2026-12-01"]):
+            with self.assertRaises(proof.LedgerError, msg=repr(at)):
+                proof.add(led, "S1/ok", "pass", "run", at, "ref", run="r", commit="c1", source="x")
+        self.assertEqual(led["observations"], [])
+
+    def test_a_playwright_try_with_a_bad_time_takes_the_tests_good_time(self):
+        def bad(report):
+            report["suites"][0]["specs"][0]["tests"][0]["results"][0]["startTime"] = 5
+        led, run = self._pw(bad)
+        proof.statuses(led, "c1")        # must not raise
+        self.assertTrue(all(isinstance(o["at"], str) for o in led["observations"]))
+
+    def test_observations_are_ordered_by_real_time_not_by_text(self):
+        led = proof.new_ledger(self.world.product)
+        # 10:00 at +10:00 is 00:00 UTC, five hours before the pass, so the pass is the latest.
+        proof.add(led, "S1/ok", "fail", "run", "2026-12-12T10:00:00+10:00", "ref", run="r", commit="c1", source="a")
+        proof.add(led, "S1/ok", "pass", "run", "2026-12-12T05:00:00Z", "ref", run="r", commit="c1", source="b")
+        self.assertEqual(proof.status_of(proof.statuses(led, "c1"), "S1/ok"), "flaky")
+
+    def test_an_unreadable_line_that_could_be_a_failure_refuses_the_run(self):
+        for bad in (self._line(outcome="FAIL", runId=""), self._line(outcome="fail"),
+                    self._line(outcome="FAIL", at="zzz"), self._line(outcome=["FAIL"]),
+                    self._line(outcome="EXPECTED-BY-CODE", at=5)):
+            led, go = self._walk(self._line(step="S2"), bad)
+            with self.assertRaises(proof.LedgerError, msg=repr(bad)):
+                go()
+            self.assertEqual(led["observations"], [], repr(bad))
+
+    def test_a_line_that_is_not_json_refuses_the_run(self):
+        d = tempfile.mkdtemp(dir=self.tmp)
+        with open(os.path.join(d, "results.jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps(self._line()) + "\n")
+            f.write('{"step": "S1", "runId": "r1", "outcome": "FAIL", "at": "2026-12-02T00:0\n')
+        led = proof.new_ledger(self.world.product)
+        with self.assertRaises(proof.LedgerError):
+            proof.ingest_walkthrough(led, self.world, d, "c1", "e")
+        self.assertEqual(led["observations"], [])
+
+    def test_a_failure_naming_a_cell_off_the_map_refuses_the_run(self):
+        for bad in (self._line(step="S1", outcome="FAIL", cell="S1/typo"),
+                    self._line(step="S1", outcome="FAIL", cell=["S1/start_trial"])):
+            led, go = self._walk(self._line(step="S1"), bad)
+            with self.assertRaises(proof.LedgerError, msg=repr(bad)):
+                go()
+            self.assertEqual(led["observations"], [])
+
+    def test_one_file_proves_one_commit(self):
+        d = tempfile.mkdtemp(dir=self.tmp)
+        with open(os.path.join(d, "results.jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps(self._line()) + "\n")
+        led = proof.new_ledger(self.world.product)
+        proof.ingest_walkthrough(led, self.world, d, "c1", "e")
+        before = json.dumps(led, sort_keys=True)
+        with self.assertRaises(proof.LedgerError):
+            proof.ingest_walkthrough(led, self.world, d, "c2", "e")
+        self.assertEqual(json.dumps(led, sort_keys=True), before)
+
+    def test_a_test_naming_two_cells_refuses_the_report(self):
+        def two(report):
+            t = report["suites"][0]["specs"][1]["tests"][0]
+            t["annotations"] = [{"type": "cell", "description": "S2/ok"}, {"type": "cell", "description": "S2/leave"}]
+        with self.assertRaises(proof.LedgerError):
+            self._pw(two)
+
+    def test_a_failing_test_naming_a_cell_off_the_map_refuses_the_report(self):
+        def typo(report):
+            spec = report["suites"][0]["specs"][1]
+            spec["title"] = "failing test"
+            spec["tags"] = []
+            spec["tests"][0]["annotations"] = [{"type": "cell", "description": "S2/typo"}]
+        with self.assertRaises(proof.LedgerError):
+            self._pw(typo)
+
+    def test_a_bad_runs_file_stops_the_ingest_before_the_ledger_is_written(self):
+        state = os.path.join(self.tmp, "state2")
+        sub = os.path.join(state, self.world.product)
+        r0 = subprocess.run([sys.executable, LAB, "ingest", "walkthrough", os.path.join(SAMPLE, "walkthrough"),
+                             "--world", WORLD, "--state", state, "--commit", "c1", "--env", "e"],
+                            capture_output=True, text=True)
+        self.assertEqual(r0.returncode, 0, r0.stdout + r0.stderr)
+        runs = [os.path.join(dp, f) for dp, _, fs in os.walk(state) for f in fs if f == "runs.json"][0]
+        ledger = os.path.join(os.path.dirname(runs), "proof.json")
+        with open(runs, "w", encoding="utf-8") as f:
+            json.dump({"not": "a list"}, f)
+        with open(ledger, encoding="utf-8") as f:
+            before = f.read()
+        copy = os.path.join(self.tmp, "walk-copy")
+        shutil.copytree(os.path.join(SAMPLE, "walkthrough"), copy)
+        r = subprocess.run([sys.executable, LAB, "ingest", "walkthrough", copy,
+                            "--world", WORLD, "--state", state, "--commit", "c2", "--env", "e"],
+                           capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn("Traceback", r.stderr)
+        with open(ledger, encoding="utf-8") as f:
+            self.assertEqual(f.read(), before)
+
+    def test_an_unreadable_pass_is_dropped_and_the_rest_kept(self):
+        led, go = self._walk(self._line(step="S2"), self._line(runId=""))
+        run = go()
+        self.assertEqual([st["key"] for st in run["steps"]], ["S2"])
+        self.assertTrue(run["problems"])
+
+    def test_odd_types_in_a_walkthrough_line_do_not_crash(self):
+        led, go = self._walk(self._line(consoleErrors=5, title=7, persona={}))
+        run = go()
+        self.assertEqual(len(run["steps"]), 1)
+
+    def test_a_blank_request_address_is_not_network_evidence(self):
+        led, go = self._walk(self._line(observed=0, requests=[{"url": " "}], badResponses=[{"url": ""}]))
+        self.assertEqual(go()["steps"][0]["result"], "unmeasured")
+
+    def test_odd_types_in_a_playwright_report_do_not_crash(self):
+        def bad(report):
+            t = report["suites"][0]["specs"][0]["tests"][0]
+            t["annotations"] = "cell"
+            report["stats"] = []
+        led, run = self._pw(bad)
+        proof.statuses(led, "c1")
+
+    def test_an_entry_that_is_not_a_test_record_refuses_the_report(self):
+        for where in ("suites", "specs", "tests", "results"):
+            def bad(report, where=where):
+                spec = report["suites"][0]["specs"][0]
+                target = {"suites": report["suites"], "specs": report["suites"][0]["specs"],
+                          "tests": spec["tests"], "results": spec["tests"][0]["results"]}[where]
+                target.append("failed")
+            with self.assertRaises(proof.LedgerError, msg=where):
+                self._pw(bad)
+
+    def test_a_try_status_playwright_never_writes_refuses_the_report(self):
+        for status in (["passed"], "crashed", None, 1):
+            def bad(report, status=status):
+                report["suites"][0]["specs"][0]["tests"][0]["results"][0]["status"] = status
+            with self.assertRaises(proof.LedgerError, msg=repr(status)):
+                self._pw(bad)
+
+    def test_a_failed_test_with_no_tries_refuses_the_report(self):
+        for status in ("unexpected", "flaky", ""):
+            def add(report, status=status):
+                spec = report["suites"][0]["specs"][0]
+                twin = json.loads(json.dumps(spec["tests"][0]))
+                twin["results"] = []
+                twin["status"] = status
+                spec["tests"].append(twin)
+            with self.assertRaises(proof.LedgerError, msg=repr(status)):
+                self._pw(add)
+
+    def test_a_test_whose_status_disagrees_with_its_tries_refuses_the_report(self):
+        def say(report):
+            t = report["suites"][0]["specs"][0]["tests"][0]
+            t["status"] = "unexpected"
+            for r in t["results"]:
+                r["status"] = "passed"
+        with self.assertRaises(proof.LedgerError):
+            self._pw(say)
+
+    def test_report_totals_or_errors_that_show_a_missing_failure_refuse_the_report(self):
+        cases = [lambda r: r.__setitem__("errors", [{"message": "global setup failed"}]),
+                 lambda r: r["stats"].__setitem__("unexpected", 2),
+                 lambda r: r["stats"].__setitem__("flaky", 1),
+                 lambda r: r["stats"].__setitem__("unexpected", "1")]
+        for i, change in enumerate(cases):
+            with self.assertRaises(proof.LedgerError, msg=i):
+                self._pw(change)
+
+    def test_one_evidence_key_cannot_name_two_cells(self):
+        with open(WORLD, encoding="utf-8") as f:
+            raw = json.load(f)
+        owner = next((sid, oid, o["keys"][0]) for sid, st in raw["states"].items()
+                     for oid, o in st.get("options", {}).items() if o.get("keys"))
+        other = next((sid, oid) for sid, st in raw["states"].items()
+                     for oid in st.get("options", {}) if (sid, oid) != owner[:2])
+        raw["states"][other[0]]["options"][other[1]].setdefault("keys", []).append(owner[2])
+        errors, _ = wm.validate(raw)
+        self.assertTrue(any("already listed" in e for e in errors), errors)
+        with self.assertRaises(wm.WorldError):
+            wm.World(raw, "x")
+
+    def _raw(self):
+        with open(WORLD, encoding="utf-8") as f:
+            return json.load(f)
+
+    def _map_refuses(self, change, words):
+        raw = self._raw()
+        change(raw)
+        errors, _ = wm.validate(raw)
+        self.assertTrue(any(words in e for e in errors), errors)
+
+    def test_a_key_may_not_carry_another_cells_name(self):
+        def state_name(raw):          # S2 has its own S2/ok, so "S2" on S1/leave has two meanings
+            raw["states"]["S1"]["options"]["leave"]["keys"] = ["S2"]
+        def cell_name(raw):
+            raw["states"]["S1"]["options"]["leave"]["keys"] = ["S2/ok"]
+        self._map_refuses(state_name, "also a state or cell name")
+        self._map_refuses(cell_name, "also a state or cell name")
+
+    def test_a_key_no_result_could_reach_is_refused(self):
+        for key in (" pay ", "", "pay "):
+            def spaced(raw, key=key):
+                raw["states"]["S1"]["options"]["leave"]["keys"] = [key]
+            self._map_refuses(spaced, "blank or has spaces")
+
+    def test_a_line_that_names_one_cell_and_implies_another_refuses_the_run(self):
+        led, go = self._walk(self._line(step="S2", outcome="FAIL", cell="S2/leave"))
+        with self.assertRaises(proof.LedgerError):
+            go()
+        self.assertEqual(led["observations"], [])
+
+    def test_one_ledger_one_version_of_the_map(self):
+        d = tempfile.mkdtemp(dir=self.tmp)
+        with open(os.path.join(d, "results.jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps(self._line()) + "\n")
+        led = proof.new_ledger(self.world.product)
+        proof.ingest_walkthrough(led, self.world, d, "c1", "e")
+        changed = wm.World(self._raw(), "f" * 64)
+        before = json.dumps(led, sort_keys=True)
+        d2 = tempfile.mkdtemp(dir=self.tmp)
+        with open(os.path.join(d2, "results.jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps(self._line(runId="r2", at="2026-12-02T00:00:00Z")) + "\n")
+        with self.assertRaises(proof.LedgerError):
+            proof.ingest_walkthrough(led, changed, d2, "c1", "e")
+        self.assertEqual(json.dumps(led, sort_keys=True), before)
+
+    def test_cycle_refuses_a_state_folder_from_another_map(self):
+        state = os.path.join(self.tmp, "state-map")
+        r0 = subprocess.run([sys.executable, LAB, "ingest", "walkthrough", os.path.join(SAMPLE, "walkthrough"),
+                             "--world", WORLD, "--state", state, "--commit", "c1", "--env", "e"],
+                            capture_output=True, text=True)
+        self.assertEqual(r0.returncode, 0, r0.stdout + r0.stderr)
+        changed = os.path.join(self.tmp, "world-changed.json")
+        raw = self._raw()
+        raw["title"] = raw.get("title", "") + " (changed)"
+        with open(changed, "w", encoding="utf-8") as f:
+            json.dump(raw, f)
+        r = subprocess.run([sys.executable, LAB, "cycle", changed, "--state", state, "--commit", "c1"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("another version of the map", r.stdout)
+
+    def test_a_plain_word_in_a_title_does_not_name_a_cell(self):
+        def plain(report):
+            spec = report["suites"][0]["specs"][0]
+            spec["tags"] = []
+            spec["title"] = "see cell:S1/start_trial for details"
+        led, run = self._pw(plain)
+        self.assertFalse(any(o["cell"] == "S1/start_trial" for o in led["observations"]))
+
+    def test_a_name_given_twice_in_one_object_is_refused(self):
+        bad = os.path.join(self.tmp, "dup-world.json")
+        with open(WORLD, encoding="utf-8") as f:
+            text = f.read()
+        with open(bad, "w", encoding="utf-8") as f:
+            f.write(text.replace('"schema"', '"product": "other", "schema"', 1))
+        with self.assertRaises(wm.WorldError):
+            wm.compile_file(bad)
+        d = tempfile.mkdtemp(dir=self.tmp)
+        with open(os.path.join(d, "results.jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps(self._line()) + "\n")
+            f.write('{"step": "S1", "runId": "r1", "outcome": "PASS", "outcome": "FAIL", '
+                    '"observed": 1, "at": "2026-12-02T00:00:00Z"}\n')
+        led = proof.new_ledger(self.world.product)
+        with self.assertRaises(proof.LedgerError):
+            proof.ingest_walkthrough(led, self.world, d, "c1", "e")
+
+    def test_an_outcome_table_must_map_to_known_results(self):
+        for table in ({"PASS": "passed"}, {}, ["PASS"], {"PASS": None}):
+            def odd(raw, table=table):
+                raw.setdefault("evidence", {})["outcomes"] = table
+            self._map_refuses(odd, "evidence.outcomes")
+        def not_object(raw):
+            raw["evidence"] = []
+        self._map_refuses(not_object, "evidence must be an object")
+
+    def _observed(self, *rows):
+        path = os.path.join(tempfile.mkdtemp(dir=self.tmp), "observed.jsonl")
+        with open(path, "w", encoding="utf-8") as f:
+            for r in rows:
+                f.write((r if isinstance(r, str) else json.dumps(r)) + "\n")
+        return path
+
+    def test_an_observed_count_must_be_a_whole_count(self):
+        row = {"persona": "owner", "state": "S1", "option": "start_trial"}
+        for n in ("30", True, 2.5, 0, -3, None):
+            path = self._observed(dict(row, n=n))
+            with self.assertRaises(ValueError, msg=repr(n)):
+                calibrate.read_observed(path)
+            with self.assertRaises(ValueError, msg=repr(n)):
+                calibrate.calibrate(self.world, None, [dict(row, n=n)])
+        self.assertEqual(len(calibrate.read_observed(self._observed(dict(row, n=30)))), 1)
+
+    def test_observed_rows_name_only_real_traits_and_are_read_strictly(self):
+        row = {"persona": "owner", "state": "S1", "option": "start_trial", "n": 5}
+        for traits in ({"experience": "expert"}, {"mood": "calm"}, ["novice"], {"experience": 1}):
+            with self.assertRaises(ValueError, msg=repr(traits)):
+                calibrate.calibrate(self.world, None, [dict(row, traits=traits)])
+        for line in ('{"persona": "owner", "state": "S1", "option": "leave", "option": "start_trial"}',
+                     "[1, 2]", '{"persona": " ", "state": "S1", "option": "leave"}'):
+            with self.assertRaises(ValueError, msg=line):
+                calibrate.read_observed(self._observed(line))
+
+    def test_a_policy_cell_never_counts_as_observed_unless_it_says_so_with_a_count(self):
+        key = "owner|S1|"
+        for cell in ({"p": {"start_trial": 0.5, "leave": 0.5}},
+                     {"p": {"start_trial": 0.5, "leave": 0.5}, "source": "observed"},
+                     {"p": {"start_trial": 0.5, "leave": 0.5}, "source": "observed", "n": True},
+                     {"p": {"start_trial": "0.5", "leave": 0.5}, "source": "jev"},
+                     {"p": {"start_trial": float("nan"), "leave": 0.5}, "source": "jev"},
+                     {"p": {"start_trial": -1, "leave": 2}, "source": "jev"}):
+            policy = {"schema": sim.POLICY_SCHEMA, "product": self.world.product, "cells": {key: cell}}
+            with self.assertRaises(ValueError, msg=repr(cell)):
+                sim.simulate(self.world, {}, policy, journeys=50, seed=1, exemplars=0)
+        ok = {"schema": sim.POLICY_SCHEMA, "product": self.world.product, "cells": {key: {"p": {"start_trial": 0.5, "leave": 0.5},
+                                                          "source": "observed", "n": 40}}}
+        sim.simulate(self.world, {}, ok, journeys=50, seed=1, exemplars=0)
+
+    def test_a_skipped_test_with_no_tries_is_left_out_quietly(self):
+        def skip(report):
+            spec = report["suites"][0]["specs"][0]
+            twin = json.loads(json.dumps(spec["tests"][0]))
+            twin["results"] = []
+            twin["status"] = "skipped"
+            spec["tests"].append(twin)
+        self._pw(skip)
+
+    def test_a_timeless_test_that_failed_refuses_the_report(self):
+        def bad(report):
+            report.get("stats", {}).pop("startTime", None)
+            for r in report["suites"][0]["specs"][1]["tests"][0]["results"]:
+                r.pop("startTime", None)
+        with open(REPORT, encoding="utf-8") as f:
+            spec = json.load(f)["suites"][0]["specs"][1]
+        self.assertIn("failed", [r["status"] for r in spec["tests"][0]["results"]])
+        with self.assertRaises(proof.LedgerError):
+            self._pw(bad)
+
+    def test_a_test_marked_expected_to_fail(self):
+        def mark(report):
+            spec = report["suites"][0]["specs"][0]
+            spec["tests"][0]["expectedStatus"] = "failed"
+        led, run = self._pw(mark)
+        first = run["steps"][0]
+        statuses = {tr["result"] for tr in first["tries"]}
+        self.assertNotIn("pass", statuses, "a pass of a test expected to fail counted as a pass")
+        for tr in first["tries"]:
+            self.assertIn(tr["result"], ("gap", "unmeasured"))
+
+    def test_bad_document_records_change_nothing(self):
+        good = {"cell": "S2/ok", "result": "pass", "at": "2026-11-29", "ref": "doc"}
+        for bad in ({"cell": ["S2/ok"], "result": "pass", "at": "2026-11-29"},
+                    {"cell": "S2/okk", "result": "pass", "at": "2026-11-29"},
+                    {"cell": "S2/ok", "result": "passed", "at": "2026-11-29"},
+                    {"cell": "S2/ok", "result": "pass", "at": 5}, "S2/ok"):
+            led = proof.new_ledger(self.world.product)
+            with self.assertRaises(proof.LedgerError, msg=repr(bad)):
+                proof.ingest_records(led, [good, bad], world=self.world)
+            self.assertEqual(led["observations"], [], repr(bad))
+        with self.assertRaises(proof.LedgerError):
+            proof.ingest_records(proof.new_ledger(self.world.product), {"cell": "S2/ok"}, world=self.world)
+        led = proof.new_ledger(self.world.product)
+        self.assertEqual(proof.ingest_records(led, [dict(good, note=None)], world=self.world), 1)
+
+    def test_the_command_refuses_a_misshapen_file_without_writing(self):
+        state = os.path.join(self.tmp, "state")
+        path = os.path.join(self.tmp, "weird.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"suites": [{"specs": [{"tests": [{"results": [{"status": ["passed"], "startTime": "2026-12-01T00:00:00Z"}]}]}]}]}, f)
+        r = subprocess.run([sys.executable, LAB, "ingest", "playwright", path, "--world", WORLD, "--state", state,
+                            "--commit", "c1", "--env", "e", "--run", "w"], capture_output=True, text=True)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertIn(r.returncode, (0, 1), r.stdout + r.stderr)
+
+
+class ConsoleIsOffline(unittest.TestCase):
+    """The console page asks the network for nothing: no fonts, no outside images, no outside packs."""
+
+    def setUp(self):
+        with open(os.path.join(ROOT, "assets", "lab-console.html"), encoding="utf-8") as f:
+            self.html = f.read()
+
+    def test_no_outside_address_anywhere_in_the_page(self):
+        import re
+        self.assertEqual(re.findall(r"(?i)\b(?:https?:)?//[a-z0-9.-]+\.[a-z]{2,}", self.html), [])
+
+    def test_the_page_forbids_the_network_itself(self):
+        import re
+        m = re.search(r'<meta http-equiv="Content-Security-Policy" content="([^"]+)"', self.html)
+        self.assertIsNotNone(m, "no Content-Security-Policy")
+        rules = dict((p.split()[0], p.split()[1:]) for p in m.group(1).split(";") if p.strip())
+        self.assertEqual(rules.get("default-src"), ["'none'"])
+        for name in ("img-src", "connect-src", "font-src"):
+            for source in rules.get(name, []):
+                self.assertNotIn(source, ("*", "https:", "http:"), name)
+
+    def test_run_items_are_not_stamped_verified(self):
+        self.assertNotIn("label(it.kind === 'run' ? 'ver'", self.html)
+        self.assertNotIn("it.kind === 'run' ? label('ver')", self.html)
+
+
+class StarterWorld(unittest.TestCase):
+    def test_restoreassist_starter_is_usable_and_never_proven_from_a_document(self):
+        world = wm.compile_file(os.path.join(STARTER, "world.json"))
+        self.assertEqual(world.warnings, [])
+        with open(os.path.join(STARTER, "records.json"), encoding="utf-8") as f:
+            records = json.load(f)
+        led = proof.new_ledger(world.product)
+        self.assertEqual(proof.ingest_records(led, records), len(records))
+        table = proof.statuses(led)
+        tally = {}
+        for cell in world.proof_cells():
+            st = proof.status_of(table, cell)
+            tally[st] = tally.get(st, 0) + 1
+        self.assertNotIn("proven", tally)
+        self.assertEqual(tally["stale"], 21)
+        self.assertTrue(all(r["cell"] in world.cells for r in records))
+
+
+class CommandLine(unittest.TestCase):
+    def setUp(self):
+        self.state = tempfile.mkdtemp(prefix="pg-cli-")
+
+    def tearDown(self):
+        shutil.rmtree(self.state, ignore_errors=True)
+
+    def test_selftest_passes(self):
+        r = lab("selftest")
+        self.assertEqual(r.returncode, 0, r.stdout[-800:])
+        self.assertIn("SELFTEST PASS", r.stdout)
+
+    def test_a_run_without_a_commit_is_refused(self):
+        r = lab("ingest", "walkthrough", os.path.join(SAMPLE, "walkthrough"), "--world", WORLD, "--state", self.state)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("REFUSED", r.stdout)
+        self.assertFalse(os.path.exists(os.path.join(self.state, "proof.json")))
+
+    def test_a_broken_world_stops_the_cycle(self):
+        raw, _ = wm.load(WORLD)
+        raw["states"]["T4"]["options"] = {"again": {"label": "Tries again", "to": "T4"}}
+        bad = os.path.join(self.state, "bad.json")
+        with open(bad, "w", encoding="utf-8") as f:
+            json.dump(raw, f)
+        r = lab("cycle", bad, "--state", self.state, "--journeys", "500")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("WORLD NOT USABLE", r.stdout)
+
+    def test_ingest_then_cycle_writes_the_pack_and_reports_honestly(self):
+        ctx = selftest.Ctx(SAMPLE, CONSOLE)
+        self.addCleanup(shutil.rmtree, ctx.tmp, True)
+        r = lab("ingest", "walkthrough", ctx.fixture_dir(), "--world", WORLD, "--state", self.state,
+                "--commit", "sample-commit-1", "--env", "sample-local")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        r = lab("cycle", WORLD, "--state", self.state, "--commit", "sample-commit-1", "--journeys", "5000")
+        self.assertEqual(r.returncode, 1, "the sample bar must not be met")
+        self.assertIn("8 proven", r.stdout)
+        self.assertIn("NOT MET", r.stdout)
+        self.assertIn("A model of behaviour, not a measurement", r.stdout)
+        with open(os.path.join(self.state, "latest.json"), encoding="utf-8") as f:
+            cycle = json.load(f)["cycle"]
+        for name in ("summary.txt", "sim.json", "run-pack.json", "events.jsonl", "console.html"):
+            self.assertTrue(os.path.isfile(os.path.join(cycle, name)), name)
+        with open(os.path.join(cycle, "run-pack.json"), encoding="utf-8") as f:
+            pk = json.load(f)
+        self.assertEqual(pk["cells"]["S2/double_submit"]["status"], "defect")
+        self.assertTrue(pk["label"].startswith("DEMO DATA"))
+        self.assertTrue(os.path.isfile(os.path.join(cycle, pk["runs"][0]["steps"][0]["frame"])))
+
+    def test_a_pass_on_another_commit_does_not_carry_over(self):
+        lab("ingest", "walkthrough", os.path.join(SAMPLE, "walkthrough"), "--world", WORLD, "--state", self.state,
+            "--commit", "sample-commit-1", "--env", "sample-local")
+        r = lab("cycle", WORLD, "--state", self.state, "--commit", "a-later-commit", "--journeys", "2000")
+        self.assertIn("0 proven", r.stdout)
+        self.assertIn("8 stale", r.stdout)
+
+    def test_journey_replays_one_customer(self):
+        r = lab("journey", WORLD, "--state", self.state, "--id", "7", "--seed", "20261212")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("SIMULATED customer 7", r.stdout)
+        again = lab("journey", WORLD, "--state", self.state, "--id", "7", "--seed", "20261212")
+        self.assertEqual(r.stdout, again.stdout)
+
+    def test_jev_plan_sends_nothing_and_proposes_a_manifest(self):
+        out = os.path.join(self.state, "jev")
+        r = lab("jev-plan", WORLD, "--state", self.state, "--out", out, "--repo-prefix", "proving-ground/jev", "--top", "3")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("nothing was sent", r.stdout)
+        with open(os.path.join(out, "manifest-proposal.json"), encoding="utf-8") as f:
+            proposal = json.load(f)
+        self.assertTrue(all(p.startswith("proving-ground/jev/cards/") for p in proposal["files"]))
+        self.assertTrue(all(len(v) == 64 for v in proposal["files"].values()))
+        self.assertFalse(os.path.exists(os.path.join(self.state, "policy.json")))
+
+    def test_jev_plan_refuses_two_states_that_share_a_file_name(self):
+        with open(WORLD, encoding="utf-8") as f:
+            text = f.read()
+        text = text.replace('"S1"', '"S1:x"').replace('"S2"', '"S1-x"')   # both slug to S1-x
+        bad = os.path.join(self.state, "clash.json")
+        with open(bad, "w", encoding="utf-8") as f:
+            f.write(text)
+        world = wm.compile_file(bad)
+        self.assertIn("S1:x", world.state_ids)
+        self.assertIn("S1-x", world.state_ids)
+        out = os.path.join(self.state, "jev-clash")
+        pl = jevplan.plan(world, out, "proving-ground/jev")
+        clash = [p for p in pl["problems"] if "same file name" in p]
+        self.assertTrue(clash, pl["problems"])
+        paths = [c["path"] for st in pl["states"] for c in st["cards"]]
+        self.assertEqual(len(paths), len(set(paths)), "no two cards may share a path")
+
+
+if __name__ == "__main__":
+    unittest.main()

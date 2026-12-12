@@ -46,7 +46,7 @@ class PublishFixture(unittest.TestCase):
         self.addCleanup(os.chdir, self.original_cwd)
         self.receipt = dict(head_sha=HEAD, base_sha=BASE, reviewer_agent="cursor",
                             review_report_sha256="f" * 64,
-                            tests=[{"command": "true", "exit_code": 0}])  # as issue records
+                            tests=[{"command": "test -d .", "exit_code": 0}])  # as issue records
         self.requirements = [{"context": "tests", "app_id": 7},
                              {"context": CONTEXT, "app_id": None}]
         self.statuses = []

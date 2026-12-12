@@ -545,7 +545,7 @@ class NodeBeforeAnyLock(Fixture):
 
     def args(self) -> argparse.Namespace:
         return argparse.Namespace(primary_agent="claude", review_report=str(self.review),
-                                  test=["true"], expect_branch=None, heavy_lock=self.lock,
+                                  test=["test -d ."], expect_branch=None, heavy_lock=self.lock,
                                   lock_timeout=600.0, affected_tests=False, full_command=None,
                                   held_heavy_lock=None)
 

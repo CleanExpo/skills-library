@@ -346,18 +346,18 @@ class RecordedResultsAreAlwaysRead(ReceiptFixture):
     BAD = {
         "missing": None,
         "empty": [],
-        "not a list": {"command": "true", "exit_code": 0},
+        "not a list": {"command": "test -d .", "exit_code": 0},
         "not objects": ["true"],
         "no command": [{"exit_code": 0}],
         "blank command": [{"command": "  ", "exit_code": 0}],
         "command is not text": [{"command": 7, "exit_code": 0}],
-        "no exit code": [{"command": "true"}],
-        "failed": [{"command": "true", "exit_code": 1}],
-        "exit code is text": [{"command": "true", "exit_code": "0"}],
-        "exit code is false": [{"command": "true", "exit_code": False}],
-        "exit code is a float": [{"command": "true", "exit_code": 0.0}],
-        "second one failed": [{"command": "true", "exit_code": 0},
-                              {"command": "true", "exit_code": 1}],
+        "no exit code": [{"command": "test -d ."}],
+        "failed": [{"command": "test -d .", "exit_code": 1}],
+        "exit code is text": [{"command": "test -d .", "exit_code": "0"}],
+        "exit code is false": [{"command": "test -d .", "exit_code": False}],
+        "exit code is a float": [{"command": "test -d .", "exit_code": 0.0}],
+        "second one failed": [{"command": "test -d .", "exit_code": 0},
+                              {"command": "test -d .", "exit_code": 1}],
     }
 
     def test_bad_results_refuse_on_every_caller(self):
@@ -368,10 +368,19 @@ class RecordedResultsAreAlwaysRead(ReceiptFixture):
                     with self.assertRaisesRegex(ValueError, "missing or failed tests"):
                         self.verify(rerun_tests=rerun, published=[WORK])
 
+    def test_a_recorded_no_op_refuses_on_every_caller(self):
+        # A receipt issued before RA-7255 may carry `true`; verify reads it and refuses.
+        for command in ("true", ":", "exit 0"):
+            for rerun in (True, False):
+                with self.subTest(command, rerun_tests=rerun):
+                    self.rewrite(tests=[{"command": command, "exit_code": 0}])
+                    with self.assertRaisesRegex(ValueError, "cannot fail"):
+                        self.verify(rerun_tests=rerun, published=[WORK])
+
     def test_a_good_list_passes_on_every_caller(self):
         for rerun in (True, False):
             with self.subTest(rerun_tests=rerun):
-                self.rewrite(tests=[{"command": "true", "exit_code": 0}] * 2)
+                self.rewrite(tests=[{"command": "test -d .", "exit_code": 0}] * 2)
                 rc, out = self.verify(rerun_tests=rerun, published=[WORK])
                 self.assertEqual(rc, 0, out)
 

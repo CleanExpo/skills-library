@@ -148,7 +148,7 @@ class Fixture:
             "primary_agent": "claude", "reviewer_agent": "codex",
             "reviewer_session_id": "independent", "review_report_path": str(review_path),
             "review_report_sha256": hashlib.sha256(review_path.read_bytes()).hexdigest(),
-            "tests": [{"command": "true", "exit_code": 0}],
+            "tests": [{"command": "test -d .", "exit_code": 0}],
             "ci_mirror": {"report_path": str(mirror_path), "verdict": "PASS",
                           "report_sha256": hashlib.sha256(mirror_path.read_bytes()).hexdigest()},
             "issued_at": datetime.now(timezone.utc).isoformat(),

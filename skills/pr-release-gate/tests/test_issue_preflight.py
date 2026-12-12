@@ -222,7 +222,7 @@ class IssuePreflightTests(unittest.TestCase):
         done = subprocess.run(
             [sys.executable, str(ROOT / "scripts" / "pr_release_gate.py"), "preflight",
              "--primary-agent", "claude", "--review-report", str(self.review),
-             "--test", "true", "--expect-branch", "ra-9999-other"],
+             "--test", "test -d .", "--expect-branch", "ra-9999-other"],
             cwd=self.repo, text=True, capture_output=True)
         self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
         self.assertIn("ra-9999-other", done.stderr)
@@ -233,6 +233,31 @@ class IssuePreflightTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaisesRegex(ValueError, "verification failed"):
                 gate.run_tests(Path(tmp), [{"command": "false | cat", "exit_code": 0}])
+
+    # RA-7254 leftover / RA-7255: a --test that cannot fail is not verification.
+    NO_OPS = ["true", " true ", ":", "exit 0", "exit  0 ", "exit", "true;", "  ; : ;", "",
+              "   ", "\t\n"]
+
+    def test_a_test_command_that_cannot_fail_is_refused_before_queueing(self):
+        for command in self.NO_OPS:
+            with self.subTest(command=command):
+                with self.assertRaises(ValueError):
+                    gate.issue(self.args(test=[command]))
+                self.assertEqual(self.queued, [], "queued on the heavy lock before refusing")
+
+    def test_a_no_op_beside_a_real_test_is_still_refused(self):
+        self.refused_before_queueing(self.args(test=["test -d .", "true"]), "cannot fail")
+
+    def test_a_no_op_never_runs_and_is_named(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError, "cannot fail"):
+                gate.run_tests(Path(tmp), [{"command": "true", "exit_code": 0}])
+
+    def test_control_real_commands_that_look_like_no_ops_are_not_refused(self):
+        # The list is exact: `true | cat` and `test -d .` run; only the bare no-ops refuse.
+        gate.check_recorded_tests([{"command": "true | cat", "exit_code": 0},
+                                   {"command": "test -d .", "exit_code": 0},
+                                   {"command": "exit 1 || true", "exit_code": 0}])
 
     def test_control_a_pipeline_that_succeeds_still_passes(self):
         with tempfile.TemporaryDirectory() as tmp:

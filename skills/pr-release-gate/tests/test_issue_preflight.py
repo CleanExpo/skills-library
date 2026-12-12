@@ -259,6 +259,21 @@ class IssuePreflightTests(unittest.TestCase):
                                    {"command": "test -d .", "exit_code": 0},
                                    {"command": "exit 1 || true", "exit_code": 0}])
 
+    def test_chained_or_commented_no_ops_are_refused(self):
+        # RA-9097: `true && true` and `true # placeholder` cannot fail either.
+        for command in ("true && true", "true # placeholder", "true;true", ": || true",
+                        "true ; exit 0", "TRUE && :", "true && true # still nothing",
+                        "# only a comment", "true;"):
+            with self.subTest(command=command):
+                with self.assertRaisesRegex(ValueError, "cannot fail"):
+                    gate.check_recorded_tests([{"command": command, "exit_code": 0}])
+
+    def test_control_a_chain_with_a_real_part_is_not_refused(self):
+        for command in ("pytest -q; true", "true && pytest -q", "pytest -q || true",
+                        "test -d . # real check", "exit 1 || true"):
+            with self.subTest(command=command):
+                gate.check_recorded_tests([{"command": command, "exit_code": 0}])
+
     def test_control_a_pipeline_that_succeeds_still_passes(self):
         with tempfile.TemporaryDirectory() as tmp:
             gate.run_tests(Path(tmp), [{"command": "true | cat", "exit_code": 0}])

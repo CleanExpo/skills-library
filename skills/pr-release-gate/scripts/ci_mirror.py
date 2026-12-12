@@ -3150,7 +3150,15 @@ def links_escape(tree: Path) -> bool:
     for dirpath, dirnames, filenames in os.walk(tree):
         for name in dirnames + filenames:
             entry = os.path.join(dirpath, name)
-            if os.path.islink(entry) and os.path.commonpath([root, os.path.realpath(entry)]) != root:
+            if not os.path.islink(entry):
+                continue
+            try:
+                inside = os.path.commonpath([root, os.path.realpath(entry)]) == root
+            except ValueError:
+                # Windows: a link to another drive shares no root with the copy, so
+                # commonpath raises. That link is outside the tree (PR 390 review).
+                inside = False
+            if not inside:
                 return True
     return False
 

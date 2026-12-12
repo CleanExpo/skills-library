@@ -16,6 +16,7 @@ Run: python hooks/Stop/test_05_fleet_probe_lf.py
 import importlib.util
 import os
 import pathlib
+import shlex
 import shutil
 import subprocess
 import sys
@@ -109,14 +110,26 @@ else:
     # test failed for a reason outside the probe's logic. Point those roots at an empty
     # folder: the test checks the probe's logic, not the speed of one machine's drives.
     # The slow walk itself is tracked on its own card.
-    empty_root = pathlib.Path(tempfile.mkdtemp(prefix="cv-no-volumes-")).as_posix()
+    # The folder name holds "$x" on purpose: the path must reach the shell as data, never as
+    # shell syntax (PR 390 review). shlex.quote gives the shell the path as one literal word.
+    empty_root = pathlib.Path(tempfile.mkdtemp(prefix="cv-no-volumes-$x-")).as_posix()
+    empty_word = shlex.quote(empty_root)
+    for sh in shells:
+        said = real_run([sh, "-c", "printf %s " + empty_word], capture_output=True, timeout=30)
+        check(said.stdout.decode("utf-8", "replace") == empty_root,
+              f"{os.path.basename(sh)} reads the test folder path literally")
     volume_roots = ('"/Volumes/Mini Mini 2T Storage/code"',
                     '"/Volumes/Mini Mini 2T Storage/worktrees"', '"/Volumes/Storage Unit"')
     probe_text = cv.FLEET_SHA_PROBE
     for root in volume_roots:
         check(probe_text.count(root) == 1, f"the probe walks {root} (so the test can replace it)")
-        probe_text = probe_text.replace(root, f'"{empty_root}"')
+        probe_text = probe_text.replace(root, empty_word)
     check("/Volumes/" not in probe_text, "the test probe walks no real drive")
+    if "/Volumes/" in probe_text:
+        # A probe that still names a real drive is not run: walking it can outlast the
+        # 120 s limit and hide every check after it (PR 390 review).
+        print(f"FAIL: fleet probe and home scan ({len(failures)} failing; probe not run)")
+        sys.exit(1)
 
     for sh in shells:
         name = os.path.basename(sh)

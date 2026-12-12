@@ -69,6 +69,23 @@ class NodeSearchFindsNvmWindows(unittest.TestCase):
                 found = gate.installed_nodes()
         self.assertIn(((22, 1, 0), exe.resolve().parent), found)
 
+    def test_nvm_home_holding_glob_brackets_is_still_searched(self):
+        # PR 390 review: a set NVM_HOME such as C:\tools\[node] was read as glob syntax, so
+        # the Node 22 inside it was missed. Only the folder is escaped; v* stays a wildcard.
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "[node]"
+            exe = home / "v22.1.0" / "node.exe"
+            exe.parent.mkdir(parents=True)
+            exe.write_text("")
+
+            def fake_run(argv, **_kw):
+                return subprocess.CompletedProcess(argv, 0, stdout="v22.1.0\n", stderr="")
+
+            with mock.patch.dict(os.environ, {"NVM_HOME": str(home)}), \
+                    mock.patch.object(gate.subprocess, "run", side_effect=fake_run):
+                found = gate.installed_nodes()
+        self.assertIn(((22, 1, 0), exe.resolve().parent), found)
+
     def test_unset_nvm_home_searches_nothing_literal(self):
         calls: list[str] = []
         real_glob = __import__("glob").glob
@@ -166,6 +183,22 @@ class BrowserCopyOnWindows(unittest.TestCase):
             self.assertIsNone(dest, "a cache holding a junction gives the job no browser")
             self.assertEqual(list(home.rglob("secret.txt")), [],
                              "nothing behind the junction is copied into the job")
+
+    def test_a_link_to_another_drive_counts_as_escaping(self):
+        # PR 390 review: on Windows a link from C: to D: made os.path.commonpath raise
+        # ValueError ("Paths don't have the same drive"), which crashed the whole mirror. A
+        # link that cannot share a root with the copy is outside it, so it escapes.
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Path(tmp) / "tree"
+            tree.mkdir()
+            (tree / "link").write_text("")
+
+            def no_common_root(paths):
+                raise ValueError("Paths don't have the same drive")
+
+            with mock.patch.object(ci_mirror.os.path, "islink", lambda p: Path(p).name == "link"), \
+                    mock.patch.object(ci_mirror.os.path, "commonpath", no_common_root):
+                self.assertTrue(ci_mirror.links_escape(tree))
 
     def _without_isjunction(self):
         """Python before 3.12 (GitHub's estate-checks run 3.11) has no os.path.isjunction."""

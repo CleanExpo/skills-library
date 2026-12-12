@@ -2880,7 +2880,9 @@ def installed_nodes() -> list[tuple[tuple[int, ...], Path]]:
             value = os.environ.get(name)
             if not value:
                 continue
-            expanded = os.path.join(value, rest)
+            # The folder is data: escape it so a name such as "[node]" is not read as glob
+            # syntax; `rest` keeps its v* wildcard (PR 390 review).
+            expanded = os.path.join(glob.escape(value), rest)
         else:
             expanded = os.path.expanduser(pattern)
         for binary in glob.glob(expanded):

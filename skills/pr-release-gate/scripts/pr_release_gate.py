@@ -3299,6 +3299,17 @@ def disk_floor_problem(paths: list[Path]) -> tuple[float, str | None]:
     return free, None
 
 
+def _last_byte(fd: int, path: Path, size: int) -> bytes:
+    """The ledger's final byte. Python on Windows has no os.pread, and every receipt failed
+    there with "module 'os' has no attribute 'pread'" (UNI-3895). There the byte is read
+    through a separate read-only handle, so the append descriptor's position never moves."""
+    if hasattr(os, "pread"):
+        return os.pread(fd, 1, size - 1)
+    with open(path, "rb") as handle:
+        handle.seek(size - 1)
+        return handle.read(1)
+
+
 def append_ledger(line: dict) -> Path:
     """Append one line to STATE_DIR/ledger.jsonl and never rewrite an earlier one.
 
@@ -3312,10 +3323,12 @@ def append_ledger(line: dict) -> Path:
     fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o600)
     try:
         # The open mode only applies when the file is created; an existing ledger keeps
-        # whatever it had, and the line carries the receipt signature.
-        os.fchmod(fd, 0o600)
+        # whatever it had, and the line carries the receipt signature. Windows has no
+        # os.fchmod before Python 3.13, and a Unix mode means little there (UNI-3895).
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
         size = os.fstat(fd).st_size
-        if size and os.pread(fd, 1, size - 1) != b"\n":
+        if size and _last_byte(fd, path, size) != b"\n":
             data = b"\n" + data
         written = os.write(fd, data)
         if written != len(data):

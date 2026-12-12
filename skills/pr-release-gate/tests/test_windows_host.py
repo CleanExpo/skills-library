@@ -21,7 +21,9 @@ only on Windows.
 """
 from __future__ import annotations
 
+import contextlib
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -240,6 +242,81 @@ class BrowserCopyOnWindows(unittest.TestCase):
                 dest = ci_mirror.clone_browsers(str(src), str(home), "win32", environ={})
             self.assertIsNone(dest, "a junction found by its reparse tag refuses the copy")
             self.assertEqual(list(home.rglob("secret.txt")), [])
+
+
+@contextlib.contextmanager
+def _os_without(*names):
+    """Run with these os functions absent, as on Windows (no os.pread; no os.fchmod before
+    Python 3.13). Restored afterwards."""
+    saved = {n: getattr(os, n) for n in names if hasattr(os, n)}
+    for n in saved:
+        delattr(os, n)
+    try:
+        yield
+    finally:
+        for n, fn in saved.items():
+            setattr(os, n, fn)
+
+
+class LedgerAppendOnWindows(unittest.TestCase):
+    """UNI-3895: append_ledger read the last byte with os.pread, so on Windows every `issue`
+    refused with "module 'os' has no attribute 'pread'" and no receipt could be issued."""
+
+    def test_torn_tail_is_repaired_without_pread_or_fchmod(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            ledger = state / "ledger.jsonl"
+            ledger.write_bytes(b'{"a": 1}')  # a killed run left a line with no newline
+            with mock.patch.object(gate, "STATE_DIR", state), _os_without("pread", "fchmod"):
+                gate.append_ledger({"b": 2})
+                gate.append_ledger({"c": 3})
+            self.assertEqual(ledger.read_bytes().decode().splitlines(),
+                             ['{"a": 1}', '{"b": 2}', '{"c": 3}'])
+
+
+class CodexPreflightOnWindows(unittest.TestCase):
+    """UNI-3876: Codex on Windows runs commands in PowerShell, and the preflight asked it for a
+    POSIX line. Nothing was made, no tool was listed, and no PC review could start."""
+
+    TOOLS_OUT = ("C:\\Program Files\\nodejs\\node.exe\r\n"
+                 "C:\\Users\\x\\AppData\\Local\\Microsoft\\WindowsApps\\python3.exe\r\n"
+                 "C:\\Program Files\\Git\\cmd\\git.exe\r\n")
+
+    def test_win32_prompt_is_powershell(self):
+        prompt = ir._preflight_prompt("abc123", platform="win32")
+        self.assertIn("ONE PowerShell command", prompt)
+        for posix_only in ("&&", "command -v", '"$TMPDIR/'):
+            self.assertNotIn(posix_only, prompt)
+        self.assertIn('"$env:TMPDIR\\preflight-abc123"', prompt)
+        self.assertIn('"$env:TMPDIR\\tools-abc123.txt"', prompt)
+        for tool in ir.CODEX_PREFLIGHT_TOOLS:
+            self.assertIn(f"'{tool}'", prompt)
+
+    def test_posix_prompt_is_unchanged(self):
+        prompt = ir._preflight_prompt("abc123", platform="darwin")
+        self.assertIn('mkdir "$TMPDIR/preflight-abc123" && node -e', prompt)
+        self.assertIn(f'for t in {" ".join(ir.CODEX_PREFLIGHT_TOOLS)}; do command -v "$t"', prompt)
+
+    def test_windows_tool_paths_read_as_tool_names(self):
+        names = ir._preflight_tool_names(self.TOOLS_OUT, platform="win32")
+        self.assertEqual(sorted(names), sorted(ir.CODEX_PREFLIGHT_TOOLS))
+        self.assertEqual(ir._preflight_tool_names("/usr/bin/node\n/usr/bin/git\n", platform="linux"),
+                         ["node", "git"])
+
+    @unittest.skipUnless(sys.platform == "win32" and shutil.which("powershell")
+                         and shutil.which("node"), "real PowerShell and Node only")
+    def test_the_powershell_line_really_makes_the_files(self):
+        prompt = ir._preflight_prompt("real01", platform="win32")
+        command = prompt.split("\n\n")[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, TMPDIR=tmp, TEMP=tmp, TMP=tmp)
+            subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", command],
+                           env=env, capture_output=True, timeout=120, stdin=subprocess.DEVNULL)
+            root = Path(tmp)
+            self.assertTrue((root / "preflight-real01").is_dir())
+            self.assertTrue([p for p in root.iterdir() if p.name.startswith("node-")])
+            listed = ir._preflight_tool_names((root / "tools-real01.txt").read_text(), "win32")
+            self.assertIn("node", listed)
 
 
 if __name__ == "__main__":

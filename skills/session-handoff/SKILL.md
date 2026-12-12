@@ -117,7 +117,8 @@ card, not only into §7 (`/resume-from-handoff` step 0e gives the card fields).
 
 **Release the handoff you resumed from.** Once the next handoff is saved, run
 `python3 ~/.claude/skills/resume-from-handoff/scripts/handoff_claim.py release <old-handoff-file>`
-(only the holder can; "NO_CLAIM" is fine). Do it after the save succeeds, never before.
+(only the holder can; "NO_CLAIM" is fine; add `--session <id>` if you claimed with one). Do it
+after the save succeeds, never before.
 
 End with: `Handoff complete. Next safe action: <one sentence>.`
 

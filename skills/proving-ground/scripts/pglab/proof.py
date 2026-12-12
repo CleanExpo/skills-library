@@ -18,17 +18,24 @@ Statuses, from strongest to weakest evidence that the cell works:
 """
 from __future__ import annotations
 
+import copy
 import datetime
 import hashlib
-import json
 import os
 import re
 
+from . import shapes
+
 SCHEMA = "proving-ground.proof/1"
-RESULTS = ("pass", "fail", "gap", "unmeasured")
+LANE = "L3"             # the lane every ingest here records: a run of the real product
+MEASURED = ("pass", "fail", "gap")           # a result that says what the product did
+RESULTS = MEASURED + ("unmeasured",)
+FAILING = ("fail", "gap")                    # a result that says the product did not do it
 BASES = ("run", "document")
+# One owner for the status vocabulary. sim.py numbers these in this order; it asserts that it does.
 STATUSES = ("proven", "flaky", "stale", "unmeasured", "untested", "gap", "defect")
 UNKNOWN = ("flaky", "stale", "unmeasured", "untested")     # neither proven nor known broken
+BROKEN = ("gap", "defect")                                 # known not to work
 
 # Default vocabulary of the RestoreAssist three-persona walkthrough (e2e/walkthrough/recorder.ts).
 # A world may replace it under evidence.outcomes.
@@ -49,23 +56,20 @@ def new_ledger(product):
 def load(path, product=None):
     if not path or not os.path.exists(path):
         return new_ledger(product or "")
-    with open(path, encoding="utf-8") as f:
-        try:
-            led = json.load(f, object_pairs_hook=_strict)
-        except ValueError as e:
-            raise LedgerError(f"{path} cannot be read ({e})")
+    try:
+        led = shapes.load_json_bytes(path)[0]
+    except ValueError as e:
+        raise LedgerError(f"{path} cannot be read ({e})")
     if not isinstance(led, dict) or led.get("schema") != SCHEMA or not isinstance(led.get("observations"), list):
         raise LedgerError(f"{path} is not a {SCHEMA} ledger")
     if product and led.get("product") not in ("", product):
         raise LedgerError(f"{path} belongs to product {led.get('product')!r}, not {product!r}")
-    if "world_sha256" in led and not _text(led["world_sha256"]):
+    if "world_sha256" in led and not shapes.text(led["world_sha256"]):
         raise LedgerError(f"{path}: world_sha256 must be text")
     for i, o in enumerate(led["observations"], 1):
         if not isinstance(o, dict):
             raise LedgerError(f"{path}: observation {i} is not an object")
-        problem = _inadmissible(o.get("cell"), o.get("result"), o.get("basis"), o.get("at"), o.get("ref"),
-                                o.get("run", ""), o.get("commit", ""), o.get("env", ""), o.get("note", ""),
-                                o.get("lane", ""), o.get("source", ""), saved=True)
+        problem = _inadmissible(o, saved=True)
         if problem:
             raise LedgerError(f"{path}: observation {i}: {problem}; the ledger was changed by hand "
                               "or is damaged, so nothing is read from it")
@@ -74,38 +78,18 @@ def load(path, product=None):
 
 def save(led, path):
     tmp = f"{path}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(led, f, indent=1, sort_keys=True)
-        f.write("\n")
+    shapes.dump_json(led, tmp, sort_keys=True)
     os.replace(tmp, path)
 
 
 # ---------------------------------------------------------------- reading untrusted values
-# Source files are untrusted JSON of any type. Every value read from one goes through these, so
+# Source files are untrusted JSON of any type. Every value read from one goes through `shapes`, so
 # a wrong type can never count as evidence, flip a result or crash after the ledger is written.
-def _text(x):
-    """A non-blank string, stripped; anything else is ''."""
-    return x.strip() if isinstance(x, str) and x.strip() else ""
-
-
-def _items(x):
-    """The dict entries of a list; anything else is []."""
-    return [d for d in x if isinstance(d, dict)] if isinstance(x, list) else []
-
-
-def _obj(x):
-    return x if isinstance(x, dict) else {}
-
-
-def _whole(x):
-    """A whole number from a source file. True and False are not counts, though Python's bool is
-    an int; every count or code read from a record goes through here."""
-    return isinstance(x, int) and not isinstance(x, bool)
 
 
 def _when(x):
     """An ISO 8601 date or date-time as an aware datetime (no zone means UTC), else None."""
-    t = _text(x)
+    t = shapes.text(x)
     if not t:
         return None
     try:
@@ -124,9 +108,12 @@ def _order(o):
     return _when(o.get("at")) or _NEVER
 
 
-def _inadmissible(cell, result, basis, at, ref, run, commit, env, note, lane, source, saved=False):
-    """The one rule for what an observation must hold, used when one is added and when a saved
-    ledger is read back, so an edited ledger can never hold what add() would refuse."""
+def _inadmissible(obs, saved=False):
+    """The one rule for what an observation (a dict) must hold, used when one is added and when a
+    saved ledger is read back, so an edited ledger can never hold what add() would refuse."""
+    cell, result, basis, at, ref = (obs.get(k) for k in ("cell", "result", "basis", "at", "ref"))
+    run, commit, env, lane, source = (obs.get(k, "") for k in ("run", "commit", "env", "lane", "source"))
+    note = obs.get("note", "")
     if not isinstance(result, str) or result not in RESULTS:
         return f"result {result!r} is not one of {RESULTS}"
     if not isinstance(basis, str) or basis not in BASES:
@@ -136,18 +123,17 @@ def _inadmissible(cell, result, basis, at, ref, run, commit, env, note, lane, so
     if basis == "run" and not (run and commit):
         return ("a run observation needs a run id and the commit it ran against; "
                 "evidence that cannot be tied to a commit proves no release")
-    if not _when(at) or not _text(ref):
+    if not _when(at) or not shapes.text(ref):
         return ("an observation needs a time (at, an ISO 8601 date or date-time) and a "
                 "reference (ref) to its evidence")
-    if not _text(cell) or not isinstance(note, str):
+    if not shapes.text(cell) or not isinstance(note, str):
         return "an observation needs a cell name, and its note must be text"
     if basis == "run" and not source and not saved:
         return "a run observation needs its source record (a line or a try in the evidence file)"
     return ""
 
 
-def add(led, cell, result, basis, at, ref, run="", commit="", env="", note="", lane="", extra=None,
-        source=""):
+def add(led, cell, result, basis, at, ref, run="", commit="", env="", note="", lane="", source=""):
     """Append one observation. Returns False when this exact source record is already there.
 
     The single admission point for evidence. Every observation names the record it came from:
@@ -156,13 +142,12 @@ def add(led, cell, result, basis, at, ref, run="", commit="", env="", note="", l
     always two observations, whatever their time or result, so a failure can never be folded
     into a pass. A run observation must name its source record.
     """
-    problem = _inadmissible(cell, result, basis, at, ref, run, commit, env, note, lane, source)
+    obs = {"cell": cell, "result": result, "basis": basis, "at": at, "ref": ref, "run": run,
+           "commit": commit, "env": env, "note": note, "lane": lane, "source": source}
+    problem = _inadmissible(obs)
     if problem:
         raise LedgerError(problem)
-    obs = {"cell": cell, "result": result, "basis": basis, "at": at, "ref": ref, "run": run,
-           "commit": commit, "env": env, "note": note[:500], "lane": lane, "source": source}
-    if extra:
-        obs.update(extra)
+    obs["note"] = note[:500]
     for o in led["observations"]:
         if (o["cell"], o["basis"], o.get("run", ""), o["ref"]) != (cell, basis, run, ref):
             continue
@@ -248,7 +233,7 @@ def ingest_records(led, records, default_ref="", world=None):
     rows, bad = [], []
     for n, r in enumerate(records, 1):
         r = r if isinstance(r, dict) else None
-        cell = _text(r.get("cell")) if r else ""
+        cell = shapes.text(r.get("cell")) if r else ""
         why = ("not an object" if r is None else
                "no cell" if not cell else
                f"cell {cell!r} is not on the map" if world is not None and cell not in world.cells else
@@ -264,19 +249,19 @@ def ingest_records(led, records, default_ref="", world=None):
     if world is not None:
         same_map(led, world)
     for n, cell, r in rows:
-        added += add(led, cell, r["result"], "document", r["at"], _text(r.get("ref")) or default_ref,
-                     note=_text(r.get("note")), env=_text(r.get("env")), lane=_text(r.get("lane")),
-                     source=_text(r.get("source")) or f"record {n}")
+        added += add(led, cell, r["result"], "document", r["at"], shapes.text(r.get("ref")) or default_ref,
+                     note=shapes.text(r.get("note")), env=shapes.text(r.get("env")), lane=shapes.text(r.get("lane")),
+                     source=shapes.text(r.get("source")) or f"record {n}")
     return added
 
 
 # ---------------------------------------------------------------- ingest: walkthrough
 def _http_status(x):
-    return _whole(x) and 100 <= x <= 599
+    return shapes.whole(x) and 100 <= x <= 599
 
 
 def _usable(entries):
-    return [d for d in _items(entries) if _text(d.get("url"))]
+    return [d for d in shapes.items(entries) if shapes.text(d.get("url"))]
 
 
 def exercised(rec):
@@ -287,7 +272,7 @@ def exercised(rec):
     """
     return (_http_status(rec.get("status")) or bool(_usable(rec.get("badResponses")))
             or bool(_usable(rec.get("requests")))
-            or (_whole(rec.get("observed")) and rec["observed"] > 0))
+            or (shapes.whole(rec.get("observed")) and rec["observed"] > 0))
 
 
 def _safe_frame(run_dir, rel):
@@ -313,38 +298,38 @@ def read_walkthrough(run_dir, outcomes=None):
         if not line.strip():
             continue
         try:
-            rec = json.loads(line, object_pairs_hook=_strict)
+            rec = shapes.loads(line)
         except ValueError:
             problems.append(f"line {n}: not JSON")
             unsafe.append(n)    # cannot tell what it recorded, so it could be a failure
             continue
         outcome = rec.get("outcome") if isinstance(rec, dict) else None
-        if isinstance(rec, dict) and _text(rec.get("step")):
-            rec["step"] = _text(rec["step"])
-        if not isinstance(rec, dict) or not _text(rec.get("step")) or not isinstance(outcome, str) \
+        if isinstance(rec, dict) and shapes.text(rec.get("step")):
+            rec["step"] = shapes.text(rec["step"])
+        if not isinstance(rec, dict) or not shapes.text(rec.get("step")) or not isinstance(outcome, str) \
                 or outcome not in outcomes:
             problems.append(f"line {n}: missing step or unknown outcome {outcome!r}"
                             if isinstance(rec, dict) else f"line {n}: not an object")
             unsafe.append(n)    # cannot tell what it recorded, so it could be a failure
             continue
-        why = ("a cell that is not a name" if rec.get("cell") not in (None, "") and not _text(rec.get("cell")) else
-               "no runId, so it cannot be tied to a run" if not _text(rec.get("runId")) else
+        why = ("a cell that is not a name" if rec.get("cell") not in (None, "") and not shapes.text(rec.get("cell")) else
+               "no runId, so it cannot be tied to a run" if not shapes.text(rec.get("runId")) else
                "no usable time (an ISO 8601 date-time)" if not _when(rec.get("at")) else "")
         if why:
             problems.append(f"line {n} ({rec['step']}): {why}")
             if outcomes[outcome] != "pass":
                 unsafe.append(n)    # dropping a failure or a gap would overstate the run
             continue
-        run_ids.add(_text(rec["runId"]))
+        run_ids.add(shapes.text(rec["runId"]))
         result = outcomes[rec["outcome"]]
         note = str(rec.get("note") or "")
-        if result in ("pass", "fail", "gap") and not exercised(rec):
+        if result in MEASURED and not exercised(rec):
             # A step that reached no network ran nothing, so it measured nothing either way
             # (RestoreAssist e2e/walkthrough/verify.mjs uses the same rule).
             result, note = "unmeasured", ("recorded as " + rec["outcome"] + " but the step reached no network, "
                                           "so nothing was measured. " + note)
         steps.append({
-            "line": n, "key": rec["step"], "cell": _text(rec.get("cell")), "title": _text(rec.get("title")) or rec["step"],
+            "line": n, "key": rec["step"], "cell": shapes.text(rec.get("cell")), "title": shapes.text(rec.get("title")) or rec["step"],
             "outcome": rec["outcome"], "result": result, "note": note[:500], "at": rec["at"],
             "ms": rec.get("ms") if isinstance(rec.get("ms"), (int, float)) else None,
             "url": rec.get("pageUrl") if isinstance(rec.get("pageUrl"), str) else "",
@@ -352,7 +337,7 @@ def read_walkthrough(run_dir, outcomes=None):
             "console_errors": [str(x)[:300] for x in (rec.get("consoleErrors") if isinstance(rec.get("consoleErrors"), list) else [])][:5],
             "bad_responses": [{"status": d.get("status"), "method": d.get("method"), "url": d["url"][:300]}
                               for d in _usable(rec.get("badResponses"))][:5],
-            "persona": _text(rec.get("persona")),
+            "persona": shapes.text(rec.get("persona")),
         })
     if unsafe:
         raise LedgerError(f"results.jsonl has {len(unsafe)} line(s) that could record a failure but "
@@ -364,19 +349,10 @@ def read_walkthrough(run_dir, outcomes=None):
     return steps, problems, hashlib.sha256(blob).hexdigest(), (run_ids.pop() if run_ids else "")
 
 
-def _strict(pairs):
-    out = {}
-    for k, v in pairs:
-        if k in out:
-            raise ValueError(f"the name {k!r} appears twice in one object")
-        out[k] = v
-    return out
-
-
 def same_map(led, world):
     """One ledger, one version of the map: results recorded under one map must not be read
     under another, where a renamed or reused cell would give them a different meaning."""
-    sha = getattr(world, "sha256", "")
+    sha = world.sha256
     if not sha:
         return
     held = led.get("world_sha256")
@@ -388,16 +364,8 @@ def same_map(led, world):
 
 def cell_index(world):
     """Evidence key -> cell. An option may list keys under `keys`; `<state>/ok` is implied."""
-    index = {}
-    raw_states = world.raw["states"]
-    for sid, st in raw_states.items():
-        for oid, o in st.get("options", {}).items():
-            for k in o.get("keys", []):
-                if index.get(k, f"{sid}/{oid}") != f"{sid}/{oid}":
-                    raise LedgerError(f"evidence key {k!r} is listed by both {index[k]} and {sid}/{oid}; "
-                                      "one key, one cell")
-                index[k] = f"{sid}/{oid}"
-    return index
+    return {k: f"{sid}/{oid}" for sid, st in world.raw["states"].items()
+            for oid, o in st.get("options", {}).items() for k in o.get("keys", [])}
 
 
 def resolve_cell(world, index, key, explicit=""):
@@ -407,6 +375,12 @@ def resolve_cell(world, index, key, explicit=""):
         return index[key]
     guess = f"{key}/ok"
     return guess if guess in world.cells else ""
+
+
+def evidence_ref(path, digest):
+    """The one spelling of an observation's `ref`: the evidence file and the sha256 of its bytes.
+    Ingest writes it with this; reconcile_runs builds the refs it will trust with this."""
+    return f"{path} sha256:{digest}"
 
 
 def reconcile_runs(led, runs):
@@ -426,7 +400,7 @@ def reconcile_runs(led, runs):
             by_run.setdefault(o["run"], []).append(o)
     out = []
     for i, r in enumerate(runs, 1):
-        if not isinstance(r, dict) or not _text(r.get("id")) or not isinstance(r.get("steps"), list) \
+        if not isinstance(r, dict) or not shapes.text(r.get("id")) or not isinstance(r.get("steps"), list) \
                 or not all(isinstance(st, dict) for st in r["steps"]) \
                 or not all(isinstance(r.get(k, ""), str) for k in ("source", "sha256", "commit")) \
                 or not all(isinstance(r.get(k), str) for k in ("kind", "lane", "env")) \
@@ -434,9 +408,9 @@ def reconcile_runs(led, runs):
                 or not all(isinstance(st.get(k), str) for st in r["steps"]
                            for k in ("cell", "key", "title", "outcome", "result", "at", "frame")):
             raise LedgerError(f"runs.json entry {i} is not a run record")
-        r = json.loads(json.dumps(r))
+        r = copy.deepcopy(r)
         src, digest = r.get("source", ""), r.get("sha256", "")
-        refs = {f"{src} sha256:{digest}", f"{os.path.join(src, 'results.jsonl')} sha256:{digest}"}
+        refs = {evidence_ref(src, digest), evidence_ref(os.path.join(src, "results.jsonl"), digest)}
         held = [o for o in by_run.get(r["id"], []) if src and digest and o["ref"] in refs]
         if not held:
             r["source"] = ""
@@ -482,7 +456,7 @@ def refuse(st, reason):
     st["note"] = f"not counted: {reason}" + (f"; {st['note']}" if st.get("note") else "")
 
 
-def ingest_walkthrough(led, world, run_dir, commit, env, lane="L3"):
+def ingest_walkthrough(led, world, run_dir, commit, env):
     """Add one walkthrough run to the ledger. Returns a run record for the pack."""
     outcomes = world.raw.get("evidence", {}).get("outcomes")
     steps, problems, digest, run_id = read_walkthrough(run_dir, outcomes)
@@ -496,9 +470,9 @@ def ingest_walkthrough(led, world, run_dir, commit, env, lane="L3"):
         raise LedgerError(f"{len(clash)} line(s) name one cell and imply another ({', '.join(clash[:5])}); "
                           "nothing ingested")
     same_map(led, world)
-    ref = f"{os.path.join(run_dir, 'results.jsonl')} sha256:{digest}"
+    ref = evidence_ref(os.path.join(run_dir, "results.jsonl"), digest)
     lost = [f"line {st['line']} ({st['cell']})" for st in steps
-            if st["cell"] and st["cell"] not in world.cells and st["result"] in ("fail", "gap")]
+            if st["cell"] and st["cell"] not in world.cells and st["result"] in FAILING]
     if lost:
         raise LedgerError(f"{len(lost)} failure(s) or gap(s) name a cell that is not on the map "
                           f"({', '.join(lost[:5])}); fix the cell names, nothing ingested")
@@ -512,8 +486,8 @@ def ingest_walkthrough(led, world, run_dir, commit, env, lane="L3"):
             continue
         st["admitted"] = True
         added += add(led, cell, st["result"], "run", st["at"], ref, run=run_id, commit=commit, env=env,
-                     note=st["note"], lane=lane, source=f"line {st['line']}")
-    return {"id": run_id, "kind": "walkthrough", "lane": lane, "commit": commit, "env": env,
+                     note=st["note"], lane=LANE, source=f"line {st['line']}")
+    return {"id": run_id, "kind": "walkthrough", "lane": LANE, "commit": commit, "env": env,
             "source": run_dir, "sha256": digest, "steps": steps, "added": added,
             "unmapped": unmapped, "problems": problems}
 
@@ -537,13 +511,16 @@ def _entries(x, bad):
     return out
 
 
-def _walk_suites(suites, bad, trail=()):
+def _walk_suites(suites, bad):
     for s in _entries(suites, bad):
-        here = trail + (_text(s.get("title")),)
         for spec in _entries(s.get("specs"), bad):
-            yield here, spec, _text(s.get("file")) or _text(spec.get("file"))
-        for item in _walk_suites(s.get("suites"), bad, here):
-            yield item
+            yield spec, shapes.text(s.get("file")) or shapes.text(spec.get("file"))
+        yield from _walk_suites(s.get("suites"), bad)
+
+
+def _stamp(x):
+    """A start time as text if it is a time, else ''."""
+    return shapes.text(x) if _when(x) else ""
 
 
 def _try_result(status, expected):
@@ -567,13 +544,13 @@ def read_playwright(report, bad=None):
     """
     steps = []
     bad = [] if bad is None else bad
-    report = _obj(report)
-    for _trail, spec, file in _walk_suites(report.get("suites"), bad):
-        title = _text(spec.get("title"))
+    report = shapes.obj(report)
+    for spec, file in _walk_suites(report.get("suites"), bad):
+        title = shapes.text(spec.get("title"))
         tags = spec.get("tags") if isinstance(spec.get("tags"), list) else []
         for t in _entries(spec.get("tests"), bad):
-            named = [_text(a["description"]) for a in _items(t.get("annotations"))
-                     if a.get("type") == "cell" and _text(a.get("description"))]
+            named = [shapes.text(a["description"]) for a in shapes.items(t.get("annotations"))
+                     if a.get("type") == "cell" and shapes.text(a.get("description"))]
             # Title words must be written as @cell:<id>; the report's tag list drops the @.
             marks = [w for w in title.split() if w.startswith("@cell:")] + \
                     ["@" + t if t.startswith("cell:") else t for t in tags if isinstance(t, str)]
@@ -586,41 +563,41 @@ def read_playwright(report, bad=None):
                        if not isinstance(r.get("status"), str) or r.get("status") not in _PW_TRY)
             last = results[-1] if results else {}
             frame = ""
-            for att in _items(last.get("attachments")):
-                if _text(att.get("contentType")).startswith("image/") and _text(att.get("path")):
-                    frame = _text(att["path"])
-            err = _ANSI.sub("", _text(_obj(last.get("error")).get("message")))
-            expected = _text(t.get("expectedStatus"))
+            for att in shapes.items(last.get("attachments")):
+                if shapes.text(att.get("contentType")).startswith("image/") and shapes.text(att.get("path")):
+                    frame = shapes.text(att["path"])
+            err = _ANSI.sub("", shapes.text(shapes.obj(last.get("error")).get("message")))
+            expected = shapes.text(t.get("expectedStatus"))
             # A try with no start time takes the test's last known start time rather than being
             # dropped: dropping a failed try would leave only the pass.
-            fallback = next((_text(r.get("startTime")) for r in reversed(results) if _when(r.get("startTime"))),
-                            _text(_obj(report.get("stats")).get("startTime")) if _when(_obj(report.get("stats")).get("startTime")) else "")
+            fallback = next(filter(None, (_stamp(r.get("startTime")) for r in reversed(results))),
+                            _stamp(shapes.obj(report.get("stats")).get("startTime")))
             tries = [{"result": _try_result(r.get("status") if isinstance(r.get("status"), str) else "", expected),
-                      "at": _text(r.get("startTime")) if _when(r.get("startTime")) else fallback, "n": i}
+                      "at": _stamp(r.get("startTime")) or fallback, "n": i}
                      for i, r in enumerate(results)]
             final = tries[-1]["result"] if tries else "unmeasured"
             steps.append({
                 "key": f"{file}::{title}", "cell": cell, "title": title,
-                "outcome": _text(t.get("status")), "result": final,
+                "outcome": shapes.text(t.get("status")), "result": final,
                 "note": err[:500], "at": tries[-1]["at"] if tries else "",
-                "ms": last.get("duration") if _whole(last.get("duration")) else None, "url": "", "frame": frame,
-                "console_errors": [], "bad_responses": [], "persona": _text(t.get("projectName")), "tries": tries,
+                "ms": last.get("duration") if shapes.whole(last.get("duration")) else None, "url": "", "frame": frame,
+                "console_errors": [], "bad_responses": [], "persona": shapes.text(t.get("projectName")), "tries": tries,
             })
     return steps
 
 
-def ingest_playwright(led, world, report_path, run_id, commit, env, lane="L3"):
+def ingest_playwright(led, world, report_path, run_id, commit, env):
     """Add one Playwright JSON report to the ledger. Returns a run record for the pack."""
     with open(report_path, "rb") as f:
         blob = f.read()
     try:
-        report = json.loads(blob, object_pairs_hook=_strict)
+        report = shapes.loads(blob)
     except ValueError as e:
         raise LedgerError(f"{report_path} cannot be read safely ({e}); nothing ingested")
     if not isinstance(report, dict):
         raise LedgerError("a Playwright report must be a JSON object")
     digest = hashlib.sha256(blob).hexdigest()
-    ref = f"{report_path} sha256:{digest}"
+    ref = evidence_ref(report_path, digest)
     bad = []
     steps = read_playwright(report, bad)
     if bad:
@@ -634,13 +611,13 @@ def ingest_playwright(led, world, report_path, run_id, commit, env, lane="L3"):
     for word in ("unexpected", "flaky"):
         claimed = stats.get(word, 0)
         seen = sum(1 for st in steps if st["outcome"] == word)
-        if claimed is not None and (not _whole(claimed) or claimed > seen):
+        if claimed is not None and (not shapes.whole(claimed) or claimed > seen):
             raise LedgerError(f"the report's totals say {claimed!r} {word} test(s) but its tests show {seen}; "
                               f"a failure is missing from the tests, so nothing ingested")
     # One rule for every test that would not be counted: it may be left out only when the report
     # itself shows it could not have failed. Anything else refuses the whole report.
     def could_fail(st):
-        if any(tr["result"] in ("fail", "gap") for tr in st["tries"]):
+        if any(tr["result"] in FAILING for tr in st["tries"]):
             return True
         if st["outcome"]:
             return st["outcome"] not in ("expected", "skipped")
@@ -653,7 +630,7 @@ def ingest_playwright(led, world, report_path, run_id, commit, env, lane="L3"):
         if (named or on_map) and not countable and could_fail(st):
             left_out.append(f"{st['key']} ({st['cell'] if not on_map else 'cannot be counted'})")
         elif countable and st["outcome"] in ("unexpected", "flaky") \
-                and not any(tr["result"] in ("fail", "gap", "unmeasured") for tr in st["tries"]):
+                and not any(tr["result"] != "pass" for tr in st["tries"]):
             left_out.append(f"{st['key']} (test says {st['outcome']}, its tries say pass)")
     if left_out:
         raise LedgerError(f"{len(left_out)} test(s) could record a failure that would not be counted "
@@ -676,9 +653,9 @@ def ingest_playwright(led, world, report_path, run_id, commit, env, lane="L3"):
             continue
         for tr in st["tries"]:
             added += add(led, st["cell"], tr["result"], "run", tr["at"], ref, run=run_id,
-                         commit=commit, env=env, note=st["note"], lane=lane,
+                         commit=commit, env=env, note=st["note"], lane=LANE,
                          source=f"test {t_index} try {tr['n']}")
         st["admitted"] = True
-    return {"id": run_id, "kind": "playwright", "lane": lane, "commit": commit, "env": env,
+    return {"id": run_id, "kind": "playwright", "lane": LANE, "commit": commit, "env": env,
             "source": report_path, "sha256": digest, "steps": steps, "added": added,
             "unmapped": unmapped, "problems": problems}

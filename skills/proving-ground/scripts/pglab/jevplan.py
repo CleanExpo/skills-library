@@ -17,18 +17,18 @@ Known Jev behaviour this module is built around (docs.typesafe.ai, read 12/12/20
 """
 from __future__ import annotations
 
-import datetime
 import hashlib
 import json
-import math
 import os
 import re
 
+from . import shapes
 from .sim import POLICY_SCHEMA, check_policy
 
 SCHEMA = "proving-ground.jev-plan/1"
 QUESTION = ("The content describes one person at one screen of a product, and what each "
             "option leads to. Which option does this person take next?")
+FLOOR = 0.01                   # a Jev answer never gives an option less than this before renormalising
 MAX_TEMPLATE_CHARS = 1000      # jev_platform.ask.MAX_TEMPLATE_CHARS
 MAX_QUESTIONS = 8              # jev_platform.ask.MAX_QUESTIONS
 MAX_SCOUT_FILES = 255          # jev_platform.scout.MAX_SCOUT_FILES
@@ -40,19 +40,6 @@ _SAFE = re.compile(r"[^A-Za-z0-9_.-]+")
 
 def _slug(text):
     return _SAFE.sub("-", text).strip("-") or "all"
-
-
-def _reach(world, p):
-    seen, todo = set(), [world.personas[p].start]
-    while todo:
-        s = todo.pop()
-        if s in seen:
-            continue
-        seen.add(s)
-        for op in world.options[s]:
-            if op.weight > 0:
-                todo.extend((op.to, op.on_fail))
-    return seen
 
 
 def decision_states(world, sim=None, top=None):
@@ -141,11 +128,11 @@ def plan(world, out_dir, repo_prefix, sim=None, top=None, usd_per_mtok=0.042):
         questions.update(qs)
         cards = []
         for p in range(len(world.personas)):
-            if s not in _reach(world, p):
+            if s not in world.reach(world.personas[p].start, weighted_only=True):
                 continue
             for pairs in _sigs(world, p, s):
                 values_by_axis = dict(pairs)
-                sig = ",".join(f"{world.axes[a]}={values_by_axis[a]}" for a in world.rel_axes[s])
+                sig = world.sig(s, values_by_axis)
                 name = f"{world.personas[p].id}__{_slug(sig)}.md"
                 rel = f"{repo_prefix}/cards/{_slug(sid)}/{name}"
                 text = card_text(world, p, s, pairs)
@@ -162,7 +149,7 @@ def plan(world, out_dir, repo_prefix, sim=None, top=None, usd_per_mtok=0.042):
                 files[rel] = hashlib.sha256(text.encode("utf-8")).hexdigest()
                 chars += len(text) + sum(len(json.dumps(q)) for q in qs.values())
                 cards.append({"path": rel, "persona": world.personas[p].id, "sig": sig,
-                              "key": f"{world.personas[p].id}|{sid}|{sig}"})
+                              "key": world.policy_key(p, s, values_by_axis)})
         if len(cards) > MAX_SCOUT_FILES:
             problems.append(f"{sid}: {len(cards)} cards; one scout run takes at most {MAX_SCOUT_FILES}")
         states.append({"state": sid, "glob": f"{repo_prefix}/cards/{_slug(sid)}/*.md", "templates": ids,
@@ -172,7 +159,7 @@ def plan(world, out_dir, repo_prefix, sim=None, top=None, usd_per_mtok=0.042):
     tokens = int(chars / 3) + 1                       # deliberately high: about 4 characters a token
     out = {
         "schema": SCHEMA, "product": world.product, "world_sha256": world.sha256,
-        "made": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+        "made": shapes.utc_now(),
         "states": states, "problems": problems,
         "totals": {
             "states": len(states), "cards": n_cards,
@@ -184,14 +171,13 @@ def plan(world, out_dir, repo_prefix, sim=None, top=None, usd_per_mtok=0.042):
         },
     }
     os.makedirs(out_dir, exist_ok=True)
-    with open(os.path.join(out_dir, "plan.json"), "w", encoding="utf-8") as f:
-        json.dump(out, f, indent=1)
-    with open(os.path.join(out_dir, "manifest-proposal.json"), "w", encoding="utf-8") as f:
-        json.dump({"files": files, "questions": questions}, f, indent=1, sort_keys=True)
+    shapes.dump_json(out, os.path.join(out_dir, "plan.json"))
+    shapes.dump_json({"files": files, "questions": questions}, os.path.join(out_dir, "manifest-proposal.json"),
+                     sort_keys=True)
     return out
 
 
-def ingest(world, plan_doc, answer_docs, max_spread=0.25, floor=0.01):
+def ingest(world, plan_doc, answer_docs, max_spread=0.25):
     """Turn scout outputs into policy cells. Returns (policy cells, report).
 
     answer_docs are the parsed JSON objects `jev_platform scout` printed. A card becomes a
@@ -218,12 +204,12 @@ def ingest(world, plan_doc, answer_docs, max_spread=0.25, floor=0.01):
             by_path[card["path"]] = (card, st)
     cells, report = {}, {"written": [], "unstable": [], "unavailable": [], "does_not_fit": [],
                          "unknown_paths": [], "actual_usd": 0.0}
-    now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    now = shapes.utc_now()
     for doc in answer_docs:
         usd = doc.get("actual_usd", 0)
         if usd is None:
             usd = 0
-        if not isinstance(usd, (int, float)) or isinstance(usd, bool) or not math.isfinite(usd) or usd < 0:
+        if not shapes.nonneg(usd):
             raise ValueError(f"actual_usd must be a spend of 0 or more, not {usd!r}")
         report["actual_usd"] += float(usd)
         for res in doc.get("results", []):
@@ -242,10 +228,8 @@ def ingest(world, plan_doc, answer_docs, max_spread=0.25, floor=0.01):
                 continue
             ids = st["orders"][0]
             vectors, others = [], []
-            def share(x):
-                return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) and 0 <= x <= 1
             usable = all(isinstance(answers[tid], dict) and isinstance(answers[tid].get("probabilities", {}), dict)
-                         and all(share(v) for v in answers[tid].get("probabilities", {}).values())
+                         and all(shapes.share(v) for v in answers[tid].get("probabilities", {}).values())
                          for tid in st["templates"])
             if not usable:
                 report["unavailable"].append({"key": card["key"],
@@ -271,7 +255,7 @@ def ingest(world, plan_doc, answer_docs, max_spread=0.25, floor=0.01):
             if spread > max_spread:
                 report["unstable"].append(row)
                 continue
-            floored = [max(m, floor) for m in mean]
+            floored = [max(m, FLOOR) for m in mean]
             total = sum(floored)
             probs = {op.id: 0.0 for op in world.options[world.sidx[st["state"]]]}   # options never asked stay at 0
             probs.update({i: round(f / total, 6) for i, f in zip(ids, floored)})

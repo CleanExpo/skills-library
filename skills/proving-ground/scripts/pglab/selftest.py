@@ -312,7 +312,7 @@ def console_carries_the_pack(ctx):
     os.makedirs(out)
     assert pack.place_frames(pk, out) == 11
     page = os.path.join(out, "console.html")
-    pack.write_console(ctx.console, pk, page)
+    pack.write_console(pack.read_console(ctx.console), pk, page)
     with open(page, encoding="utf-8") as f:
         html = f.read()
     a = html.index(pack.MARK_OPEN) + len(pack.MARK_OPEN)

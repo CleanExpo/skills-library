@@ -10,11 +10,15 @@ not beat that baseline is not telling you anything about your customers yet.
 """
 from __future__ import annotations
 
-import datetime
 import json
 
-from . import world as _world
+from . import shapes
 from .sim import POLICY_SCHEMA, _Tables, check_policy
+
+
+def _count_problem(count):
+    """Why an observed count is not usable, or ''. One rule for the file reader and the scorer."""
+    return "" if shapes.count(count) else f"n must be a whole count of 1 or more, not {count!r}"
 
 
 def read_observed(path):
@@ -24,15 +28,15 @@ def read_observed(path):
         for n, line in enumerate(f, 1):
             if not line.strip():
                 continue
-            r = json.loads(line, object_pairs_hook=_world.strict_object)
+            r = shapes.loads(line)
             if not isinstance(r, dict):
                 raise ValueError(f"{path} line {n}: not an object")
             for field in ("persona", "state", "option"):
-                if not isinstance(r.get(field), str) or not r[field].strip():
+                if not shapes.text(r.get(field)):
                     raise ValueError(f"{path} line {n}: needs a text {field}")
-            count = r.get("n", 1)
-            if not isinstance(count, int) or isinstance(count, bool) or count < 1:
-                raise ValueError(f"{path} line {n}: n must be a whole count of 1 or more, not {count!r}")
+            problem = _count_problem(r.get("n", 1))
+            if problem:
+                raise ValueError(f"{path} line {n}: {problem}")
             traits = r.get("traits", {})
             if not isinstance(traits, dict) or not all(isinstance(k, str) and isinstance(v, str)
                                                        for k, v in traits.items()):
@@ -87,26 +91,26 @@ def calibrate(world, policy, rows, min_n=30):
         if r["option"] not in ids:
             raise ValueError(f"observed row names option {r['option']!r}, which {r['state']} does not have")
         count = r.get("n", 1)
-        if not isinstance(count, int) or isinstance(count, bool) or count < 1:
-            raise ValueError(f"observed row n must be a whole count of 1 or more, not {count!r}")
+        problem = _count_problem(count)
+        if problem:
+            raise ValueError(f"observed row {problem}")
         traits = r.get("traits") or {}
         if not isinstance(traits, dict):
             raise ValueError("observed row traits must map trait names to values")
         for a, v in traits.items():
             if a not in W.axes or v not in W.axis_values[W.axes.index(a)]:
                 raise ValueError(f"observed row names trait {a}={v!r}, which the world does not have")
-        have_all = all(W.axes[a] in traits for a in W.rel_axes[s])
-        sig = ",".join(f"{W.axes[a]}={traits[W.axes[a]]}" for a in W.rel_axes[s]) if have_all else None
+        values = {a: traits[W.axes[a]] for a in W.rel_axes[s] if W.axes[a] in traits}
+        have_all = len(values) == len(W.rel_axes[s])
+        sig = W.sig(s, values) if have_all else None
         key = (p, s, sig, json.dumps({a: traits[a] for a in sorted(traits)}))
         g = groups.setdefault(key, {"counts": [0] * len(ids), "traits": traits})
-        g["counts"][ids.index(r["option"])] += r.get("n", 1)
+        g["counts"][ids.index(r["option"])] += count
     report, writable = [], {}
     tot_n = tot_bs = tot_base = 0.0
-    now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    now = shapes.utc_now()
     for (p, s, sig, _), g in sorted(groups.items(), key=lambda kv: (kv[0][0], kv[0][1], kv[0][2] or "")):
         n = sum(g["counts"])
-        if n == 0:
-            continue
         m = len(g["counts"])
         freq = [c / n for c in g["counts"]]
         pred = _predict(T, p, s, g["traits"])
@@ -114,7 +118,7 @@ def calibrate(world, policy, rows, min_n=30):
         base = 1 - 1 / m
         tv = 0.5 * sum(abs(f - q) for f, q in zip(freq, pred))
         ids = [op.id for op in W.options[s]]
-        key = f"{W.personas[p].id}|{W.state_ids[s]}|{sig}" if sig is not None else None
+        key = W.key(p, s, sig) if sig is not None else None
         report.append({"persona": W.personas[p].id, "state": W.state_ids[s], "sig": sig, "n": n,
                        "observed": dict(zip(ids, [round(f, 4) for f in freq])),
                        "predicted": dict(zip(ids, [round(q, 4) for q in pred])),

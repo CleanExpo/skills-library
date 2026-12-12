@@ -4,7 +4,7 @@ Read this before ingesting a run, and whenever a number is about to be reported.
 
 ## Contents
 
-- The four labels
+- The five labels
 - The ledger and its two rules
 - Statuses
 - Ingesting evidence
@@ -13,7 +13,7 @@ Read this before ingesting a run, and whenever a number is about to be reported.
 - The state folder
 - The run pack and the event stream
 
-## The four labels
+## The five labels
 
 Every figure the lab produces carries one of these. Say the label whenever you repeat the
 figure, in a report, a ticket or a message to Phill.
@@ -36,8 +36,8 @@ reason, so every display and export follows the ledger rather than the source fi
 saved without an admission record is treated the same way when a pack is built. The console
 marks a pass after a failed try and a result from another commit in the step's own words.
 
-Source files are untrusted. Every value read from one is type-checked (`_text`, `_items`,
-`_whole`, `_when` in proof.py), and every observation needs an ISO 8601 time; observations are
+Source files are untrusted. Every value read from one is type-checked (`shapes.text`, `shapes.items`,
+`shapes.whole` in shapes.py, and `_when` in proof.py), and every observation needs an ISO 8601 time; observations are
 ordered by real time, not text. A walkthrough line that cannot be read (including a line that is
 not JSON) and could record a failure or gap refuses the whole run; an unreadable PASS line is only dropped.
 A Playwright report is refused whole when it holds an entry that is not a test record, a try
@@ -187,7 +187,7 @@ $L calibrate <world.json> --observed <observed.jsonl> [--write]
 No names, emails, account ids or free text; the reader refuses any other field. The score is
 the multi-class Brier score against a know-nothing baseline. Skill at or below 0 means the
 policy tells you nothing about these customers yet. `--write` replaces the guess with the
-observed frequencies for every group of 30 or more. A Jev answer never overwrites one.
+observed frequencies, smoothed by half a count per option (`(count + 0.5) / (n + 0.5 * options)`), for every group of `--min-n` (default 30) or more. A Jev answer never overwrites one.
 
 ## The state folder
 
@@ -199,6 +199,8 @@ time: claim the product on the board before a cycle.
 | `proof.json` | the ledger |
 | `policy.json` | behaviour cells from Jev or observation, each with its source |
 | `runs.json` | the last 12 ingested runs, step by step, for the console |
+| `jev-report.json` | what the last `jev-ingest` did with each card: stable, unstable, does not fit or unavailable |
+| `calibration.json` | the last `calibrate` score of the policy against observed counts |
 | `cycles/<stamp>-<seed>/` | one folder per cycle (a second cycle in the same second gets -2, -3): `summary.txt`, `sim.json`, `run-pack.json`, `events.jsonl`, `console.html`, `frames/` |
 | `latest.json` | pointer to the newest cycle |
 

@@ -17,19 +17,15 @@ never stamped.
 from __future__ import annotations
 
 import base64
-import datetime
 import json
 import os
 import shutil
 
 from . import proof as _proof
+from . import shapes
 
 SCHEMA = "proving-ground.pack/1"
 EVENT_VERSION = 1
-
-
-def now():
-    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
 
 
 def new_cycle_dir(state_dir, stamp, seed):
@@ -52,9 +48,6 @@ def new_cycle_dir(state_dir, stamp, seed):
             n += 1
 
 
-MEASURED = ("pass", "fail", "gap")
-
-
 def step_label(run, step, pack_commit):
     """The one rule for a recorded step's label.
 
@@ -64,7 +57,7 @@ def step_label(run, step, pack_commit):
     A step counts only if the ingest that read it set `admitted`: a label is never stronger than
     what the ledger holds.
     """
-    if step.get("admitted") is not True or step.get("result") not in MEASURED:
+    if step.get("admitted") is not True or step.get("result") not in _proof.MEASURED:
         return "UNMEASURED"
     return "VERIFIED" if run.get("commit") and run.get("commit") == pack_commit else "RECORDED"
 
@@ -100,13 +93,7 @@ def build(world, table, sim, bar, runs, label="", commit="", drift=None, world_f
     # a recorded step belongs to the first persona whose journey can reach its screen
     reach = {}
     for p in world.personas:
-        seen, todo = set(), [p.start]
-        while todo:
-            x = todo.pop()
-            if x not in seen:
-                seen.add(x)
-                todo.extend(t for op in world.options[x] for t in (op.to, op.on_fail))
-        for x in seen:
+        for x in world.reach(p.start, weighted_only=False):
             reach.setdefault(world.state_ids[x], p.id)
     for run in runs or []:
         for st in run["steps"]:
@@ -122,7 +109,7 @@ def build(world, table, sim, bar, runs, label="", commit="", drift=None, world_f
     for c in cells.values():
         counts[c["status"]] = counts.get(c["status"], 0) + 1
     pack = {
-        "schema": SCHEMA, "generated_at": now(), "product": world.product, "title": world.title,
+        "schema": SCHEMA, "generated_at": shapes.utc_now(), "product": world.product, "title": world.title,
         "label": label, "commit": commit, "world_sha256": world.sha256, "world_file": world_file,
         # how to start each kind of run again, as the product itself documents it
         "rerun": dict(world.raw.get("evidence", {}).get("rerun", {})),
@@ -260,14 +247,21 @@ MARK_OPEN = '<script id="pack" type="application/json">'
 MARK_CLOSE = "</script>"
 
 
-def write_console(template_path, pack, out_path):
-    """Write a console page with this pack embedded, so it opens from a double-click."""
+def read_console(template_path):
+    """Read a console template and check it has the pack block, before anything is written."""
     with open(template_path, encoding="utf-8") as f:
         html = f.read()
     a = html.find(MARK_OPEN)
     b = html.find(MARK_CLOSE, a)
     if a < 0 or b < 0:
         raise ValueError(f"{template_path} has no {MARK_OPEN} block to fill")
+    return html, a, b
+
+
+def write_console(template, pack, out_path):
+    """Write a console page with this pack embedded, so it opens from a double-click. `template`
+    is what read_console returned."""
+    html, a, b = template
     blob = json.dumps(pack, separators=(",", ":")).replace("</", "<\\/").replace("<!--", "\\u003c!--")
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(html[:a + len(MARK_OPEN)] + blob + html[b:])

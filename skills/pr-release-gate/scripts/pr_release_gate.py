@@ -2490,21 +2490,22 @@ def check_review_coverage(review: dict, changed: set[str]) -> list[str]:
             raise ValueError(f"not_reviewed {path!r} carries no reason")
         skipped_paths.append(path)
 
-    if changed and not any(path.strip() for path in reviewed):
+    reviewed_set = {p.strip() for p in reviewed if p.strip()}
+    if changed and not reviewed_set:
         # RA-7255: every changed file in `not_reviewed` is a report that read nothing. A
         # count of zero is the one ratio that needs no threshold: a lockfile-heavy diff
         # legitimately skips most lines, but a reviewer that read no file cannot PASS one.
         raise ValueError(
             f"coverage.reviewed is empty for a diff of {len(changed)} changed file(s): a "
             "PASS that read no file is not a review. List the files actually read.")
-    both = sorted({p.strip() for p in reviewed if p.strip()} & set(skipped_paths))
+    both = sorted(reviewed_set & set(skipped_paths))
     if both:
         # RA-9097: one file cannot be both read and not read; the ledger would claim a read
         # of a file the reviewer also declared it skipped.
         raise ValueError(
             f"coverage ledger lists {len(both)} path(s) as both reviewed and not_reviewed: "
             f"{both[:10]}{' ...' if len(both) > 10 else ''}. A file was either read or not.")
-    accounted = set(reviewed) | set(skipped_paths)
+    accounted = reviewed_set | set(skipped_paths)
     unaccounted = sorted(changed - accounted)
     if unaccounted:
         raise ValueError(

@@ -460,6 +460,12 @@ class CapRowRetriesAfterALaneFix(RealRepoCase):
         with mock.patch.object(bot, "lane_version", return_value=None):
             self.assertTrue(bot.settled(row, "h"))
 
+    def test_a_cap_row_with_an_unreadable_stored_version_stays_final_on_a_real_sha(self):
+        row = self.cap_row("h", version=None)
+        row["lane_version"] = None  # git could not say when the row was written
+        with mock.patch.object(bot, "lane_version", return_value=self.A):
+            self.assertTrue(bot.settled(row, "h"))
+
     def test_the_failure_cap_writes_the_lane_version_and_a_fix_earns_a_fresh_set(self):
         head = self.branch("dependabot/a", wf(NEW))
         with mock.patch.object(bot, "lane_version", return_value=self.A), \
@@ -547,9 +553,20 @@ class CapRowRetriesAfterALaneFix(RealRepoCase):
 
 
 class LaneVersionReading(unittest.TestCase):
-    def test_reads_a_full_sha_from_the_scripts_own_checkout_or_none(self):
-        v = bot.lane_version()
-        self.assertTrue(v is None or len(v) >= 40)
+    def test_reads_the_head_commit_of_the_scripts_own_checkout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", tmp]
+            subprocess.run([*git, "init", "-q"], check=True)
+            subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "one"], check=True)
+            head = subprocess.run([*git, "rev-parse", "HEAD"], check=True,
+                                  capture_output=True, text=True).stdout.strip()
+            with mock.patch.object(bot, "SCRIPTS", Path(tmp)):
+                self.assertEqual(bot.lane_version(), head)
+
+    def test_a_checkout_that_is_not_a_git_repo_has_no_version(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(bot, "SCRIPTS", Path(tmp)), \
+                mock.patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": str(Path(tmp).parent)}):
+            self.assertIsNone(bot.lane_version())
 
     def test_git_failure_is_none(self):
         with mock.patch.object(bot.subprocess, "run", side_effect=OSError("no git")):

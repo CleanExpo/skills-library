@@ -1,0 +1,73 @@
+name: tier-gate-reusable
+
+# Founder ruling 24/11/2026 (R2): a Tier 1 PR always waits for Phill. This posts the commit
+# status `nexus/tier-gate` on a PR's exact head: success for Tier 2, failure for Tier 1 until
+# Phill adds the label `tier1-approved-by-phill` (removed again on every new push). A ready
+# Tier 1 PR without the label is also put back to draft. Made a required check on main, it
+# stops GitHub merging an unapproved Tier 1 PR, whoever or whatever opened it (UNI-3855
+# follow-up: Unite-Group PR 1493 was opened and merged in 11 seconds on 12/12/2026).
+#
+# The rules live in skills/pr-release-gate/scripts/tier_gate.py, which calls
+# tier_classify.classify (the one owner of the tier rule). This file only passes the event.
+#
+# TRUST BOUNDARY. Callers trigger on `pull_request_target`, which runs the workflow file from
+# the base repository's default branch. This job checks out skills-library's scripts at
+# `scripts-ref`, never the PR head, and the tier list is read from the PR's BASE branch
+# through the API. No PR-head code runs here. A fork PR is refused by tier_gate.py.
+#
+# A PUBLIC caller (Unite-Group is public) needs an Actions policy, or GitHub ends the run as
+# startup_failure (UNI-3753, RA-8854): Settings > Actions > Policies, target the caller's
+# tier-gate.yml, actors Write/Maintain/Admin, event pull_request_target. Founder setting.
+# Until it exists, a required nexus/tier-gate never arrives and every PR waits (fails safe).
+
+on:
+  workflow_call:
+    inputs:
+      scripts-ref:
+        description: skills-library ref whose scripts decide
+        type: string
+        default: main
+      runs-on:
+        description: runner label (the caller's usual runner)
+        type: string
+        default: ubuntu-latest
+
+permissions:
+  contents: read
+
+jobs:
+  decide:
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write   # convertPullRequestToDraft and removing the approval label
+      statuses: write        # nexus/tier-gate
+    steps:
+      - name: Scripts from skills-library (never the PR head)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: CleanExpo/skills-library
+          ref: ${{ inputs.scripts-ref }}
+          path: .skills-library
+          persist-credentials: false
+          sparse-checkout: skills/pr-release-gate/scripts
+
+      - name: Decide and post nexus/tier-gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_HOST: github.com
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != "pull_request_target" ]; then
+            echo "event $EVENT is not handled: nothing posted" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          PY=$(command -v python3.11 || command -v python3)
+          "$PY" -I "$GITHUB_WORKSPACE/.skills-library/skills/pr-release-gate/scripts/tier_gate.py" \
+            --repo "$REPO" --pr "$PR_NUMBER" --head "$PR_HEAD" --event "$ACTION"

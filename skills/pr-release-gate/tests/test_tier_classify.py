@@ -104,13 +104,19 @@ class TierClassify(unittest.TestCase):
             (base / "helper_a.py").write_text("import helper_c\n", encoding="utf-8")
             (base / "helper_b.py").write_text("x = 1\n", encoding="utf-8")
             (base / "helper_c.py").write_text("", encoding="utf-8")
+            (base / "tier_gate.py").write_text("import helper_d\n", encoding="utf-8")
+            (base / "helper_d.py").write_text("", encoding="utf-8")
             (base / "unused.py").write_text("", encoding="utf-8")
             got = tc.machinery_paths(base)
             self.assertEqual(got, {f"skills/pr-release-gate/scripts/{n}" for n in
-                                   ("auto_merge.py", "helper_a.py", "helper_b.py", "helper_c.py")})
+                                   ("auto_merge.py", "helper_a.py", "helper_b.py", "helper_c.py",
+                                    "tier_gate.py", "helper_d.py")})
             self.assertEqual(tc.classify(["skills/pr-release-gate/scripts/helper_c.py"], LIST, base)["tier"], 1)
             self.assertEqual(tc.classify(["skills/pr-release-gate/scripts/unused.py"], LIST, base)["tier"], 2)
             (base / "helper_b.py").write_text("def (:\n", encoding="utf-8")
+            self.assertEqual(tc.classify(["README.md"], LIST, base)["tier"], 1)
+            (base / "helper_b.py").write_text("x = 1\n", encoding="utf-8")
+            (base / "tier_gate.py").unlink()  # a missing judge script is unknown input: Tier 1
             self.assertEqual(tc.classify(["README.md"], LIST, base)["tier"], 1)
 
     def test_repo_list_globs(self):

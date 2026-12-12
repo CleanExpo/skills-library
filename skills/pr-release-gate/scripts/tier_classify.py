@@ -66,7 +66,9 @@ BUILTIN_PATTERNS: tuple[tuple[str, str], ...] = (
 
 
 SCRIPTS_REPO_DIR = "skills/pr-release-gate/scripts"
-ENTRY_POINT = "auto_merge.py"
+# Every script a GitHub workflow runs to judge a PR (auto-merge and the tier gate). A PR that
+# changes one of them, or anything they import, is changing its own judge: Tier 1.
+ENTRY_POINTS = ("auto_merge.py", "tier_gate.py")
 
 
 def reserved_names(scripts_dir: Path | None = None) -> set[str]:
@@ -112,7 +114,7 @@ def machinery_paths(scripts_dir: Path | None = None) -> set[str]:
     import ast
     base = scripts_dir or Path(__file__).resolve().parent
     seen: set[str] = set()
-    todo = [ENTRY_POINT]
+    todo = list(ENTRY_POINTS)
     while todo:
         name = todo.pop()
         if name in seen:

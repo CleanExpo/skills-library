@@ -612,6 +612,47 @@ class EveryFileTheToolReadsIsChecked(unittest.TestCase):
             with self.assertRaises(proof.LedgerError, msg=repr(bad)):
                 proof.reconcile_runs(led, bad)
 
+    def test_a_saved_result_that_disagrees_with_the_ledger_is_not_shown(self):
+        led = proof.load(os.path.join(self.sd, "proof.json"), self.world.product)
+        with open(os.path.join(self.sd, "runs.json"), encoding="utf-8") as f:
+            runs = json.load(f)
+        run = runs[0]
+        target = next(st for st in run["steps"] if st.get("admitted") is True and st["result"] == "pass")
+        for o in led["observations"]:
+            if o["run"] == run["id"] and o["cell"] == target["cell"]:
+                o["result"] = "fail"            # the ledger holds a failure for this cell
+        out = proof.reconcile_runs(led, [run])
+        shown = [st for st in out[0]["steps"] if st.get("cell") == target["cell"]]
+        self.assertTrue(shown)
+        self.assertTrue(all(pack.step_label(out[0], st, "c1") == "UNMEASURED" for st in shown))
+        self.assertTrue(any(pack.step_label(out[0], st, "c1") == "VERIFIED" for st in out[0]["steps"]))
+
+    def test_reordered_tries_in_a_saved_run_are_not_shown(self):
+        led = proof.new_ledger(self.world.product)
+        ref = "r.json sha256:abc"
+        proof.add(led, "S1/start_trial", "pass", "run", "2026-12-01T00:00:00Z", ref, run="p1", commit="c1",
+                  source="test 0 try 0")
+        proof.add(led, "S1/start_trial", "fail", "run", "2026-12-01T00:01:00Z", ref, run="p1", commit="c1",
+                  source="test 0 try 1")
+        step = {"cell": "S1/start_trial", "key": "k", "title": "t", "outcome": "flaky", "frame": "",
+                "admitted": True, "result": "pass", "at": "2026-12-01T00:01:00Z",
+                "tries": [{"result": "fail", "at": "2026-12-01T00:01:00Z"},
+                          {"result": "pass", "at": "2026-12-01T00:00:00Z"}]}
+        run = {"id": "p1", "commit": "c1", "source": "r.json", "sha256": "abc", "kind": "playwright",
+               "lane": "l", "env": "e", "unmapped": []}
+        out = proof.reconcile_runs(led, [dict(run, steps=[step])])
+        self.assertEqual(pack.step_label(out[0], out[0]["steps"][0], "c1"), "UNMEASURED")
+        honest = dict(step, result="fail", tries=[{"result": "pass", "at": "2026-12-01T00:00:00Z"},
+                                                  {"result": "fail", "at": "2026-12-01T00:01:00Z"}])
+        headline = dict(honest, result="pass")          # tries are right, the step's own result is not
+        moved = dict(honest, tries=[{"result": "pass", "at": "2026-12-01T00:00:00Z"},
+                                    {"result": "fail", "at": "2026-12-01T09:00:00Z"}])
+        for bad in (headline, moved):
+            out = proof.reconcile_runs(led, [dict(run, steps=[bad])])
+            self.assertEqual(pack.step_label(out[0], out[0]["steps"][0], "c1"), "UNMEASURED", bad)
+        out = proof.reconcile_runs(led, [dict(run, steps=[honest])])
+        self.assertEqual(pack.step_label(out[0], out[0]["steps"][0], "c1"), "VERIFIED")
+
     def test_a_missing_records_file_is_an_error_not_an_empty_file(self):
         r = lab("ingest", "records", os.path.join(self.tmp, "no-such.json"), "--world", WORLD,
                 "--state", self.state)

@@ -428,7 +428,11 @@ def reconcile_runs(led, runs):
     for i, r in enumerate(runs, 1):
         if not isinstance(r, dict) or not _text(r.get("id")) or not isinstance(r.get("steps"), list) \
                 or not all(isinstance(st, dict) for st in r["steps"]) \
-                or not all(isinstance(r.get(k, ""), str) for k in ("source", "sha256", "commit")):
+                or not all(isinstance(r.get(k, ""), str) for k in ("source", "sha256", "commit")) \
+                or not all(isinstance(r.get(k), str) for k in ("kind", "lane", "env")) \
+                or not isinstance(r.get("unmapped"), list) \
+                or not all(isinstance(st.get(k), str) for st in r["steps"]
+                           for k in ("cell", "key", "title", "outcome", "result", "at", "frame")):
             raise LedgerError(f"runs.json entry {i} is not a run record")
         r = json.loads(json.dumps(r))
         src, digest = r.get("source", ""), r.get("sha256", "")
@@ -436,11 +440,33 @@ def reconcile_runs(led, runs):
         held = [o for o in by_run.get(r["id"], []) if src and digest and o["ref"] in refs]
         if not held:
             r["source"] = ""
-        seen = {(o["cell"], o.get("commit", "")) for o in held}
+        # A saved step is only a copy of what the ledger took in. Every result and time the saved
+        # steps claim for a cell, try by try and in order, must be exactly the results and times the
+        # ledger holds for that run, cell and commit, and a step's own result must be its last try.
+        # Otherwise none of that cell's steps is shown.
+        held_by_cell = {}
+        for o in held:
+            if o.get("commit", "") == r.get("commit", ""):
+                held_by_cell.setdefault(o["cell"], []).append((o["result"], o["at"]))
+        claimed_by_cell, broken = {}, set()
         for st in r["steps"]:
-            if st.get("admitted") is True and (st.get("cell"), r.get("commit", "")) not in seen:
+            if st.get("admitted") is not True:
+                continue
+            tries = st.get("tries")
+            if isinstance(tries, list) and tries:
+                if not all(isinstance(tr, dict) for tr in tries) or tries[-1].get("result") != st.get("result"):
+                    broken.add(st.get("cell"))
+                    continue
+                got = [(tr.get("result"), tr.get("at")) for tr in tries]
+            else:
+                got = [(st.get("result"), st.get("at"))]
+            claimed_by_cell.setdefault(st.get("cell"), []).extend(got)
+        agree = {c for c, got in claimed_by_cell.items()
+                 if c not in broken and got == held_by_cell.get(c, [None])}
+        for st in r["steps"]:
+            if st.get("admitted") is True and st.get("cell") not in agree:
                 st["admitted"] = False
-                refuse(st, "the ledger holds no record of it")
+                refuse(st, "the saved run disagrees with the ledger")
         out.append(r)
     return out
 

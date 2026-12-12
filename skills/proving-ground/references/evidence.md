@@ -66,7 +66,9 @@ count `n`, and every weight must be a number of 0 or more.
 The tool's own files are read back under the same rule. The ledger is checked observation by
 observation on load, with the same rules as when an observation is added; one bad entry refuses
 the ledger. The saved run list is checked against the ledger before a pack is built: a step
-shows VERIFIED or RECORDED only if the ledger holds an observation of that run, cell and commit,
+shows VERIFIED or RECORDED only if the results and times the saved steps claim for a cell, try by
+try and in order, are exactly those the ledger holds for that run, cell and commit (and a step's
+own result is its last try),
 and frames are read only from a run folder the ledger recorded. A policy must carry this
 product and the policy schema. A Jev plan must match this map; each card is answered once;
 probabilities must be shares from 0 to 1 and spend a figure of 0 or more. A file the command

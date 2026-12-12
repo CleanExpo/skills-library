@@ -41,6 +41,7 @@ except ImportError:  # no locking available: every command refuses rather than g
     fcntl = None
 
 TTL_SECONDS = 2 * 60 * 60
+TTL_MIN, TTL_MAX = 60, 7 * 24 * 60 * 60  # a claim lasts at least a minute, at most a week
 LOCK_WAIT_SECONDS = 10.0
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 FIELDS = ("session_id", "hostname", "acquired_at", "expires_at")
@@ -69,6 +70,21 @@ def _paths(handoff):
 def _refuse_link(path):
     if os.path.islink(path):
         raise ClaimError(3, f"unsafe: {path} is a symbolic link; refusing")
+
+
+def _checked_handoff(handoff):
+    """The one place every command checks the handoff path: a regular file, never a link."""
+    handoff, sidecar, lock_path = _paths(handoff)
+    _refuse_link(handoff)
+    if not os.path.isfile(handoff):
+        raise ClaimError(3, f"handoff {handoff} is not a regular file; refusing")
+    return handoff, sidecar, lock_path
+
+
+def _checked_ttl(ttl):
+    if not isinstance(ttl, int) or not TTL_MIN <= ttl <= TTL_MAX:
+        raise ClaimError(3, f"expiry must be {TTL_MIN} to {TTL_MAX} seconds; refusing")
+    return ttl
 
 
 def _open_lock(lock_path):
@@ -169,10 +185,8 @@ def acquire(handoff, session, hostname=None, now=None, ttl=TTL_SECONDS):
     session = _need_session(session)
     hostname = hostname or socket.gethostname()
     now = now or datetime.now(timezone.utc).replace(microsecond=0)
-    handoff, sidecar, lock_path = _paths(handoff)
-    _refuse_link(handoff)
-    if not os.path.isfile(handoff):
-        raise ClaimError(3, f"handoff {handoff} is not a regular file; refusing")
+    ttl = _checked_ttl(ttl)
+    handoff, sidecar, lock_path = _checked_handoff(handoff)
     lock_fd = _open_lock(lock_path)
     try:
         claim = _read_claim(sidecar)
@@ -199,7 +213,7 @@ def acquire(handoff, session, hostname=None, now=None, ttl=TTL_SECONDS):
 
 def release(handoff, session):
     session = _need_session(session)
-    handoff, sidecar, lock_path = _paths(handoff)
+    handoff, sidecar, lock_path = _checked_handoff(handoff)
     lock_fd = _open_lock(lock_path)
     try:
         claim = _read_claim(sidecar)
@@ -214,7 +228,12 @@ def release(handoff, session):
 
 
 def status(handoff):
-    handoff, sidecar, lock_path = _paths(handoff)
+    """Read-only: never creates the lock. acquire always makes the lock before any claim, so
+    no lock file means no claim can be mid-write."""
+    handoff, sidecar, lock_path = _checked_handoff(handoff)
+    _refuse_link(lock_path)
+    if not os.path.exists(lock_path):
+        return _read_claim(sidecar)
     lock_fd = _open_lock(lock_path)
     try:
         return _read_claim(sidecar)

@@ -69,6 +69,29 @@ class HandoffClaim(unittest.TestCase):
                            timeout=60, env=env)
         return r.returncode, r.stdout + r.stderr
 
+    def test_expiry_outside_one_minute_to_seven_days_is_refused(self):
+        for ttl in ("0", "-1", "59", str(7 * 24 * 3600 + 1), "1" + "0" * 50):
+            with self.subTest(ttl=ttl):
+                code, out = self.cli("acquire", str(self.handoff), "--ttl", ttl, session_env="A")
+                self.assertEqual(code, 3, out)
+                self.assertNotIn("Traceback", out)
+                self.assertFalse(self.sidecar.exists())
+
+    def test_every_command_refuses_a_linked_handoff(self):
+        link = self.dir / "link.md"
+        link.symlink_to(self.handoff)
+        for cmd in ("acquire", "release", "status"):
+            with self.subTest(cmd=cmd):
+                code, out = self.cli(cmd, str(link), session_env="A")
+                self.assertEqual(code, 3, out)
+                self.assertIn("symbolic link", out)
+
+    def test_status_changes_nothing_on_disk(self):
+        before = sorted(p.name for p in self.dir.iterdir())
+        code, out = self.cli("status", str(self.handoff))
+        self.assertEqual((code, out.strip()), (0, "NO_CLAIM"))
+        self.assertEqual(sorted(p.name for p in self.dir.iterdir()), before)
+
     def test_cli_takes_the_session_id_claude_code_sets(self):
         # Claude Code sets CLAUDE_CODE_SESSION_ID; the skills run acquire/release without --session.
         code, out = self.cli("acquire", str(self.handoff), session_env="sess-real-1")

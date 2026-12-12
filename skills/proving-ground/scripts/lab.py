@@ -157,16 +157,15 @@ def cmd_cycle(a):
     stamp = pk["generated_at"].replace(":", "").replace("-", "")[:15]
     out = pack.new_cycle_dir(sd, stamp, a.seed)
     pack.place_frames(pk, out, embed=a.embed_frames)
-    shapes.dump_json(result, os.path.join(out, "sim.json"))
-    shapes.dump_json(pk, os.path.join(out, "run-pack.json"))
+    shapes.save(os.path.join(out, "sim.json"), result)
+    shapes.save(os.path.join(out, "run-pack.json"), pk)
     pack.write_events(os.path.join(out, "events.jsonl"), pk)
     where = ""
     if template:
         where = os.path.join(out, "console.html")
         pack.write_console(template, pk, where)
     lines = summary_lines(w, pk, where)
-    with open(os.path.join(out, "summary.txt"), "w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + "\n")
+    shapes.save_text(os.path.join(out, "summary.txt"), "\n".join(lines) + "\n")
     # Last: latest.json names this cycle only once every file in it is written.
     shapes.save(os.path.join(sd, "latest.json"), {"cycle": out, "generated_at": pk["generated_at"], "commit": commit})
     print("\n".join(lines))

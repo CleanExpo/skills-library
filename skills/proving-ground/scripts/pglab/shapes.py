@@ -42,12 +42,6 @@ def load_json_bytes(path):
     return loads(text), hashlib.sha256(blob).hexdigest()
 
 
-def dump_json(obj, path, sort_keys=False):
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(obj, f, indent=1, sort_keys=sort_keys)
-        f.write("\n")
-
-
 def _new_file_mode():
     mask = os.umask(0)
     os.umask(mask)
@@ -69,21 +63,33 @@ def ready_to_save(*paths):
 
 
 def save(path, obj, sort_keys=False):
-    """Save one JSON file all or nothing: written beside its target, then moved into place in one
-    step. Two files can never be swapped in one step, so a command saves its files one at a time
-    in a fixed order: copies the readers check against the main file first, the main file at one
-    commit point, reports for people last. A failure after the commit point names what was saved.
+    """Save one JSON file all or nothing (see save_bytes). Two files can never be swapped in one
+    step, so a command saves its files one at a time in a fixed order: copies the readers check
+    against the main file first, the main file at one commit point, reports for people last. A
+    failure after the commit point names what was saved."""
+    save_text(path, json.dumps(obj, indent=1, sort_keys=sort_keys) + "\n")
+
+
+def save_text(path, text):
+    save_bytes(path, text.encode("utf-8"))
+
+
+def save_bytes(path, data):
+    """The one place this tool writes a file. Nothing else opens a file for writing (a test reads
+    every module to hold that), so the rules below cover every file the tool leaves behind.
+
+    The bytes go to a new file beside the target with a name no one can guess, created only if
+    nothing is there (mkstemp opens it O_EXCL): a fixed name such as "<path>.tmp" could already
+    be a link to another file, and the save would overwrite that file. The new file then gets the
+    usual mode and is moved into place in one step (os.replace), which replaces a link at the
+    target itself rather than writing through it. On any failure only the new file is removed.
     """
     ready_to_save(path)
-    # A new file with a name no one can guess, created only if nothing is there (mkstemp opens it
-    # O_EXCL): a fixed name such as "<path>.tmp" can already be a link to another file, and the
-    # save would then overwrite that file.
     fd, tmp = tempfile.mkstemp(prefix=f".{os.path.basename(path)}.", suffix=".tmp",
                                dir=os.path.dirname(os.path.abspath(path)))
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(obj, f, indent=1, sort_keys=sort_keys)
-            f.write("\n")
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
         os.chmod(tmp, _NEW_FILE_MODE)      # mkstemp makes 0600; a saved file gets the usual mode
         os.replace(tmp, path)
     except BaseException:

@@ -6,6 +6,7 @@ Every self-test check runs as its own test, so a failure names the rule that bro
 cover the Playwright report reader, the route lister, the map comparison and the command
 line as an agent would actually call it.
 """
+import ast
 import json
 import os
 import shutil
@@ -1485,6 +1486,61 @@ class AnUnusableInputStopsWithItsReasonNotATraceback(unittest.TestCase):
         self.assertNotIn("Traceback", r.stderr)
         self.assertIn("WORLD NOT USABLE", r.stdout)
         self.assertIn(f'start "{start}" must be a state that is not an end', r.stdout)
+
+
+class OnlyShapesWritesFiles(unittest.TestCase):
+    """Saving a file safely was once written by hand in several modules and done properly in only
+    some of them: a fixed temporary name, a direct open over a file the user named. Now one function
+    writes every file (shapes.save_bytes). This reads every module and refuses any other write."""
+
+    WRITERS = {"copy", "copy2", "copyfile", "copytree", "move", "write_text", "write_bytes"}
+
+    def _write_mode(self, call):
+        mode = call.args[1] if len(call.args) > 1 else next(
+            (k.value for k in call.keywords if k.arg == "mode"), None)
+        if mode is None:
+            return False
+        if not (isinstance(mode, ast.Constant) and isinstance(mode.value, str)):
+            return True                      # a mode worked out at run time could be a write
+        return any(c in mode.value for c in "wax+")
+
+    def offences(self, root):
+        found = []
+        for dirpath, _, names in os.walk(root):
+            for name in sorted(names):
+                if not name.endswith(".py"):
+                    continue
+                path = os.path.join(dirpath, name)
+                rel = os.path.relpath(path, root)
+                with open(path, encoding="utf-8") as f:
+                    tree = ast.parse(f.read(), path)
+                owner = rel == os.path.join("pglab", "shapes.py")
+                for node in ast.walk(tree):
+                    if not isinstance(node, ast.Call):
+                        continue
+                    fn = node.func
+                    called = fn.attr if isinstance(fn, ast.Attribute) else getattr(fn, "id", "")
+                    where = f"{rel}:{node.lineno}"
+                    if called == "open" and self._write_mode(node):
+                        found.append(f"{where} opens a file for writing")
+                    elif called in self.WRITERS:
+                        found.append(f"{where} writes a file with {called}()")
+                    elif called in ("fdopen", "mkstemp") and not owner:
+                        found.append(f"{where} creates a file with {called}()")
+                    elif called == "open" and isinstance(fn, ast.Attribute) and \
+                            getattr(fn.value, "id", "") == "os":
+                        found.append(f"{where} opens a file with os.open()")
+        return found
+
+    def test_no_module_but_shapes_writes_a_file(self):
+        self.assertEqual(self.offences(os.path.join(ROOT, "scripts")), [])
+
+    def test_the_check_catches_a_planted_write(self):
+        tmp = tempfile.mkdtemp(prefix="pg-writers-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        with open(os.path.join(tmp, "bad.py"), "w", encoding="utf-8") as f:
+            f.write("import shutil\nopen('x', 'w')\nshutil.copyfile('a', 'b')\n")
+        self.assertEqual(len(self.offences(tmp)), 2)
 
 
 class ANumberInTheMapMustBeFinite(unittest.TestCase):

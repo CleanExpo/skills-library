@@ -19,7 +19,6 @@ from __future__ import annotations
 import base64
 import json
 import os
-import shutil
 
 from . import proof as _proof
 from . import shapes
@@ -161,9 +160,7 @@ def events(pack):
 
 
 def write_events(path, pack):
-    with open(path, "w", encoding="utf-8") as f:
-        for e in events(pack):
-            f.write(json.dumps(e, sort_keys=True) + "\n")
+    shapes.save_text(path, "".join(json.dumps(e, sort_keys=True) + "\n" for e in events(pack)))
 
 
 _IMAGE_KINDS = ((b"\x89PNG\r\n\x1a\n", ".png", "image/png"), (b"\xff\xd8\xff", ".jpg", "image/jpeg"),
@@ -237,7 +234,8 @@ def place_frames(pack, out_dir, embed=False, max_embed_bytes=6_000_000):
                 dst = os.path.join(out_dir, rel)
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
                 if os.path.abspath(src) != os.path.abspath(dst):
-                    shutil.copyfile(src, dst)
+                    with open(src, "rb") as f:
+                        shapes.save_bytes(dst, f.read())
                 st["frame"] = rel.replace(os.sep, "/")
             placed += 1
     return placed
@@ -263,5 +261,4 @@ def write_console(template, pack, out_path):
     is what read_console returned."""
     html, a, b = template
     blob = json.dumps(pack, separators=(",", ":")).replace("</", "<\\/").replace("<!--", "\\u003c!--")
-    with open(out_path, "w", encoding="utf-8") as f:
-        f.write(html[:a + len(MARK_OPEN)] + blob + html[b:])
+    shapes.save_text(out_path, html[:a + len(MARK_OPEN)] + blob + html[b:])

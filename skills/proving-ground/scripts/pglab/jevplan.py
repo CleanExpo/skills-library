@@ -144,8 +144,7 @@ def plan(world, out_dir, repo_prefix, sim=None, top=None, usd_per_mtok=0.042):
                     problems.append(f"{rel}: contains text the Jev boundary refuses (a standards body's name)")
                 full = os.path.join(out_dir, "cards", _slug(sid), name)
                 os.makedirs(os.path.dirname(full), exist_ok=True)
-                with open(full, "w", encoding="utf-8") as f:
-                    f.write(text)
+                shapes.save_text(full, text)
                 files[rel] = hashlib.sha256(text.encode("utf-8")).hexdigest()
                 chars += len(text) + sum(len(json.dumps(q)) for q in qs.values())
                 cards.append({"path": rel, "persona": world.personas[p].id, "sig": sig,

@@ -71,8 +71,11 @@ weights times their biases above 1 could add up past a number, and the simulator
 option total that is not a finite number (`sim._Tables.build`, the one place weights become
 chances).
 
-Each file is saved all or nothing (`shapes.save`: written beside its target, then moved into place
-in one step). Two files cannot be swapped in one step, so a command first checks that every file
+Every file the tool writes goes through one function, `shapes.save_bytes` (`save` and `save_text`
+call it), and a test reads every module to refuse any other write. Each file is saved all or
+nothing: written to a new file beside its target whose name no one can guess, created only if
+nothing is there, then moved into place in one step. A link left beside or at the target is
+replaced, never written through. Two files cannot be swapped in one step, so a command first checks that every file
 it will save can be written (`shapes.ready_to_save`), then saves them one at a time in a fixed
 order: copies the readers check against the main file first, the main file at one commit point,
 reports for people last. `ingest` saves `runs.json` before `proof.json`; a run the ledger does

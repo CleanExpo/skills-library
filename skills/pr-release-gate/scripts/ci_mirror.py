@@ -2544,8 +2544,9 @@ def with_sudo_refused(env: dict) -> dict:
 # allow-list: anything else under the home, a script in a PATH folder included, is absent,
 # as on the runner. A link or a list that merely points at a folder opens nothing: a
 # borrowed install, venv or object store must prove it is one (_Opened.add_found), and
-# commands on PATH are judged one by one (_open_path_folder). Elsewhere nothing is hidden and
-# the report says so.
+# commands on PATH are judged one by one (_open_path_folder), and a compiled one opens the
+# libraries its own load commands name, file by file (_open_libraries). Elsewhere nothing
+# is hidden and the report says so.
 #
 # Named limits. Reads only, and only by a path under the account home: files outside it (an
 # external volume), writes into it, and whatever a service reads on a step's behalf
@@ -2554,8 +2555,9 @@ def with_sudo_refused(env: dict) -> dict:
 # with (checkout, its git folder, scratch, temp, runner temp, artifacts, browser caches and
 # copies, ESTATE_TEST_LOG_DIR, the interpreter running it). A step that runs sandbox-exec
 # leaves this seal for its own profile, because macOS lets no sealed process apply a second
-# one. Other setuid programs than ps stay refused, though a runner could run them. A seal
-# built inside a sealed step cannot list a folder a toolchain wildcard names, nor re-read the
+# one. A library a compiled PATH program names opens even if nothing else would load it, so
+# long as it is itself compiled code; dlopen at run time is not read ahead. Other setuid
+# programs than ps stay refused, though a runner could run them. A seal built inside a sealed step cannot list a folder a toolchain wildcard names, nor re-read the
 # marker beside a borrowed install or object store, so it hides those: less open, never more.
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 # Run outside the seal: sandbox-exec (see above), and ps, which is setuid, so macOS refuses
@@ -2685,6 +2687,103 @@ def _compiled_program(path: str) -> bool:
         return False
 
 
+# Load commands that name a library dyld loads with the program, and the one naming a folder
+# to look in for @rpath: LC_LOAD_DYLIB, LC_LOAD_WEAK_DYLIB, LC_REEXPORT_DYLIB,
+# LC_LAZY_LOAD_DYLIB, LC_LOAD_UPWARD_DYLIB; LC_RPATH.
+DYLIB_COMMANDS = (0xC, 0x80000018, 0x8000001F, 0x20, 0x80000023)
+LC_RPATH = 0x8000001C
+
+
+def _load_commands(path: str) -> tuple[list, list]:
+    """The libraries and rpath folders a compiled program names, read from its own load
+    commands (every slice of a universal one). Anything unreadable or malformed names nothing."""
+    import struct
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read(16 << 20)
+    except OSError:
+        return [], []
+    slices = [0]
+    if data[:4] in (bytes.fromhex("cafebabe"), bytes.fromhex("cafebabf")):
+        wide = data[3] == 0xBF
+        count = struct.unpack_from(">I", data, 4)[0] if len(data) >= 8 else 0
+        size = 32 if wide else 20
+        slices = []
+        for index in range(min(count, 32)):
+            at = 8 + index * size
+            if at + size > len(data):
+                break
+            slices.append(struct.unpack_from(">Q" if wide else ">I", data, at + 8)[0])
+    libraries: list[str] = []
+    rpaths: list[str] = []
+    for start in slices:
+        magic = data[start:start + 4]
+        if magic not in MACH_O[:4]:
+            continue
+        order = ">" if magic in MACH_O[0::2] else "<"
+        if start + 28 > len(data):
+            continue
+        ncmds = struct.unpack_from(order + "I", data, start + 16)[0]
+        at = start + (32 if magic in (MACH_O[2], MACH_O[3]) else 28)
+        for _ in range(min(ncmds, 4096)):
+            if at + 12 > len(data):
+                break
+            cmd, size, offset = struct.unpack_from(order + "III", data, at)
+            if size < 12 or at + size > len(data):
+                break
+            if (cmd in DYLIB_COMMANDS or cmd == LC_RPATH) and 12 <= offset < size:
+                name = data[at + offset:at + size].split(b"\0", 1)[0]
+                name = name.decode("utf-8", "replace")
+                (rpaths if cmd == LC_RPATH else libraries).append(name)
+            at += size
+    return libraries, rpaths
+
+
+def _resolve_library(name: str, loader: str, executable: str, rpaths: list) -> list:
+    """Where dyld looks for a library a program names: @loader_path is the folder of the image
+    naming it, @executable_path the program's, @rpath each rpath folder in turn."""
+    def expand(text: str) -> str:
+        if text.startswith("@loader_path"):
+            return os.path.dirname(loader) + text[len("@loader_path"):]
+        if text.startswith("@executable_path"):
+            return os.path.dirname(executable) + text[len("@executable_path"):]
+        return text
+    if name.startswith("@rpath/"):
+        candidates = [os.path.join(expand(folder), name[len("@rpath/"):]) for folder in rpaths]
+    else:
+        candidates = [expand(name)]
+    return [os.path.normpath(path) for path in candidates if os.path.isabs(path)]
+
+
+def _open_libraries(opened: _Opened, program: str) -> None:
+    """Open the libraries under the home that a compiled program loads, and theirs in turn:
+    the named files only, each proved to be compiled code, never the folder they sit in. A
+    runner's setup installs a program with its libraries; without them dyld answers "no such
+    file" and the step fails here and not on GitHub."""
+    executable = os.path.realpath(program)
+    todo = [(executable, [])]
+    seen = {executable}
+    while todo and len(seen) < 256:
+        image, inherited = todo.pop()
+        names, own = _load_commands(image)
+        rpaths = [*own, *inherited]  # dyld searches the image's own rpaths, then its loaders'
+        rpaths = [os.path.dirname(image) + r[len("@loader_path"):]
+                  if r.startswith("@loader_path") else r for r in rpaths]
+        for name in names:
+            for candidate in _resolve_library(name, image, executable, rpaths):
+                if not os.path.exists(candidate):
+                    continue  # dyld tries the next place
+                if not _within(candidate, opened.home):
+                    break  # readable anyway, and where dyld stops looking
+                real = os.path.realpath(candidate)
+                if real in seen or not _compiled_program(real):
+                    break
+                seen.add(real)
+                opened.add(candidate, whole=False)
+                todo.append((real, rpaths))
+                break
+
+
 def _open_path_folder(opened: _Opened, folder: str) -> None:
     """A PATH folder under the home is open for its listing, its compiled programs and its
     links into what is open anyway. A script installed there is this account's own, and so is
@@ -2719,6 +2818,8 @@ def _open_path_folder(opened: _Opened, folder: str) -> None:
         near = os.path.dirname(target) == real or not _within(target, opened.home)
         if opened.holds(target) or (near and _compiled_program(target)):
             opened.add(entry.path, whole=False)
+            if _compiled_program(target):
+                _open_libraries(opened, target)
 
 
 def account_seal(root: Path, ctx: "Ctx", environ: dict | None = None,

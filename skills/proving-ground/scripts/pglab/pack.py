@@ -15,7 +15,6 @@ from __future__ import annotations
 import base64
 import datetime
 import json
-import mimetypes
 import os
 import shutil
 
@@ -130,17 +129,24 @@ def write_events(path, pack):
             f.write(json.dumps(e, sort_keys=True) + "\n")
 
 
-_IMAGE_MAGIC = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a")
+_IMAGE_KINDS = ((b"\x89PNG\r\n\x1a\n", ".png", "image/png"), (b"\xff\xd8\xff", ".jpg", "image/jpeg"),
+                (b"GIF87a", ".gif", "image/gif"), (b"GIF89a", ".gif", "image/gif"))
 
 
-def _is_image(path):
+def _image_kind(path):
+    """(extension, MIME type) read from the file's own bytes, or None if it is not an image."""
     with open(path, "rb") as f:
         head = f.read(12)
-    return head.startswith(_IMAGE_MAGIC) or (head[:4] == b"RIFF" and head[8:12] == b"WEBP")
+    for magic, ext, mime in _IMAGE_KINDS:
+        if head.startswith(magic):
+            return ext, mime
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return ".webp", "image/webp"
+    return None
 
 
 def _contained_image(src_root, frame):
-    """The real path of `frame` if it is an image file inside the run's own folder, else "".
+    """(real path, extension, MIME) if `frame` is an image inside the run's own folder, else None.
 
     The run's record names its screenshots, and a record is input, not trust: a path outside
     the run folder (absolute, `..`, or through a link) or a file that is not an image never
@@ -149,43 +155,43 @@ def _contained_image(src_root, frame):
     root = os.path.realpath(src_root)
     full = os.path.realpath(frame if os.path.isabs(frame) else os.path.join(root, frame))
     if not full.startswith(root + os.sep) or not os.path.isfile(full):
-        return ""
+        return None
     try:
-        return full if _is_image(full) else ""
+        kind = _image_kind(full)
     except OSError:
-        return ""
+        return None
+    return (full,) + kind if kind else None
 
 
 def place_frames(pack, out_dir, embed=False, max_embed_bytes=6_000_000):
     """Copy each recorded step's screenshot beside the console, or embed it as a data URI.
 
-    A frame is used only if it is an image file inside the run's own folder. Each placed copy
-    gets a name of its own (step position plus file name), so two screenshots that share a
-    file name never overwrite each other. Returns the number of frames placed.
+    A frame is used only if it is an image file inside the run's own folder. A placed copy is
+    named by position alone, frames/<run index>/<step index><ext>, with the extension read from
+    the image's bytes: no part of a destination name comes from the record, so two runs or two
+    steps can never write to the same file. Returns the number of frames placed.
     """
     placed = spent = 0
-    for run in pack["runs"]:
+    for ri, run in enumerate(pack["runs"]):
         src_root = run["source"] if os.path.isdir(run["source"]) else os.path.dirname(run["source"])
         for n, st in enumerate(run["steps"]):
             if not st.get("frame"):
                 continue
-            src = _contained_image(src_root, st["frame"])
-            if not src:
+            hit = _contained_image(src_root, st["frame"])
+            if not hit:
                 st["frame"] = ""
                 continue
+            src, ext, mime = hit
             if embed:
                 size = os.path.getsize(src)
                 if spent + size > max_embed_bytes:
                     st["frame"] = ""
                     continue
                 spent += size
-                kind = mimetypes.guess_type(src)[0] or "image/png"
                 with open(src, "rb") as f:
-                    st["frame"] = f"data:{kind};base64," + base64.b64encode(f.read()).decode("ascii")
+                    st["frame"] = f"data:{mime};base64," + base64.b64encode(f.read()).decode("ascii")
             else:
-                safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in os.path.basename(src))
-                rel = os.path.join("frames", "".join(c if c.isalnum() or c in "-_." else "_" for c in run["id"]),
-                                   f"{n:03d}-{safe}")
+                rel = os.path.join("frames", f"{ri:02d}", f"{n:03d}{ext}")
                 dst = os.path.join(out_dir, rel)
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
                 if os.path.abspath(src) != os.path.abspath(dst):

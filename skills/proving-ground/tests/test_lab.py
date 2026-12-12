@@ -159,6 +159,28 @@ class FramePlacement(unittest.TestCase):
         self.assertEqual(pack.place_frames(pk, self.out), 1)
         self.assertTrue(os.path.isfile(os.path.join(self.out, pk["runs"][0]["steps"][0]["frame"])))
 
+    def test_runs_whose_ids_look_alike_keep_their_own_bytes(self):
+        other = os.path.join(self.tmp, "run2")
+        os.makedirs(other)
+        self._write("shot.png", self.JPEG + b"first")
+        with open(os.path.join(other, "shot.png"), "wb") as f:
+            f.write(self.JPEG + b"second")
+        pk = {"runs": [{"id": "a/b", "source": self.root, "steps": [{"frame": "shot.png"}]},
+                       {"id": "a_b", "source": other, "steps": [{"frame": "shot.png"}]}]}
+        self.assertEqual(pack.place_frames(pk, self.out), 2)
+        first, second = (run["steps"][0]["frame"] for run in pk["runs"])
+        self.assertNotEqual(first, second)
+        with open(os.path.join(self.out, first), "rb") as f:
+            self.assertTrue(f.read().endswith(b"first"))
+        with open(os.path.join(self.out, second), "rb") as f:
+            self.assertTrue(f.read().endswith(b"second"))
+
+    def test_no_placed_name_is_taken_from_the_record(self):
+        self._write("a/x..y.png", self.JPEG)
+        pk = {"runs": [{"id": "../../etc", "source": self.root, "steps": [{"frame": "a/x..y.png"}]}]}
+        self.assertEqual(pack.place_frames(pk, self.out), 1)
+        self.assertEqual(pk["runs"][0]["steps"][0]["frame"], "frames/00/000.jpg")
+
     def test_two_screenshots_with_one_name_keep_their_own_bytes(self):
         self._write("a/same.png", self.JPEG + b"first")
         self._write("b/same.png", self.JPEG + b"second")

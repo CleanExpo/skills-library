@@ -2906,6 +2906,11 @@ NODE_SEARCH_GLOBS = (
     "/opt/homebrew/opt/node@*/bin/node",
     "/opt/homebrew/opt/node/bin/node",
     "/usr/local/opt/node@*/bin/node",
+    # nvm-windows (11/12/2026, UNI-3867): Node 22 sat at C:\nvm\nvm\v22.23.3 on the PC and the
+    # gate refused "NODE VERSION MISMATCH" because none of the globs above reach it. NVM_HOME
+    # is the nvm-windows install folder; the second entry covers the default install path.
+    "$NVM_HOME/v*/node.exe",
+    "~/AppData/Roaming/nvm/v*/node.exe",
 )
 
 
@@ -2914,7 +2919,20 @@ def installed_nodes() -> list[tuple[tuple[int, ...], Path]]:
     import glob
     found: dict[Path, tuple[int, ...]] = {}
     for pattern in NODE_SEARCH_GLOBS:
-        for binary in glob.glob(os.path.expanduser(pattern)):
+        if pattern.startswith("$"):
+            # "$NAME/rest": search only when NAME is set. Only that variable is substituted, so a
+            # set value that itself holds "$" (C:\tools\$nodes) is still searched, and an unset
+            # one is never globbed as the literal text "$NAME" (review of f45a6510).
+            name, _, rest = pattern[1:].partition("/")
+            value = os.environ.get(name)
+            if not value:
+                continue
+            # The folder is data: escape it so a name such as "[node]" is not read as glob
+            # syntax; `rest` keeps its v* wildcard (PR 390 review).
+            expanded = os.path.join(glob.escape(value), rest)
+        else:
+            expanded = os.path.expanduser(pattern)
+        for binary in glob.glob(expanded):
             try:
                 out = subprocess.run([binary, "--version"], text=True, capture_output=True,
                                      timeout=10).stdout

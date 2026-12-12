@@ -1,4 +1,4 @@
 {
-  "why": "Hosts whose installed pr-release-gate decides a release sent over ssh (founder approval 06/12/2026, approve 1-3 item 3). Each host must have the gate installed at ~/.claude/skills/pr-release-gate and its pre-push hook active.",
-  "hosts": ["mini"]
+  "why": "Hosts whose installed pr-release-gate decides a release sent over ssh (founder approval 06/12/2026, approve 1-3 item 3; macbook added by founder approval 11/12/2026, 'Yes, add MacBook', UNI-3888). Each host must have the gate installed at ~/.claude/skills/pr-release-gate and its pre-push hook active.",
+  "hosts": ["mini", "macbook"]
 }

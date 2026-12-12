@@ -2952,6 +2952,30 @@ def exec_space_problem(src: str, dest_fs: Path, environ: dict, platform: str) ->
     return None
 
 
+def _is_junction(path: str) -> bool:
+    """True when `path` is a Windows directory junction. Python 3.12+ answers with
+    os.path.isjunction. Older Python (GitHub's estate-checks run 3.11) reads the reparse tag
+    from lstat: a junction is IO_REPARSE_TAG_MOUNT_POINT. A host whose lstat has no reparse tag
+    (macOS, Linux) cannot hold a junction. An lstat that fails counts as a junction."""
+    isjunction = getattr(os.path, "isjunction", None)
+    if isjunction is not None:
+        return isjunction(path)
+    try:
+        tag = getattr(os.lstat(path), "st_reparse_tag", None)
+    except OSError:
+        return True
+    return tag is not None and tag == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+
+
+def _has_junction(root: str) -> bool:
+    """True when any folder under `root` is a Windows directory junction."""
+    for dirpath, dirnames, _files in os.walk(root, followlinks=False):
+        for name in list(dirnames):
+            if _is_junction(os.path.join(dirpath, name)):
+                return True
+    return False
+
+
 def clone_browsers(src: str, home: str, platform: str,
                    environ: dict | None = None) -> str | None:
     """Copy the browsers into an isolated per-job directory and return that copy's path,
@@ -2993,9 +3017,24 @@ def clone_browsers(src: str, home: str, platform: str,
         dest_dir = home
     dest = Path(dest_dir) / "ms-playwright"
     # "/." copies the directory's contents into `dest`.
-    cmd = (["cp", "-cR", src + "/.", str(dest)] if platform == "darwin"
-           else ["cp", "-a", "--reflink=auto", src + "/.", str(dest)])
-    if subprocess.run(cmd, capture_output=True).returncode != 0 or links_escape(dest):
+    if platform == "win32":
+        # Windows has no `cp` on Python's PATH: the run below raised FileNotFoundError and
+        # crashed the whole mirror (CI_MIRROR_CRASH, 11/12/2026, UNI-3867). Copy in Python,
+        # keeping links as links so links_escape() still judges them. A directory junction is
+        # not a link to copytree: it is copied through, and the files it points at land in the
+        # job as plain files that links_escape() cannot see. Any junction refuses the copy
+        # (review of f45a6510).
+        copied = not _has_junction(src)
+        if copied:
+            try:
+                shutil.copytree(src, dest, symlinks=True, dirs_exist_ok=True)
+            except (OSError, shutil.Error):
+                copied = False
+    else:
+        cmd = (["cp", "-cR", src + "/.", str(dest)] if platform == "darwin"
+               else ["cp", "-a", "--reflink=auto", src + "/.", str(dest)])
+        copied = subprocess.run(cmd, capture_output=True).returncode == 0
+    if not copied or links_escape(dest):
         shutil.rmtree(dest, ignore_errors=True)
         return None
     if under_volumes(dest):
@@ -3111,7 +3150,15 @@ def links_escape(tree: Path) -> bool:
     for dirpath, dirnames, filenames in os.walk(tree):
         for name in dirnames + filenames:
             entry = os.path.join(dirpath, name)
-            if os.path.islink(entry) and os.path.commonpath([root, os.path.realpath(entry)]) != root:
+            if not os.path.islink(entry):
+                continue
+            try:
+                inside = os.path.commonpath([root, os.path.realpath(entry)]) == root
+            except ValueError:
+                # Windows: a link to another drive shares no root with the copy, so
+                # commonpath raises. That link is outside the tree (PR 390 review).
+                inside = False
+            if not inside:
                 return True
     return False
 

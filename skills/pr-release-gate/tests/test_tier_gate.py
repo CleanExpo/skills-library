@@ -83,9 +83,35 @@ class Decide(unittest.TestCase):
         d = tg.decide(facts(draft=True))
         self.assertEqual((d["state"], d["to_draft"]), ("failure", False))
 
-    def test_phill_approval_label_lifts_the_gate(self):
-        d = tg.decide(facts(labels=[tg.APPROVAL_LABEL], event="labeled"))
+    def test_phill_approval_label_event_lifts_the_gate_for_its_head(self):
+        d = tg.decide(facts(labels=[tg.APPROVAL_LABEL], event="labeled", label=tg.APPROVAL_LABEL))
         self.assertEqual((d["state"], d["to_draft"], d["remove_label"]), ("success", False, False))
+        self.assertTrue(d["description"].startswith(tg.APPROVED_PREFIX))
+
+    def test_a_label_that_outlived_its_head_never_yields_success(self):
+        # Review round 2, P1: on synchronize the DELETE failed, then an `edited` event on the
+        # same new SHA posted success. The label alone is never approval.
+        for prior in (None, ("failure", "Tier 1: waits for Phill"), ("success", "Tier 2: no founder")):
+            for event, label in (("edited", ""), ("ready_for_review", ""), ("labeled", "docs"),
+                                 ("opened", "")):
+                with self.subTest(prior=prior, event=event):
+                    d = tg.decide(facts(labels=[tg.APPROVAL_LABEL], event=event, label=label,
+                                        prior=prior))
+                    self.assertEqual((d["state"], d["remove_label"]), ("failure", True))
+
+    def test_an_approved_head_keeps_its_approval_on_an_edit(self):
+        prior = ("success", f"{tg.APPROVED_PREFIX} by label {tg.APPROVAL_LABEL}")
+        for event, label in (("edited", ""), ("labeled", "docs"), ("ready_for_review", "")):
+            with self.subTest(event=event):
+                d = tg.decide(facts(labels=[tg.APPROVAL_LABEL], event=event, label=label,
+                                    prior=prior))
+                self.assertEqual((d["state"], d["remove_label"], d["to_draft"]),
+                                 (None, False, False))
+
+    def test_an_approved_head_without_the_label_is_blocked(self):
+        prior = ("success", f"{tg.APPROVED_PREFIX} by label {tg.APPROVAL_LABEL}")
+        d = tg.decide(facts(event="unlabeled", label=tg.APPROVAL_LABEL, prior=prior))
+        self.assertEqual(d["state"], "failure")
 
     def test_a_new_head_after_approval_needs_approval_again(self):
         for event in ("synchronize", "reopened"):
@@ -101,7 +127,8 @@ class Decide(unittest.TestCase):
         self.assertEqual((d["tier"], d["state"], d["to_draft"]), (2, "success", False))
 
     def test_a_fork_never_passes_even_as_tier2_with_the_label(self):
-        d = tg.decide(facts(paths=["docs/README.md"], labels=[tg.APPROVAL_LABEL], cross_repo=True))
+        d = tg.decide(facts(paths=["docs/README.md"], labels=[tg.APPROVAL_LABEL], cross_repo=True,
+                            event="labeled", label=tg.APPROVAL_LABEL))
         self.assertEqual(d["state"], "failure")
 
     def test_unreadable_file_list_is_blocked(self):
@@ -113,100 +140,183 @@ class Decide(unittest.TestCase):
         self.assertEqual(r["tier"], 1, r["reasons"])
 
 
-class Run(unittest.TestCase):
-    """The GitHub layer: the status is posted first, on the exact head, then the draft flip."""
+BASE = "c" * 40
+REPO = "CleanExpo/Unite-Group"
 
-    def _run(self, pr_head=HEAD, labels=(), draft=False, event="opened"):
-        calls = []
-        pr = {"state": "open", "head": {"sha": pr_head, "repo": {"full_name": "CleanExpo/Unite-Group"}},
-              "base": {"ref": "main"},
-              "changed_files": len(PR_1493_PATHS), "node_id": "PR_x", "draft": draft,
-              "labels": [{"name": n} for n in labels]}
 
-        def gh(args):
-            calls.append(("gh", args))
-            return pr if args[-1].endswith("/pulls/1493") else {}
+class FakeGitHub:
+    """Answers tier_gate's reads from fixed data and records every call. A value that is an
+    exception is raised, as pr_merge_ready.gh raises on a failed read."""
 
-        with mock.patch.object(tg.auto_merge, "gh_json", side_effect=gh), \
-             mock.patch.object(tg.auto_merge, "changed_paths", return_value=PR_1493_PATHS), \
-             mock.patch.object(tg.auto_merge, "read_base_file", return_value=UG_LIST), \
-             mock.patch.object(tg.auto_merge, "graphql", side_effect=lambda q, **v: calls.append(("gql", q))), \
+    def __init__(self, pr_head=HEAD, state="open", labels=(), draft=False, paths=PR_1493_PATHS,
+                 tier1=UG_LIST, statuses=(), compare=None):
+        import base64
+        self.calls = []
+        self.pr = {"state": state, "head": {"sha": pr_head, "repo": {"full_name": REPO}},
+                   "base": {"ref": "main", "sha": BASE}, "node_id": "PR_x", "draft": draft,
+                   "labels": [{"name": n} for n in labels]}
+        self.compare = compare if compare is not None else \
+            {"files": [{"filename": p} for p in paths]}
+        self.tier1 = tier1 if not isinstance(tier1, str) else \
+            {"encoding": "base64", "content": base64.b64encode(tier1.encode()).decode()}
+        self.statuses = list(statuses)
+
+    def gh(self, args):
+        self.calls.append(("gh", args))
+        url = next((a for a in args if isinstance(a, str) and a.startswith("repos/")), "")
+        if "-X" in args:
+            return {}
+        if url.endswith("/pulls/1493"):
+            out = self.pr
+        elif "/compare/" in url:
+            out = self.compare
+        elif "/contents/" in url:
+            out = self.tier1
+        elif "/statuses?" in url:
+            out = self.statuses
+        else:
+            raise AssertionError(f"unexpected read {args}")
+        if isinstance(out, Exception):
+            raise out
+        return out
+
+    def run(self, event="opened", label="", head=HEAD):
+        with mock.patch.object(tg.auto_merge, "gh_json", side_effect=self.gh), \
+             mock.patch.object(tg.auto_merge, "graphql",
+                               side_effect=lambda q, **v: self.calls.append(("gql", q))), \
              mock.patch.object(tg.auto_merge, "summary"):
-            rc = tg.run("CleanExpo/Unite-Group", 1493, HEAD, event)
-        return rc, calls
+            return tg.main(["--repo", REPO, "--pr", "1493", "--head", head, "--event", event,
+                            "--label", label])
 
-    @staticmethod
-    def _statuses(calls):
-        return [a for kind, a in calls if kind == "gh" and "-X" in a and "POST" in a
-                and any(str(x).startswith("repos/CleanExpo/Unite-Group/statuses/") for x in a)]
+    def posted(self):
+        return [a for kind, a in self.calls if kind == "gh" and "POST" in a
+                and any(str(x).startswith(f"repos/{REPO}/statuses/") for x in a)]
+
+    def urls(self):
+        return [next((a for a in args if isinstance(a, str) and a.startswith("repos/")), "")
+                for kind, args in self.calls if kind == "gh"]
+
+
+def approved_status():
+    return {"context": tg.CONTEXT, "state": "success", "creator": {"login": tg.ACTIONS_LOGIN},
+            "description": f"{tg.APPROVED_PREFIX} by label {tg.APPROVAL_LABEL}"}
+
+
+def read_error(code):
+    return tg.pr_merge_ready.ReadError(f"gh api exit 1: gh: Not Found (HTTP {code})")
+
+
+class Run(unittest.TestCase):
+    """The GitHub layer: inputs bound to the base and head SHAs, the status posted first."""
 
     def test_replay_posts_failure_on_the_head_before_the_draft_flip(self):
-        rc, calls = self._run()
-        self.assertEqual(rc, 0)
-        st = self._statuses(calls)
+        g = FakeGitHub()
+        self.assertEqual(g.run(), 0)
+        st = g.posted()
         self.assertEqual(len(st), 1)
-        self.assertIn(f"repos/CleanExpo/Unite-Group/statuses/{HEAD}", st[0])
+        self.assertIn(f"repos/{REPO}/statuses/{HEAD}", st[0])
         self.assertIn("state=failure", st[0])
         self.assertIn(f"context={tg.CONTEXT}", st[0])
-        kinds = [k for k, _ in calls]
-        self.assertLess(calls.index(("gh", st[0])), kinds.index("gql"))
+        kinds = [k for k, _ in g.calls]
+        self.assertLess(g.calls.index(("gh", st[0])), kinds.index("gql"))
 
-    def test_moved_head_gets_failure_on_the_old_head_and_no_success(self):
-        _, calls = self._run(pr_head=OTHER)
-        st = self._statuses(calls)
+    def test_paths_come_from_the_base_and_head_shas_never_the_live_pr(self):
+        # Review round 2, P1: the PR's live file list could belong to a later revision.
+        g = FakeGitHub()
+        g.run()
+        urls = g.urls()
+        self.assertIn(f"repos/{REPO}/compare/{BASE}...{HEAD}", urls)
+        self.assertIn(f"repos/{REPO}/contents/.github/tier1-paths.txt?ref={BASE}", urls)
+        self.assertFalse([u for u in urls if "/files" in u], urls)
+
+    def test_approval_label_event_posts_success_on_its_head(self):
+        g = FakeGitHub(labels=[tg.APPROVAL_LABEL])
+        g.run(event="labeled", label=tg.APPROVAL_LABEL)
+        self.assertIn("state=success", g.posted()[0])
+
+    def test_failed_label_removal_then_edit_never_posts_success(self):
+        # Review round 2, P1 replay: synchronize removes the label but the DELETE fails...
+        g = FakeGitHub(labels=[tg.APPROVAL_LABEL])
+
+        def gh(args, inner=g.gh):
+            if "DELETE" in args:
+                g.calls.append(("gh", args))
+                raise tg.pr_merge_ready.ReadError("gh api exit 1: (HTTP 500)")
+            return inner(args)
+        g.gh = gh
+        self.assertEqual(g.run(event="synchronize"), 2)
+        self.assertIn("state=failure", g.posted()[0])
+        # ...then an edit on the same SHA: the label is still there, the SHA was never approved.
+        g.statuses = [{"context": tg.CONTEXT, "state": "failure", "creator": {"login": tg.ACTIONS_LOGIN},
+                       "description": "Tier 1: waits for Phill"}]
+        g.run(event="edited")
+        self.assertTrue(all("state=success" not in p for p in g.posted()), g.posted())
+
+    def test_an_edit_keeps_an_approved_head_and_posts_nothing(self):
+        g = FakeGitHub(labels=[tg.APPROVAL_LABEL], statuses=[approved_status()])
+        self.assertEqual(g.run(event="edited"), 0)
+        self.assertEqual(g.posted(), [])
+        self.assertNotIn("gql", [k for k, _ in g.calls])
+
+    def test_an_approval_status_from_anyone_else_is_ignored(self):
+        forged = dict(approved_status(), creator={"login": "someone"})
+        g = FakeGitHub(labels=[tg.APPROVAL_LABEL], statuses=[forged])
+        g.run(event="edited")
+        self.assertIn("state=failure", g.posted()[0])
+
+    def test_incomplete_reads_never_post_success(self):
+        # Review round 2, P1: a failed base-list read or a short file list gave success.
+        cases = {
+            "tier list read fails (not 404)": dict(tier1=read_error(500)),
+            "compare read fails": dict(compare=read_error(502)),
+            "compare has no file list": dict(compare={"files": "x"}),
+            "compare entry without a name": dict(compare={"files": [{"status": "added"}]}),
+            "tier list is not a file": dict(tier1={"type": "dir"}),
+        }
+        for name, kw in cases.items():
+            for event, label in (("labeled", tg.APPROVAL_LABEL), ("opened", "")):
+                with self.subTest(case=name, event=event):
+                    g = FakeGitHub(labels=[tg.APPROVAL_LABEL], paths=["docs/a.md"], **kw)
+                    self.assertEqual(g.run(event=event, label=label), 2)
+                    self.assertEqual(g.posted(), [])
+
+    def test_a_list_that_may_be_cut_short_is_tier1(self):
+        g = FakeGitHub(paths=[f"docs/{i}.md" for i in range(tg.LIST_CAP)])
+        g.run()
+        self.assertIn("state=failure", g.posted()[0])
+
+    def test_only_a_404_means_the_repo_has_no_tier_list(self):
+        g = FakeGitHub(paths=["docs/a.md"], tier1=read_error(404))
+        self.assertEqual(g.run(), 0)
+        self.assertIn("state=failure", g.posted()[0])   # unknown input: Tier 1
+
+    def test_moved_head_gets_failure_on_the_old_head_and_reads_no_files(self):
+        g = FakeGitHub(pr_head=OTHER, compare=read_error(500), tier1=read_error(500))
+        self.assertEqual(g.run(), 0)
+        st = g.posted()
         self.assertEqual(len(st), 1)
-        self.assertIn(f"repos/CleanExpo/Unite-Group/statuses/{HEAD}", st[0])
+        self.assertIn(f"repos/{REPO}/statuses/{HEAD}", st[0])
         self.assertIn("state=failure", st[0])
-
-    def test_new_head_removes_the_approval_label(self):
-        _, calls = self._run(labels=[tg.APPROVAL_LABEL], event="synchronize")
-        self.assertTrue(any("DELETE" in a and a[-1].endswith(f"/labels/{tg.APPROVAL_LABEL}")
-                            for k, a in calls if k == "gh"))
-        self.assertIn("state=failure", self._statuses(calls)[0])
-
-    def _run_unreadable(self, state, pr_head):
-        """The file and base-list reads raise: a run that never needs them must not make them."""
-        calls = []
-        pr = {"state": state, "head": {"sha": pr_head, "repo": {"full_name": "CleanExpo/Unite-Group"}},
-              "base": {"ref": "main"}, "changed_files": 1, "node_id": "PR_x", "labels": []}
-
-        def gh(args):
-            calls.append(("gh", args))
-            return pr if args[-1].endswith("/pulls/1493") else {}
-
-        unreadable = tg.pr_merge_ready.ReadError("files unavailable")
-        with mock.patch.object(tg.auto_merge, "gh_json", side_effect=gh), \
-             mock.patch.object(tg.auto_merge, "changed_paths", side_effect=unreadable) as paths, \
-             mock.patch.object(tg.auto_merge, "read_base_file", side_effect=unreadable) as base, \
-             mock.patch.object(tg.auto_merge, "summary"):
-            rc = tg.main(["--repo", "CleanExpo/Unite-Group", "--pr", "1493", "--head", HEAD,
-                          "--event", "opened"])
-        return rc, calls, paths, base
 
     def test_closed_pr_reads_nothing_more_and_posts_nothing(self):
         for state in ("closed", "merged"):
             with self.subTest(state=state):
-                rc, calls, paths, base = self._run_unreadable(state, HEAD)
-                self.assertEqual(rc, 0)
-                paths.assert_not_called()
-                base.assert_not_called()
-                self.assertEqual(self._statuses(calls), [])
+                g = FakeGitHub(state=state, compare=read_error(500), tier1=read_error(500))
+                self.assertEqual(g.run(), 0)
+                self.assertEqual(g.posted(), [])
+                self.assertEqual(len(g.calls), 1)
 
-    def test_moved_head_posts_failure_without_reading_files(self):
-        rc, calls, paths, base = self._run_unreadable("open", OTHER)
-        self.assertEqual(rc, 0)
-        paths.assert_not_called()
-        base.assert_not_called()
-        st = self._statuses(calls)
-        self.assertEqual(len(st), 1)
-        self.assertIn(f"repos/CleanExpo/Unite-Group/statuses/{HEAD}", st[0])
-        self.assertIn("state=failure", st[0])
+    def test_new_head_removes_the_approval_label(self):
+        g = FakeGitHub(labels=[tg.APPROVAL_LABEL], statuses=[approved_status()])
+        g.run(event="synchronize")
+        self.assertTrue(any("DELETE" in a and a[-1].endswith(f"/labels/{tg.APPROVAL_LABEL}")
+                            for k, a in g.calls if k == "gh"))
+        self.assertIn("state=failure", g.posted()[0])
 
     def test_bad_head_is_refused_without_posting(self):
         with mock.patch.object(tg.auto_merge, "gh_json") as gh, \
              mock.patch.object(tg.auto_merge, "summary"):
-            rc = tg.main(["--repo", "CleanExpo/Unite-Group", "--pr", "1493", "--head", "abc",
-                          "--event", "opened"])
+            rc = tg.main(["--repo", REPO, "--pr", "1493", "--head", "abc", "--event", "opened"])
         self.assertEqual(rc, 2)
         gh.assert_not_called()
 

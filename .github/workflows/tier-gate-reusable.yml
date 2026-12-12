@@ -2,7 +2,8 @@ name: tier-gate-reusable
 
 # Founder ruling 24/11/2026 (R2): a Tier 1 PR always waits for Phill. This posts the commit
 # status `nexus/tier-gate` on a PR's exact head: success for Tier 2, failure for Tier 1 until
-# Phill adds the label `tier1-approved-by-phill` (removed again on every new push). A ready
+# Phill adds the label `tier1-approved-by-phill`; that label event approves its own head SHA
+# only (the label is removed again on every new push). A ready
 # Tier 1 PR without the label is also put back to draft. Made a required check on main, it
 # stops GitHub merging an unapproved Tier 1 PR, whoever or whatever opened it (UNI-3855
 # follow-up: Unite-Group PR 1493 was opened and merged in 11 seconds on 12/12/2026).
@@ -62,6 +63,7 @@ jobs:
           ACTION: ${{ github.event.action }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          LABEL: ${{ github.event.label.name }}
         run: |
           set -euo pipefail
           if [ "$EVENT" != "pull_request_target" ]; then
@@ -70,4 +72,4 @@ jobs:
           fi
           PY=$(command -v python3.11 || command -v python3)
           "$PY" -I "$GITHUB_WORKSPACE/.skills-library/skills/pr-release-gate/scripts/tier_gate.py" \
-            --repo "$REPO" --pr "$PR_NUMBER" --head "$PR_HEAD" --event "$ACTION"
+            --repo "$REPO" --pr "$PR_NUMBER" --head "$PR_HEAD" --event "$ACTION" --label "$LABEL"

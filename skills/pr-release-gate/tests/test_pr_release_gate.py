@@ -1299,6 +1299,27 @@ class ReviewChecklistTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"both reviewed and not_reviewed.*one\.py"):
             gate.check_review_coverage(review, {"one.py"})
 
+    def test_a_padded_reviewed_path_is_still_refused_as_both_reviewed_and_not_reviewed(self):
+        # The padded spelling must meet the same rule as the plain one (one owner for the
+        # stripped reviewed set). Guard: this refusal already held on main, so it is a control.
+        review = {"coverage": {"reviewed": [" one.py"],
+                               "not_reviewed": [{"path": "one.py", "reason": "skipped"}]}}
+        with self.assertRaisesRegex(ValueError, r"both reviewed and not_reviewed.*one\.py"):
+            gate.check_review_coverage(review, {"one.py"})
+
+    def test_a_padded_reviewed_path_accounts_for_the_changed_file(self):
+        # accounted used the unstripped set while the both-check used the stripped one, so
+        # " one.py" was refused as omitted AND foreign. One stripped set now serves every check.
+        review = {"coverage": {"reviewed": [" one.py "], "not_reviewed": []}}
+        self.assertEqual(gate.check_review_coverage(review, {"one.py"}), [])
+
+    def test_reviewer_codexish_is_refused_for_codex_primary(self):
+        # Control, not a fail-first test: main already refuses this by the 4+ character
+        # containment rule ("codex" is inside "codexish"). Kept so that rule stays pinned.
+        problem = gate.reviewer_independence_problem("codex", "codexish")
+        self.assertIsNotNone(problem)
+        self.assertIn("independent", problem)
+
     def test_control_disjoint_reviewed_and_not_reviewed_paths_are_accepted(self):
         review = {"coverage": {"reviewed": ["one.py"],
                                "not_reviewed": [{"path": "two.py", "reason": "lockfile"}]}}

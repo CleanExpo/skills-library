@@ -64,7 +64,7 @@ def step_label(run, step, pack_commit):
     A step counts only if the ingest that read it set `admitted`: a label is never stronger than
     what the ledger holds.
     """
-    if not step.get("admitted") or step.get("result") not in MEASURED:
+    if step.get("admitted") is not True or step.get("result") not in MEASURED:
         return "UNMEASURED"
     return "VERIFIED" if run.get("commit") and run.get("commit") == pack_commit else "RECORDED"
 
@@ -223,9 +223,14 @@ def place_frames(pack, out_dir, embed=False, max_embed_bytes=6_000_000):
     """
     placed = spent = 0
     for ri, run in enumerate(pack["runs"]):
+        if not run.get("source"):
+            for st in run["steps"]:
+                st["frame"] = ""
+            continue
         src_root = run["source"] if os.path.isdir(run["source"]) else os.path.dirname(run["source"])
         for n, st in enumerate(run["steps"]):
-            if not st.get("frame"):
+            if not isinstance(st.get("frame"), str) or not st["frame"]:
+                st["frame"] = ""
                 continue
             hit = _contained_image(src_root, st["frame"])
             if not hit:

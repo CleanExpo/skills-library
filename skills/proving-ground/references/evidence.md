@@ -63,6 +63,16 @@ name given twice is refused. A policy cell must say where its numbers came from 
 prior, jev or observed); nothing is assumed observed, an observed cell must carry its whole
 count `n`, and every weight must be a number of 0 or more.
 
+The tool's own files are read back under the same rule. The ledger is checked observation by
+observation on load, with the same rules as when an observation is added; one bad entry refuses
+the ledger. The saved run list is checked against the ledger before a pack is built: a step
+shows VERIFIED or RECORDED only if the ledger holds an observation of that run, cell and commit,
+and frames are read only from a run folder the ledger recorded. A policy must carry this
+product and the policy schema. A Jev plan must match this map; each card is answered once;
+probabilities must be shares from 0 to 1 and spend a figure of 0 or more. A file the command
+needs must exist. A bar gate must carry settings that measure something, and a gate with
+nothing in scope, or a drift check against an empty list of screens, is UNKNOWN, never PASS.
+
 The rule for Playwright, in one line: a test that will not be counted (no tries, a try with no
 time, or a cell that is not on the map) may be left out only when the report itself shows it
 passed or was skipped; otherwise the whole report is refused. A test whose status says it failed

@@ -20,10 +20,11 @@ from __future__ import annotations
 import datetime
 import hashlib
 import json
+import math
 import os
 import re
 
-from .sim import POLICY_SCHEMA
+from .sim import POLICY_SCHEMA, check_policy
 
 SCHEMA = "proving-ground.jev-plan/1"
 QUESTION = ("The content describes one person at one screen of a product, and what each "
@@ -196,8 +197,21 @@ def ingest(world, plan_doc, answer_docs, max_spread=0.25, floor=0.01):
     answer_docs are the parsed JSON objects `jev_platform scout` printed. A card becomes a
     policy cell only if every rotation answered and the rotations agree within max_spread.
     """
+    if not isinstance(plan_doc, dict) or plan_doc.get("product") != world.product \
+            or (world.sha256 and plan_doc.get("world_sha256") != world.sha256):
+        raise ValueError("the plan was made for another product or another version of the map; "
+                         "make a new plan from this map")
+    if not isinstance(answer_docs, list) or not all(isinstance(d, dict) and isinstance(d.get("results", []), list)
+                                                     and all(isinstance(r, dict) for r in d.get("results", []))
+                                                     for d in answer_docs):
+        raise ValueError("each answers file must be an object whose results are a list of objects")
+    seen_paths = set()
     by_path, order_of = {}, {}
     for st in plan_doc["states"]:
+        if st.get("state") not in world.sidx or not set(st["orders"][0]) <= \
+                {op.id for op in world.options[world.sidx[st["state"]]]}:
+            raise ValueError(f"the plan asks about {st.get('state')!r} options the map does not have; "
+                             "make a new plan from this map")
         for tid, order in zip(st["templates"], st["orders"]):
             order_of[tid] = order
         for card in st["cards"]:
@@ -206,8 +220,17 @@ def ingest(world, plan_doc, answer_docs, max_spread=0.25, floor=0.01):
                          "unknown_paths": [], "actual_usd": 0.0}
     now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
     for doc in answer_docs:
-        report["actual_usd"] += float(doc.get("actual_usd") or 0.0)
+        usd = doc.get("actual_usd", 0)
+        if usd is None:
+            usd = 0
+        if not isinstance(usd, (int, float)) or isinstance(usd, bool) or not math.isfinite(usd) or usd < 0:
+            raise ValueError(f"actual_usd must be a spend of 0 or more, not {usd!r}")
+        report["actual_usd"] += float(usd)
         for res in doc.get("results", []):
+            if res.get("path") in seen_paths:
+                raise ValueError(f"card {res.get('path')!r} is answered twice across the answers files; "
+                                 "give each card's answer once")
+            seen_paths.add(res.get("path"))
             hit = by_path.get(res.get("path"))
             if not hit:
                 report["unknown_paths"].append(res.get("path"))
@@ -219,6 +242,15 @@ def ingest(world, plan_doc, answer_docs, max_spread=0.25, floor=0.01):
                 continue
             ids = st["orders"][0]
             vectors, others = [], []
+            def share(x):
+                return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) and 0 <= x <= 1
+            usable = all(isinstance(answers[tid], dict) and isinstance(answers[tid].get("probabilities", {}), dict)
+                         and all(share(v) for v in answers[tid].get("probabilities", {}).values())
+                         for tid in st["templates"])
+            if not usable:
+                report["unavailable"].append({"key": card["key"],
+                                              "reason": "a rotation gave a probability that is not a share from 0 to 1"})
+                continue
             for tid in st["templates"]:
                 probs = answers[tid].get("probabilities", {})
                 kept = [max(0.0, float(probs.get(i, 0.0))) for i in ids]
@@ -255,7 +287,7 @@ def ingest(world, plan_doc, answer_docs, max_spread=0.25, floor=0.01):
 
 def merge_policy(policy, product, cells):
     """Add cells to a policy document, never overwriting observed behaviour with a Jev answer."""
-    policy = policy or {"schema": POLICY_SCHEMA, "product": product, "cells": {}}
+    policy = check_policy(policy, product) or {"schema": POLICY_SCHEMA, "product": product, "cells": {}}
     kept = 0
     for key, cell in cells.items():
         if policy["cells"].get(key, {}).get("source") == "observed" and cell["source"] != "observed":

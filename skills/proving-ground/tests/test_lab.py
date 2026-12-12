@@ -553,6 +553,146 @@ class RefusedStepsAreUnmeasuredEverywhere(unittest.TestCase):
         self.assertIn("after a failed try", html)
 
 
+class EveryFileTheToolReadsIsChecked(unittest.TestCase):
+    """The tool's own files (ledger, run list, policy, Jev plan and answers, the bar, the list of
+    product screens) are read back from disk, so they are held to the same rule as evidence."""
+
+    def setUp(self):
+        self.world = wm.compile_file(WORLD)
+        self.tmp = tempfile.mkdtemp(prefix="pg-own-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.state = os.path.join(self.tmp, "state")
+        r = lab("ingest", "walkthrough", os.path.join(SAMPLE, "walkthrough"), "--world", WORLD,
+                "--state", self.state, "--commit", "c1", "--env", "e")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.sd = os.path.dirname([os.path.join(dp, f) for dp, _, fs in os.walk(self.state)
+                                   for f in fs if f == "proof.json"][0])
+
+    def _edit(self, name, change):
+        path = os.path.join(self.sd, name)
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+        change(doc)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        return path
+
+    def test_an_edited_ledger_is_refused_whole(self):
+        def unknown_result(led):
+            led["observations"][0]["result"] = "great"
+        def no_ref(led):
+            del led["observations"][0]["ref"]
+        def bad_time(led):
+            led["observations"][0]["at"] = 5
+        for change in (unknown_result, no_ref, bad_time):
+            path = os.path.join(self.sd, "proof.json")
+            with open(path, encoding="utf-8") as f:
+                keep = f.read()
+            self._edit("proof.json", change)
+            with self.assertRaises(proof.LedgerError, msg=change.__name__):
+                proof.load(path, self.world.product)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(keep)
+
+    def test_a_run_list_cannot_claim_what_the_ledger_never_took_in(self):
+        led = proof.load(os.path.join(self.sd, "proof.json"), self.world.product)
+        with open(os.path.join(self.sd, "runs.json"), encoding="utf-8") as f:
+            runs = json.load(f)
+        forged = json.loads(json.dumps(runs[0]))
+        forged["id"] = "never-ingested"
+        stray = dict(runs[0], steps=[dict(runs[0]["steps"][0], admitted="no", result="pass")])
+        moved = dict(runs[0], source="/Users")
+        out = proof.reconcile_runs(led, [forged, stray, moved])
+        self.assertTrue(all(pack.step_label(r, st, "c1") != "VERIFIED" for r in out[:2] for st in r["steps"]))
+        self.assertEqual(out[0]["source"], "")
+        self.assertEqual(out[2]["source"], "")
+        kept = proof.reconcile_runs(led, runs)
+        self.assertTrue(any(pack.step_label(kept[0], st, "c1") == "VERIFIED" for st in kept[0]["steps"]))
+        for bad in ({"runs": 1}, [1], [{"id": "x"}]):
+            with self.assertRaises(proof.LedgerError, msg=repr(bad)):
+                proof.reconcile_runs(led, bad)
+
+    def test_a_missing_records_file_is_an_error_not_an_empty_file(self):
+        r = lab("ingest", "records", os.path.join(self.tmp, "no-such.json"), "--world", WORLD,
+                "--state", self.state)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertNotIn("RECORDED", r.stdout)
+
+    def test_a_gate_with_nothing_to_measure_is_unknown(self):
+        raw = json.loads(json.dumps(self.world.raw))
+        raw["bar"] = {"gates": [{"id": "g", "kind": "no_defects", "ranks": ["legal"]}]}
+        for st in raw["states"].values():
+            for o in st.get("options", {}).values():
+                if o.get("rank") == "legal":
+                    o["rank"] = "other"
+        w = wm.World(raw, "")
+        self.assertEqual(gates.evaluate(w, {}, None, None)["gates"][0]["result"], "UNKNOWN")
+        d = gates.drift(self.world, [])
+        g = [x for x in gates.evaluate(self.world, {}, None, d)["gates"] if x["kind"] == "drift_max"][0]
+        self.assertEqual(g["result"], "UNKNOWN")
+
+    def test_gate_settings_that_measure_nothing_are_refused(self):
+        for gate in ({"kind": "no_defects", "ranks": ["legl"]}, {"kind": "no_defects"},
+                     {"kind": "all_proven", "ranks": ["core"], "min_passes": "3"},
+                     {"kind": "vouched_min", "min": -1}, {"kind": "vouched_min"},
+                     {"kind": "band_max", "max": float("inf")}, {"kind": "timeouts_max", "max": None},
+                     {"kind": "drift_max", "max": 0.5}):
+            raw = {"bar": {"gates": [dict(gate, id="g")]}}
+            self.assertTrue(gates.validate_bar(raw), gate)
+        self.assertTrue(gates.validate_bar({"bar": []}))
+        self.assertEqual(gates.validate_bar({"bar": {"gates": gates.DEFAULT_GATES}}), [])
+
+    def _plan(self):
+        out = os.path.join(self.tmp, "jev")
+        return jevplan.plan(self.world, out, "proving-ground/jev")
+
+    def _answers(self, plan_doc, value=0.5):
+        results = []
+        for st in plan_doc["states"]:
+            for card in st["cards"]:
+                results.append({"path": card["path"], "model": "t", "answers": {
+                    tid: {"type": "choice", "probabilities": {i: value for i in order}}
+                    for tid, order in zip(st["templates"], st["orders"])}})
+        return {"results": results, "actual_usd": 0.0}
+
+    def test_jev_answers_are_checked_before_they_reach_the_policy(self):
+        plan_doc = self._plan()
+        cells, report = jevplan.ingest(self.world, plan_doc, [self._answers(plan_doc, float("inf"))])
+        self.assertEqual(cells, {})
+        self.assertTrue(report["unavailable"])
+        for usd in (float("nan"), -1, "1"):
+            doc = dict(self._answers(plan_doc), actual_usd=usd)
+            with self.assertRaises(ValueError, msg=repr(usd)):
+                jevplan.ingest(self.world, plan_doc, [doc])
+        with self.assertRaises(ValueError):
+            jevplan.ingest(self.world, plan_doc, [self._answers(plan_doc), self._answers(plan_doc)])
+        with self.assertRaises(ValueError):
+            jevplan.ingest(self.world, plan_doc, ["not an object"])
+
+    def test_a_plan_from_another_map_is_refused(self):
+        plan_doc = self._plan()
+        other = json.loads(json.dumps(plan_doc))
+        other["world_sha256"] = "0" * 64
+        with self.assertRaises(ValueError):
+            jevplan.ingest(self.world, other, [self._answers(plan_doc)])
+        foreign = json.loads(json.dumps(plan_doc))
+        foreign["states"][0]["orders"][0] = ["zz" + x for x in foreign["states"][0]["orders"][0]]
+        with self.assertRaises(ValueError):
+            jevplan.ingest(self.world, foreign, [self._answers(plan_doc)])
+
+    def test_a_policy_from_another_product_or_schema_is_refused(self):
+        for policy in ({"schema": sim.POLICY_SCHEMA, "product": "other", "cells": {}},
+                       {"schema": "x", "product": self.world.product, "cells": {}},
+                       {"schema": sim.POLICY_SCHEMA, "product": self.world.product, "cells": []},
+                       ["not", "a", "policy"]):
+            with self.assertRaises(ValueError, msg=repr(policy)):
+                sim.simulate(self.world, {}, policy, journeys=20, seed=1, exemplars=0)
+            with self.assertRaises(ValueError, msg=repr(policy)):
+                jevplan.merge_policy(policy, self.world.product, {})
+            with self.assertRaises(ValueError, msg=repr(policy)):
+                calibrate.apply(policy, self.world.product, {})
+
+
 class SourceFilesAreUntrusted(unittest.TestCase):
     """Any JSON type in a source file: it never counts as evidence, flips a result, puts the
     ledger out of time order, or crashes after the ledger is written."""
@@ -895,10 +1035,10 @@ class SourceFilesAreUntrusted(unittest.TestCase):
                      {"p": {"start_trial": "0.5", "leave": 0.5}, "source": "jev"},
                      {"p": {"start_trial": float("nan"), "leave": 0.5}, "source": "jev"},
                      {"p": {"start_trial": -1, "leave": 2}, "source": "jev"}):
-            policy = {"schema": sim.POLICY_SCHEMA, "cells": {key: cell}}
+            policy = {"schema": sim.POLICY_SCHEMA, "product": self.world.product, "cells": {key: cell}}
             with self.assertRaises(ValueError, msg=repr(cell)):
                 sim.simulate(self.world, {}, policy, journeys=50, seed=1, exemplars=0)
-        ok = {"schema": sim.POLICY_SCHEMA, "cells": {key: {"p": {"start_trial": 0.5, "leave": 0.5},
+        ok = {"schema": sim.POLICY_SCHEMA, "product": self.world.product, "cells": {key: {"p": {"start_trial": 0.5, "leave": 0.5},
                                                           "source": "observed", "n": 40}}}
         sim.simulate(self.world, {}, ok, journeys=50, seed=1, exemplars=0)
 

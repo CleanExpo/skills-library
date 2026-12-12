@@ -50,11 +50,25 @@ def load(path, product=None):
     if not path or not os.path.exists(path):
         return new_ledger(product or "")
     with open(path, encoding="utf-8") as f:
-        led = json.load(f)
+        try:
+            led = json.load(f, object_pairs_hook=_strict)
+        except ValueError as e:
+            raise LedgerError(f"{path} cannot be read ({e})")
     if not isinstance(led, dict) or led.get("schema") != SCHEMA or not isinstance(led.get("observations"), list):
         raise LedgerError(f"{path} is not a {SCHEMA} ledger")
     if product and led.get("product") not in ("", product):
         raise LedgerError(f"{path} belongs to product {led.get('product')!r}, not {product!r}")
+    if "world_sha256" in led and not _text(led["world_sha256"]):
+        raise LedgerError(f"{path}: world_sha256 must be text")
+    for i, o in enumerate(led["observations"], 1):
+        if not isinstance(o, dict):
+            raise LedgerError(f"{path}: observation {i} is not an object")
+        problem = _inadmissible(o.get("cell"), o.get("result"), o.get("basis"), o.get("at"), o.get("ref"),
+                                o.get("run", ""), o.get("commit", ""), o.get("env", ""), o.get("note", ""),
+                                o.get("lane", ""), o.get("source", ""), saved=True)
+        if problem:
+            raise LedgerError(f"{path}: observation {i}: {problem}; the ledger was changed by hand "
+                              "or is damaged, so nothing is read from it")
     return led
 
 
@@ -110,6 +124,28 @@ def _order(o):
     return _when(o.get("at")) or _NEVER
 
 
+def _inadmissible(cell, result, basis, at, ref, run, commit, env, note, lane, source, saved=False):
+    """The one rule for what an observation must hold, used when one is added and when a saved
+    ledger is read back, so an edited ledger can never hold what add() would refuse."""
+    if not isinstance(result, str) or result not in RESULTS:
+        return f"result {result!r} is not one of {RESULTS}"
+    if not isinstance(basis, str) or basis not in BASES:
+        return f"basis {basis!r} is not one of {BASES}"
+    if not all(isinstance(x, str) for x in (run, commit, env, lane, source)):
+        return "run, commit, env, lane and source must be text"
+    if basis == "run" and not (run and commit):
+        return ("a run observation needs a run id and the commit it ran against; "
+                "evidence that cannot be tied to a commit proves no release")
+    if not _when(at) or not _text(ref):
+        return ("an observation needs a time (at, an ISO 8601 date or date-time) and a "
+                "reference (ref) to its evidence")
+    if not _text(cell) or not isinstance(note, str):
+        return "an observation needs a cell name, and its note must be text"
+    if basis == "run" and not source and not saved:
+        return "a run observation needs its source record (a line or a try in the evidence file)"
+    return ""
+
+
 def add(led, cell, result, basis, at, ref, run="", commit="", env="", note="", lane="", extra=None,
         source=""):
     """Append one observation. Returns False when this exact source record is already there.
@@ -120,20 +156,9 @@ def add(led, cell, result, basis, at, ref, run="", commit="", env="", note="", l
     always two observations, whatever their time or result, so a failure can never be folded
     into a pass. A run observation must name its source record.
     """
-    if result not in RESULTS:
-        raise LedgerError(f"result {result!r} is not one of {RESULTS}")
-    if basis not in BASES:
-        raise LedgerError(f"basis {basis!r} is not one of {BASES}")
-    if basis == "run" and not (run and commit):
-        raise LedgerError("a run observation needs a run id and the commit it ran against; "
-                          "evidence that cannot be tied to a commit proves no release")
-    if not _when(at) or not _text(ref):
-        raise LedgerError("an observation needs a time (at, an ISO 8601 date or date-time) and a "
-                          "reference (ref) to its evidence")
-    if not _text(cell) or not isinstance(note, str):
-        raise LedgerError("an observation needs a cell name, and its note must be text")
-    if basis == "run" and not source:
-        raise LedgerError("a run observation needs its source record (a line or a try in the evidence file)")
+    problem = _inadmissible(cell, result, basis, at, ref, run, commit, env, note, lane, source)
+    if problem:
+        raise LedgerError(problem)
     obs = {"cell": cell, "result": result, "basis": basis, "at": at, "ref": ref, "run": run,
            "commit": commit, "env": env, "note": note[:500], "lane": lane, "source": source}
     if extra:
@@ -382,6 +407,42 @@ def resolve_cell(world, index, key, explicit=""):
         return index[key]
     guess = f"{key}/ok"
     return guess if guess in world.cells else ""
+
+
+def reconcile_runs(led, runs):
+    """Check the saved run list against the ledger, the only record of what was taken in.
+
+    A run is trusted only if the ledger holds observations from that run and evidence file
+    (same id, same sha256). A step keeps `admitted` only if the ledger holds an observation of
+    that run on that cell and commit. Everything else is refused, and an untrusted run loses its
+    folder, so no frame is read from a place the ledger never saw. Raises LedgerError if the run
+    list is not in the expected shape.
+    """
+    if not isinstance(runs, list):
+        raise LedgerError("runs.json is not a list of runs")
+    by_run = {}
+    for o in led["observations"]:
+        if o.get("run"):
+            by_run.setdefault(o["run"], []).append(o)
+    out = []
+    for i, r in enumerate(runs, 1):
+        if not isinstance(r, dict) or not _text(r.get("id")) or not isinstance(r.get("steps"), list) \
+                or not all(isinstance(st, dict) for st in r["steps"]) \
+                or not all(isinstance(r.get(k, ""), str) for k in ("source", "sha256", "commit")):
+            raise LedgerError(f"runs.json entry {i} is not a run record")
+        r = json.loads(json.dumps(r))
+        src, digest = r.get("source", ""), r.get("sha256", "")
+        refs = {f"{src} sha256:{digest}", f"{os.path.join(src, 'results.jsonl')} sha256:{digest}"}
+        held = [o for o in by_run.get(r["id"], []) if src and digest and o["ref"] in refs]
+        if not held:
+            r["source"] = ""
+        seen = {(o["cell"], o.get("commit", "")) for o in held}
+        for st in r["steps"]:
+            if st.get("admitted") is True and (st.get("cell"), r.get("commit", "")) not in seen:
+                st["admitted"] = False
+                refuse(st, "the ledger holds no record of it")
+        out.append(r)
+    return out
 
 
 def refuse(st, reason):

@@ -54,8 +54,15 @@ def _state_dir(args, product):
     return d
 
 
-def _json(path, default=None):
+_REQUIRED = object()
+
+
+def _json(path, default=_REQUIRED):
+    """Read a JSON file. A file the caller needs (no default given) must exist: a mistyped path is
+    an error, never an empty file."""
     if not path or not os.path.exists(path):
+        if default is _REQUIRED:
+            raise FileNotFoundError(f"{path or '(no path)'} does not exist")
         return default
     with open(path, encoding="utf-8") as f:
         return json.load(f)
@@ -139,7 +146,7 @@ def cmd_cycle(a):
         print("NOT RUN  the results in this state folder were recorded under another version of the "
               "map; ingest them again into a new --state folder for the changed map")
         return 2
-    policy = _json(os.path.join(sd, "policy.json"))
+    policy = _json(os.path.join(sd, "policy.json"), None)
     table = proof.statuses(led, a.commit or None)
     commit = a.commit or proof.latest_commit(led)
     try:
@@ -153,7 +160,11 @@ def cmd_cycle(a):
         with open(a.surfaces, encoding="utf-8") as f:
             drift = gates.drift(w, [ln.strip() for ln in f if ln.strip()])
     bar = gates.evaluate(w, table, result, drift)
-    runs = _json(os.path.join(sd, "runs.json"), [])
+    try:
+        runs = proof.reconcile_runs(led, _json(os.path.join(sd, "runs.json"), []))
+    except proof.LedgerError as e:
+        print(f"NOT RUN  {e}")
+        return 2
     pk = pack.build(w, table, result, bar, runs, label=a.label or w.raw.get("label", ""), commit=commit,
                     drift=drift, world_file=a.world)
     stamp = pk["generated_at"].replace(":", "").replace("-", "")[:15]
@@ -182,7 +193,7 @@ def cmd_ingest(a):
     led["product"] = w.product
     try:
         if a.kind == "records":
-            n = proof.ingest_records(led, _json(a.source, []), default_ref=a.source, world=w)
+            n = proof.ingest_records(led, _json(a.source), default_ref=a.source, world=w)
             proof.save(led, ledger_path)
             print(f"RECORDED  {n} observation(s) from a document. They show as stale or as known "
                   f"failures; nothing from a document counts as proven.")
@@ -231,7 +242,7 @@ def cmd_journey(a):
     w = _world(a.world)
     sd = _state_dir(a, w.product)
     table = proof.statuses(proof.load(os.path.join(sd, "proof.json"), w.product), a.commit or None)
-    j = sim.replay(w, table, _json(os.path.join(sd, "policy.json")), a.seed, a.id, w.raw.get("p_works"))
+    j = sim.replay(w, table, _json(os.path.join(sd, "policy.json"), None), a.seed, a.id, w.raw.get("p_works"))
     print(f"SIMULATED customer {j['id']} (seed {a.seed}): {j['persona']}"
           + (f", {', '.join(j['traits'])}" if j["traits"] else ""))
     for sc in sim.SCENARIOS:
@@ -246,8 +257,11 @@ def cmd_journey(a):
 def cmd_jev_plan(a):
     w = _world(a.world)
     sd = _state_dir(a, w.product)
-    latest = _json(os.path.join(sd, "latest.json"))
-    last_sim = _json(os.path.join(latest["cycle"], "sim.json")) if latest else None
+    latest = _json(os.path.join(sd, "latest.json"), None)
+    last_sim = _json(os.path.join(latest["cycle"], "sim.json"), None) if isinstance(latest, dict) \
+        and isinstance(latest.get("cycle"), str) else None
+    if a.top and not last_sim:
+        print("  note: no cycle has run yet, so --top takes the first states in map order, not the busiest")
     p = jevplan.plan(w, a.out, a.repo_prefix.rstrip("/"), last_sim, a.top, a.usd_per_mtok)
     t = p["totals"]
     print(f"JEV PLAN  {t['states']} decision states, {t['cards']} cards, {t['questions']} questions")
@@ -265,9 +279,13 @@ def cmd_jev_plan(a):
 def cmd_jev_ingest(a):
     w = _world(a.world)
     sd = _state_dir(a, w.product)
-    cells, report = jevplan.ingest(w, _json(a.plan), [_json(x) for x in a.answers], a.max_spread)
     policy_path = os.path.join(sd, "policy.json")
-    policy, kept = jevplan.merge_policy(_json(policy_path), w.product, cells)
+    try:
+        cells, report = jevplan.ingest(w, _json(a.plan), [_json(x) for x in a.answers], a.max_spread)
+        policy, kept = jevplan.merge_policy(_json(policy_path, None), w.product, cells)
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        print(f"NOT INGESTED  {e}")
+        return 1
     _dump(policy, policy_path)
     _dump(report, os.path.join(sd, "jev-report.json"))
     print(f"JEV ANSWERS  {len(report['written'])} card(s) became policy, {len(report['unstable'])} unstable "
@@ -284,8 +302,8 @@ def cmd_calibrate(a):
     w = _world(a.world)
     sd = _state_dir(a, w.product)
     policy_path = os.path.join(sd, "policy.json")
-    policy = _json(policy_path)
     try:
+        policy = _json(policy_path, None)
         report, writable = cal.calibrate(w, policy, cal.read_observed(a.observed), a.min_n)
     except ValueError as e:
         print(f"NOT CALIBRATED  {e}")

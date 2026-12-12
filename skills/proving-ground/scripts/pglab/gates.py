@@ -38,7 +38,12 @@ DEFAULT_GATES = [
 
 def validate_bar(raw):
     """Problems in a world's own bar, as a list of strings."""
-    gates = (raw.get("bar") or {}).get("gates")
+    bar = raw.get("bar")
+    if bar is None:
+        return []
+    if not isinstance(bar, dict):
+        return ["bar must be an object"]
+    gates = bar.get("gates")
     if gates is None:
         return []
     if not isinstance(gates, list) or not gates:
@@ -51,6 +56,35 @@ def validate_bar(raw):
         if g["id"] in seen:
             out.append(f"bar gate {g['id']}: id used twice")
         seen.add(g["id"])
+        out += [f"bar gate {g['id']}: {p}" for p in _param_problems(g)]
+    return out
+
+
+def _num(x):
+    import math
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def _whole(x):
+    return isinstance(x, int) and not isinstance(x, bool)
+
+
+def _param_problems(g):
+    """What a gate needs, so no setting can make it pass without measuring anything."""
+    from .world import RANKS
+    k, out = g["kind"], []
+    if k in ("no_defects", "all_proven"):
+        r = g.get("ranks")
+        if not isinstance(r, list) or not r or not all(x in RANKS for x in r):
+            out.append(f"ranks must be a non-empty list from {', '.join(RANKS)}")
+    if k == "all_proven" and not (_whole(g.get("min_passes", 1)) and g.get("min_passes", 1) >= 1):
+        out.append("min_passes must be a whole number of 1 or more")
+    if k in ("vouched_min", "policy_evidence_min") and not (_num(g.get("min")) and 0 < g["min"] <= 1):
+        out.append("min must be a share above 0 and at most 1")
+    if k == "band_max" and not (_num(g.get("max")) and 0 <= g["max"] < 1):
+        out.append("max must be a share of 0 or more and below 1")
+    if k in ("timeouts_max", "drift_max") and not (_whole(g.get("max")) and g["max"] >= 0):
+        out.append("max must be a whole number of 0 or more")
     return out
 
 
@@ -87,7 +121,11 @@ def evaluate(world, table, sim=None, drift=None):
         scope = [c for c, op in cells.items() if op.prove and op.rank in ranks]
         if kind == "no_defects":
             bad = [c for c in scope if _proof.status_of(table, c) in ("defect", "gap")]
-            out.append(_g(gate, "FAIL" if bad else "PASS", len(bad), 0, ", ".join(bad[:8])))
+            if not scope:
+                out.append(_g(gate, "UNKNOWN", None, 0,
+                              "the map marks no cell with this rank; rank the cells first"))
+            else:
+                out.append(_g(gate, "FAIL" if bad else "PASS", len(bad), 0, ", ".join(bad[:8])))
         elif kind == "all_proven":
             need = int(gate.get("min_passes", 1))
             short = [c for c in scope if not (_proof.status_of(table, c) == "proven"
@@ -113,8 +151,9 @@ def evaluate(world, table, sim=None, drift=None):
             v = 1.0 - sim["policy_sources"]["prior"] if sim["policy_sources"]["steps"] else 0.0
             out.append(_g(gate, "PASS" if v >= gate["min"] else "FAIL", round(v, 4), gate["min"]))
         elif kind == "drift_max":
-            if drift is None:
-                out.append(_g(gate, "UNKNOWN", None, gate["max"], "the map has not been compared with the product"))
+            if drift is None or not drift.get("surfaces"):
+                out.append(_g(gate, "UNKNOWN", None, gate["max"], "the map has not been compared with the product"
+                              if drift is None else "the list of product screens was empty"))
             else:
                 v = len(drift["unmapped"])
                 out.append(_g(gate, "PASS" if v <= gate["max"] else "FAIL", v, gate["max"],

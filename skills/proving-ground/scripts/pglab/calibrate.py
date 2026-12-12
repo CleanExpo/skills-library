@@ -14,7 +14,7 @@ import datetime
 import json
 
 from . import world as _world
-from .sim import POLICY_SCHEMA, _Tables
+from .sim import POLICY_SCHEMA, _Tables, check_policy
 
 
 def read_observed(path):
@@ -137,6 +137,6 @@ def calibrate(world, policy, rows, min_n=30):
 
 
 def apply(policy, product, writable):
-    policy = policy or {"schema": POLICY_SCHEMA, "product": product, "cells": {}}
+    policy = check_policy(policy, product) or {"schema": POLICY_SCHEMA, "product": product, "cells": {}}
     policy["cells"].update(writable)
     return policy

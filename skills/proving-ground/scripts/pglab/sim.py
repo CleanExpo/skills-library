@@ -56,7 +56,7 @@ class _Tables:
     def __init__(self, world, status_table, policy, p_works):
         W = self.W = world
         status_table = status_table or {}
-        self.policy = (policy or {}).get("cells", {})
+        self.policy = (check_policy(policy, world.product) or {}).get("cells", {})
         self.to = [[op.to for op in row] for row in W.options]
         self.on_fail = [[op.on_fail for op in row] for row in W.options]
         self.degr = [[op.impact == "degrades" for op in row] for row in W.options]
@@ -174,6 +174,21 @@ def _walk(T, p, full, draws, rng, works, ev_rng, max_steps, record=None):
                 s = T.to[s][k]
             else:
                 s = T.on_fail[s][k]
+
+
+def check_policy(policy, product):
+    """The one check of a policy document's outer shape: its schema, its product, and a cells
+    object. Cells themselves are checked where they are used. Returns the policy, or None for
+    none. Raises ValueError for anything else."""
+    if policy is None:
+        return None
+    if not isinstance(policy, dict) or policy.get("schema") != POLICY_SCHEMA \
+            or not isinstance(policy.get("cells"), dict) \
+            or not all(isinstance(c, dict) for c in policy["cells"].values()):
+        raise ValueError(f"the policy is not a {POLICY_SCHEMA} document with a cells object")
+    if policy.get("product") != product:
+        raise ValueError(f"the policy belongs to product {policy.get('product')!r}, not {product!r}")
+    return policy
 
 
 def replay(world, status_table, policy, seed, j, p_works=None, max_steps=400):

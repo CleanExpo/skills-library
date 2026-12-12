@@ -12,6 +12,7 @@ import datetime
 import hashlib
 import json
 import math
+import os
 
 
 def strict_object(pairs):
@@ -46,6 +47,33 @@ def dump_json(obj, path, sort_keys=False):
         f.write("\n")
 
 
+def publish(*files):
+    """Save several JSON files as one step: all of them or none.
+
+    Each entry is (path, obj) or (path, obj, sort_keys). Every file is first written beside its
+    target; only when all are written are they moved into place, so a command that cannot write
+    one of its outputs changes none of them and can truthfully say it did not run. Every command
+    that saves state goes through here, never through a run of separate writes.
+    """
+    staged = []
+    try:
+        for path, obj, *sort_keys in files:
+            if os.path.isdir(path):
+                raise IsADirectoryError(f"{path} is a folder, not a file; nothing was written")
+            tmp = f"{path}.tmp"
+            staged.append(tmp)
+            dump_json(obj, tmp, sort_keys=bool(sort_keys and sort_keys[0]))
+    except BaseException:
+        for tmp in staged:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+        raise
+    for tmp, (path, *_rest) in zip(staged, files):
+        os.replace(tmp, path)
+
+
 def utc_now():
     return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
 
@@ -65,10 +93,16 @@ def obj(x):
     return x if isinstance(x, dict) else {}
 
 
+# The largest number read from any file. Far above any weight, share, count or price a map or a
+# record holds, and small enough that adding or multiplying a group of them stays finite: Python's
+# JSON reader accepts 1e308 and 10**400, and a sum of two 1e308 weights is infinity.
+LIMIT = 1e12
+
+
 def whole(x):
-    """A whole number from a source file. True and False are not counts, though Python's bool is
-    an int; every count or code read from a record goes through here."""
-    return isinstance(x, int) and not isinstance(x, bool)
+    """A whole number from a source file, no larger than LIMIT. True and False are not counts,
+    though Python's bool is an int; every count or code read from a record goes through here."""
+    return isinstance(x, int) and not isinstance(x, bool) and -LIMIT <= x <= LIMIT
 
 
 def count(x):
@@ -77,10 +111,13 @@ def count(x):
 
 
 def number(x):
-    """A finite number (never a bool). Python's JSON reader accepts NaN, Infinity and 1e400, so
-    every number from a file is checked here: a nan weight once passed the map check and the
-    simulation printed a figure built on it."""
-    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+    """A finite number (never a bool) no larger than LIMIT. Python's JSON reader accepts NaN,
+    Infinity, 1e308 and 10**400, so every number from a file is checked here: a nan weight once
+    passed the map check and the simulation printed a figure built on it. The range is checked
+    before anything converts the number, so a huge integer is refused, not an OverflowError."""
+    if isinstance(x, bool) or not isinstance(x, (int, float)):
+        return False
+    return -LIMIT <= x <= LIMIT if isinstance(x, int) else math.isfinite(x) and -LIMIT <= x <= LIMIT
 
 
 def nonneg(x):

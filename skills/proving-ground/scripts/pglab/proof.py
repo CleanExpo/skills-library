@@ -77,9 +77,7 @@ def load(path, product=None):
 
 
 def save(led, path):
-    tmp = f"{path}.tmp"
-    shapes.dump_json(led, tmp, sort_keys=True)
-    os.replace(tmp, path)
+    shapes.publish((path, led, True))
 
 
 # ---------------------------------------------------------------- reading untrusted values
@@ -331,7 +329,7 @@ def read_walkthrough(run_dir, outcomes=None):
         steps.append({
             "line": n, "key": rec["step"], "cell": shapes.text(rec.get("cell")), "title": shapes.text(rec.get("title")) or rec["step"],
             "outcome": rec["outcome"], "result": result, "note": note[:500], "at": rec["at"],
-            "ms": rec.get("ms") if isinstance(rec.get("ms"), (int, float)) else None,
+            "ms": rec.get("ms") if shapes.number(rec.get("ms")) else None,
             "url": rec.get("pageUrl") if isinstance(rec.get("pageUrl"), str) else "",
             "frame": _safe_frame(run_dir, rec.get("screenshot")),
             "console_errors": [str(x)[:300] for x in (rec.get("consoleErrors") if isinstance(rec.get("consoleErrors"), list) else [])][:5],

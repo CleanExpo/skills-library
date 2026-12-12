@@ -1367,6 +1367,43 @@ class AnUnusableInputStopsWithItsReasonNotATraceback(unittest.TestCase):
         self._stopped(lab("calibrate", WORLD, "--state", self.state, "--observed",
                           os.path.join(self.tmp, "none.jsonl")), "none.jsonl")
 
+    def _observed(self, n=30):
+        path = os.path.join(self.tmp, "observed.jsonl")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"persona": "owner", "state": "S1", "option": "start_trial", "n": n}) + "\n")
+        return path
+
+    def test_a_command_that_cannot_write_its_second_file_changes_no_file(self):
+        """calibrate --write and jev-ingest each save the policy and a report. When the report
+        cannot be written, the policy used to be saved anyway behind a NOT RUN."""
+        os.makedirs(os.path.join(self.state, "calibration.json"))
+        r = lab("calibrate", WORLD, "--state", self.state, "--observed", self._observed(), "--write")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertNotIn("wrote", r.stdout)
+        self.assertFalse(os.path.exists(os.path.join(self.state, "policy.json")), "calibrate saved the policy")
+        os.rmdir(os.path.join(self.state, "calibration.json"))
+
+        out = os.path.join(self.tmp, "jev")
+        self.assertEqual(lab("jev-plan", WORLD, "--state", self.state, "--out", out,
+                             "--repo-prefix", "proving-ground/jev", "--top", "3").returncode, 0)
+        answers = os.path.join(self.tmp, "answers.json")
+        with open(answers, "w", encoding="utf-8") as f:
+            f.write('{"results": []}')
+        os.makedirs(os.path.join(self.state, "jev-report.json"))
+        r = lab("jev-ingest", WORLD, "--state", self.state, "--plan", os.path.join(out, "plan.json"),
+                "--answers", answers)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.state, "policy.json")), "jev-ingest saved the policy")
+        self.assertEqual(sorted(os.listdir(self.state)), ["jev-report.json"], "a temporary file was left behind")
+
+    def test_an_observed_count_too_large_to_use_is_refused(self):
+        r = lab("calibrate", WORLD, "--state", self.state, "--observed", self._observed(10 ** 400))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertIn("NOT CALIBRATED", r.stdout)
+        self.assertIn("n must be a whole count", r.stdout)
+        self.assertEqual(os.listdir(self.state), [], "a refused calibration wrote files")
+
     def test_a_persona_starting_at_a_state_that_is_not_an_object_is_a_world_problem(self):
         with open(WORLD, encoding="utf-8") as f:
             raw = json.load(f)
@@ -1396,6 +1433,26 @@ class ANumberInTheMapMustBeFinite(unittest.TestCase):
         "a nan persona share": (lambda r: next(iter(r["personas"].values())).__setitem__("share", float("nan")),
                                 "share must be a number >= 0"),
     }
+
+    def test_a_number_too_large_to_use_is_refused_not_a_crash(self):
+        """10**400 used to crash the check itself; two 1e308 weights add up to infinity and the
+        simulation then gave one option every journey."""
+        tmp = tempfile.mkdtemp(prefix="pg-huge-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        for what, weights in (("an integer too large for a float", [10 ** 400, 1]),
+                              ("two weights whose sum is infinite", [1e308, 1e308])):
+            with self.subTest(what):
+                with open(WORLD, encoding="utf-8") as f:
+                    raw = json.load(f)
+                for opt, wt in zip(raw["states"]["S1"]["options"].values(), weights):
+                    opt["weight"] = wt
+                path = os.path.join(tmp, "world.json")
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(raw, f)
+                r = lab("validate", path)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertNotIn("Traceback", r.stderr)
+                self.assertIn("weight must be a number >= 0", r.stdout)
 
     def test_each_non_finite_number_is_refused_by_name(self):
         tmp = tempfile.mkdtemp(prefix="pg-finite-")

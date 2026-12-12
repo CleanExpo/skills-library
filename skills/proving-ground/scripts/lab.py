@@ -164,10 +164,11 @@ def cmd_cycle(a):
     if template:
         where = os.path.join(out, "console.html")
         pack.write_console(template, pk, where)
-    shapes.dump_json({"cycle": out, "generated_at": pk["generated_at"], "commit": commit}, os.path.join(sd, "latest.json"))
     lines = summary_lines(w, pk, where)
     with open(os.path.join(out, "summary.txt"), "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
+    # Last: latest.json names this cycle only once every file in it is written.
+    shapes.publish((os.path.join(sd, "latest.json"), {"cycle": out, "generated_at": pk["generated_at"], "commit": commit}))
     print("\n".join(lines))
     return 0 if bar["met"] else 1
 
@@ -208,9 +209,8 @@ def cmd_ingest(a):
     if not isinstance(old_runs, list) or not all(isinstance(r, dict) and "id" in r for r in old_runs):
         print(f"NOT INGESTED  {runs_path} is not a list of runs; fix or move it first")
         return 1
-    proof.save(led, ledger_path)     # only once everything this run writes is known to be writable
     runs = [r for r in old_runs if r["id"] != run["id"]] + [run]
-    shapes.dump_json(runs[-12:], runs_path)
+    shapes.publish((ledger_path, led, True), (runs_path, runs[-12:]))     # the ledger and its runs, or neither
     tally = {}
     for st in run["steps"]:
         tally[st["result"]] = tally.get(st["result"], 0) + 1
@@ -273,8 +273,7 @@ def cmd_jev_ingest(a):
     except (OSError, ValueError, KeyError, TypeError) as e:
         print(f"NOT INGESTED  {e}")
         return 1
-    shapes.dump_json(policy, policy_path)
-    shapes.dump_json(report, os.path.join(sd, "jev-report.json"))
+    shapes.publish((policy_path, policy), (os.path.join(sd, "jev-report.json"), report))
     print(f"JEV ANSWERS  {len(report['written'])} card(s) became policy, {len(report['unstable'])} unstable "
           f"(rotations disagreed), {len(report['unavailable'])} unavailable, "
           f"{len(report['does_not_fit'])} where Jev expects something the map does not offer")
@@ -305,12 +304,14 @@ def cmd_calibrate(a):
     for g in report["groups"][:8]:
         print(f"  {g['persona']:12} {g['state']:16} n={g['n']:<5} gap {g['gap']:.2f}  "
               f"saw {g['observed']}  predicted {g['predicted']}")
+    outputs = [(os.path.join(sd, "calibration.json"), report)]
     if a.write:
-        shapes.dump_json(cal.apply(policy, w.product, writable), policy_path)
+        outputs.insert(0, (policy_path, cal.apply(policy, w.product, writable)))
+    shapes.publish(*outputs)     # the policy and the report, or neither
+    if a.write:
         print(f"  wrote {len(writable)} observed cell(s) to {policy_path}")
     else:
         print(f"  {len(writable)} group(s) have enough observations to replace a guess; add --write to apply")
-    shapes.dump_json(report, os.path.join(sd, "calibration.json"))
     return 0
 
 

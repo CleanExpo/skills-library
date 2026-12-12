@@ -63,6 +63,15 @@ name given twice is refused. A policy cell must say where its numbers came from 
 prior, jev or observed); nothing is assumed observed, an observed cell must carry its whole
 count `n`, and every weight must be a number of 0 or more.
 
+Every number read from any file must be finite and no larger than 10^12 (`shapes.LIMIT`). The
+JSON reader accepts NaN, Infinity, 1e308 and 10**400; a nan weight once passed the map check, and
+two 1e308 weights add up to infinity, which gave one option every simulated journey.
+
+A command that saves more than one state file saves them as one step (`shapes.publish`): each is
+written beside its target first and moved into place only when all are written. A command that
+stops with NOT RUN has changed no state file. A cycle writes its own new folder first and points
+`latest.json` at it last.
+
 The tool's own files are read back under the same rule. The ledger is checked observation by
 observation on load, with the same rules as when an observation is added; one bad entry refuses
 the ledger. The saved run list is checked against the ledger before a pack is built: a step

@@ -171,9 +171,8 @@ def plan(world, out_dir, repo_prefix, sim=None, top=None, usd_per_mtok=0.042):
         },
     }
     os.makedirs(out_dir, exist_ok=True)
-    shapes.dump_json(out, os.path.join(out_dir, "plan.json"))
-    shapes.dump_json({"files": files, "questions": questions}, os.path.join(out_dir, "manifest-proposal.json"),
-                     sort_keys=True)
+    shapes.publish((os.path.join(out_dir, "plan.json"), out),
+                   (os.path.join(out_dir, "manifest-proposal.json"), {"files": files, "questions": questions}, True))
     return out
 
 

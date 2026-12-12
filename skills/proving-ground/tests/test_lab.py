@@ -6,6 +6,7 @@ Every self-test check runs as its own test, so a failure names the rule that bro
 cover the Playwright report reader, the route lister, the map comparison and the command
 line as an agent would actually call it.
 """
+import ast
 import json
 import os
 import shutil
@@ -32,6 +33,25 @@ def lab(*args):
     return subprocess.run([sys.executable, LAB, *args], capture_output=True, text=True)
 
 
+def write_walk(tmp, *recs):
+    """A run folder inside tmp holding one results.jsonl line per record. Returns its path."""
+    d = tempfile.mkdtemp(dir=tmp)
+    with open(os.path.join(d, "results.jsonl"), "w", encoding="utf-8") as f:
+        f.write("".join(json.dumps(r) + "\n" for r in recs))
+    return d
+
+
+def write_report(tmp, mutate):
+    """The sample Playwright report with mutate(report) applied, written inside tmp. Returns its path."""
+    with open(REPORT, encoding="utf-8") as f:
+        report = json.load(f)
+    mutate(report)
+    path = os.path.join(tmp, "pw.json")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(report, f)
+    return path
+
+
 class SelfTestChecks(unittest.TestCase):
     """One test per self-test check, generated below."""
 
@@ -46,8 +66,9 @@ class SelfTestChecks(unittest.TestCase):
 
 def _bind(check):
     def test(self):
-        check(self.ctx)
-        self.assertTrue(callable(check))
+        # A check says it failed by raising. One that returns a value (say False) would pass here
+        # silently, so a returned value is itself a failure.
+        self.assertIsNone(check(self.ctx), f"{check.__name__} must signal failure by raising, not by returning")
     test.__doc__ = check.__name__
     return test
 
@@ -292,25 +313,9 @@ class EveryResultIsKept(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="pg-keep-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
-    def _walk(self, recs):
-        d = os.path.join(self.tmp, "walk")
-        os.makedirs(d, exist_ok=True)
-        with open(os.path.join(d, "results.jsonl"), "w", encoding="utf-8") as f:
-            f.write("".join(json.dumps(r) + "\n" for r in recs))
-        return d
-
-    def _pw(self, mutate):
-        with open(REPORT, encoding="utf-8") as f:
-            report = json.load(f)
-        mutate(report)
-        path = os.path.join(self.tmp, "pw.json")
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(report, f)
-        return path
-
     def test_walkthrough_pass_and_fail_at_the_same_moment_both_count(self):
         base = {"step": "S1", "runId": "r1", "observed": 1, "at": "2026-12-01T00:00:00Z"}
-        d = self._walk([dict(base, outcome="PASS"), dict(base, outcome="FAIL")])
+        d = write_walk(self.tmp, dict(base, outcome="PASS"), dict(base, outcome="FAIL"))
         led = proof.new_ledger(self.world.product)
         proof.ingest_walkthrough(led, self.world, d, "c1", "e")
         self.assertEqual(len(led["observations"]), 2)
@@ -332,7 +337,7 @@ class EveryResultIsKept(unittest.TestCase):
             twin["tests"][0]["results"][0]["status"] = "failed"
             specs.append(twin)
         led = proof.new_ledger(self.world.product)
-        proof.ingest_playwright(led, self.world, self._pw(same_moment), "pw", "c1", "e")
+        proof.ingest_playwright(led, self.world, write_report(self.tmp, same_moment), "pw", "c1", "e")
         self.assertNotEqual(proof.status_of(proof.statuses(led, "c1"), "S1/start_trial"), "proven")
 
     def test_a_failed_try_with_no_start_time_is_not_dropped(self):
@@ -343,7 +348,7 @@ class EveryResultIsKept(unittest.TestCase):
             fail.pop("startTime", None)
             spec["tests"][0]["results"] = [fail, dict(results[0], retry=1)]
         led = proof.new_ledger(self.world.product)
-        proof.ingest_playwright(led, self.world, self._pw(untimed_failure), "pw", "c1", "e")
+        proof.ingest_playwright(led, self.world, write_report(self.tmp, untimed_failure), "pw", "c1", "e")
         self.assertNotEqual(proof.status_of(proof.statuses(led, "c1"), "S1/start_trial"), "proven")
 
     def test_document_pass_and_fail_in_one_place_both_count(self):
@@ -460,13 +465,10 @@ class RefusedStepsAreUnmeasuredEverywhere(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
     def _pw(self, mutate):
-        with open(REPORT, encoding="utf-8") as f:
+        path = write_report(self.tmp, lambda report: mutate(report, report["suites"][0]["specs"][0]["tests"][0]))
+        with open(path, encoding="utf-8") as f:
             report = json.load(f)
         spec = report["suites"][0]["specs"][0]
-        mutate(report, spec["tests"][0])
-        path = os.path.join(self.tmp, "pw.json")
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(report, f)
         led = proof.new_ledger(self.world.product)
         run = proof.ingest_playwright(led, self.world, path, "pw", "c1", "e")
         return led, run, f"{spec.get('file') or report['suites'][0]['file']}::{spec['title']}"
@@ -565,8 +567,7 @@ class EveryFileTheToolReadsIsChecked(unittest.TestCase):
         r = lab("ingest", "walkthrough", os.path.join(SAMPLE, "walkthrough"), "--world", WORLD,
                 "--state", self.state, "--commit", "c1", "--env", "e")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.sd = os.path.dirname([os.path.join(dp, f) for dp, _, fs in os.walk(self.state)
-                                   for f in fs if f == "proof.json"][0])
+        self.sd = self.state
 
     def _edit(self, name, change):
         path = os.path.join(self.sd, name)
@@ -744,10 +745,7 @@ class SourceFilesAreUntrusted(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
     def _walk(self, *recs):
-        d = tempfile.mkdtemp(dir=self.tmp)
-        with open(os.path.join(d, "results.jsonl"), "w", encoding="utf-8") as f:
-            for r in recs:
-                f.write(json.dumps(r) + "\n")
+        d = write_walk(self.tmp, *recs)
         led = proof.new_ledger(self.world.product)
         return led, (lambda: proof.ingest_walkthrough(led, self.world, d, "c1", "e"))
 
@@ -757,12 +755,7 @@ class SourceFilesAreUntrusted(unittest.TestCase):
         return rec
 
     def _pw(self, mutate):
-        with open(REPORT, encoding="utf-8") as f:
-            report = json.load(f)
-        mutate(report)
-        path = os.path.join(self.tmp, "pw.json")
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(report, f)
+        path = write_report(self.tmp, mutate)
         led = proof.new_ledger(self.world.product)
         return led, proof.ingest_playwright(led, self.world, path, "pw", "c1", "e")
 
@@ -843,22 +836,18 @@ class SourceFilesAreUntrusted(unittest.TestCase):
 
     def test_a_bad_runs_file_stops_the_ingest_before_the_ledger_is_written(self):
         state = os.path.join(self.tmp, "state2")
-        sub = os.path.join(state, self.world.product)
-        r0 = subprocess.run([sys.executable, LAB, "ingest", "walkthrough", os.path.join(SAMPLE, "walkthrough"),
-                             "--world", WORLD, "--state", state, "--commit", "c1", "--env", "e"],
-                            capture_output=True, text=True)
+        r0 = lab("ingest", "walkthrough", os.path.join(SAMPLE, "walkthrough"),
+                 "--world", WORLD, "--state", state, "--commit", "c1", "--env", "e")
         self.assertEqual(r0.returncode, 0, r0.stdout + r0.stderr)
-        runs = [os.path.join(dp, f) for dp, _, fs in os.walk(state) for f in fs if f == "runs.json"][0]
-        ledger = os.path.join(os.path.dirname(runs), "proof.json")
+        runs = os.path.join(state, "runs.json")
+        ledger = os.path.join(state, "proof.json")
         with open(runs, "w", encoding="utf-8") as f:
             json.dump({"not": "a list"}, f)
         with open(ledger, encoding="utf-8") as f:
             before = f.read()
         copy = os.path.join(self.tmp, "walk-copy")
         shutil.copytree(os.path.join(SAMPLE, "walkthrough"), copy)
-        r = subprocess.run([sys.executable, LAB, "ingest", "walkthrough", copy,
-                            "--world", WORLD, "--state", state, "--commit", "c2", "--env", "e"],
-                           capture_output=True, text=True)
+        r = lab("ingest", "walkthrough", copy, "--world", WORLD, "--state", state, "--commit", "c2", "--env", "e")
         self.assertNotEqual(r.returncode, 0)
         self.assertNotIn("Traceback", r.stderr)
         with open(ledger, encoding="utf-8") as f:
@@ -993,17 +982,15 @@ class SourceFilesAreUntrusted(unittest.TestCase):
 
     def test_cycle_refuses_a_state_folder_from_another_map(self):
         state = os.path.join(self.tmp, "state-map")
-        r0 = subprocess.run([sys.executable, LAB, "ingest", "walkthrough", os.path.join(SAMPLE, "walkthrough"),
-                             "--world", WORLD, "--state", state, "--commit", "c1", "--env", "e"],
-                            capture_output=True, text=True)
+        r0 = lab("ingest", "walkthrough", os.path.join(SAMPLE, "walkthrough"),
+                 "--world", WORLD, "--state", state, "--commit", "c1", "--env", "e")
         self.assertEqual(r0.returncode, 0, r0.stdout + r0.stderr)
         changed = os.path.join(self.tmp, "world-changed.json")
         raw = self._raw()
         raw["title"] = raw.get("title", "") + " (changed)"
         with open(changed, "w", encoding="utf-8") as f:
             json.dump(raw, f)
-        r = subprocess.run([sys.executable, LAB, "cycle", changed, "--state", state, "--commit", "c1"],
-                           capture_output=True, text=True)
+        r = lab("cycle", changed, "--state", state, "--commit", "c1")
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("another version of the map", r.stdout)
 
@@ -1134,10 +1121,12 @@ class SourceFilesAreUntrusted(unittest.TestCase):
         path = os.path.join(self.tmp, "weird.json")
         with open(path, "w", encoding="utf-8") as f:
             json.dump({"suites": [{"specs": [{"tests": [{"results": [{"status": ["passed"], "startTime": "2026-12-01T00:00:00Z"}]}]}]}]}, f)
-        r = subprocess.run([sys.executable, LAB, "ingest", "playwright", path, "--world", WORLD, "--state", state,
-                            "--commit", "c1", "--env", "e", "--run", "w"], capture_output=True, text=True)
+        r = lab("ingest", "playwright", path, "--world", WORLD, "--state", state,
+                "--commit", "c1", "--env", "e", "--run", "w")
         self.assertNotIn("Traceback", r.stderr)
-        self.assertIn(r.returncode, (0, 1), r.stdout + r.stderr)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("NOT INGESTED", r.stdout)
+        self.assertEqual(os.listdir(state), [], "a refused ingest left a file in the state folder")
 
 
 class ConsoleIsOffline(unittest.TestCase):
@@ -1274,6 +1263,405 @@ class CommandLine(unittest.TestCase):
         self.assertTrue(clash, pl["problems"])
         paths = [c["path"] for st in pl["states"] for c in st["cards"]]
         self.assertEqual(len(paths), len(set(paths)), "no two cards may share a path")
+
+
+class ARepeatedNameIsRefusedInEveryFileTheCommandsRead(unittest.TestCase):
+    """A name given twice in one object is refused, not resolved by keeping the last. The world,
+    the ledger and the evidence files always were; the policy, the runs file and the Jev answers
+    were not, so a repeated name could change a result without being seen."""
+
+    TWICE = "appears twice in one object"
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="pg-dup-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.state = os.path.join(self.tmp, "state")
+        os.makedirs(self.state)
+
+    def _seed(self, name, text):
+        with open(os.path.join(self.state, name), "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def _nothing_written(self, *seeded):
+        found = {os.path.relpath(os.path.join(d, f), self.state)
+                 for d, _n, fs in os.walk(self.state) for f in fs}
+        self.assertEqual(found, set(seeded), "a refused run wrote files")
+
+    def test_a_policy_with_a_repeated_name_stops_a_cycle(self):
+        self._seed("policy.json", '{"schema": "proving-ground.policy/1", "cells": {}, "cells": {}}')
+        r = lab("cycle", WORLD, "--state", self.state, "--journeys", "50", "--seed", "1")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(self.TWICE, r.stderr + r.stdout)
+        self._nothing_written("policy.json")
+
+    def test_a_runs_file_with_a_repeated_name_stops_a_cycle(self):
+        self._seed("runs.json", '[{"id": "a", "id": "b"}]')
+        r = lab("cycle", WORLD, "--state", self.state, "--journeys", "50", "--seed", "1")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(self.TWICE, r.stderr + r.stdout)
+        self._nothing_written("runs.json")
+
+    def test_an_answers_file_with_a_repeated_name_is_not_ingested(self):
+        out = os.path.join(self.tmp, "jev")
+        self.assertEqual(lab("jev-plan", WORLD, "--state", self.state, "--out", out,
+                             "--repo-prefix", "proving-ground/jev", "--top", "3").returncode, 0)
+        answers = os.path.join(self.tmp, "dup-answers.json")
+        with open(answers, "w", encoding="utf-8") as f:
+            f.write('{"results": [], "results": []}')
+        r = lab("jev-ingest", WORLD, "--state", self.state, "--plan", os.path.join(out, "plan.json"),
+                "--answers", answers)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("NOT INGESTED", r.stdout)
+        self.assertIn(self.TWICE, r.stdout)
+        self._nothing_written()
+
+
+class AnUnusableInputStopsWithItsReasonNotATraceback(unittest.TestCase):
+    """Every command meets an input it cannot use (a damaged ledger, policy or runs file, a missing
+    file, a console page with no pack block) the same way: NOT RUN with the reason, exit 2, no
+    traceback, and nothing new written. Before, 66 such runs ended in a Python traceback."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="pg-unusable-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.state = os.path.join(self.tmp, "state")
+        os.makedirs(self.state)
+
+    def _seed(self, name, text):
+        with open(os.path.join(self.state, name), "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def _stopped(self, r, reason, *seeded):
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertIn("NOT RUN", r.stdout)
+        self.assertIn(reason, r.stdout)
+        found = {os.path.relpath(os.path.join(d, f), self.state)
+                 for d, _n, fs in os.walk(self.state) for f in fs}
+        self.assertEqual(found, set(seeded), "a stopped run wrote files")
+
+    def test_a_damaged_ledger_stops_every_command_that_reads_it(self):
+        self._seed("proof.json", '{"schema": "something-else"}')
+        reason = "is not a proving-ground.proof/1 ledger"
+        self._stopped(lab("cycle", WORLD, "--state", self.state, "--journeys", "50"), reason, "proof.json")
+        self._stopped(lab("journey", WORLD, "--state", self.state, "--id", "1"), reason, "proof.json")
+        self._stopped(lab("ingest", "walkthrough", os.path.join(SAMPLE, "walkthrough"), "--world", WORLD,
+                          "--state", self.state, "--commit", "c1", "--env", "e"), reason, "proof.json")
+
+    def test_a_policy_that_is_not_json_stops_a_journey(self):
+        self._seed("policy.json", "{not json")
+        self._stopped(lab("journey", WORLD, "--state", self.state, "--id", "1"), "cannot be", "policy.json")
+
+    def test_a_repeated_name_in_a_runs_file_stops_a_cycle_with_its_reason(self):
+        self._seed("runs.json", '[{"id": "a", "id": "b"}]')
+        self._stopped(lab("cycle", WORLD, "--state", self.state, "--journeys", "50"),
+                      "appears twice in one object", "runs.json")
+
+    def test_a_console_page_with_no_pack_block_writes_no_cycle(self):
+        page = os.path.join(self.tmp, "console.html")
+        with open(page, "w", encoding="utf-8") as f:
+            f.write("<html>no block here</html>")
+        self._stopped(lab("cycle", WORLD, "--state", self.state, "--journeys", "50", "--console", page),
+                      "block to fill")
+
+    def test_a_missing_observations_file_stops_calibration(self):
+        self._stopped(lab("calibrate", WORLD, "--state", self.state, "--observed",
+                          os.path.join(self.tmp, "none.jsonl")), "none.jsonl")
+
+    def _observed(self, n=30):
+        path = os.path.join(self.tmp, "observed.jsonl")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"persona": "owner", "state": "S1", "option": "start_trial", "n": n}) + "\n")
+        return path
+
+    def test_a_command_that_cannot_write_its_second_file_changes_no_file(self):
+        """calibrate --write and jev-ingest each save the policy and a report. When the report
+        cannot be written, the policy used to be saved anyway behind a NOT RUN."""
+        os.makedirs(os.path.join(self.state, "calibration.json"))
+        r = lab("calibrate", WORLD, "--state", self.state, "--observed", self._observed(), "--write")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertNotIn("wrote", r.stdout)
+        self.assertFalse(os.path.exists(os.path.join(self.state, "policy.json")), "calibrate saved the policy")
+        os.rmdir(os.path.join(self.state, "calibration.json"))
+
+        out = os.path.join(self.tmp, "jev")
+        self.assertEqual(lab("jev-plan", WORLD, "--state", self.state, "--out", out,
+                             "--repo-prefix", "proving-ground/jev", "--top", "3").returncode, 0)
+        answers = os.path.join(self.tmp, "answers.json")
+        with open(answers, "w", encoding="utf-8") as f:
+            f.write('{"results": []}')
+        os.makedirs(os.path.join(self.state, "jev-report.json"))
+        r = lab("jev-ingest", WORLD, "--state", self.state, "--plan", os.path.join(out, "plan.json"),
+                "--answers", answers)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.state, "policy.json")), "jev-ingest saved the policy")
+        self.assertEqual(sorted(os.listdir(self.state)), ["jev-report.json"], "a temporary file was left behind")
+
+    def _in_process(self, fail_on, *argv):
+        """Run lab.main in this process with every save to a file named `fail_on` failing, as a
+        full disk or a lost permission would after the up-front checks passed."""
+        import contextlib
+        import io
+        from unittest import mock
+        import lab as labmod
+        from pglab import shapes as sh
+        real = sh.save
+
+        def save(path, obj, sort_keys=False):
+            if os.path.basename(path) == fail_on:
+                raise OSError(f"could not save {path}")
+            return real(path, obj, sort_keys=sort_keys)
+        out = io.StringIO()
+        with mock.patch.object(sh, "save", save), contextlib.redirect_stdout(out):
+            rc = labmod.main(list(argv))
+        return rc, out.getvalue()
+
+    def test_a_ledger_save_that_fails_after_the_run_list_never_shows_the_run_as_verified(self):
+        """Two files cannot be swapped in one step. The run list is saved first and the ledger
+        last; when the ledger save fails the run list is put back and the command says nothing
+        was changed. No step can show as verified without the ledger."""
+        rc, out = self._in_process("proof.json", "ingest", "walkthrough", os.path.join(SAMPLE, "walkthrough"),
+                                   "--world", WORLD, "--state", self.state, "--commit", "c1", "--env", "e")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("NOT INGESTED", out)
+        self.assertIn("nothing was changed", out)
+        self.assertEqual(os.listdir(self.state), [], "a file was left behind")
+
+    def test_a_failed_ledger_save_leaves_an_earlier_run_as_it_was(self):
+        """The run list once kept the new record after the ledger save failed, so a run already
+        verified under the same id read as unmeasured."""
+        run = os.path.join(self.tmp, "walk")
+        shutil.copytree(os.path.join(SAMPLE, "walkthrough"), run)
+        args = ("ingest", "walkthrough", run, "--world", WORLD, "--state", self.state,
+                "--commit", "c1", "--env", "e", "--run", "r1")
+        self.assertEqual(lab(*args).returncode, 0)
+        runs = os.path.join(self.state, "runs.json")
+        with open(runs, "rb") as f:
+            before = f.read()
+        with open(os.path.join(run, "results.jsonl"), "a", encoding="utf-8") as f:
+            f.write("\n")
+        rc, out = self._in_process("proof.json", *args)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("nothing was changed", out)
+        with open(runs, "rb") as f:
+            self.assertEqual(f.read(), before, "the earlier run's record was replaced")
+
+    def test_a_save_keeps_the_mode_of_the_file_it_replaces(self):
+        from pglab import shapes as sh
+        target = os.path.join(self.state, "proof.json")
+        sh.save(target, {})
+        os.chmod(target, 0o600)
+        sh.save(target, {"a": 1})
+        self.assertEqual(os.stat(target).st_mode & 0o777, 0o600)
+
+    def test_a_refused_save_target_is_found_before_anything_is_written(self):
+        """cycle and jev-plan once wrote a cycle folder or every card, then found the file they
+        save last could not be saved, and said nothing was written."""
+        os.makedirs(os.path.join(self.state, "latest.json"))
+        r = lab("cycle", WORLD, "--state", self.state, "--journeys", "50")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.state, "cycles")), "a cycle folder was made")
+        out = os.path.join(self.tmp, "jev")
+        os.makedirs(os.path.join(out, "plan.json"))
+        r = lab("jev-plan", WORLD, "--state", self.state, "--out", out,
+                "--repo-prefix", "proving-ground/jev", "--top", "3")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertEqual(os.listdir(out), ["plan.json"], "cards were written")
+
+    def test_a_plan_that_stops_partway_leaves_no_plan_beside_new_cards(self):
+        out = os.path.join(self.tmp, "jev")
+        args = ("jev-plan", WORLD, "--state", self.state, "--out", out,
+                "--repo-prefix", "proving-ground/jev", "--top", "3")
+        self.assertEqual(lab(*args).returncode, 0)
+        cards = sorted(os.path.join(dp, n) for dp, _, ns in os.walk(os.path.join(out, "cards")) for n in ns)
+        os.remove(cards[-1])
+        os.makedirs(cards[-1])                      # the last card cannot be saved
+        r = lab(*args)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertNotIn("nothing was written", r.stdout)
+        self.assertFalse(os.path.exists(os.path.join(out, "plan.json")), "an old plan sits beside new cards")
+
+    def test_a_save_never_writes_through_a_link_left_beside_the_target(self):
+        """A save once wrote to the fixed name "<file>.tmp" first. A link left at that name sent
+        the save into another file and destroyed what it held."""
+        from pglab import shapes as sh
+        evidence = os.path.join(self.tmp, "evidence.json")
+        with open(evidence, "w", encoding="utf-8") as f:
+            f.write('{"keep": true}\n')
+        target = os.path.join(self.state, "runs.json")
+        os.symlink(evidence, target + ".tmp")
+        sh.save(target, {"runs": []})
+        with open(evidence, encoding="utf-8") as f:
+            self.assertEqual(f.read(), '{"keep": true}\n', "the save wrote into the linked file")
+        self.assertFalse(os.path.islink(target))
+        with open(target, encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {"runs": []})
+        self.assertEqual(sorted(os.listdir(self.state)), ["runs.json", "runs.json.tmp"],
+                         "a temporary file was left behind")
+
+    def test_a_report_that_fails_after_the_policy_is_saved_says_the_policy_was_saved(self):
+        rc, out = self._in_process("calibration.json", "calibrate", WORLD, "--state", self.state,
+                                   "--observed", self._observed(), "--write")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("REPORT NOT SAVED", out)
+        self.assertIn("policy.json was saved", out)
+        self.assertTrue(os.path.exists(os.path.join(self.state, "policy.json")))
+        self.assertEqual(sorted(os.listdir(self.state)), ["policy.json"], "a temporary file was left behind")
+
+    def test_an_observed_count_too_large_to_use_is_refused(self):
+        r = lab("calibrate", WORLD, "--state", self.state, "--observed", self._observed(10 ** 400))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertIn("NOT CALIBRATED", r.stdout)
+        self.assertIn("n must be a whole count", r.stdout)
+        self.assertEqual(os.listdir(self.state), [], "a refused calibration wrote files")
+
+    def test_a_persona_starting_at_a_state_that_is_not_an_object_is_a_world_problem(self):
+        with open(WORLD, encoding="utf-8") as f:
+            raw = json.load(f)
+        start = next(iter(raw["personas"].values()))["start"]
+        raw["states"][start] = 7
+        path = os.path.join(self.tmp, "world.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(raw, f)
+        r = lab("validate", path)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertIn("WORLD NOT USABLE", r.stdout)
+        self.assertIn(f'start "{start}" must be a state that is not an end', r.stdout)
+
+
+class OnlyShapesWritesFiles(unittest.TestCase):
+    """Saving a file safely was once written by hand in several modules and done properly in only
+    some of them: a fixed temporary name, a direct open over a file the user named. Now one function
+    writes every file (shapes.save_bytes). This reads every module and refuses any other write."""
+
+    WRITERS = {"copy", "copy2", "copyfile", "copytree", "move", "write_text", "write_bytes"}
+
+    def _write_mode(self, call):
+        mode = call.args[1] if len(call.args) > 1 else next(
+            (k.value for k in call.keywords if k.arg == "mode"), None)
+        if mode is None:
+            return False
+        if not (isinstance(mode, ast.Constant) and isinstance(mode.value, str)):
+            return True                      # a mode worked out at run time could be a write
+        return any(c in mode.value for c in "wax+")
+
+    def offences(self, root):
+        found = []
+        for dirpath, _, names in os.walk(root):
+            for name in sorted(names):
+                if not name.endswith(".py"):
+                    continue
+                path = os.path.join(dirpath, name)
+                rel = os.path.relpath(path, root)
+                with open(path, encoding="utf-8") as f:
+                    tree = ast.parse(f.read(), path)
+                owner = rel == os.path.join("pglab", "shapes.py")
+                for node in ast.walk(tree):
+                    if not isinstance(node, ast.Call):
+                        continue
+                    fn = node.func
+                    called = fn.attr if isinstance(fn, ast.Attribute) else getattr(fn, "id", "")
+                    where = f"{rel}:{node.lineno}"
+                    if called == "open" and self._write_mode(node):
+                        found.append(f"{where} opens a file for writing")
+                    elif called in self.WRITERS:
+                        found.append(f"{where} writes a file with {called}()")
+                    elif called in ("fdopen", "mkstemp") and not owner:
+                        found.append(f"{where} creates a file with {called}()")
+                    elif called == "open" and isinstance(fn, ast.Attribute) and \
+                            getattr(fn.value, "id", "") == "os":
+                        found.append(f"{where} opens a file with os.open()")
+        return found
+
+    def test_no_module_but_shapes_writes_a_file(self):
+        self.assertEqual(self.offences(os.path.join(ROOT, "scripts")), [])
+
+    def test_the_check_catches_a_planted_write(self):
+        tmp = tempfile.mkdtemp(prefix="pg-writers-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        with open(os.path.join(tmp, "bad.py"), "w", encoding="utf-8") as f:
+            f.write("import shutil\nopen('x', 'w')\nshutil.copyfile('a', 'b')\n")
+        self.assertEqual(len(self.offences(tmp)), 2)
+
+
+class ANumberInTheMapMustBeFinite(unittest.TestCase):
+    """Python's JSON reader accepts NaN, Infinity and 1e400. A map with a nan weight used to pass
+    the map check, and a cycle then printed a reach figure built on it."""
+
+    CASES = {
+        "a nan weight": (lambda r: r["states"]["S1"]["options"]["leave"].__setitem__("weight", float("nan")),
+                         "S1/leave: weight must be a number >= 0"),
+        "an infinite bias": (lambda r: r["states"]["S2"]["options"]["ok"].__setitem__("bias", {"novice": float("inf")}),
+                             "S2/ok: bias multiplier for novice must be a number >= 0"),
+        "an infinite trait share": (lambda r: r["traits"]["experience"].__setitem__("novice", float("inf")),
+                                    "traits.experience: shares must be numbers >= 0 with a positive total"),
+        "a nan persona share": (lambda r: next(iter(r["personas"].values())).__setitem__("share", float("nan")),
+                                "share must be a number >= 0"),
+    }
+
+    def test_a_number_too_large_to_use_is_refused_not_a_crash(self):
+        """10**400 used to crash the check itself; two 1e308 weights add up to infinity and the
+        simulation then gave one option every journey."""
+        tmp = tempfile.mkdtemp(prefix="pg-huge-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        for what, weights in (("an integer too large for a float", [10 ** 400, 1]),
+                              ("two weights whose sum is infinite", [1e308, 1e308])):
+            with self.subTest(what):
+                with open(WORLD, encoding="utf-8") as f:
+                    raw = json.load(f)
+                for opt, wt in zip(raw["states"]["S1"]["options"].values(), weights):
+                    opt["weight"] = wt
+                path = os.path.join(tmp, "world.json")
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(raw, f)
+                r = lab("validate", path)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertNotIn("Traceback", r.stderr)
+                self.assertIn("weight must be a number >= 0", r.stdout)
+
+    def test_many_bounded_biases_whose_product_overflows_are_refused(self):
+        """Each number under the bound, but 26 biases of 1e12 multiply to infinity: the map check
+        refuses the state, and the simulator refuses an infinite total wherever it meets one."""
+        with open(WORLD, encoding="utf-8") as f:
+            raw = json.load(f)
+        persona = next(iter(raw["personas"].values()))
+        tags = [f"t{i}" for i in range(26)]
+        persona["fixed"] = sorted(set(persona.get("fixed", [])) | set(tags))
+        opt = next(iter(raw["states"]["S1"]["options"].values()))
+        opt["bias"] = {t: 1e12 for t in tags}
+        tmp = tempfile.mkdtemp(prefix="pg-prod-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        path = os.path.join(tmp, "world.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(raw, f)
+        r = lab("validate", path)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertIn("state S1: its weights times their biases can grow too large to add up", r.stdout)
+        # The simulator's own check, reached without the map check.
+        world = wm.compile_file(WORLD)
+        world.options[world.sidx["S1"]][0].weight = float("inf")
+        T = sim._Tables(world, {}, None, None)
+        with self.assertRaisesRegex(ValueError, "add up to more than a number can hold"):
+            T.build(0, world.sidx["S1"], 0)
+
+    def test_each_non_finite_number_is_refused_by_name(self):
+        tmp = tempfile.mkdtemp(prefix="pg-finite-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        for what, (edit, message) in self.CASES.items():
+            with self.subTest(what):
+                with open(WORLD, encoding="utf-8") as f:
+                    raw = json.load(f)
+                edit(raw)
+                path = os.path.join(tmp, "world.json")
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(raw, f)
+                r = lab("validate", path)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("WORLD NOT USABLE", r.stdout)
+                self.assertIn(message, r.stdout)
 
 
 if __name__ == "__main__":

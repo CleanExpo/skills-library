@@ -9,9 +9,10 @@ normal diff. See references/world-model.md for the authoring guide.
 """
 from __future__ import annotations
 
-import hashlib
-import json
+import math
 import re
+
+from . import proof, shapes
 
 SCHEMA = "proving-ground.world/1"
 # gauntlet-ship's ship-blocking ranks 1 to 4, then everything else (polish).
@@ -32,36 +33,12 @@ class WorldError(ValueError):
         super().__init__("; ".join(self.problems[:6]) + (" ..." if len(self.problems) > 6 else ""))
 
 
-def sha256_file(path):
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for block in iter(lambda: f.read(65536), b""):
-            h.update(block)
-    return h.hexdigest()
-
-
-def strict_object(pairs):
-    """JSON object hook: a name given twice is refused, never silently last-wins."""
-    out = {}
-    for k, v in pairs:
-        if k in out:
-            raise ValueError(f"the name {k!r} appears twice in one object")
-        out[k] = v
-    return out
-
-
 def load(path):
     """Read a world file. Returns (raw dict, sha256 of the bytes on disk)."""
-    with open(path, encoding="utf-8") as f:
-        try:
-            raw = json.load(f, object_pairs_hook=strict_object)
-        except ValueError as e:
-            raise WorldError([f"{path}: {e}"])
-    return raw, sha256_file(path)
-
-
-def _num(x):
-    return isinstance(x, (int, float)) and not isinstance(x, bool)
+    try:
+        return shapes.load_json_bytes(path)
+    except ValueError as e:
+        raise WorldError([f"{path}: {e}"])
 
 
 def _surfaces(state):
@@ -96,7 +73,7 @@ def validate(raw):
         if not isinstance(values, dict) or not values:
             err.append(f"traits.{axis} must be a non-empty object")
             continue
-        if not all(_num(v) and v >= 0 for v in values.values()) or sum(values.values()) <= 0:
+        if not all(shapes.nonneg(v) for v in values.values()) or sum(values.values()) <= 0:
             err.append(f"traits.{axis}: shares must be numbers >= 0 with a positive total")
         for v in values:
             if v in value_axis:
@@ -113,7 +90,7 @@ def validate(raw):
     for sid, st in states.items():
         if not _ID.match(sid):
             err.append(f'state id "{sid}" has characters outside letters, digits, - _ . :')
-        if not isinstance(st, dict) or not isinstance(st.get("title"), str) or not st.get("title", "").strip():
+        if not isinstance(st, dict) or not shapes.text(st.get("title")):
             err.append(f"state {sid}: needs a title")
             continue
         if "end" in st:
@@ -123,13 +100,14 @@ def validate(raw):
                 err.append(f"state {sid}: an end state has no options")
             goals += st["end"] == "goal"
             continue
-        if st.get("by", "persona") not in ("persona", "world"):
+        by = st.get("by", "persona")
+        if by not in ("persona", "world"):
             err.append(f'state {sid}: by must be "persona" or "world"')
         opts = st.get("options")
         if not isinstance(opts, dict) or not opts:
             err.append(f"state {sid}: needs at least one option, or an end")
             continue
-        total = 0.0
+        total, largest = 0.0, 0.0
         for oid, o in opts.items():
             where = f"{sid}/{oid}"
             if not _OPT.match(oid):
@@ -137,23 +115,23 @@ def validate(raw):
             if not isinstance(o, dict):
                 err.append(f"{where}: must be an object")
                 continue
-            if not isinstance(o.get("label"), str) or not o["label"].strip():
+            if not shapes.text(o.get("label")):
                 err.append(f"{where}: needs a label saying what the person does")
             if o.get("to") not in ids:
                 err.append(f'{where}: to "{o.get("to")}" is not a state')
             if o.get("on_fail", BLOCKED) not in ids:
                 err.append(f'{where}: on_fail "{o.get("on_fail")}" is not a state')
             w = o.get("weight", 1)
-            if not _num(w) or w < 0:
+            if not shapes.nonneg(w):
                 err.append(f"{where}: weight must be a number >= 0")
             else:
                 total += w
             kind = o.get("kind", "intended")
             if kind not in KINDS:
                 err.append(f"{where}: kind must be one of {', '.join(KINDS)}")
-            elif st.get("by", "persona") == "world" and kind not in ("intended", "fault"):
+            elif by == "world" and kind not in ("intended", "fault"):
                 err.append(f"{where}: in a by:world state an option is what happens, so kind is intended or fault")
-            elif st.get("by", "persona") == "persona" and kind == "fault":
+            elif by == "persona" and kind == "fault":
                 err.append(f"{where}: a fault is something the world does; put it in a by:world state")
             if not isinstance(o.get("keys", []), list) or not all(isinstance(k, str) for k in o.get("keys", [])):
                 err.append(f"{where}: keys must be a list of evidence keys")
@@ -179,8 +157,16 @@ def validate(raw):
                 for t, m in bias.items():
                     if t not in tags:
                         err.append(f'{where}: bias names "{t}", which is no trait value or fixed tag')
-                    if not _num(m) or m < 0:
+                    if not shapes.nonneg(m):
                         err.append(f"{where}: bias multiplier for {t} must be a number >= 0")
+                # The most this option can weigh: its weight times every bias above 1. A sum or
+                # product of numbers from the file must stay a number, or the crowd is built on
+                # infinity; the simulator refuses such a total too (sim._Tables.build).
+                if shapes.nonneg(w) and w > 0 and all(shapes.nonneg(m) for m in bias.values()):
+                    largest += w * math.prod(m for m in bias.values() if m > 1)
+        if not math.isfinite(largest):
+            err.append(f"state {sid}: its weights times their biases can grow too large to add up; "
+                       "use smaller weights and biases")
         if total <= 0:
             err.append(f"state {sid}: every option has weight 0, so nobody can leave it")
     if goals == 0:
@@ -195,9 +181,10 @@ def validate(raw):
             err.append(f"persona {pid}: needs a label")
             continue
         start = p.get("start")
-        if start not in states or "end" in states.get(start, {}):
+        first = states.get(start) if isinstance(start, str) else None
+        if not isinstance(first, dict) or "end" in first:
             err.append(f'persona {pid}: start "{start}" must be a state that is not an end')
-        if not _num(p.get("share", 1)) or p.get("share", 1) < 0:
+        if not shapes.nonneg(p.get("share", 1)):
             err.append(f"persona {pid}: share must be a number >= 0")
         else:
             share += p.get("share", 1)
@@ -210,7 +197,7 @@ def validate(raw):
                 err.append(f'persona {pid}: trait axis "{axis}" is not declared in traits')
             elif not isinstance(values, dict) or set(values) - set(traits[axis]):
                 err.append(f"persona {pid}: traits.{axis} may only reweight the declared values")
-            elif not all(_num(v) and v >= 0 for v in values.values()) or sum(values.values()) <= 0:
+            elif not all(shapes.nonneg(v) for v in values.values()) or sum(values.values()) <= 0:
                 err.append(f"persona {pid}: traits.{axis} shares must be >= 0 with a positive total")
     if share <= 0:
         err.append("persona shares add up to 0")
@@ -227,24 +214,19 @@ def validate(raw):
                     out.add(o.get("on_fail", BLOCKED))
         return out
 
+    def walk(start, with_fail):
+        seen, todo = set(), [start]
+        while todo:
+            s = todo.pop()
+            if s not in seen:
+                seen.add(s)
+                todo.extend(edges(s, with_fail))
+        return seen
+
     reached = set()
     for pid, p in personas.items():
-        seen, todo = set(), [p["start"]]
-        while todo:
-            s = todo.pop()
-            if s in seen:
-                continue
-            seen.add(s)
-            todo.extend(edges(s, True))
-        reached |= seen
-        seen_ok, todo = set(), [p["start"]]
-        while todo:
-            s = todo.pop()
-            if s in seen_ok:
-                continue
-            seen_ok.add(s)
-            todo.extend(edges(s, False))
-        if not any(states.get(s, {}).get("end") == "goal" for s in seen_ok):
+        reached |= walk(p["start"], True)
+        if not any(states.get(s, {}).get("end") == "goal" for s in walk(p["start"], False)):
             err.append(f"persona {pid}: no goal can be reached from {p['start']}")
     for sid in states:
         if sid not in reached:
@@ -260,24 +242,22 @@ def validate(raw):
                 grew = True
     for sid in sorted(reached - can_end):
         err.append(f"state {sid}: no path from here reaches any end state")
-    if isinstance(states, dict):
-        cells = {f"{sid}/{oid}" for sid, st in states.items() if isinstance(st, dict)
-                 for oid in (st.get("options") or {} if isinstance(st.get("options"), dict) else {})}
-        for k, where in key_owner.items():
-            own_state, own_opt = where.split("/", 1)
-            # A key may repeat its own state's name when that state has no other `ok` cell the
-            # name would imply, or its own cell's name; any other match is a second meaning.
-            own_name = (k == own_state and (own_opt == "ok" or f"{k}/ok" not in cells)) or k == where
-            if not own_name and (k in states or k in cells):
-                err.append(f"{where}: evidence key {k!r} is also a state or cell name, so a result "
-                           "could reach two cells; use a key that names nothing else")
+    cells = {f"{sid}/{oid}" for sid, st in states.items() for oid in st.get("options") or {}}
+    for k, where in key_owner.items():
+        own_state, own_opt = where.split("/", 1)
+        # A key may repeat its own state's name when that state has no other `ok` cell the
+        # name would imply, or its own cell's name; any other match is a second meaning.
+        own_name = (k == own_state and (own_opt == "ok" or f"{k}/ok" not in cells)) or k == where
+        if not own_name and (k in states or k in cells):
+            err.append(f"{where}: evidence key {k!r} is also a state or cell name, so a result "
+                       "could reach two cells; use a key that names nothing else")
     ev = raw.get("evidence", {})
     if not isinstance(ev, dict):
         err.append("evidence must be an object")
     elif "outcomes" in ev:
         oc = ev["outcomes"]
         if not isinstance(oc, dict) or not oc or not all(
-                isinstance(a, str) and b in ("pass", "fail", "gap", "unmeasured") for a, b in oc.items()):
+                isinstance(a, str) and b in proof.RESULTS for a, b in oc.items()):
             err.append("evidence.outcomes must map each outcome word to pass, fail, gap or unmeasured")
     return err, warn
 
@@ -388,8 +368,25 @@ class World:
         """The part of a person's traits that matters at state s, as stable text."""
         return ",".join(f"{self.axes[a]}={values[a]}" for a in self.rel_axes[s])
 
+    def key(self, p, s, sig):
+        """The one spelling of a policy cell's key: persona, state and the traits that matter."""
+        return f"{self.personas[p].id}|{self.state_ids[s]}|{sig}"
+
     def policy_key(self, p, s, values):
-        return f"{self.personas[p].id}|{self.state_ids[s]}|{self.sig(s, values)}"
+        return self.key(p, s, self.sig(s, values))
+
+    def reach(self, start, weighted_only):
+        """Every state a person starting at `start` can come to, by an option or by a failure.
+        `weighted_only` leaves out options nobody ever takes (weight 0)."""
+        seen, todo = set(), [start]
+        while todo:
+            s = todo.pop()
+            if s not in seen:
+                seen.add(s)
+                for op in self.options[s]:
+                    if op.weight > 0 or not weighted_only:
+                        todo.extend((op.to, op.on_fail))
+        return seen
 
     def prior(self, p, s, values):
         """Prior option weights for persona p with these trait values at state s."""

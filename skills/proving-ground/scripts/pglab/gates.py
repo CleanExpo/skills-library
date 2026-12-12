@@ -10,7 +10,12 @@ the core job is proven; nothing known to be broken sits on a ranked cell.
 """
 from __future__ import annotations
 
+import os
+import re
+
 from . import proof as _proof
+from . import shapes
+from .world import RANKS
 
 KINDS = ("no_defects", "all_proven", "vouched_min", "band_max", "timeouts_max", "drift_max",
          "policy_evidence_min")
@@ -60,30 +65,20 @@ def validate_bar(raw):
     return out
 
 
-def _num(x):
-    import math
-    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
-
-
-def _whole(x):
-    return isinstance(x, int) and not isinstance(x, bool)
-
-
 def _param_problems(g):
     """What a gate needs, so no setting can make it pass without measuring anything."""
-    from .world import RANKS
     k, out = g["kind"], []
     if k in ("no_defects", "all_proven"):
         r = g.get("ranks")
         if not isinstance(r, list) or not r or not all(x in RANKS for x in r):
             out.append(f"ranks must be a non-empty list from {', '.join(RANKS)}")
-    if k == "all_proven" and not (_whole(g.get("min_passes", 1)) and g.get("min_passes", 1) >= 1):
+    if k == "all_proven" and not shapes.count(g.get("min_passes", 1)):
         out.append("min_passes must be a whole number of 1 or more")
-    if k in ("vouched_min", "policy_evidence_min") and not (_num(g.get("min")) and 0 < g["min"] <= 1):
+    if k in ("vouched_min", "policy_evidence_min") and not (shapes.number(g.get("min")) and 0 < g["min"] <= 1):
         out.append("min must be a share above 0 and at most 1")
-    if k == "band_max" and not (_num(g.get("max")) and 0 <= g["max"] < 1):
+    if k == "band_max" and not (shapes.number(g.get("max")) and 0 <= g["max"] < 1):
         out.append("max must be a share of 0 or more and below 1")
-    if k in ("timeouts_max", "drift_max") and not (_whole(g.get("max")) and g["max"] >= 0):
+    if k in ("timeouts_max", "drift_max") and not (shapes.whole(g.get("max")) and g["max"] >= 0):
         out.append("max must be a whole number of 0 or more")
     return out
 
@@ -110,6 +105,9 @@ def _g(gate, result, value, need, detail=""):
             "value": value, "need": need, "detail": detail, "text": _text(gate["kind"], value, need)}
 
 
+_NO_CELLS = "the map marks no cell with this rank; rank the cells first"
+
+
 def evaluate(world, table, sim=None, drift=None):
     """Evaluate every gate. Returns {"gates": [...], "passed": n, "total": n, "met": bool}."""
     gates = (world.raw.get("bar") or {}).get("gates") or DEFAULT_GATES
@@ -120,10 +118,9 @@ def evaluate(world, table, sim=None, drift=None):
         ranks = set(gate.get("ranks", []))
         scope = [c for c, op in cells.items() if op.prove and op.rank in ranks]
         if kind == "no_defects":
-            bad = [c for c in scope if _proof.status_of(table, c) in ("defect", "gap")]
+            bad = [c for c in scope if _proof.status_of(table, c) in _proof.BROKEN]
             if not scope:
-                out.append(_g(gate, "UNKNOWN", None, 0,
-                              "the map marks no cell with this rank; rank the cells first"))
+                out.append(_g(gate, "UNKNOWN", None, 0, _NO_CELLS))
             else:
                 out.append(_g(gate, "FAIL" if bad else "PASS", len(bad), 0, ", ".join(bad[:8])))
         elif kind == "all_proven":
@@ -131,8 +128,7 @@ def evaluate(world, table, sim=None, drift=None):
             short = [c for c in scope if not (_proof.status_of(table, c) == "proven"
                                               and table[c]["passes"] >= need)]
             if not scope:
-                out.append(_g(gate, "UNKNOWN", None, need,
-                              "the map marks no cell with this rank; rank the cells first"))
+                out.append(_g(gate, "UNKNOWN", None, need, _NO_CELLS))
             else:
                 out.append(_g(gate, "FAIL" if short else "PASS", f"{len(scope) - len(short)} of {len(scope)}",
                               need, ", ".join(short[:8])))
@@ -164,7 +160,6 @@ def evaluate(world, table, sim=None, drift=None):
 
 def _norm(surface):
     """/jobs/[jobId]/ -> /jobs/[] so that parameter names never cause a mismatch."""
-    import re
     return re.sub(r"\[[^/\]]*\]", "[]", surface.rstrip("/")) or "/"
 
 
@@ -188,7 +183,6 @@ def drift(world, surfaces):
 
 def next_routes(app_dir):
     """List the page routes of a Next.js app directory (app router), as URL patterns."""
-    import os
     routes = set()
     for root, dirs, files in os.walk(app_dir):
         dirs[:] = [d for d in dirs if d not in ("node_modules", ".next") and not d.startswith("_")]

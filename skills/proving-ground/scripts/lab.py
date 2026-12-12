@@ -20,7 +20,6 @@ Exit codes: 0 ok, 1 the thing checked is not ok, 2 usage or unreadable input.
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import sys
 
@@ -28,7 +27,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from pglab import calibrate as cal  # noqa: E402
-from pglab import gates, jevplan, pack, proof, sim  # noqa: E402
+from pglab import gates, jevplan, pack, proof, shapes, sim  # noqa: E402
 from pglab import world as wm  # noqa: E402
 
 CONSOLE = os.path.join(os.path.dirname(HERE), "assets", "lab-console.html")
@@ -58,20 +57,16 @@ _REQUIRED = object()
 
 
 def _json(path, default=_REQUIRED):
-    """Read a JSON file. A file the caller needs (no default given) must exist: a mistyped path is
-    an error, never an empty file."""
+    """Read a JSON file, refusing a name given twice like every other reader. A file the caller
+    needs (no default given) must exist: a mistyped path is an error, never an empty file."""
     if not path or not os.path.exists(path):
         if default is _REQUIRED:
             raise FileNotFoundError(f"{path or '(no path)'} does not exist")
         return default
-    with open(path, encoding="utf-8") as f:
-        return json.load(f)
-
-
-def _dump(obj, path):
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(obj, f, indent=1)
-        f.write("\n")
+    try:
+        return shapes.load_json_bytes(path)[0]
+    except ValueError as e:
+        raise ValueError(f"{path} cannot be read ({e})") from None
 
 
 def _pct(x):
@@ -98,9 +93,8 @@ def summary_lines(w, pk, where=""):
     if pk["label"]:
         lines.append(f"  {pk['label']}")
     c = pk["counts"]
-    order = ("proven", "flaky", "stale", "unmeasured", "untested", "gap", "defect")
     total = sum(c.values())
-    lines.append("EVIDENCE  " + " | ".join(f"{c.get(k, 0)} {k}" for k in order) + f"  (of {total} cells)")
+    lines.append("EVIDENCE  " + " | ".join(f"{c.get(k, 0)} {k}" for k in proof.STATUSES) + f"  (of {total} cells)")
     if s:
         b = s["band"]
         lines += [
@@ -149,38 +143,33 @@ def cmd_cycle(a):
     policy = _json(os.path.join(sd, "policy.json"), None)
     table = proof.statuses(led, a.commit or None)
     commit = a.commit or proof.latest_commit(led)
-    try:
-        result = sim.simulate(w, table, policy, journeys=a.journeys, seed=a.seed,
-                              p_works=w.raw.get("p_works"), exemplars=a.exemplars)
-    except ValueError as e:
-        print(f"NOT RUN  {e}")
-        return 2
+    result = sim.simulate(w, table, policy, journeys=a.journeys, seed=a.seed,
+                          p_works=w.raw.get("p_works"), exemplars=a.exemplars)
     drift = None
     if a.surfaces:
         with open(a.surfaces, encoding="utf-8") as f:
             drift = gates.drift(w, [ln.strip() for ln in f if ln.strip()])
     bar = gates.evaluate(w, table, result, drift)
-    try:
-        runs = proof.reconcile_runs(led, _json(os.path.join(sd, "runs.json"), []))
-    except proof.LedgerError as e:
-        print(f"NOT RUN  {e}")
-        return 2
+    runs = proof.reconcile_runs(led, _json(os.path.join(sd, "runs.json"), []))
+    template = pack.read_console(a.console) if os.path.exists(a.console) else None
     pk = pack.build(w, table, result, bar, runs, label=a.label or w.raw.get("label", ""), commit=commit,
                     drift=drift, world_file=a.world)
+    latest = os.path.join(sd, "latest.json")
+    shapes.ready_to_save(latest)          # before the cycle folder or any file in it is made
     stamp = pk["generated_at"].replace(":", "").replace("-", "")[:15]
     out = pack.new_cycle_dir(sd, stamp, a.seed)
     pack.place_frames(pk, out, embed=a.embed_frames)
-    _dump(result, os.path.join(out, "sim.json"))
-    _dump(pk, os.path.join(out, "run-pack.json"))
+    shapes.save(os.path.join(out, "sim.json"), result)
+    shapes.save(os.path.join(out, "run-pack.json"), pk)
     pack.write_events(os.path.join(out, "events.jsonl"), pk)
     where = ""
-    if os.path.exists(a.console):
+    if template:
         where = os.path.join(out, "console.html")
-        pack.write_console(a.console, pk, where)
-    _dump({"cycle": out, "generated_at": pk["generated_at"], "commit": commit}, os.path.join(sd, "latest.json"))
+        pack.write_console(template, pk, where)
     lines = summary_lines(w, pk, where)
-    with open(os.path.join(out, "summary.txt"), "w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + "\n")
+    shapes.save_text(os.path.join(out, "summary.txt"), "\n".join(lines) + "\n")
+    # Last: latest.json names this cycle only once every file in it is written.
+    shapes.save(latest, {"cycle": out, "generated_at": pk["generated_at"], "commit": commit})
     print("\n".join(lines))
     return 0 if bar["met"] else 1
 
@@ -217,13 +206,32 @@ def cmd_ingest(a):
         print(f"NOT INGESTED  the file is not in the expected shape ({type(e).__name__}: {e})")
         return 1
     runs_path = os.path.join(sd, "runs.json")
+    had_runs = os.path.exists(runs_path)
     old_runs = _json(runs_path, [])
     if not isinstance(old_runs, list) or not all(isinstance(r, dict) and "id" in r for r in old_runs):
         print(f"NOT INGESTED  {runs_path} is not a list of runs; fix or move it first")
         return 1
-    proof.save(led, ledger_path)     # only once everything this run writes is known to be writable
     runs = [r for r in old_runs if r["id"] != run["id"]] + [run]
-    _dump(runs[-12:], runs_path)
+    shapes.ready_to_save(runs_path, ledger_path)
+    # The run list first, the ledger last: the ledger is the record. A run the ledger does not hold
+    # shows only as unmeasured (proof.reconcile_runs), so the list may run ahead, never the ledger;
+    # if the ledger cannot be saved the list is put back as it was.
+    shapes.save(runs_path, runs[-12:])
+    try:
+        proof.save(led, ledger_path)
+    except OSError as e:
+        # Put the run list back, so a run the ledger already holds under this id keeps its record.
+        try:
+            if had_runs:
+                shapes.save(runs_path, old_runs)
+            else:
+                os.remove(runs_path)
+            print(f"NOT INGESTED  {e}; nothing was changed")
+        except OSError as e2:
+            print(f"NOT INGESTED  {e}; {runs_path} could not be put back ({e2}) and lists run "
+                  f"{run['id']} as it was read this time, which shows as unmeasured until it is "
+                  "ingested again")
+        return 2
     tally = {}
     for st in run["steps"]:
         tally[st["result"]] = tally.get(st["result"], 0) + 1
@@ -276,6 +284,17 @@ def cmd_jev_plan(a):
     return 1 if p["problems"] else 0
 
 
+def _save_report(path, report, saved_first=None):
+    """Save a report for people after the command's main file. If it cannot be saved, say so and
+    name what was already saved; the command then exits 2, never claiming it changed nothing."""
+    try:
+        shapes.save(path, report)
+        return True
+    except OSError as e:
+        print(f"REPORT NOT SAVED  {e}" + (f"; {saved_first} was saved" if saved_first else ""))
+        return False
+
+
 def cmd_jev_ingest(a):
     w = _world(a.world)
     sd = _state_dir(a, w.product)
@@ -286,8 +305,11 @@ def cmd_jev_ingest(a):
     except (OSError, ValueError, KeyError, TypeError) as e:
         print(f"NOT INGESTED  {e}")
         return 1
-    _dump(policy, policy_path)
-    _dump(report, os.path.join(sd, "jev-report.json"))
+    report_path = os.path.join(sd, "jev-report.json")
+    shapes.ready_to_save(policy_path, report_path)
+    shapes.save(policy_path, policy)
+    if not _save_report(report_path, report, policy_path):
+        return 2
     print(f"JEV ANSWERS  {len(report['written'])} card(s) became policy, {len(report['unstable'])} unstable "
           f"(rotations disagreed), {len(report['unavailable'])} unavailable, "
           f"{len(report['does_not_fit'])} where Jev expects something the map does not offer")
@@ -318,12 +340,15 @@ def cmd_calibrate(a):
     for g in report["groups"][:8]:
         print(f"  {g['persona']:12} {g['state']:16} n={g['n']:<5} gap {g['gap']:.2f}  "
               f"saw {g['observed']}  predicted {g['predicted']}")
+    report_path = os.path.join(sd, "calibration.json")
+    shapes.ready_to_save(*([policy_path] if a.write else []), report_path)
     if a.write:
-        _dump(cal.apply(policy, w.product, writable), policy_path)
+        shapes.save(policy_path, cal.apply(policy, w.product, writable))
         print(f"  wrote {len(writable)} observed cell(s) to {policy_path}")
     else:
         print(f"  {len(writable)} group(s) have enough observations to replace a guess; add --write to apply")
-    _dump(report, os.path.join(sd, "calibration.json"))
+    if not _save_report(report_path, report, policy_path if a.write else None):
+        return 2
     return 0
 
 
@@ -342,9 +367,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="lab.py", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    def common(p, world=True):
-        if world:
-            p.add_argument("world", help="path to the product's world.json")
+    def common(p):
+        p.add_argument("world", help="path to the product's world.json")
         p.add_argument("--state", help="state folder (default ~/.local/state/proving-ground/<product>)")
 
     p = sub.add_parser("validate")
@@ -411,7 +435,14 @@ def main(argv=None):
     p.set_defaults(fn=cmd_selftest)
 
     a = ap.parse_args(argv)
-    return a.fn(a)
+    try:
+        return a.fn(a)
+    except (OSError, ValueError) as e:
+        # One boundary for every command: an input file the tool cannot use (a damaged ledger,
+        # policy or runs file, a missing file, a console page with no pack block) stops the command
+        # with its reason and exit 2, never a traceback. LedgerError and WorldError are ValueErrors.
+        print(f"NOT RUN  {e}")
+        return 2
 
 
 if __name__ == "__main__":

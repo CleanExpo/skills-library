@@ -90,7 +90,9 @@ trustworthy. Its report (`jev-report.json` in the state folder) sorts every card
   this person would really do. That is a finding about the map; add the option.
 - **unavailable**: an outage, a refusal or a budget stop. No signal. Never read it as a no.
 
-Every option keeps at least a 1% chance, so a rare deviation is never simulated away.
+Before the answers are renormalised, every option's averaged chance is raised to at least 0.01,
+so a rare deviation is never simulated away. After renormalising, an option's final share can be
+slightly under 1%, because the other shares absorb the added weight.
 Observed behaviour always beats a Jev answer for the same cell.
 
 A pilot is worth scaling only if it discriminates: different personas and traits should get

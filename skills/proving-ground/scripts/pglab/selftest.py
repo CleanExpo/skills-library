@@ -14,7 +14,7 @@ import shutil
 import tempfile
 
 from . import calibrate as cal
-from . import gates, jevplan, pack, proof, sim
+from . import gates, jevplan, pack, proof, shapes, sim
 from . import world as wm
 
 COMMIT = "sample-commit-1"
@@ -34,14 +34,14 @@ class Ctx:
         frame handling be checked without them.
         """
         d = tempfile.mkdtemp(prefix="run-", dir=self.tmp)
-        shutil.copy(os.path.join(self.sample, "walkthrough", "results.jsonl"), d)
+        with open(os.path.join(self.sample, "walkthrough", "results.jsonl"), "rb") as f:
+            blob = f.read()
+        shapes.save_bytes(os.path.join(d, "results.jsonl"), blob)
         os.makedirs(os.path.join(d, "shots"))
-        with open(os.path.join(d, "results.jsonl"), encoding="utf-8") as f:
-            for line in f:
-                shot = json.loads(line).get("screenshot")
-                if shot:
-                    with open(os.path.join(d, shot), "wb") as out:
-                        out.write(b"\xff\xd8\xff\xd9")          # the shortest valid JPEG envelope
+        for line in blob.decode("utf-8").splitlines():
+            shot = json.loads(line).get("screenshot") if line.strip() else None
+            if shot:
+                shapes.save_bytes(os.path.join(d, shot), b"\xff\xd8\xff\xd9")   # the shortest valid JPEG
         return d
 
     def fixture_ledger(self):
@@ -161,8 +161,7 @@ def mixed_runs_are_rejected(ctx):
     with open(os.path.join(ctx.sample, "walkthrough", "results.jsonl"), encoding="utf-8") as f:
         lines = f.read().splitlines()
     lines[3] = lines[3].replace("run-sample-0001", "run-other-0002")
-    with open(os.path.join(d, "results.jsonl"), "w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + "\n")
+    shapes.save_text(os.path.join(d, "results.jsonl"), "\n".join(lines) + "\n")
     try:
         proof.ingest_walkthrough(proof.new_ledger(ctx.world.product), ctx.world, d, COMMIT, "e")
     except proof.LedgerError as e:
@@ -176,8 +175,7 @@ def failure_without_network_is_unmeasured(ctx):
     os.makedirs(d)
     rec = {"step": "T4", "runId": "r9", "title": "Submit", "outcome": "FAIL", "note": "no session",
            "screenshot": "../../etc/hosts", "observed": 0, "at": "2026-12-01T00:00:00Z"}
-    with open(os.path.join(d, "results.jsonl"), "w", encoding="utf-8") as f:
-        f.write(json.dumps(rec) + "\n")
+    shapes.save_text(os.path.join(d, "results.jsonl"), json.dumps(rec) + "\n")
     led = proof.new_ledger(ctx.world.product)
     run = proof.ingest_walkthrough(led, ctx.world, d, COMMIT, "e")
     assert run["steps"][0]["result"] == "unmeasured", "a failure that reached no network counted as measured"
@@ -293,8 +291,7 @@ def calibration_can_tell_good_from_bad(ctx):
     assert good["summary"]["skill"] > 0 > bad["summary"]["skill"], (good["summary"], bad["summary"])
     assert writable["owner|S1|"]["source"] == "observed"
     path = os.path.join(ctx.tmp, "named.jsonl")
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(json.dumps({"persona": "owner", "state": "S1", "option": "leave", "email": "a@b.c"}) + "\n")
+    shapes.save_text(path, json.dumps({"persona": "owner", "state": "S1", "option": "leave", "email": "a@b.c"}) + "\n")
     try:
         cal.read_observed(path)
     except ValueError as e:
@@ -312,7 +309,7 @@ def console_carries_the_pack(ctx):
     os.makedirs(out)
     assert pack.place_frames(pk, out) == 11
     page = os.path.join(out, "console.html")
-    pack.write_console(ctx.console, pk, page)
+    pack.write_console(pack.read_console(ctx.console), pk, page)
     with open(page, encoding="utf-8") as f:
         html = f.read()
     a = html.index(pack.MARK_OPEN) + len(pack.MARK_OPEN)

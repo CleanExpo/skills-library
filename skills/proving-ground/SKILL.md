@@ -48,7 +48,11 @@ DO NOT DEVIATE from the order. Each step ends on something you can check.
    `world.json`, use a new `--state` folder and ingest the evidence again.
 4. **Cycle.** `$L cycle <world.json> --commit <sha> --surfaces <routes file>`. *Done when*
    it prints the summary and a console path. Exit 1 means the bar is not met, which is the
-   normal state; exit 2 means it did not run.
+   normal state, or that the world file or the bar cannot be used (the command says which);
+   exit 2 means it did not run: every command prints `NOT RUN` with the file it could not use
+   and why (a damaged ledger, policy or runs file, a missing file, a console page with no pack
+   block), and writes nothing. In the rare case a save fails after the main file was saved, the
+   command says exactly which file was saved (`REPORT NOT SAVED ... was saved`).
 5. **Choose one item.** Take the first row of `FIX NEXT`. If it is empty, take the first row
    of `PROVE NEXT`. If the item needs something only Phill can give, record one decision
    with one recommendation, mark it GATED and take the next row. *Done when* one cell is

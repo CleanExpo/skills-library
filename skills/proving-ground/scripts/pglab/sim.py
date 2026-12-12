@@ -19,20 +19,25 @@ import math
 import random
 from bisect import bisect_right
 
+from . import proof, shapes
 from . import world as _world
 
 SCHEMA = "proving-ground.sim/1"
 POLICY_SCHEMA = "proving-ground.policy/1"
 SCENARIOS = ("ideal", "optimistic", "expected", "pessimistic")
+# A cell's status as a small number, 0 for a cell that needs no proof. The order is proof.STATUSES,
+# which owns the words; the assert below keeps the names and the numbers in step.
 NONE, PROVEN, FLAKY, STALE, UNMEASURED, UNTESTED, GAP, DEFECT = range(8)
-CODE = {"proven": PROVEN, "flaky": FLAKY, "stale": STALE, "unmeasured": UNMEASURED,
-        "untested": UNTESTED, "gap": GAP, "defect": DEFECT}
-NAME = ["none", "proven", "flaky", "stale", "unmeasured", "untested", "gap", "defect"]
+NAME = ["none", *proof.STATUSES]
+CODE = {name: code for code, name in enumerate(NAME) if code}
+assert [NAME[c] for c in (PROVEN, FLAKY, STALE, UNMEASURED, UNTESTED, GAP, DEFECT)] == list(proof.STATUSES)
 # Chance that a cell works in the expected scenario. These are assumptions, not measurements.
 P_WORKS = {"flaky": 0.5, "stale": 0.9, "unmeasured": 0.6, "untested": 0.6}
+assert tuple(P_WORKS) == proof.UNKNOWN
 ENDS = ("goal", "lost", "blocked", "timeout")
 SOURCES = ("prior", "jev", "observed")
 _MASK = (1 << 62) - 1
+_EXPECTED_SALT = 0x5DEECE66D     # the "expected" scenario draws from its own stream, seeded from the journey's
 
 
 def journey_seed(seed, j):
@@ -75,11 +80,12 @@ class _Tables:
         pw = dict(P_WORKS)
         pw.update(p_works or {})
         self.p_works = pw
+        # the chance a cell works, by status code, in each scenario
         self.works = {
-            "ideal": [1.0] * 8,
-            "optimistic": [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0],
-            "expected": [1.0, 1.0, pw["flaky"], pw["stale"], pw["unmeasured"], pw["untested"], 0.0, 0.0],
-            "pessimistic": [1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            "ideal": [1.0] * len(NAME),
+            "optimistic": [0.0 if n in proof.BROKEN else 1.0 for n in NAME],
+            "expected": [pw[n] if n in proof.UNKNOWN else 0.0 if n in proof.BROKEN else 1.0 for n in NAME],
+            "pessimistic": [1.0 if c in (NONE, PROVEN) else 0.0 for c in range(len(NAME))],
         }
         ncodes = len(W.all_codes())
         self.dist = [[[None] * ncodes if row else None for row in W.options] for _ in W.personas]
@@ -100,17 +106,21 @@ class _Tables:
             if cell.get("source") not in SOURCES:
                 raise ValueError(f"policy cell {W.policy_key(p, s, values)} must say where its numbers came "
                                  f"from (source: {', '.join(SOURCES)}); nothing is assumed observed")
-            if not all(isinstance(probs[i], (int, float)) and not isinstance(probs[i], bool)
-                       and math.isfinite(probs[i]) and probs[i] >= 0 for i in ids):
+            if not all(shapes.nonneg(probs[i]) for i in ids):
                 raise ValueError(f"policy cell {W.policy_key(p, s, values)}: every weight must be a "
                                  "number of 0 or more")
             n = cell.get("n")
-            if cell["source"] == "observed" and (not isinstance(n, int) or isinstance(n, bool) or n < 1):
+            if cell["source"] == "observed" and not shapes.count(n):
                 raise ValueError(f"policy cell {W.policy_key(p, s, values)} says observed but gives no "
                                  "whole count n of observed decisions")
             weights = [float(probs[i]) for i in ids]
             source = SOURCES.index(cell["source"])
         total = sum(weights)
+        if not math.isfinite(total):
+            # The one place weights become chances. A total that is not a number would make
+            # every chance nan or 0 and the simulated figures meaningless.
+            raise ValueError(f"{W.policy_key(p, s, values)}: the option weights add up to more than "
+                             "a number can hold, so no chance can be worked out")
         if total <= 0:
             raise ValueError(f"{W.policy_key(p, s, values)}: every option has weight 0, "
                              "so this person can never leave the state")
@@ -161,7 +171,8 @@ def _walk(T, p, full, draws, rng, works, ev_rng, max_steps, record=None):
         k = min(bisect_right(cum, u), T.nopt[s] - 1)
         code = T.codes[s][k]
         pw = works[code]
-        ok = True if pw >= 1.0 else False if pw <= 0.0 else ev_rng.random() < pw
+        # a draw is made only for a chance strictly between 0 and 1 (nan counts as one: it is not <= 0)
+        ok = pw >= 1.0 or (not pw <= 0.0 and ev_rng.random() < pw)
         if record is not None:
             record.append((s, k, code, ok))
         if ok:
@@ -200,7 +211,7 @@ def replay(world, status_table, policy, seed, j, p_works=None, max_steps=400):
     draws, out = [], {}
     for sc in SCENARIOS:
         rec = []
-        ev = random.Random(js ^ 0x5DEECE66D) if sc == "expected" else None
+        ev = random.Random(js ^ _EXPECTED_SALT) if sc == "expected" else None
         ek, s, degraded, first = _walk(T, p, full, draws, rng, T.works[sc], ev, max_steps, rec)
         out[sc] = {
             "end": ENDS[ek], "end_state": world.state_ids[s], "degraded": degraded,
@@ -234,7 +245,7 @@ def simulate(world, status_table=None, policy=None, journeys=100000, seed=202612
     Random = random.Random
 
     for j in range(journeys):
-        js = (seed * 1000003 + j) & _MASK
+        js = journey_seed(seed, j)
         rng = Random(js)
         p, full = _person(T, rng)
         persona_n[p] += 1
@@ -292,7 +303,7 @@ def simulate(world, status_table=None, policy=None, journeys=100000, seed=202612
             if sc == "optimistic" and not bad or not (unknown or bad):
                 e2, s2, deg, first = ek, s, False, -1
             else:
-                ev = Random(js ^ 0x5DEECE66D) if sc == "expected" else None
+                ev = Random(js ^ _EXPECTED_SALT) if sc == "expected" else None
                 e2, s2, deg, first = _walk(T, p, full, draws, rng, T.works[sc], ev, max_steps)
             ends[sc][e2] += 1
             end_states[sc][s2] += 1
@@ -356,7 +367,7 @@ def simulate(world, status_table=None, policy=None, journeys=100000, seed=202612
                    for i, v in enumerate(state_j)},
         "policy_sources": dict({name: (src_steps[i] / steps if steps else 0.0)
                                 for i, name in enumerate(SOURCES)}, steps=steps),
-        "proof_queue": queue(("flaky", "stale", "unmeasured", "untested"), "stops_pessimistic"),
-        "defect_queue": queue(("gap", "defect"), "stops_optimistic"),
+        "proof_queue": queue(proof.UNKNOWN, "stops_pessimistic"),
+        "defect_queue": queue(proof.BROKEN, "stops_optimistic"),
         "exemplars": [replay(W, status_table, policy, seed, j, p_works, max_steps) for j in picked],
     }

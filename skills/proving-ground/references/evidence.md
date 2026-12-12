@@ -4,7 +4,7 @@ Read this before ingesting a run, and whenever a number is about to be reported.
 
 ## Contents
 
-- The four labels
+- The five labels
 - The ledger and its two rules
 - Statuses
 - Ingesting evidence
@@ -13,7 +13,7 @@ Read this before ingesting a run, and whenever a number is about to be reported.
 - The state folder
 - The run pack and the event stream
 
-## The four labels
+## The five labels
 
 Every figure the lab produces carries one of these. Say the label whenever you repeat the
 figure, in a report, a ticket or a message to Phill.
@@ -36,8 +36,8 @@ reason, so every display and export follows the ledger rather than the source fi
 saved without an admission record is treated the same way when a pack is built. The console
 marks a pass after a failed try and a result from another commit in the step's own words.
 
-Source files are untrusted. Every value read from one is type-checked (`_text`, `_items`,
-`_whole`, `_when` in proof.py), and every observation needs an ISO 8601 time; observations are
+Source files are untrusted. Every value read from one is type-checked (`shapes.text`, `shapes.items`,
+`shapes.whole` in shapes.py, and `_when` in proof.py), and every observation needs an ISO 8601 time; observations are
 ordered by real time, not text. A walkthrough line that cannot be read (including a line that is
 not JSON) and could record a failure or gap refuses the whole run; an unreadable PASS line is only dropped.
 A Playwright report is refused whole when it holds an entry that is not a test record, a try
@@ -62,6 +62,30 @@ whole count `n` of 1 or more and may name only traits and values the map has; a 
 name given twice is refused. A policy cell must say where its numbers came from (`source`:
 prior, jev or observed); nothing is assumed observed, an observed cell must carry its whole
 count `n`, and every weight must be a number of 0 or more.
+
+Every number read from any file must be finite and no larger than 10^12 (`shapes.LIMIT`). The
+JSON reader accepts NaN, Infinity, 1e308 and 10**400; a nan weight once passed the map check, and
+two 1e308 weights add up to infinity, which gave one option every simulated journey. A bound on
+each number cannot bound a product of many, so the map check also refuses a state whose option
+weights times their biases above 1 could add up past a number, and the simulator refuses any
+option total that is not a finite number (`sim._Tables.build`, the one place weights become
+chances).
+
+Every file the tool writes goes through one function, `shapes.save_bytes` (`save` and `save_text`
+call it), and a test reads every module to refuse any other write. Each file is saved all or
+nothing: written to a new file beside its target whose name no one can guess, created only if
+nothing is there, then moved into place in one step. A link left beside or at the target is
+replaced, never written through. Two files cannot be swapped in one step, so a command first checks that every file
+it will save can be written (`shapes.ready_to_save`), then saves them one at a time in a fixed
+order: copies the readers check against the main file first, the main file at one commit point,
+reports for people last. `ingest` saves `runs.json` before `proof.json`; a run the ledger does
+not hold shows only as unmeasured, and if `proof.json` cannot be saved the run list is put back
+as it was. A save keeps the mode of the file it replaces and is on disk before it takes the
+target's name. `jev-ingest` and `calibrate --write` save the policy, then their
+report; if the report cannot be saved the command prints REPORT NOT SAVED, names the policy as
+saved, and exits 2. `jev-plan` removes an earlier `plan.json` before its first card, then saves the
+cards, the manifest proposal and the plan last, so a run that stops partway leaves no plan. A cycle
+writes its own new folder first and points `latest.json` at it last.
 
 The tool's own files are read back under the same rule. The ledger is checked observation by
 observation on load, with the same rules as when an observation is added; one bad entry refuses
@@ -187,7 +211,7 @@ $L calibrate <world.json> --observed <observed.jsonl> [--write]
 No names, emails, account ids or free text; the reader refuses any other field. The score is
 the multi-class Brier score against a know-nothing baseline. Skill at or below 0 means the
 policy tells you nothing about these customers yet. `--write` replaces the guess with the
-observed frequencies for every group of 30 or more. A Jev answer never overwrites one.
+observed frequencies, smoothed by half a count per option (`(count + 0.5) / (n + 0.5 * options)`), for every group of `--min-n` (default 30) or more. A Jev answer never overwrites one.
 
 ## The state folder
 
@@ -199,6 +223,8 @@ time: claim the product on the board before a cycle.
 | `proof.json` | the ledger |
 | `policy.json` | behaviour cells from Jev or observation, each with its source |
 | `runs.json` | the last 12 ingested runs, step by step, for the console |
+| `jev-report.json` | what the last `jev-ingest` did with each card: stable, unstable, does not fit or unavailable |
+| `calibration.json` | the last `calibrate` score of the policy against observed counts |
 | `cycles/<stamp>-<seed>/` | one folder per cycle (a second cycle in the same second gets -2, -3): `summary.txt`, `sim.json`, `run-pack.json`, `events.jsonl`, `console.html`, `frames/` |
 | `latest.json` | pointer to the newest cycle |
 

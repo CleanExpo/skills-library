@@ -273,6 +273,47 @@ class LedgerAppendOnWindows(unittest.TestCase):
             self.assertEqual(ledger.read_bytes().decode().splitlines(),
                              ['{"a": 1}', '{"b": 2}', '{"c": 3}'])
 
+    @unittest.skipUnless(sys.platform == "win32", "the Windows ledger lock only")
+    def test_a_second_issuer_waits_for_the_ledger_lock(self):
+        # The C runtime emulates O_APPEND on Windows with a seek and then a write, so two
+        # issuers could both seek to one offset and the second record overwrote the first
+        # (PR 394, CodeRabbit). The size check, newline check and write now run under an
+        # exclusive lock; an append must wait while another holder has it.
+        import threading
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            ledger = state / "ledger.jsonl"
+            with mock.patch.object(gate, "STATE_DIR", state):
+                done = threading.Event()
+                errors: list[BaseException] = []
+
+                def append():
+                    try:
+                        gate.append_ledger({"b": 2})
+                    except BaseException as exc:  # noqa: BLE001 - reported below
+                        errors.append(exc)
+                    finally:
+                        done.set()
+
+                with gate._ledger_lock(ledger):
+                    worker = threading.Thread(target=append)
+                    worker.start()
+                    self.assertFalse(done.wait(1.0), "the append ran while the lock was held")
+                    self.assertFalse(ledger.exists() and ledger.read_bytes())
+                self.assertTrue(done.wait(30.0), "the append never ran after the lock was freed")
+                worker.join()
+            self.assertEqual(errors, [])
+            self.assertEqual(ledger.read_bytes().decode().splitlines(), ['{"b": 2}'])
+
+    def test_the_lock_is_a_no_op_where_append_is_atomic(self):
+        # POSIX O_APPEND writes are atomic, so there the lock takes nothing and makes no file.
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "ledger.jsonl"
+            with mock.patch.dict(sys.modules, {"msvcrt": None}):
+                with gate._ledger_lock(ledger):
+                    pass
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
 
 class CodexPreflightOnWindows(unittest.TestCase):
     """UNI-3876: Codex on Windows runs commands in PowerShell, and the preflight asked it for a
@@ -303,23 +344,39 @@ class CodexPreflightOnWindows(unittest.TestCase):
         self.assertEqual(ir._preflight_tool_names("/usr/bin/node\n/usr/bin/git\n", platform="linux"),
                          ["node", "git"])
 
+    def _run_the_powershell_line(self, root: Path):
+        prompt = ir._preflight_prompt("real01", platform="win32")
+        command = prompt.split("\n\n")[1]
+        env = dict(os.environ, TMPDIR=str(root), TEMP=str(root), TMP=str(root))
+        subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", command],
+                       env=env, capture_output=True, timeout=120, stdin=subprocess.DEVNULL)
+        self.assertTrue((root / "preflight-real01").is_dir())
+        self.assertTrue([p for p in root.iterdir() if p.name.startswith("node-")])
+        tools_file = root / "tools-real01.txt"
+        self.assertTrue(tools_file.is_file(), f"no tools file under {root}")
+        listed = ir._preflight_tool_names(tools_file.read_text(), "win32")
+        # Every tool, as the real preflight demands: a list with node alone would pass a
+        # looser check while the preflight refuses (discovery review of b4ec0cbd, P2).
+        self.assertEqual(sorted(listed), sorted(ir.CODEX_PREFLIGHT_TOOLS))
+
     @unittest.skipUnless(sys.platform == "win32" and shutil.which("powershell")
                          and all(shutil.which(t) for t in ir.CODEX_PREFLIGHT_TOOLS),
                          "real PowerShell and every preflight tool only")
     def test_the_powershell_line_really_makes_the_files(self):
-        prompt = ir._preflight_prompt("real01", platform="win32")
-        command = prompt.split("\n\n")[1]
         with tempfile.TemporaryDirectory() as tmp:
-            env = dict(os.environ, TMPDIR=tmp, TEMP=tmp, TMP=tmp)
-            subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", command],
-                           env=env, capture_output=True, timeout=120, stdin=subprocess.DEVNULL)
-            root = Path(tmp)
-            self.assertTrue((root / "preflight-real01").is_dir())
-            self.assertTrue([p for p in root.iterdir() if p.name.startswith("node-")])
-            listed = ir._preflight_tool_names((root / "tools-real01.txt").read_text(), "win32")
-            # Every tool, as the real preflight demands: a list with node alone would pass a
-            # looser check while the preflight refuses (discovery review of b4ec0cbd, P2).
-            self.assertEqual(sorted(listed), sorted(ir.CODEX_PREFLIGHT_TOOLS))
+            self._run_the_powershell_line(Path(tmp))
+
+    @unittest.skipUnless(sys.platform == "win32" and shutil.which("powershell")
+                         and all(shutil.which(t) for t in ir.CODEX_PREFLIGHT_TOOLS),
+                         "real PowerShell and every preflight tool only")
+    def test_a_bracketed_temp_folder_still_gets_its_tools_file(self):
+        # lane_environment puts TMPDIR under the --out folder, and a folder such as
+        # C:\reviews\[release] is legal. PowerShell reads [ ] in a -Path value as a wildcard,
+        # so the tools file was never written and the preflight refused (PR 394, CodeRabbit).
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "[release]"
+            root.mkdir()
+            self._run_the_powershell_line(root)
 
 
 if __name__ == "__main__":

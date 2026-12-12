@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import hmac
 import importlib.util
@@ -3337,16 +3338,61 @@ def _last_byte(fd: int, path: Path, size: int) -> bytes:
         return handle.read(1)
 
 
+LEDGER_LOCK_TIMEOUT = 60.0
+
+
+@contextlib.contextmanager
+def _ledger_lock(path: Path, timeout: float = LEDGER_LOCK_TIMEOUT):
+    """Hold the ledger's append lock. On POSIX an O_APPEND write is atomic, so this does
+    nothing. On Windows the C runtime emulates O_APPEND by seeking to the end and then
+    writing, so two issuers could seek to one offset and the second record overwrote the
+    first. There an exclusive byte lock on a sibling .lock file serialises the size check,
+    the newline check and the write (PR 394 review)."""
+    try:
+        import msvcrt
+    except ImportError:
+        msvcrt = None
+    if msvcrt is None:
+        yield
+        return
+    lock_path = path.with_name(path.name + ".lock")
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise OSError(f"ledger lock {lock_path} still held after {timeout:g}s")
+                time.sleep(0.05)
+        try:
+            yield
+        finally:
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    finally:
+        os.close(fd)
+
+
 def append_ledger(line: dict) -> Path:
     """Append one line to STATE_DIR/ledger.jsonl and never rewrite an earlier one.
 
-    One os.write on an O_APPEND descriptor, so concurrent issuers never interleave inside a
-    line; a short write (ENOSPC) raises instead of leaving half a record for the next
-    append to glue onto; a torn tail left by a killed run gets its newline first.
+    One os.write on an O_APPEND descriptor, under _ledger_lock on Windows, so concurrent
+    issuers never interleave inside a line or overwrite one; a short write (ENOSPC) raises
+    instead of leaving half a record for the next append to glue onto; a torn tail left by
+    a killed run gets its newline first.
     """
     path = STATE_DIR / "ledger.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
     data = (json.dumps(line, sort_keys=True) + "\n").encode()
+    with _ledger_lock(path):
+        _append_locked(path, data)
+    return path
+
+
+def _append_locked(path: Path, data: bytes) -> None:
     fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o600)
     try:
         # The open mode only applies when the file is created; an existing ledger keeps
@@ -3362,7 +3408,6 @@ def append_ledger(line: dict) -> Path:
             raise OSError(f"short write to {path}: {written} of {len(data)} bytes")
     finally:
         os.close(fd)
-    return path
 
 
 ADVISORY_MARKER = re.compile(r"[ \t]*#[ \t]*pr-release-gate:[ \t]*advisory[ \t]*")

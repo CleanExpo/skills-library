@@ -544,15 +544,16 @@ class EveryHookInstallerUsesTheSharedRule(unittest.TestCase):
                 continue
             with self.subTest(rel):
                 text = (REPO / rel).read_text(encoding="utf-8")
-                self.assertIn("from hook_entry import", text)
+                # The entry rule by name: hook_entry also owns the home rule (UNI-3643), so
+                # importing it is not the same as using the entry rule.
+                self.assertIn("register_fitting", text)
 
     def test_not_yet_names_only_installers_that_exist_and_still_need_moving(self):
         found = self.hook_installers()
         for rel in NOT_YET:
             with self.subTest(rel):
                 self.assertIn(rel, found)
-                self.assertNotIn("from hook_entry import",
-                                 (REPO / rel).read_text(encoding="utf-8"))
+                self.assertNotIn("register_fitting", (REPO / rel).read_text(encoding="utf-8"))
 
 
 class TheRuleItself(unittest.TestCase):

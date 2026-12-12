@@ -625,6 +625,64 @@ class SourceFilesAreUntrusted(unittest.TestCase):
             proof.ingest_walkthrough(led, self.world, d, "c1", "e")
         self.assertEqual(led["observations"], [])
 
+    def test_a_failure_naming_a_cell_off_the_map_refuses_the_run(self):
+        for bad in (self._line(step="S1", outcome="FAIL", cell="S1/typo"),
+                    self._line(step="S1", outcome="FAIL", cell=["S1/start_trial"])):
+            led, go = self._walk(self._line(step="S1"), bad)
+            with self.assertRaises(proof.LedgerError, msg=repr(bad)):
+                go()
+            self.assertEqual(led["observations"], [])
+
+    def test_one_file_proves_one_commit(self):
+        d = tempfile.mkdtemp(dir=self.tmp)
+        with open(os.path.join(d, "results.jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps(self._line()) + "\n")
+        led = proof.new_ledger(self.world.product)
+        proof.ingest_walkthrough(led, self.world, d, "c1", "e")
+        before = json.dumps(led, sort_keys=True)
+        with self.assertRaises(proof.LedgerError):
+            proof.ingest_walkthrough(led, self.world, d, "c2", "e")
+        self.assertEqual(json.dumps(led, sort_keys=True), before)
+
+    def test_a_test_naming_two_cells_refuses_the_report(self):
+        def two(report):
+            t = report["suites"][0]["specs"][1]["tests"][0]
+            t["annotations"] = [{"type": "cell", "description": "S2/ok"}, {"type": "cell", "description": "S2/leave"}]
+        with self.assertRaises(proof.LedgerError):
+            self._pw(two)
+
+    def test_a_failing_test_naming_a_cell_off_the_map_refuses_the_report(self):
+        def typo(report):
+            spec = report["suites"][0]["specs"][1]
+            spec["title"] = "failing test"
+            spec["tags"] = []
+            spec["tests"][0]["annotations"] = [{"type": "cell", "description": "S2/typo"}]
+        with self.assertRaises(proof.LedgerError):
+            self._pw(typo)
+
+    def test_a_bad_runs_file_stops_the_ingest_before_the_ledger_is_written(self):
+        state = os.path.join(self.tmp, "state2")
+        sub = os.path.join(state, self.world.product)
+        r0 = subprocess.run([sys.executable, LAB, "ingest", "walkthrough", os.path.join(SAMPLE, "walkthrough"),
+                             "--world", WORLD, "--state", state, "--commit", "c1", "--env", "e"],
+                            capture_output=True, text=True)
+        self.assertEqual(r0.returncode, 0, r0.stdout + r0.stderr)
+        runs = [os.path.join(dp, f) for dp, _, fs in os.walk(state) for f in fs if f == "runs.json"][0]
+        ledger = os.path.join(os.path.dirname(runs), "proof.json")
+        with open(runs, "w", encoding="utf-8") as f:
+            json.dump({"not": "a list"}, f)
+        with open(ledger, encoding="utf-8") as f:
+            before = f.read()
+        copy = os.path.join(self.tmp, "walk-copy")
+        shutil.copytree(os.path.join(SAMPLE, "walkthrough"), copy)
+        r = subprocess.run([sys.executable, LAB, "ingest", "walkthrough", copy,
+                            "--world", WORLD, "--state", state, "--commit", "c2", "--env", "e"],
+                           capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn("Traceback", r.stderr)
+        with open(ledger, encoding="utf-8") as f:
+            self.assertEqual(f.read(), before)
+
     def test_an_unreadable_pass_is_dropped_and_the_rest_kept(self):
         led, go = self._walk(self._line(step="S2"), self._line(runId=""))
         run = go()
@@ -632,7 +690,7 @@ class SourceFilesAreUntrusted(unittest.TestCase):
         self.assertTrue(run["problems"])
 
     def test_odd_types_in_a_walkthrough_line_do_not_crash(self):
-        led, go = self._walk(self._line(cell=["S1/ok"], consoleErrors=5, title=7, persona={}))
+        led, go = self._walk(self._line(consoleErrors=5, title=7, persona={}))
         run = go()
         self.assertEqual(len(run["steps"]), 1)
 

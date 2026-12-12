@@ -44,7 +44,23 @@ A Playwright report is refused whole when it holds an entry that is not a test r
 status Playwright never writes, or a test that recorded a failure but has no start time. A document
 records file is all or nothing and every cell must be on the map. A Playwright test marked
 expected to fail (`test.fail()`) records a failing try as a known gap and a passing try as
-unmeasured. A file in a shape the readers do not expect is refused before the ledger is written. The console page makes no network
+unmeasured. A file in a shape the readers do not expect is refused before the ledger is written. A failure or gap naming a cell that
+is not on the map, a Playwright test naming two cells, and a file already ingested under
+another commit are refused too; one evidence file proves one commit.
+
+Stated limits (rules of the ledger, kept on purpose):
+
+- A walkthrough step that reached no network is unmeasured whatever it recorded, pass or
+  failure; it ran nothing (the RestoreAssist verify.mjs rule).
+- A cell is judged by its latest decisive result on the target commit. A known gap followed
+  by a later pass reads proven: the pass is the newer evidence. Any failure on the target
+  commit keeps the cell from proven (flaky).
+- Runs on the target commit are judged on their own; documents only inform cells with no
+  run on that commit.
+- Time order comes from the evidence files. A time with no zone is read as UTC, and equal
+  times keep the order they were ingested in. The default target commit is the commit of
+  the latest run observation; pass --commit to fix it.
+- Tests and steps that name no cell are listed as unmapped and counted nowhere. The console page makes no network
 request: its Content-Security-Policy refuses other sites, it uses the reader's own fonts, and it
 shows only screenshots from its own folder or embedded in the pack.
 

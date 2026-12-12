@@ -196,9 +196,13 @@ def cmd_ingest(a):
         # is written, never half-counted.
         print(f"NOT INGESTED  the file is not in the expected shape ({type(e).__name__}: {e})")
         return 1
-    proof.save(led, ledger_path)
     runs_path = os.path.join(sd, "runs.json")
-    runs = [r for r in _json(runs_path, []) if r["id"] != run["id"]] + [run]
+    old_runs = _json(runs_path, [])
+    if not isinstance(old_runs, list) or not all(isinstance(r, dict) and "id" in r for r in old_runs):
+        print(f"NOT INGESTED  {runs_path} is not a list of runs; fix or move it first")
+        return 1
+    proof.save(led, ledger_path)     # only once everything this run writes is known to be writable
+    runs = [r for r in old_runs if r["id"] != run["id"]] + [run]
     _dump(runs[-12:], runs_path)
     tally = {}
     for st in run["steps"]:

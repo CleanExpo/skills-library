@@ -150,6 +150,9 @@ def add(led, cell, result, basis, at, ref, run="", commit="", env="", note="", l
             continue
         if o["source"] != source:
             continue
+        if (o.get("commit", ""), o.get("env", "")) != (commit, env):
+            raise LedgerError(f"{ref} {source}: already recorded for commit {o.get('commit') or '-'} "
+                              f"({o.get('env') or '-'}); one evidence file proves one commit")
         if (o["at"], o["result"]) != (at, result):
             raise LedgerError(f"{ref} {source}: the same record was read with a different result or time")
         return False
@@ -297,7 +300,8 @@ def read_walkthrough(run_dir, outcomes=None):
                             if isinstance(rec, dict) else f"line {n}: not an object")
             unsafe.append(n)    # cannot tell what it recorded, so it could be a failure
             continue
-        why = ("no runId, so it cannot be tied to a run" if not _text(rec.get("runId")) else
+        why = ("a cell that is not a name" if rec.get("cell") not in (None, "") and not _text(rec.get("cell")) else
+               "no runId, so it cannot be tied to a run" if not _text(rec.get("runId")) else
                "no usable time (an ISO 8601 date-time)" if not _when(rec.get("at")) else "")
         if why:
             problems.append(f"line {n} ({rec['step']}): {why}")
@@ -372,6 +376,11 @@ def ingest_walkthrough(led, world, run_dir, commit, env, lane="L3"):
         raise LedgerError("no usable record in results.jsonl; nothing ingested")
     index = cell_index(world)
     ref = f"{os.path.join(run_dir, 'results.jsonl')} sha256:{digest}"
+    lost = [f"line {st['line']} ({st['cell']})" for st in steps
+            if st["cell"] and st["cell"] not in world.cells and st["result"] in ("fail", "gap")]
+    if lost:
+        raise LedgerError(f"{len(lost)} failure(s) or gap(s) name a cell that is not on the map "
+                          f"({', '.join(lost[:5])}); fix the cell names, nothing ingested")
     added, unmapped = 0, []
     for st in steps:
         cell = resolve_cell(world, index, st["key"], st["cell"])
@@ -443,14 +452,13 @@ def read_playwright(report, bad=None):
         tags = spec.get("tags") if isinstance(spec.get("tags"), list) else []
         words = title.split() + [t for t in tags if isinstance(t, str)]
         for t in _entries(spec.get("tests"), bad):
-            cell = ""
-            for a in _items(t.get("annotations")):
-                if a.get("type") == "cell" and _text(a.get("description")):
-                    cell = _text(a["description"])
-            for word in words:
-                word = word.lstrip("@")
-                if not cell and word.startswith("cell:"):
-                    cell = word[len("cell:"):]
+            named = [_text(a["description"]) for a in _items(t.get("annotations"))
+                     if a.get("type") == "cell" and _text(a.get("description"))]
+            named += [w.lstrip("@")[len("cell:"):] for w in words
+                      if w.lstrip("@").startswith("cell:") and w.lstrip("@")[len("cell:"):]]
+            if len(set(named)) > 1:
+                bad.append("a test naming " + " and ".join(sorted(set(named))))   # one test, one cell
+            cell = named[0] if named else ""
             results = _entries(t.get("results"), bad)
             bad.extend(f"status {r.get('status')!r}" for r in results
                        if not isinstance(r.get("status"), str) or r.get("status") not in _PW_TRY)
@@ -491,8 +499,13 @@ def ingest_playwright(led, world, report_path, run_id, commit, env, lane="L3"):
     bad = []
     steps = read_playwright(report, bad)
     if bad:
-        raise LedgerError(f"the report holds {len(bad)} entr(ies) that are not test records "
-                          f"({', '.join(sorted(set(bad)))}); they could record failures, so nothing ingested")
+        raise LedgerError(f"the report holds {len(bad)} item(s) that cannot be read safely "
+                          f"({', '.join(sorted(set(bad))[:5])}); they could record failures, so nothing ingested")
+    lost = [f"{st['key']} ({st['cell']})" for st in steps if st["cell"] and st["cell"] not in world.cells
+            and any(tr["result"] in ("fail", "gap") for tr in st["tries"])]
+    if lost:
+        raise LedgerError(f"{len(lost)} failing test(s) name a cell that is not on the map "
+                          f"({', '.join(lost[:5])}); fix the cell names, nothing ingested")
     hidden = [st["key"] for st in steps if st["cell"] in world.cells and st["tries"]
               and any(not tr["at"] for tr in st["tries"])
               and any(tr["result"] in ("fail", "gap") for tr in st["tries"])]

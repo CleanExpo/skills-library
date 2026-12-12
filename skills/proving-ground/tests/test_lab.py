@@ -8,6 +8,7 @@ line as an agent would actually call it.
 """
 import ast
 import contextlib
+import glob
 import io
 import json
 import os
@@ -145,15 +146,17 @@ class CycleFolder(unittest.TestCase):
     def test_second_cycle_in_the_same_second_gets_its_own_folder(self):
         tmp = tempfile.mkdtemp(prefix="pg-cycles-")
         self.addCleanup(shutil.rmtree, tmp, True)
-        first = pack.new_cycle_dir(tmp, "20261212T101500", 7)
+        first, first_final = pack.new_cycle_dir(tmp, "20261212T101500", 7)
         with open(os.path.join(first, "run-pack.json"), "w") as f:
             f.write("first")
-        second = pack.new_cycle_dir(tmp, "20261212T101500", 7)
+        second, second_final = pack.new_cycle_dir(tmp, "20261212T101500", 7)
         self.assertNotEqual(first, second)
+        self.assertNotEqual(first_final, second_final)
         self.assertTrue(os.path.isdir(second))
         with open(os.path.join(first, "run-pack.json")) as f:
             self.assertEqual(f.read(), "first")
         self.assertEqual(os.path.dirname(first), os.path.join(tmp, "cycles"))
+        self.assertTrue(os.path.basename(first).startswith("."), "a cycle is written hidden")
 
 
 class FramePlacement(unittest.TestCase):
@@ -1429,7 +1432,10 @@ class AnUnusableInputStopsWithItsReasonNotATraceback(unittest.TestCase):
         self.assertEqual(rc, 2, out)
         self.assertIn("NOT INGESTED", out)
         self.assertIn("nothing was changed", out)
-        self.assertEqual(os.listdir(self.state), [], "a file was left behind")
+        # The run list is put back as it was; with none before, "no runs" is an empty list.
+        self.assertEqual(os.listdir(self.state), ["runs.json"], "a file was left behind")
+        with open(os.path.join(self.state, "runs.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f), [])
 
     def test_a_failed_ledger_save_leaves_an_earlier_run_as_it_was(self):
         """The run list once kept the new record after the ledger save failed, so a run already
@@ -1483,7 +1489,11 @@ class AnUnusableInputStopsWithItsReasonNotATraceback(unittest.TestCase):
         r = lab(*args)
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertNotIn("nothing was written", r.stdout)
-        self.assertFalse(os.path.exists(os.path.join(out, "plan.json")), "an old plan sits beside new cards")
+        with open(os.path.join(out, "plan.json"), encoding="utf-8") as f:
+            self.assertTrue(json.load(f).get("incomplete"), "an old plan sits beside new cards")
+        with self.assertRaisesRegex(ValueError, "not finished"):
+            with open(os.path.join(out, "plan.json"), encoding="utf-8") as f:
+                jevplan.ingest(wm.compile_file(WORLD), json.load(f), [])
 
     def test_a_save_never_writes_through_a_link_left_beside_the_target(self):
         """A save once wrote to the fixed name "<file>.tmp" first. A link left at that name sent
@@ -1533,6 +1543,75 @@ class AnUnusableInputStopsWithItsReasonNotATraceback(unittest.TestCase):
         self.assertNotIn("Traceback", r.stderr)
         self.assertIn("WORLD NOT USABLE", r.stdout)
         self.assertIn(f'start "{start}" must be a state that is not an end', r.stdout)
+
+
+class TheToolDeletesNothing(unittest.TestCase):
+    """Any path the tool recorded can be swapped for someone else's file before the tool deletes
+    it, so the tool deletes nothing: a failed cycle stays in a hidden folder, an old card stays on
+    disk and is simply never read. The one exception is the half-written temporary file of a save
+    in shapes.save_bytes, removed only while the name still holds the file mkstemp made."""
+
+    ATTRS = {"unlink", "rmdir", "rmtree", "move", "removedirs"}
+    NAMES = ATTRS | {"remove"}
+    MODULES = {"os", "shutil", "pathlib"}
+
+    def offences(self, root):
+        found = []
+        for dirpath, _, names in os.walk(root):
+            for name in sorted(names):
+                if not name.endswith(".py"):
+                    continue
+                path = os.path.join(dirpath, name)
+                rel = os.path.relpath(path, root)
+                with open(path, encoding="utf-8") as f:
+                    tree = ast.parse(f.read(), path)
+                allowed = set()
+                if rel == os.path.join("pglab", "shapes.py"):
+                    for fn in ast.walk(tree):
+                        if isinstance(fn, ast.FunctionDef) and fn.name == "save_bytes":
+                            allowed = {n.lineno for n in ast.walk(fn) if isinstance(n, ast.Call)
+                                       and isinstance(n.func, ast.Attribute) and n.func.attr == "remove"}
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] in self.MODULES:
+                        for alias in node.names:
+                            if alias.name in self.NAMES:
+                                found.append(f"{rel}:{node.lineno} imports {alias.name}")
+                    if not isinstance(node, ast.Call):
+                        continue
+                    fn = node.func
+                    if isinstance(fn, ast.Attribute):
+                        owner = getattr(fn.value, "id", "")
+                        if fn.attr in self.ATTRS or (fn.attr == "remove" and owner == "os"):
+                            if node.lineno not in allowed:
+                                found.append(f"{rel}:{node.lineno} deletes with {fn.attr}()")
+                    elif isinstance(fn, ast.Name) and fn.id in self.NAMES:
+                        found.append(f"{rel}:{node.lineno} deletes with {fn.id}()")
+        return found
+
+    def test_no_module_deletes_anything(self):
+        self.assertEqual(self.offences(os.path.join(ROOT, "scripts")), [])
+
+    def test_the_guard_catches_a_planted_deletion_of_every_kind(self):
+        tmp = tempfile.mkdtemp(prefix="pg-guard-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        plants = ["import os\nos.remove('x')\n", "import os\nos.unlink('x')\n", "import os\nos.rmdir('x')\n",
+                  "import pathlib\npathlib.Path('x').unlink()\n", "import pathlib\npathlib.Path('x').rmdir()\n",
+                  "import shutil\nshutil.rmtree('x')\n", "import shutil\nshutil.move('x', 'y')\n",
+                  "from os import remove\nremove('x')\n"]
+        for n, text in enumerate(plants):
+            with self.subTest(text.strip().splitlines()[-1]):
+                with open(os.path.join(tmp, f"plant{n}.py"), "w", encoding="utf-8") as f:
+                    f.write(text)
+                self.assertTrue([o for o in self.offences(tmp) if o.startswith(f"plant{n}.py")])
+        self.assertEqual(self.offences(tmp).__len__() >= len(plants), True)
+
+    def test_a_second_deletion_inside_the_save_function_is_still_caught(self):
+        tmp = tempfile.mkdtemp(prefix="pg-guard-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        os.makedirs(os.path.join(tmp, "pglab"))
+        with open(os.path.join(tmp, "pglab", "shapes.py"), "w", encoding="utf-8") as f:
+            f.write("import os\ndef save_bytes(p):\n    os.rmdir(p)\n")
+        self.assertTrue(self.offences(tmp))
 
 
 class OnlyShapesWritesFiles(unittest.TestCase):
@@ -1688,55 +1767,56 @@ class KnownLimitsLeftAfterTheCleanup(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
     # 1. cards from an earlier plan -------------------------------------------------------------
+    def _world_copy(self, name, extra=""):
+        with open(WORLD, encoding="utf-8") as f:
+            text = f.read()
+        path = os.path.join(self.tmp, name)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text + extra)
+        return wm.compile_file(path)
+
     def _cards(self, out):
         base = os.path.join(out, "cards")
         return {os.path.join(d, f) for d, _n, fs in os.walk(base) for f in fs if f.endswith(".md")}
 
-    @staticmethod
-    def _contents(root):
-        found = {}
-        for d, _n, fs in os.walk(root):
-            for f in fs:
-                with open(os.path.join(d, f), "rb") as fh:
-                    found[os.path.join(d, f)] = fh.read()
-        return found
+    def test_a_new_plan_deletes_nothing_and_never_reads_an_old_or_added_card(self):
+        repo = os.path.join(self.tmp, "repo")
+        out = os.path.join(repo, "jev")
+        first = jevplan.plan(self._world_copy("a.json"), out, "jev")
+        old_cards = self._cards(out)
+        later_world = self._world_copy("b.json", "\n")             # another version of the map
+        later = jevplan.plan(later_world, out, "jev", top=2)
+        listed = {os.path.join(repo, *c["path"].split("/")) for st in later["states"] for c in st["cards"]}
+        self.assertGreater(len(listed), 0)
+        self.assertLessEqual(old_cards, self._cards(out), "an earlier card was deleted")
+        # a card a person adds beside the plan's own
+        a_state = later["states"][0]
+        mine = os.path.join(repo, os.path.dirname(a_state["cards"][0]["path"]), "mine.md")
+        with open(mine, "w", encoding="utf-8") as f:
+            f.write("mine")
+        # no earlier card is matched by any of this plan's globs
+        for st in later["states"]:
+            hits = {os.path.join(repo, h) for h in glob.glob(st["glob"], root_dir=repo)}
+            self.assertFalse(hits & old_cards, hits & old_cards)
+        # answers for an earlier card and for the added card count nowhere
+        stale_rel = first["states"][0]["cards"][0]["path"]
+        mine_rel = os.path.relpath(mine, repo)
+        cells, report = jevplan.ingest(later_world, later,
+                                       [{"results": [{"path": stale_rel, "answers": {}},
+                                                     {"path": mine_rel, "answers": {}}]}])
+        self.assertEqual(cells, {})
+        self.assertEqual(sorted(report["unknown_paths"]), sorted([stale_rel, mine_rel]))
+        self.assertEqual(report["written"], [])
+        self.assertTrue(os.path.exists(mine))
 
-    def _listed(self, out, plan):
-        return {os.path.join(out, *c["path"].split("/")[2:]) for st in plan["states"] for c in st["cards"]}
-
-    def test_a_new_plan_removes_the_cards_the_earlier_plan_listed_and_it_does_not(self):
-        world = wm.compile_file(WORLD)
-        out = os.path.join(self.tmp, "jev")
-        first = jevplan.plan(world, out, "pg/jev")
-        self.assertGreater(len(first["states"]), 1)
-        later = jevplan.plan(world, out, "pg/jev", top=1)
-        self.assertEqual(self._cards(out), self._listed(out, later))
-        self.assertEqual(later["removed_stale_cards"], len(self._listed(out, first)) - len(self._listed(out, later)))
-
-    def test_a_markdown_file_the_plan_never_listed_survives_a_new_plan(self):
-        world = wm.compile_file(WORLD)
-        out = os.path.join(self.tmp, "jev")
-        first = jevplan.plan(world, out, "pg/jev")
-        slug = jevplan._slug(first["states"][-1]["state"])
-        mine = [os.path.join(out, "cards", "README.md"),
-                os.path.join(out, "cards", slug, "my-notes.md")]
-        for path in mine:
-            with open(path, "w", encoding="utf-8") as f:
-                f.write("mine")
-        jevplan.plan(world, out, "pg/jev", top=1)      # drops the last state's cards
-        for path in mine:
-            self.assertTrue(os.path.exists(path), path)
-        self.assertTrue(os.path.isdir(os.path.join(out, "cards", slug)), "a folder that still holds a file stays")
-
-    def test_with_no_readable_earlier_plan_nothing_is_removed(self):
+    def test_the_plan_deletes_no_file_even_when_it_is_a_plan_for_fewer_states(self):
         world = wm.compile_file(WORLD)
         out = os.path.join(self.tmp, "jev")
         first = jevplan.plan(world, out, "pg/jev")
         before = self._cards(out)
-        with open(os.path.join(out, "plan.json"), "w", encoding="utf-8") as f:
-            f.write("{not json")
         jevplan.plan(world, out, "pg/jev", top=1)
-        self.assertLessEqual(before, self._cards(out))
+        self.assertEqual(before, self._cards(out))
+        self.assertGreater(len(first["states"]), 1)
 
     # 2. a planted link --------------------------------------------------------------------------
     def test_a_linked_cards_folder_cannot_send_cards_outside_the_out_folder(self):
@@ -1750,24 +1830,24 @@ class KnownLimitsLeftAfterTheCleanup(unittest.TestCase):
             jevplan.plan(world, out, "pg/jev")
         self.assertEqual(os.listdir(outside), [])
 
-    def test_one_linked_state_folder_stops_the_plan_before_anything_is_written_or_removed(self):
+    def test_one_linked_state_folder_stops_the_plan_before_anything_is_written(self):
         world = wm.compile_file(WORLD)
         out = os.path.join(self.tmp, "jev")
         first = jevplan.plan(world, out, "pg/jev")
-        snapshot = self._contents(out)
+        folder = first["states"][0]["cards"][0]["path"].split("/")[3]
         slugs = [jevplan._slug(st["state"]) for st in first["states"]]
-        victim = os.path.join(out, "cards", slugs[-1])
+        victim = os.path.join(out, "cards", folder, slugs[-1])
         outside = os.path.join(self.tmp, "outside")
         os.makedirs(outside)
         shutil.rmtree(victim)
         os.symlink(outside, victim)
+        with open(os.path.join(out, "plan.json"), "rb") as f:
+            plan_before = f.read()
         with self.assertRaisesRegex(ValueError, "link"):
             jevplan.plan(world, out, "pg/jev")
         self.assertEqual(os.listdir(outside), [])
-        after = self._contents(out)
-        gone = {p for p in snapshot if p.startswith(victim + os.sep)}
-        self.assertEqual({p: v for p, v in snapshot.items() if p not in gone}, after,
-                         "a refused plan wrote or removed a file")
+        with open(os.path.join(out, "plan.json"), "rb") as f:
+            self.assertEqual(f.read(), plan_before, "a refused plan changed plan.json")
 
     # 3. a killed save; the folder entry -----------------------------------------------------------
     def _old(self, path, hours=3):
@@ -1850,7 +1930,7 @@ class KnownLimitsLeftAfterTheCleanup(unittest.TestCase):
             rc = lab_module.main(["cycle", WORLD, "--state", state, "--journeys", "50"])
         return rc, out.getvalue()
 
-    def test_a_cycle_that_fails_before_it_is_published_removes_only_what_it_wrote(self):
+    def test_a_cycle_that_fails_leaves_its_hidden_folder_untouched_and_names_it(self):
         state = os.path.join(self.tmp, "state")
         cycles = os.path.join(state, "cycles")
 
@@ -1862,16 +1942,34 @@ class KnownLimitsLeftAfterTheCleanup(unittest.TestCase):
             rc, shown = self._cycle_in_process(state)
         self.assertEqual(rc, 2, shown)
         (folder,) = os.listdir(cycles)
-        self.assertEqual(os.listdir(os.path.join(cycles, folder)), ["notes.txt"])
+        self.assertTrue(folder.startswith(".") and folder.endswith(".partial"), folder)
+        self.assertIn(os.path.join(cycles, folder), shown)
+        held = set(os.listdir(os.path.join(cycles, folder)))
+        self.assertLessEqual({"notes.txt", "sim.json", "run-pack.json"}, held)
         self.assertFalse(os.path.exists(os.path.join(state, "latest.json")))
 
-    def test_a_cycle_that_fails_with_nothing_else_in_its_folder_leaves_no_folder(self):
+    def test_a_later_cycle_works_beside_a_left_partial_folder_and_names_a_public_one(self):
         state = os.path.join(self.tmp, "state")
         with mock.patch.object(pack, "write_events", side_effect=OSError("disk full")):
-            rc, shown = self._cycle_in_process(state)
-        self.assertEqual(rc, 2, shown)
-        self.assertEqual(os.listdir(os.path.join(state, "cycles")), [])
-        self.assertFalse(os.path.exists(os.path.join(state, "latest.json")))
+            self.assertEqual(self._cycle_in_process(state)[0], 2)
+        rc, shown = self._cycle_in_process(state)
+        self.assertEqual(rc, 1, shown)               # the sample bar is not met; the cycle itself ran
+        with open(os.path.join(state, "latest.json"), encoding="utf-8") as f:
+            named = json.load(f)["cycle"]
+        self.assertFalse(os.path.basename(named).startswith("."))
+        self.assertTrue(os.path.isfile(os.path.join(named, "summary.txt")))
+        self.assertTrue(os.path.isfile(os.path.join(named, "sim.json")))
+        names = sorted(os.listdir(os.path.join(state, "cycles")))
+        self.assertEqual([n for n in names if n.startswith(".")].__len__(), 1, "the partial folder stays")
+        self.assertEqual(len([n for n in names if not n.startswith(".")]), 1)
+
+    def test_a_summary_names_the_public_folder_not_the_hidden_one(self):
+        state = os.path.join(self.tmp, "state")
+        rc, shown = self._cycle_in_process(state)
+        with open(os.path.join(state, "latest.json"), encoding="utf-8") as f:
+            named = json.load(f)["cycle"]
+        self.assertIn(os.path.join(named, "console.html"), shown)
+        self.assertNotIn(".partial", shown)
 
     def test_an_error_after_the_cycle_is_published_leaves_it_whole(self):
         from pglab import shapes
@@ -1885,9 +1983,26 @@ class KnownLimitsLeftAfterTheCleanup(unittest.TestCase):
         with mock.patch.object(shapes, "_sync_folder", late):
             rc, shown = self._cycle_in_process(state)
         self.assertEqual(rc, 2, shown)
+        self.assertIn("published", shown)
         with open(os.path.join(state, "latest.json"), encoding="utf-8") as f:
             named = json.load(f)["cycle"]
         self.assertTrue(os.path.isfile(os.path.join(named, "sim.json")), "the published cycle was removed")
+
+    # 8. --state is itself a link -----------------------------------------------------------------
+    def test_a_state_path_that_is_a_link_stops_a_read_only_command(self):
+        real = os.path.join(self.tmp, "real-state")
+        os.makedirs(real)
+        link = os.path.join(self.tmp, "state-link")
+        os.symlink(real, link)
+        for args in (("journey", WORLD, "--state", link, "--id", "1"),
+                     ("jev-plan", WORLD, "--state", link, "--out", os.path.join(self.tmp, "jev"),
+                      "--repo-prefix", "pg/jev")):
+            with self.subTest(args[0]):
+                r = lab(*args)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn("NOT RUN", r.stdout)
+                self.assertIn("link", r.stdout)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "jev")), "a refused command wrote files")
 
     # 7. a persona's fixed tags --------------------------------------------------------------------
     def test_a_fixed_list_with_anything_but_text_is_refused(self):

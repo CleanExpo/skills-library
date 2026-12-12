@@ -36,7 +36,6 @@ RESERVE_USD = 0.002688         # jev_platform reserves this per attempt (64,000 
 # Text the estate's boundary refuses even when approved. Checked here so a plan fails early.
 _REFUSED = re.compile(r"\biicrc\b|standards australia", re.I)
 _SAFE = re.compile(r"[^A-Za-z0-9_.-]+")
-_SAFE_CARD = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*\.md$")
 
 
 def _slug(text):
@@ -60,49 +59,6 @@ def _real_folder(root, *parts):
     path = _refuse_link(root, *parts)
     os.makedirs(path, exist_ok=True)
     return path
-
-
-def _earlier_cards(out_dir, plan_path):
-    """The card files the PREVIOUS plan in this folder listed, as {path: folder}. Only what that
-    plan.json says the tool wrote is ever a candidate for removal: if it is missing, unreadable or
-    not a plan of this tool, nothing is. Names are rebuilt from the last two parts of each listed
-    path, and anything that is not a plain <folder>/<name>.md of the tool's own spelling is ignored."""
-    try:
-        earlier = shapes.load_json_bytes(plan_path)[0]
-    except (OSError, ValueError):
-        return {}
-    if not isinstance(earlier, dict) or earlier.get("schema") != SCHEMA:
-        return {}
-    found = {}
-    for st in shapes.items(earlier.get("states")):
-        for card in shapes.items(st.get("cards")):
-            path = card.get("path")
-            parts = path.split("/") if isinstance(path, str) else []
-            if len(parts) >= 2 and _slug(parts[-2]) == parts[-2] and parts[-2] not in (".", "..") \
-                    and _SAFE_CARD.match(parts[-1]):
-                found[os.path.join(out_dir, "cards", parts[-2], parts[-1])] = os.path.join(out_dir, "cards", parts[-2])
-    return found
-
-
-def _remove_earlier_cards(earlier, keep):
-    """Remove the earlier plan's cards that the new plan does not write again, then each folder
-    that held them if it is now empty. Nothing else is touched. Returns how many cards went."""
-    removed = 0
-    for path in earlier:
-        if path in keep:
-            continue
-        try:
-            if os.path.isfile(path) or os.path.islink(path):
-                os.remove(path)
-                removed += 1
-        except OSError:
-            pass
-    for folder in {f for f in earlier.values()}:
-        try:
-            os.rmdir(folder)                 # fails, harmlessly, unless it is empty
-        except OSError:
-            pass
-    return removed
 
 
 def decision_states(world, sim=None, top=None):
@@ -171,18 +127,17 @@ def plan(world, out_dir, repo_prefix, sim=None, top=None, usd_per_mtok=0.042):
     os.makedirs(out_dir, exist_ok=True)
     # Every card folder is checked before anything is read, written or removed, so a refused plan
     # leaves the folder exactly as it was.
+    folder = _slug((world.sha256 or "unhashed")[:12])      # one card folder per version of the map
     _refuse_link(out_dir, "cards")
     for s_ in decision_states(world, sim, top):
-        _refuse_link(out_dir, "cards", _slug(world.state_ids[s_]))
+        _refuse_link(out_dir, "cards", folder, _slug(world.state_ids[s_]))
     plan_path, manifest_path = os.path.join(out_dir, "plan.json"), os.path.join(out_dir, "manifest-proposal.json")
     shapes.ready_to_save(plan_path, manifest_path)     # before the first card is written
     # The plan is saved last and is what jev-ingest reads. An earlier plan in this folder stops
     # matching once the first card is rewritten, so it goes first: a run that stops partway
     # leaves no plan, never an old plan beside new cards.
-    earlier = _earlier_cards(out_dir, plan_path)         # read before the plan goes
-    if os.path.lexists(plan_path):
-        os.remove(plan_path)
-    problems, files, questions, states, written = [], {}, {}, [], set()
+    shapes.save(plan_path, {"schema": SCHEMA, "incomplete": True})
+    problems, files, questions, states = [], {}, {}, []
     chars = 0
     slug_owner = {}
     for s in decision_states(world, sim, top):
@@ -211,7 +166,7 @@ def plan(world, out_dir, repo_prefix, sim=None, top=None, usd_per_mtok=0.042):
                 values_by_axis = dict(pairs)
                 sig = world.sig(s, values_by_axis)
                 name = f"{world.personas[p].id}__{_slug(sig)}.md"
-                rel = f"{repo_prefix}/cards/{_slug(sid)}/{name}"
+                rel = f"{repo_prefix}/cards/{folder}/{_slug(sid)}/{name}"
                 text = card_text(world, p, s, pairs)
                 if rel in files:
                     problems.append(f"{rel}: two cards would share the same file name; "
@@ -219,25 +174,23 @@ def plan(world, out_dir, repo_prefix, sim=None, top=None, usd_per_mtok=0.042):
                     continue
                 if _REFUSED.search(text):
                     problems.append(f"{rel}: contains text the Jev boundary refuses (a standards body's name)")
-                full = os.path.join(_real_folder(out_dir, "cards", _slug(sid)), name)
+                full = os.path.join(_real_folder(out_dir, "cards", folder, _slug(sid)), name)
                 shapes.save_text(full, text)
-                written.add(full)
                 files[rel] = hashlib.sha256(text.encode("utf-8")).hexdigest()
                 chars += len(text) + sum(len(json.dumps(q)) for q in qs.values())
                 cards.append({"path": rel, "persona": world.personas[p].id, "sig": sig,
                               "key": world.policy_key(p, s, values_by_axis)})
         if len(cards) > MAX_SCOUT_FILES:
             problems.append(f"{sid}: {len(cards)} cards; one scout run takes at most {MAX_SCOUT_FILES}")
-        states.append({"state": sid, "glob": f"{repo_prefix}/cards/{_slug(sid)}/*.md", "templates": ids,
+        states.append({"state": sid, "glob": f"{repo_prefix}/cards/{folder}/{_slug(sid)}/*.md", "templates": ids,
                        "orders": orders, "cards": cards,
                        "max_usd": round(len(cards) * RESERVE_USD + 0.01, 4)})
-    removed = _remove_earlier_cards(earlier, written)
     n_cards = sum(len(st["cards"]) for st in states)
     tokens = int(chars / 3) + 1                       # deliberately high: about 4 characters a token
     out = {
         "schema": SCHEMA, "product": world.product, "world_sha256": world.sha256,
         "made": shapes.utc_now(),
-        "states": states, "problems": problems, "removed_stale_cards": removed,
+        "states": states, "problems": problems,
         "totals": {
             "states": len(states), "cards": n_cards,
             "questions": sum(len(st["cards"]) * len(st["templates"]) for st in states),
@@ -258,6 +211,8 @@ def ingest(world, plan_doc, answer_docs, max_spread=0.25):
     answer_docs are the parsed JSON objects `jev_platform scout` printed. A card becomes a
     policy cell only if every rotation answered and the rotations agree within max_spread.
     """
+    if isinstance(plan_doc, dict) and plan_doc.get("incomplete"):
+        raise ValueError("the plan was not finished (a plan run stopped part way); make a new plan")
     if not isinstance(plan_doc, dict) or plan_doc.get("product") != world.product \
             or (world.sha256 and plan_doc.get("world_sha256") != world.sha256):
         raise ValueError("the plan was made for another product or another version of the map; "

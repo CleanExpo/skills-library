@@ -10,7 +10,6 @@ from __future__ import annotations
 import copy
 import json
 import os
-import shutil
 import tempfile
 
 from . import calibrate as cal
@@ -21,11 +20,11 @@ COMMIT = "sample-commit-1"
 
 
 class Ctx:
-    def __init__(self, sample, console):
+    def __init__(self, sample, console, tmp=None):
         self.sample, self.console = sample, console
         self.raw, digest = wm.load(os.path.join(sample, "world.json"))
         self.world = wm.World(self.raw, digest)
-        self.tmp = tempfile.mkdtemp(prefix="pglab-selftest-")
+        self.tmp = tmp or tempfile.mkdtemp(prefix="pglab-selftest-")
 
     def fixture_dir(self):
         """A copy of the sample run with a stand-in file for each screenshot it names.
@@ -332,17 +331,20 @@ CHECKS = [
 
 
 def run(sample, console):
-    ctx = Ctx(sample, console)
+    # The folder is the standard library's own temporary folder, which it removes itself; this
+    # tool deletes nothing.
+    with tempfile.TemporaryDirectory(prefix="pglab-selftest-") as tmp:
+        return _run(Ctx(sample, console, tmp))
+
+
+def _run(ctx):
     failed = 0
-    try:
-        for check in CHECKS:
-            try:
-                check(ctx)
-                print(f"ok    {check.__name__}")
-            except AssertionError as e:
-                failed += 1
-                print(f"FAIL  {check.__name__}: {e}")
-    finally:
-        shutil.rmtree(ctx.tmp, ignore_errors=True)
+    for check in CHECKS:
+        try:
+            check(ctx)
+            print(f"ok    {check.__name__}")
+        except AssertionError as e:
+            failed += 1
+            print(f"FAIL  {check.__name__}: {e}")
     print(f"SELFTEST {'PASS' if not failed else 'FAIL'}  {len(CHECKS) - failed} of {len(CHECKS)}")
     return 1 if failed else 0

@@ -53,6 +53,8 @@ def _state_dir(args, product, create=True):
     d = args.state or os.path.join(os.path.expanduser("~"), ".local", "state", "proving-ground", product)
     if create:
         os.makedirs(d, exist_ok=True)
+    elif os.path.islink(d):
+        raise NotADirectoryError(f"{d} is a link, not a folder; give the folder itself")
     elif os.path.exists(d) and not os.path.isdir(d):
         raise NotADirectoryError(f"{d} is not a folder")
     return d
@@ -132,26 +134,6 @@ def summary_lines(w, pk, where=""):
     return lines
 
 
-def _undo(cycle_dir, made):
-    """Remove exactly the files and folders in `made` (what shapes recorded this cycle writing),
-    newest first, then the cycle folder itself only if that leaves it empty."""
-    root = os.path.abspath(cycle_dir) + os.sep
-    for path in reversed(made):
-        if not path.startswith(root):
-            continue
-        try:
-            if os.path.isdir(path) and not os.path.islink(path):
-                os.rmdir(path)
-            else:
-                os.remove(path)
-        except OSError:
-            pass
-    try:
-        os.rmdir(cycle_dir)
-    except OSError:
-        pass
-
-
 def cmd_cycle(a):
     w = _world(a.world)
     bar_problems = gates.validate_bar(w.raw)
@@ -184,28 +166,28 @@ def cmd_cycle(a):
     latest = os.path.join(sd, "latest.json")
     shapes.ready_to_save(latest)          # before the cycle folder or any file in it is made
     stamp = pk["generated_at"].replace(":", "").replace("-", "")[:15]
-    out = pack.new_cycle_dir(sd, stamp, a.seed)
-    with shapes.recording() as made:
-        try:
-            pack.place_frames(pk, out, embed=a.embed_frames)
-            shapes.save(os.path.join(out, "sim.json"), result)
-            shapes.save(os.path.join(out, "run-pack.json"), pk)
-            pack.write_events(os.path.join(out, "events.jsonl"), pk)
-            where = ""
-            if template:
-                where = os.path.join(out, "console.html")
-                pack.write_console(template, pk, where)
-            lines = summary_lines(w, pk, where)
-            shapes.save_text(os.path.join(out, "summary.txt"), "\n".join(lines) + "\n")
-            # Last: latest.json names this cycle only once every file in it is written.
-            shapes.save(latest, {"cycle": out, "generated_at": pk["generated_at"], "commit": commit})
-        except BaseException:
-            # Before latest.json is published the cycle is nobody's; after it, it is a result and
-            # stays whatever fails next. Only what this run made is removed, never the folder as
-            # a whole: anything else in it is not ours to delete.
-            if os.path.abspath(latest) not in made:
-                _undo(out, made)
-            raise
+    out, final = pack.new_cycle_dir(sd, stamp, a.seed)       # written hidden, named only when whole
+    published = False
+    try:
+        pack.place_frames(pk, out, embed=a.embed_frames)
+        shapes.save(os.path.join(out, "sim.json"), result)
+        shapes.save(os.path.join(out, "run-pack.json"), pk)
+        pack.write_events(os.path.join(out, "events.jsonl"), pk)
+        where = ""
+        if template:
+            where = os.path.join(final, "console.html")       # where it will be, once published
+            pack.write_console(template, pk, os.path.join(out, "console.html"))
+        lines = summary_lines(w, pk, where)
+        shapes.save_text(os.path.join(out, "summary.txt"), "\n".join(lines) + "\n")
+        pack.publish_cycle(out, final)
+        published = True
+        # Last: latest.json names this cycle only once it is whole and public.
+        shapes.save(latest, {"cycle": final, "generated_at": pk["generated_at"], "commit": commit})
+    except (OSError, ValueError) as e:
+        # The tool deletes nothing. An unfinished cycle stays in its hidden folder to be looked at.
+        left = (f"the cycle was published at {final} but latest.json was not updated" if published
+                else f"the unfinished cycle was left at {out}; look at it, then remove it yourself")
+        raise (OSError if isinstance(e, OSError) else ValueError)(f"{e}; {left}") from e
     print("\n".join(lines))
     return 0 if bar["met"] else 1
 
@@ -261,7 +243,7 @@ def cmd_ingest(a):
             if had_runs:
                 shapes.save(runs_path, old_runs)
             else:
-                os.remove(runs_path)
+                shapes.save(runs_path, [])           # no runs, as a missing file reads
             print(f"NOT INGESTED  {e}; nothing was changed")
         except OSError as e2:
             print(f"NOT INGESTED  {e}; {runs_path} could not be put back ({e2}) and lists run "
@@ -313,8 +295,6 @@ def cmd_jev_plan(a):
           f"at US${t['usd_per_million_tokens']} per million (re-read the price before you send)")
     print(f"  budget to allow  US${t['usd_reserve_needed']:.2f} in reservations across the scout runs")
     print(f"  written  {a.out}/plan.json, {a.out}/manifest-proposal.json, {a.out}/cards/")
-    if p["removed_stale_cards"]:
-        print(f"  removed  {p['removed_stale_cards']} card(s) left by an earlier plan that this plan does not list")
     print("  nothing was sent. A human reviews the cards, commits the proposal into .jev-approved.json, "
           "and the estate's jev skill runs scout.")
     for msg in p["problems"]:

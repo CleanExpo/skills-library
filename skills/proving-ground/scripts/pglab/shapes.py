@@ -8,12 +8,12 @@ count as evidence.
 """
 from __future__ import annotations
 
-import contextlib
 import datetime
 import hashlib
 import json
 import math
 import os
+import stat
 import tempfile
 
 
@@ -83,47 +83,6 @@ def save_text(path, text):
     save_bytes(path, text.encode("utf-8"))
 
 
-_journals = []
-
-
-@contextlib.contextmanager
-def recording():
-    """Collect every path this tool publishes or makes (through save_bytes and make_folders) while
-    the block runs. A command that has to undo its own partial work removes exactly these and
-    nothing else: it never deletes what it cannot show it created."""
-    log = []
-    _journals.append(log)
-    try:
-        yield log
-    finally:
-        _journals.remove(log)
-
-
-def _record(path):
-    for log in _journals:
-        log.append(os.path.abspath(path))
-
-
-def make_folders(path):
-    """Like os.makedirs(path, exist_ok=True), recording each folder it makes."""
-    path = os.path.abspath(path)
-    missing = []
-    while not os.path.isdir(path):
-        missing.append(path)
-        parent = os.path.dirname(path)
-        if parent == path:
-            break
-        path = parent
-    for folder in reversed(missing):
-        try:
-            os.mkdir(folder)
-        except FileExistsError:
-            if not os.path.isdir(folder):
-                raise
-            continue
-        _record(folder)
-
-
 def save_bytes(path, data):
     """The one place this tool writes a file. Nothing else opens a file for writing (a test reads
     every module to hold that), so the rules below cover every file the tool leaves behind.
@@ -137,6 +96,7 @@ def save_bytes(path, data):
     ready_to_save(path)
     fd, tmp = tempfile.mkstemp(prefix=f".{os.path.basename(path)}.", suffix=".tmp",
                                dir=os.path.dirname(os.path.abspath(path)))
+    made = os.fstat(fd)
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
@@ -144,10 +104,13 @@ def save_bytes(path, data):
             os.fsync(f.fileno())           # on disk before it takes the target's name
         os.chmod(tmp, _mode_for(path))     # mkstemp makes 0600
         os.replace(tmp, path)
-        _record(path)                      # the moment it is published, before anything can fail
     except BaseException:
+        # The one deletion in the tool (a test holds it to this line): the save's own half-written
+        # temporary file, removed only while the name still holds the very file mkstemp made.
         try:
-            os.remove(tmp)
+            now = os.lstat(tmp)
+            if (now.st_dev, now.st_ino) == (made.st_dev, made.st_ino) and stat.S_ISREG(now.st_mode):
+                os.remove(tmp)
         except OSError:
             pass
         raise

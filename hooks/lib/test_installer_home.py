@@ -235,57 +235,69 @@ class TheRuleItself(unittest.TestCase):
         self.assertEqual(hook_entry.home_env(Path("x")), {"HOME": "x", "USERPROFILE": "x"})
 
 
-def names_home(source: str) -> bool:
-    """Does this code use HOME as the name of an environment variable (a string or a keyword)?"""
-    for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.Constant) and node.value == "HOME":
-            return True
-        if isinstance(node, ast.keyword) and node.arg == "HOME":
-            return True
-    return False
+def half_homes(source: str) -> list[str]:
+    """Each place this code sets HOME without setting USERPROFILE in the SAME place.
 
-
-def moves_both(source: str) -> bool:
-    """Does this code set USERPROFILE, or call home_env()? Naming it is not enough: a test that took
-    USERPROFILE out left Windows to answer from HOMEDRIVE and HOMEPATH, the real profile."""
-    def named(node) -> bool:
-        return isinstance(node, ast.Constant) and node.value == "USERPROFILE"
+    Judged per place, never per file: a home_env() call in one fixture must not excuse a HOME-only
+    fixture elsewhere in the file (review of ddf5b3aa planted exactly that and the file rule passed).
+    A dict literal or a call that sets HOME must set USERPROFILE beside it, or spread **home_env(...).
+    Assigning os.environ["HOME"] or setenv("HOME", ...) on its own line is always half: use
+    mock.patch.dict(os.environ, home_env(folder)), which also puts both names back."""
+    def spreads_home_env(values) -> bool:
+        return any(isinstance(v, ast.Call) and getattr(v.func, "attr", getattr(v.func, "id", "")) == "home_env"
+                   for v in values)
+    found = []
     for node in ast.walk(ast.parse(source)):
-        if (isinstance(node, ast.keyword) and node.arg == "USERPROFILE"
-                or isinstance(node, ast.Dict) and any(named(k) for k in node.keys)
-                or isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store) and named(node.slice)):
-            return True
-        if isinstance(node, ast.Call):
-            called = getattr(node.func, "attr", getattr(node.func, "id", ""))
-            if called == "home_env" or called == "setenv" and named(next(iter(node.args), None)):
-                return True
-    return False
+        if isinstance(node, ast.Dict):
+            keys = [k.value for k in node.keys if isinstance(k, ast.Constant)]
+            spread = [v for k, v in zip(node.keys, node.values) if k is None]
+            if "HOME" in keys and "USERPROFILE" not in keys and not spreads_home_env(spread):
+                found.append(ast.unparse(node))
+        elif isinstance(node, ast.Call):
+            args = {k.arg for k in node.keywords}
+            spread = [k.value for k in node.keywords if k.arg is None]
+            if "HOME" in args and "USERPROFILE" not in args and not spreads_home_env(spread):
+                found.append(ast.unparse(node))
+            first = node.args[0] if node.args else None
+            if (getattr(node.func, "attr", "") == "setenv" and isinstance(first, ast.Constant)
+                    and first.value == "HOME"):
+                found.append(ast.unparse(node))
+        elif (isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store)
+              and isinstance(node.slice, ast.Constant) and node.slice.value == "HOME"):
+            found.append(ast.unparse(node))
+    return found
 
 
 class NoInstallerTestMovesHalfAHome(unittest.TestCase):
-    def test_a_test_that_names_an_installer_moves_both_names(self):
+    def test_a_test_that_names_an_installer_moves_both_names_in_every_place(self):
         names = {Path(p).name for p in moved()} | {Path(p).stem for p in moved()}
         tests = [f for f in tracked() if is_test(f) and f != "hooks/lib/test_installer_home.py"]
         self.assertGreater(len(tests), 100)
-        half = []
+        half = {}
         for f in tests:
             text = (REPO / f).read_text(encoding="utf-8", errors="replace")
-            if any(n in text for n in names) and names_home(text) and not moves_both(text):
-                half.append(f)
-        self.assertEqual(half, [], "set both names: env = {**hook_entry.home_env(folder), ...}")
+            if any(n in text for n in names) and half_homes(text):
+                half[f] = half_homes(text)
+        self.assertEqual(half, {}, "set both names in the same place: {**hook_entry.home_env(folder), ...}")
 
     def test_the_search_sees_each_way_to_write_it(self):
         for line in ('env = dict(os.environ, HOME=x)', 'env = {"HOME": x}', 'os.environ["HOME"] = x',
                      'monkeypatch.setenv("HOME", x)', 'env.update(HOME=x)',
                      'env.update(HOME=x)  # USERPROFILE, home_env()',
-                     'env = {k: v for k, v in e.items() if k not in ("HOME", "USERPROFILE")}; env["HOME"] = x'):
+                     'env = {k: v for k, v in e.items() if k not in ("HOME", "USERPROFILE")}; env["HOME"] = x',
+                     'env["HOME"] = x; env["USERPROFILE"] = x',
+                     'm.setenv("HOME", x); m.setenv("USERPROFILE", x)',
+                     # the review's mutant: one fixture HOME-only, another place correct
+                     'p = mock.patch.dict(os.environ, {"HOME": h})\nenv = {**home_env(h), "PATH": p}'):
             with self.subTest(line):
-                self.assertTrue(names_home(line) and not moves_both(line))
+                self.assertTrue(half_homes(line))
         for line in ('env = dict(os.environ, HOME=x, USERPROFILE=x)', 'env = dict(os.environ, **home_env(x))',
-                     'env = {"HOME": x, "USERPROFILE": x}', 'env["HOME"] = x; env["USERPROFILE"] = x',
-                     'm.setenv("HOME", x); m.setenv("USERPROFILE", x)', 'HOME = Path.home()', '# HOME only'):
+                     'env = {"HOME": x, "USERPROFILE": x}', 'env = {**home_env(x), "PATH": p}',
+                     'p = mock.patch.dict(os.environ, home_env(h))', 'h = os.environ.get("HOME")',
+                     'keep = {k: v for k, v in e.items() if k not in ("HOME", "USERPROFILE")}',
+                     'HOME = Path.home()', '# HOME only'):
             with self.subTest(line):
-                self.assertFalse(names_home(line) and not moves_both(line))
+                self.assertEqual(half_homes(line), [])
 
 
 if __name__ == "__main__":

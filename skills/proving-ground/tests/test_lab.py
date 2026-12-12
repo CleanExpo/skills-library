@@ -1437,6 +1437,24 @@ class AnUnusableInputStopsWithItsReasonNotATraceback(unittest.TestCase):
         self.assertNotIn("VERIFIED", labels)
         self.assertNotIn("RECORDED", labels)
 
+    def test_a_save_never_writes_through_a_link_left_beside_the_target(self):
+        """A save once wrote to the fixed name "<file>.tmp" first. A link left at that name sent
+        the save into another file and destroyed what it held."""
+        from pglab import shapes as sh
+        evidence = os.path.join(self.tmp, "evidence.json")
+        with open(evidence, "w", encoding="utf-8") as f:
+            f.write('{"keep": true}\n')
+        target = os.path.join(self.state, "runs.json")
+        os.symlink(evidence, target + ".tmp")
+        sh.save(target, {"runs": []})
+        with open(evidence, encoding="utf-8") as f:
+            self.assertEqual(f.read(), '{"keep": true}\n', "the save wrote into the linked file")
+        self.assertFalse(os.path.islink(target))
+        with open(target, encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {"runs": []})
+        self.assertEqual(sorted(os.listdir(self.state)), ["runs.json", "runs.json.tmp"],
+                         "a temporary file was left behind")
+
     def test_a_report_that_fails_after_the_policy_is_saved_says_the_policy_was_saved(self):
         rc, out = self._in_process("calibration.json", "calibrate", WORLD, "--state", self.state,
                                    "--observed", self._observed(), "--write")

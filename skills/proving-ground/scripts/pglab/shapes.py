@@ -13,6 +13,7 @@ import hashlib
 import json
 import math
 import os
+import tempfile
 
 
 def strict_object(pairs):
@@ -47,6 +48,15 @@ def dump_json(obj, path, sort_keys=False):
         f.write("\n")
 
 
+def _new_file_mode():
+    mask = os.umask(0)
+    os.umask(mask)
+    return 0o666 & ~mask
+
+
+_NEW_FILE_MODE = _new_file_mode()
+
+
 def ready_to_save(*paths):
     """Refuse, before anything is written, a save that could only fail: a target that is a folder,
     or a folder to write in that does not exist. A command checks every file it will save first,
@@ -65,9 +75,16 @@ def save(path, obj, sort_keys=False):
     commit point, reports for people last. A failure after the commit point names what was saved.
     """
     ready_to_save(path)
-    tmp = f"{path}.tmp"
+    # A new file with a name no one can guess, created only if nothing is there (mkstemp opens it
+    # O_EXCL): a fixed name such as "<path>.tmp" can already be a link to another file, and the
+    # save would then overwrite that file.
+    fd, tmp = tempfile.mkstemp(prefix=f".{os.path.basename(path)}.", suffix=".tmp",
+                               dir=os.path.dirname(os.path.abspath(path)))
     try:
-        dump_json(obj, tmp, sort_keys=sort_keys)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(obj, f, indent=1, sort_keys=sort_keys)
+            f.write("\n")
+        os.chmod(tmp, _NEW_FILE_MODE)      # mkstemp makes 0600; a saved file gets the usual mode
         os.replace(tmp, path)
     except BaseException:
         try:

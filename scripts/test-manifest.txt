@@ -133,6 +133,7 @@ run  skills/adopt-gstack/install/test_denied_codex_skills.py
 run  skills/nexus-scientific/library/pacsomatic/tests/test_run_pacsomatic.py
 run  skills/nexus-deep/tests/test_nexus_deep_cli.py
 run  skills/pr-release-gate/tests/test_accept_verdict.py
+run  skills/pr-release-gate/tests/test_surface_gate.py
 run  skills/pr-release-gate/tests/test_block_events.py
 run  skills/pr-release-gate/tests/test_api_key_lanes_disabled.py
 run  skills/pr-release-gate/tests/test_discovery_first.py

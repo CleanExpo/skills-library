@@ -9,6 +9,7 @@ normal diff. See references/world-model.md for the authoring guide.
 """
 from __future__ import annotations
 
+import math
 import re
 
 from . import proof, shapes
@@ -106,7 +107,7 @@ def validate(raw):
         if not isinstance(opts, dict) or not opts:
             err.append(f"state {sid}: needs at least one option, or an end")
             continue
-        total = 0.0
+        total, largest = 0.0, 0.0
         for oid, o in opts.items():
             where = f"{sid}/{oid}"
             if not _OPT.match(oid):
@@ -158,6 +159,14 @@ def validate(raw):
                         err.append(f'{where}: bias names "{t}", which is no trait value or fixed tag')
                     if not shapes.nonneg(m):
                         err.append(f"{where}: bias multiplier for {t} must be a number >= 0")
+                # The most this option can weigh: its weight times every bias above 1. A sum or
+                # product of numbers from the file must stay a number, or the crowd is built on
+                # infinity; the simulator refuses such a total too (sim._Tables.build).
+                if shapes.nonneg(w) and w > 0 and all(shapes.nonneg(m) for m in bias.values()):
+                    largest += w * math.prod(m for m in bias.values() if m > 1)
+        if not math.isfinite(largest):
+            err.append(f"state {sid}: its weights times their biases can grow too large to add up; "
+                       "use smaller weights and biases")
         if total <= 0:
             err.append(f"state {sid}: every option has weight 0, so nobody can leave it")
     if goals == 0:

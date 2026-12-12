@@ -47,31 +47,34 @@ def dump_json(obj, path, sort_keys=False):
         f.write("\n")
 
 
-def publish(*files):
-    """Save several JSON files as one step: all of them or none.
+def ready_to_save(*paths):
+    """Refuse, before anything is written, a save that could only fail: a target that is a folder,
+    or a folder to write in that does not exist. A command checks every file it will save first,
+    so the common failures leave every file as it was."""
+    for path in paths:
+        if os.path.isdir(path):
+            raise IsADirectoryError(f"{path} is a folder, not a file; nothing was written")
+        if not os.path.isdir(os.path.dirname(os.path.abspath(path))):
+            raise FileNotFoundError(f"the folder for {path} does not exist; nothing was written")
 
-    Each entry is (path, obj) or (path, obj, sort_keys). Every file is first written beside its
-    target; only when all are written are they moved into place, so a command that cannot write
-    one of its outputs changes none of them and can truthfully say it did not run. Every command
-    that saves state goes through here, never through a run of separate writes.
+
+def save(path, obj, sort_keys=False):
+    """Save one JSON file all or nothing: written beside its target, then moved into place in one
+    step. Two files can never be swapped in one step, so a command saves its files one at a time
+    in a fixed order: copies the readers check against the main file first, the main file at one
+    commit point, reports for people last. A failure after the commit point names what was saved.
     """
-    staged = []
+    ready_to_save(path)
+    tmp = f"{path}.tmp"
     try:
-        for path, obj, *sort_keys in files:
-            if os.path.isdir(path):
-                raise IsADirectoryError(f"{path} is a folder, not a file; nothing was written")
-            tmp = f"{path}.tmp"
-            staged.append(tmp)
-            dump_json(obj, tmp, sort_keys=bool(sort_keys and sort_keys[0]))
-    except BaseException:
-        for tmp in staged:
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
-        raise
-    for tmp, (path, *_rest) in zip(staged, files):
+        dump_json(obj, tmp, sort_keys=sort_keys)
         os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def utc_now():

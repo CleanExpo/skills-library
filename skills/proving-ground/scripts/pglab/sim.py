@@ -116,6 +116,11 @@ class _Tables:
             weights = [float(probs[i]) for i in ids]
             source = SOURCES.index(cell["source"])
         total = sum(weights)
+        if not math.isfinite(total):
+            # The one place weights become chances. A total that is not a number would make
+            # every chance nan or 0 and the simulated figures meaningless.
+            raise ValueError(f"{W.policy_key(p, s, values)}: the option weights add up to more than "
+                             "a number can hold, so no chance can be worked out")
         if total <= 0:
             raise ValueError(f"{W.policy_key(p, s, values)}: every option has weight 0, "
                              "so this person can never leave the state")

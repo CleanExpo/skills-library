@@ -1396,6 +1396,56 @@ class AnUnusableInputStopsWithItsReasonNotATraceback(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.state, "policy.json")), "jev-ingest saved the policy")
         self.assertEqual(sorted(os.listdir(self.state)), ["jev-report.json"], "a temporary file was left behind")
 
+    def _in_process(self, fail_on, *argv):
+        """Run lab.main in this process with every save to a file named `fail_on` failing, as a
+        full disk or a lost permission would after the up-front checks passed."""
+        import contextlib
+        import io
+        from unittest import mock
+        import lab as labmod
+        from pglab import shapes as sh
+        real = sh.save
+
+        def save(path, obj, sort_keys=False):
+            if os.path.basename(path) == fail_on:
+                raise OSError(f"could not save {path}")
+            return real(path, obj, sort_keys=sort_keys)
+        out = io.StringIO()
+        with mock.patch.object(sh, "save", save), contextlib.redirect_stdout(out):
+            rc = labmod.main(list(argv))
+        return rc, out.getvalue()
+
+    def test_a_ledger_save_that_fails_after_the_run_list_never_shows_the_run_as_verified(self):
+        """Two files cannot be swapped in one step. The run list is saved first and the ledger
+        last; when the ledger save fails the command says so, and the run it listed shows only
+        as unmeasured, because readers check the list against the ledger."""
+        rc, out = self._in_process("proof.json", "ingest", "walkthrough", os.path.join(SAMPLE, "walkthrough"),
+                                   "--world", WORLD, "--state", self.state, "--commit", "c1", "--env", "e")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("NOT INGESTED", out)
+        self.assertIn("runs.json already lists run", out)
+        self.assertFalse(os.path.exists(os.path.join(self.state, "proof.json")))
+        self.assertEqual(sorted(os.listdir(self.state)), ["runs.json"], "a temporary file was left behind")
+        r = lab("cycle", WORLD, "--state", self.state, "--journeys", "50", "--commit", "c1")
+        self.assertIn(r.returncode, (0, 1), r.stdout + r.stderr)
+        with open(os.path.join(self.state, "latest.json"), encoding="utf-8") as f:
+            cycle = json.load(f)["cycle"]
+        with open(os.path.join(cycle, "run-pack.json"), encoding="utf-8") as f:
+            pk = json.load(f)
+        labels = [st["label"] for run in pk["runs"] for st in run["steps"]]
+        self.assertTrue(labels)
+        self.assertNotIn("VERIFIED", labels)
+        self.assertNotIn("RECORDED", labels)
+
+    def test_a_report_that_fails_after_the_policy_is_saved_says_the_policy_was_saved(self):
+        rc, out = self._in_process("calibration.json", "calibrate", WORLD, "--state", self.state,
+                                   "--observed", self._observed(), "--write")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("REPORT NOT SAVED", out)
+        self.assertIn("policy.json was saved", out)
+        self.assertTrue(os.path.exists(os.path.join(self.state, "policy.json")))
+        self.assertEqual(sorted(os.listdir(self.state)), ["policy.json"], "a temporary file was left behind")
+
     def test_an_observed_count_too_large_to_use_is_refused(self):
         r = lab("calibrate", WORLD, "--state", self.state, "--observed", self._observed(10 ** 400))
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
@@ -1453,6 +1503,32 @@ class ANumberInTheMapMustBeFinite(unittest.TestCase):
                 self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
                 self.assertNotIn("Traceback", r.stderr)
                 self.assertIn("weight must be a number >= 0", r.stdout)
+
+    def test_many_bounded_biases_whose_product_overflows_are_refused(self):
+        """Each number under the bound, but 26 biases of 1e12 multiply to infinity: the map check
+        refuses the state, and the simulator refuses an infinite total wherever it meets one."""
+        with open(WORLD, encoding="utf-8") as f:
+            raw = json.load(f)
+        persona = next(iter(raw["personas"].values()))
+        tags = [f"t{i}" for i in range(26)]
+        persona["fixed"] = sorted(set(persona.get("fixed", [])) | set(tags))
+        opt = next(iter(raw["states"]["S1"]["options"].values()))
+        opt["bias"] = {t: 1e12 for t in tags}
+        tmp = tempfile.mkdtemp(prefix="pg-prod-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        path = os.path.join(tmp, "world.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(raw, f)
+        r = lab("validate", path)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertIn("state S1: its weights times their biases can grow too large to add up", r.stdout)
+        # The simulator's own check, reached without the map check.
+        world = wm.compile_file(WORLD)
+        world.options[world.sidx["S1"]][0].weight = float("inf")
+        T = sim._Tables(world, {}, None, None)
+        with self.assertRaisesRegex(ValueError, "add up to more than a number can hold"):
+            T.build(0, world.sidx["S1"], 0)
 
     def test_each_non_finite_number_is_refused_by_name(self):
         tmp = tempfile.mkdtemp(prefix="pg-finite-")

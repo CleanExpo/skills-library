@@ -168,7 +168,7 @@ def cmd_cycle(a):
     with open(os.path.join(out, "summary.txt"), "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
     # Last: latest.json names this cycle only once every file in it is written.
-    shapes.publish((os.path.join(sd, "latest.json"), {"cycle": out, "generated_at": pk["generated_at"], "commit": commit}))
+    shapes.save(os.path.join(sd, "latest.json"), {"cycle": out, "generated_at": pk["generated_at"], "commit": commit})
     print("\n".join(lines))
     return 0 if bar["met"] else 1
 
@@ -210,7 +210,16 @@ def cmd_ingest(a):
         print(f"NOT INGESTED  {runs_path} is not a list of runs; fix or move it first")
         return 1
     runs = [r for r in old_runs if r["id"] != run["id"]] + [run]
-    shapes.publish((ledger_path, led, True), (runs_path, runs[-12:]))     # the ledger and its runs, or neither
+    shapes.ready_to_save(runs_path, ledger_path)
+    # The run list first, the ledger last: the ledger is the record. A run the ledger does not hold
+    # shows only as unmeasured (proof.reconcile_runs), so the list may run ahead, never the ledger.
+    shapes.save(runs_path, runs[-12:])
+    try:
+        proof.save(led, ledger_path)
+    except OSError as e:
+        print(f"NOT INGESTED  {e}; {runs_path} already lists run {run['id']}, which shows as unmeasured "
+              "until it is ingested again")
+        return 2
     tally = {}
     for st in run["steps"]:
         tally[st["result"]] = tally.get(st["result"], 0) + 1
@@ -263,6 +272,17 @@ def cmd_jev_plan(a):
     return 1 if p["problems"] else 0
 
 
+def _save_report(path, report, saved_first=None):
+    """Save a report for people after the command's main file. If it cannot be saved, say so and
+    name what was already saved; the command then exits 2, never claiming it changed nothing."""
+    try:
+        shapes.save(path, report)
+        return True
+    except OSError as e:
+        print(f"REPORT NOT SAVED  {e}" + (f"; {saved_first} was saved" if saved_first else ""))
+        return False
+
+
 def cmd_jev_ingest(a):
     w = _world(a.world)
     sd = _state_dir(a, w.product)
@@ -273,7 +293,11 @@ def cmd_jev_ingest(a):
     except (OSError, ValueError, KeyError, TypeError) as e:
         print(f"NOT INGESTED  {e}")
         return 1
-    shapes.publish((policy_path, policy), (os.path.join(sd, "jev-report.json"), report))
+    report_path = os.path.join(sd, "jev-report.json")
+    shapes.ready_to_save(policy_path, report_path)
+    shapes.save(policy_path, policy)
+    if not _save_report(report_path, report, policy_path):
+        return 2
     print(f"JEV ANSWERS  {len(report['written'])} card(s) became policy, {len(report['unstable'])} unstable "
           f"(rotations disagreed), {len(report['unavailable'])} unavailable, "
           f"{len(report['does_not_fit'])} where Jev expects something the map does not offer")
@@ -304,14 +328,15 @@ def cmd_calibrate(a):
     for g in report["groups"][:8]:
         print(f"  {g['persona']:12} {g['state']:16} n={g['n']:<5} gap {g['gap']:.2f}  "
               f"saw {g['observed']}  predicted {g['predicted']}")
-    outputs = [(os.path.join(sd, "calibration.json"), report)]
+    report_path = os.path.join(sd, "calibration.json")
+    shapes.ready_to_save(*([policy_path] if a.write else []), report_path)
     if a.write:
-        outputs.insert(0, (policy_path, cal.apply(policy, w.product, writable)))
-    shapes.publish(*outputs)     # the policy and the report, or neither
-    if a.write:
+        shapes.save(policy_path, cal.apply(policy, w.product, writable))
         print(f"  wrote {len(writable)} observed cell(s) to {policy_path}")
     else:
         print(f"  {len(writable)} group(s) have enough observations to replace a guess; add --write to apply")
+    if not _save_report(report_path, report, policy_path if a.write else None):
+        return 2
     return 0
 
 

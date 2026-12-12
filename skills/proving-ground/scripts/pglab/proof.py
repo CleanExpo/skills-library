@@ -77,7 +77,7 @@ def load(path, product=None):
 
 
 def save(led, path):
-    shapes.publish((path, led, True))
+    shapes.save(path, led, sort_keys=True)
 
 
 # ---------------------------------------------------------------- reading untrusted values

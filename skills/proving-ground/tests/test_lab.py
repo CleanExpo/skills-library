@@ -1548,8 +1548,8 @@ class AnUnusableInputStopsWithItsReasonNotATraceback(unittest.TestCase):
 class TheToolDeletesNothing(unittest.TestCase):
     """Any path the tool recorded can be swapped for someone else's file before the tool deletes
     it, so the tool deletes nothing: a failed cycle stays in a hidden folder, an old card stays on
-    disk and is simply never read. The one exception is the half-written temporary file of a save
-    in shapes.save_bytes, removed only while the name still holds the file mkstemp made."""
+    disk and is simply never read. There is no exception: a save that fails leaves its temporary
+    file and names it."""
 
     ATTRS = {"unlink", "rmdir", "rmtree", "move", "removedirs"}
     NAMES = ATTRS | {"remove"}
@@ -1565,12 +1565,6 @@ class TheToolDeletesNothing(unittest.TestCase):
                 rel = os.path.relpath(path, root)
                 with open(path, encoding="utf-8") as f:
                     tree = ast.parse(f.read(), path)
-                allowed = set()
-                if rel == os.path.join("pglab", "shapes.py"):
-                    for fn in ast.walk(tree):
-                        if isinstance(fn, ast.FunctionDef) and fn.name == "save_bytes":
-                            allowed = {n.lineno for n in ast.walk(fn) if isinstance(n, ast.Call)
-                                       and isinstance(n.func, ast.Attribute) and n.func.attr == "remove"}
                 for node in ast.walk(tree):
                     if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] in self.MODULES:
                         for alias in node.names:
@@ -1582,8 +1576,7 @@ class TheToolDeletesNothing(unittest.TestCase):
                     if isinstance(fn, ast.Attribute):
                         owner = getattr(fn.value, "id", "")
                         if fn.attr in self.ATTRS or (fn.attr == "remove" and owner == "os"):
-                            if node.lineno not in allowed:
-                                found.append(f"{rel}:{node.lineno} deletes with {fn.attr}()")
+                            found.append(f"{rel}:{node.lineno} deletes with {fn.attr}()")
                     elif isinstance(fn, ast.Name) and fn.id in self.NAMES:
                         found.append(f"{rel}:{node.lineno} deletes with {fn.id}()")
         return found
@@ -1605,12 +1598,12 @@ class TheToolDeletesNothing(unittest.TestCase):
                 self.assertTrue([o for o in self.offences(tmp) if o.startswith(f"plant{n}.py")])
         self.assertEqual(self.offences(tmp).__len__() >= len(plants), True)
 
-    def test_a_second_deletion_inside_the_save_function_is_still_caught(self):
+    def test_a_deletion_inside_the_save_function_is_caught_too(self):
         tmp = tempfile.mkdtemp(prefix="pg-guard-")
         self.addCleanup(shutil.rmtree, tmp, True)
         os.makedirs(os.path.join(tmp, "pglab"))
         with open(os.path.join(tmp, "pglab", "shapes.py"), "w", encoding="utf-8") as f:
-            f.write("import os\ndef save_bytes(p):\n    os.rmdir(p)\n")
+            f.write("import os\ndef save_bytes(p, tmp):\n    os.remove(tmp)\n")
         self.assertTrue(self.offences(tmp))
 
 
@@ -1848,6 +1841,20 @@ class KnownLimitsLeftAfterTheCleanup(unittest.TestCase):
         self.assertEqual(os.listdir(outside), [])
         with open(os.path.join(out, "plan.json"), "rb") as f:
             self.assertEqual(f.read(), plan_before, "a refused plan changed plan.json")
+
+    def test_a_save_that_fails_after_its_temporary_file_is_written_leaves_it_and_names_it(self):
+        from pglab import shapes
+        target = os.path.join(self.tmp, "z.json")
+        with mock.patch.object(os, "replace", side_effect=OSError("disk went away")):
+            with self.assertRaises(OSError) as ctx:
+                shapes.save(target, {"a": 1})
+        left = [n for n in os.listdir(self.tmp) if n.startswith(".z.json.") and n.endswith(".tmp")]
+        self.assertEqual(len(left), 1, os.listdir(self.tmp))
+        self.assertIn(os.path.join(self.tmp, left[0]), str(ctx.exception))
+        self.assertIn("temporary file left at", str(ctx.exception))
+        with open(os.path.join(self.tmp, left[0]), encoding="utf-8") as f:
+            self.assertIn('"a": 1', f.read())
+        self.assertFalse(os.path.exists(target))
 
     # 3. a killed save; the folder entry -----------------------------------------------------------
     def _old(self, path, hours=3):

@@ -148,8 +148,7 @@ not be able to mistake a simulated figure for a measured one.
 
 ## Known limits of the tool
 
-- The tool deletes nothing (a test holds it to this). The one exception is a save's own
-  half-written temporary file, removed only while its name still holds the file `mkstemp` made.
+- The tool deletes nothing, with no exception (a test holds it to this).
 - A cycle is written into a hidden folder, `cycles/.<stamp>-<seed>.partial`, and renamed to
   `cycles/<stamp>-<seed>` only when every file is in it. A cycle that fails leaves its `.partial`
   folder for a person to inspect and remove; the message names it. Anything that lists `cycles/`
@@ -158,8 +157,9 @@ not be able to mistake a simulated figure for a measured one.
   Cards from an earlier plan or map version stay on disk and are never read: the plan's globs
   match only its own folder, and `jev-ingest` counts only the cards `plan.json` lists. A card a
   person adds beside the plan's cards is likewise not read. `plan.json` is the single list.
-- A temporary file left by a save that was killed (SIGKILL, power cut) is a hidden
-  `.<name>.<random>.tmp` file beside the target. It is not removed automatically; delete it by hand.
+- A temporary file left by a save that failed or was killed (error, SIGKILL, power cut) is a hidden
+  `.<name>.<random>.tmp` file beside the target. A failed save names it in its message ("temporary
+  file left at <path>"). It is never removed automatically; delete it by hand.
 - `jev-plan` and `cycle` do not check that the `--out` or `--state` folder itself, or its parents,
   are not links, except that `journey` and `jev-plan` refuse a `--state` that is itself a link;
   only folders the tool makes inside them are checked.

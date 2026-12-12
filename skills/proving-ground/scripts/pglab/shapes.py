@@ -13,7 +13,6 @@ import hashlib
 import json
 import math
 import os
-import stat
 import tempfile
 
 
@@ -91,12 +90,12 @@ def save_bytes(path, data):
     nothing is there (mkstemp opens it O_EXCL): a fixed name such as "<path>.tmp" could already
     be a link to another file, and the save would overwrite that file. The new file then gets the
     usual mode and is moved into place in one step (os.replace), which replaces a link at the
-    target itself rather than writing through it. On any failure only the new file is removed.
+    target itself rather than writing through it. On a failure the new file is left in place and
+    named in the error: the tool deletes nothing.
     """
     ready_to_save(path)
     fd, tmp = tempfile.mkstemp(prefix=f".{os.path.basename(path)}.", suffix=".tmp",
                                dir=os.path.dirname(os.path.abspath(path)))
-    made = os.fstat(fd)
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
@@ -104,16 +103,10 @@ def save_bytes(path, data):
             os.fsync(f.fileno())           # on disk before it takes the target's name
         os.chmod(tmp, _mode_for(path))     # mkstemp makes 0600
         os.replace(tmp, path)
-    except BaseException:
-        # The one deletion in the tool (a test holds it to this line): the save's own half-written
-        # temporary file, removed only while the name still holds the very file mkstemp made.
-        try:
-            now = os.lstat(tmp)
-            if (now.st_dev, now.st_ino) == (made.st_dev, made.st_ino) and stat.S_ISREG(now.st_mode):
-                os.remove(tmp)
-        except OSError:
-            pass
-        raise
+    except OSError as e:
+        # The tool deletes nothing, so a save that fails after its temporary file exists leaves
+        # the file where it is and says where, for a person to look at and remove.
+        raise OSError(f"{e}; temporary file left at {tmp}") from e
     _sync_folder(os.path.dirname(os.path.abspath(path)))
 
 

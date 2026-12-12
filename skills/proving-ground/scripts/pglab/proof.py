@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 
 SCHEMA = "proving-ground.proof/1"
 RESULTS = ("pass", "fail", "gap", "unmeasured")
@@ -270,6 +271,17 @@ def resolve_cell(world, index, key, explicit=""):
     return guess if guess in world.cells else ""
 
 
+def refuse(st, reason):
+    """The one place a step the ledger did not take in is recorded. Its result becomes
+    unmeasured, so every reader (labels, chips, ticks, counts, events) shows what the ledger
+    holds rather than what the source file claimed; the claim is kept in `claimed`."""
+    st["admitted"] = False
+    st["claimed"] = st.get("result", "")
+    st["result"] = "unmeasured"
+    st["refused"] = reason
+    st["note"] = f"not counted: {reason}" + (f"; {st['note']}" if st.get("note") else "")
+
+
 def ingest_walkthrough(led, world, run_dir, commit, env, lane="L3"):
     """Add one walkthrough run to the ledger. Returns a run record for the pack."""
     outcomes = world.raw.get("evidence", {}).get("outcomes")
@@ -282,9 +294,9 @@ def ingest_walkthrough(led, world, run_dir, commit, env, lane="L3"):
     for st in steps:
         cell = resolve_cell(world, index, st["key"], st["cell"])
         st["cell"] = cell
-        st["admitted"] = False      # set True only once the ledger holds this step's observation
         if not cell:
             unmapped.append(st["key"])
+            refuse(st, "no matching cell in the world")
             continue
         st["admitted"] = True
         added += add(led, cell, st["result"], "run", st["at"], ref, run=run_id, commit=commit, env=env,
@@ -295,6 +307,7 @@ def ingest_walkthrough(led, world, run_dir, commit, env, lane="L3"):
 
 
 # ---------------------------------------------------------------- ingest: Playwright JSON
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")   # terminal colour codes in Playwright messages
 _PW_TRY = {"passed": "pass", "failed": "fail", "timedOut": "fail", "interrupted": "unmeasured",
            "skipped": "unmeasured"}
 
@@ -334,7 +347,7 @@ def read_playwright(report):
             for att in last.get("attachments", []) or []:
                 if str(att.get("contentType", "")).startswith("image/") and att.get("path"):
                     frame = att["path"]
-            err = (last.get("error") or {}).get("message") or ""
+            err = _ANSI.sub("", (last.get("error") or {}).get("message") or "")
             # A try with no start time takes the test's last known start time rather than being
             # dropped: dropping a failed try would leave only the pass.
             fallback = next((r.get("startTime") for r in reversed(results) if r.get("startTime")),
@@ -362,20 +375,24 @@ def ingest_playwright(led, world, report_path, run_id, commit, env, lane="L3"):
     steps = read_playwright(report)
     added, unmapped, problems = 0, [], []
     for t_index, st in enumerate(steps):
-        st["admitted"] = False      # set True only once the ledger holds this test's tries
         if not st["cell"] or st["cell"] not in world.cells:
             unmapped.append(st["key"])
             st["cell"] = ""
+            refuse(st, "no matching cell in the world")
+            continue
+        if not st["tries"]:
+            refuse(st, "the test has no tries")
             continue
         if any(not tr["at"] for tr in st["tries"]):
             # No time anywhere: none of this test's tries is counted, so a pass never stands alone.
             problems.append(f"{st['key']}: a try has no start time; none of its tries counted")
+            refuse(st, "a try has no start time")
             continue
         for tr in st["tries"]:
             added += add(led, st["cell"], tr["result"], "run", tr["at"], ref, run=run_id,
                          commit=commit, env=env, note=st["note"], lane=lane,
                          source=f"test {t_index} try {tr['n']}")
-        st["admitted"] = bool(st["tries"])
+        st["admitted"] = True
     return {"id": run_id, "kind": "playwright", "lane": lane, "commit": commit, "env": env,
             "source": report_path, "sha256": digest, "steps": steps, "added": added,
             "unmapped": unmapped, "problems": problems}

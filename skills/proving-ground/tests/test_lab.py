@@ -425,8 +425,115 @@ class OnlyAdmittedStepsAreVerified(unittest.TestCase):
     def test_the_console_asks_whether_the_step_was_taken_in(self):
         with open(os.path.join(ROOT, "assets", "lab-console.html"), encoding="utf-8") as f:
             html = f.read()
-        self.assertIn("if (!st || !st.admitted ||", html)
+        self.assertIn("st.admitted === true", html)
         self.assertIn("admitted: st.admitted", html)
+
+
+def pk_steps(case, led, run):
+    return pack.build(case.world, proof.statuses(led, "c1"), None, None, [run], commit="c1")["runs"][0]["steps"]
+
+
+class RefusedStepsAreUnmeasuredEverywhere(unittest.TestCase):
+    """A step the ledger refused carries result "unmeasured" in the data itself, so no surface
+    (pack, events, label, console chip, tick, word) can show it as a success."""
+
+    def setUp(self):
+        self.world = wm.compile_file(WORLD)
+        self.tmp = tempfile.mkdtemp(prefix="pg-refuse-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def _pw(self, mutate):
+        with open(REPORT, encoding="utf-8") as f:
+            report = json.load(f)
+        spec = report["suites"][0]["specs"][0]
+        mutate(report, spec["tests"][0])
+        path = os.path.join(self.tmp, "pw.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(report, f)
+        led = proof.new_ledger(self.world.product)
+        run = proof.ingest_playwright(led, self.world, path, "pw", "c1", "e")
+        return led, run, f"{spec.get('file') or report['suites'][0]['file']}::{spec['title']}"
+
+    def _everywhere(self, led, run, key):
+        pk = pack.build(self.world, proof.statuses(led, "c1"), None, None, [run], commit="c1")
+        st = next(x for x in pk["runs"][0]["steps"] if x["key"] == key)
+        ev = next(e for e in pack.events(pk) if e["type"] == "step" and e["key"] == key)
+        return st, ev
+
+    def assertUnmeasured(self, led, run, key):
+        st, ev = self._everywhere(led, run, key)
+        self.assertEqual((st["result"], st["label"], st["admitted"]), ("unmeasured", "UNMEASURED", False))
+        self.assertEqual((ev["result"], ev["label"], ev["admitted"]), ("unmeasured", "UNMEASURED", False))
+        self.assertTrue(ev["refused"])
+        self.assertTrue(st["refused"])
+        self.assertTrue(st["note"].startswith("not counted: "))
+
+    def test_untimed_playwright_test(self):
+        def untime(report, test):
+            report.get("stats", {}).pop("startTime", None)
+            for r in test["results"]:
+                r.pop("startTime", None)
+        led, run, key = self._pw(untime)
+        st, _ = self._everywhere(led, run, key)
+        self.assertEqual(st["claimed"], "pass")
+        self.assertUnmeasured(led, run, key)
+
+    def test_playwright_test_with_no_tries(self):
+        led, run, key = self._pw(lambda report, test: test.__setitem__("results", []))
+        self.assertUnmeasured(led, run, key)
+
+    def test_playwright_test_with_no_cell(self):
+        def uncell(report, test):
+            spec = report["suites"][0]["specs"][0]
+            spec["title"] = "no cell named here"
+            spec["tags"] = []
+            for t in spec["tests"]:
+                t["annotations"] = []
+        led, run, key = self._pw(uncell)
+        self.assertIn(key, run["unmapped"])
+        self.assertUnmeasured(led, run, key)
+
+    def test_walkthrough_step_with_no_cell(self):
+        d = os.path.join(self.tmp, "walk")
+        os.makedirs(d)
+        rec = {"step": "no-such-screen", "runId": "r1", "outcome": "PASS", "observed": 1,
+               "at": "2026-12-01T00:00:00Z"}
+        with open(os.path.join(d, "results.jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps(rec) + "\n")
+        led = proof.new_ledger(self.world.product)
+        run = proof.ingest_walkthrough(led, self.world, d, "c1", "e")
+        self.assertUnmeasured(led, run, "no-such-screen")
+
+    def test_run_saved_without_admission_record(self):
+        old = {"id": "old", "kind": "walkthrough", "lane": "L3", "commit": "c1", "env": "e", "source": "s", "sha256": "", "added": 0, "unmapped": [], "problems": [],
+               "steps": [{"key": "k", "title": "t", "outcome": "PASS", "result": "pass", "cell": "",
+                          "at": "", "ms": None, "frame": "", "note": "", "url": "",
+                          "console_errors": [], "bad_responses": []}]}
+        led = proof.new_ledger(self.world.product)
+        self.assertUnmeasured(led, old, "k")
+
+    def test_an_admitted_pass_is_untouched(self):
+        led, run, key = self._pw(lambda report, test: None)
+        st, ev = self._everywhere(led, run, key)
+        self.assertEqual((st["result"], st["label"], ev["label"]), ("pass", "VERIFIED", "VERIFIED"))
+        self.assertNotIn("refused", st)
+        failed = next(x for x in pk_steps(self, led, run) if x["result"] == "fail")
+        self.assertTrue(failed["note"])
+        self.assertNotIn("\x1b", failed["note"])
+
+    def test_the_console_shows_only_what_the_ledger_holds(self):
+        with open(os.path.join(ROOT, "assets", "lab-console.html"), encoding="utf-8") as f:
+            html = f.read()
+        self.assertIn("var shown = measured(st) ? st.result : 'unmeasured';", html)
+        self.assertIn("cls: shown,", html)
+        self.assertIn("ok: shown === 'pass'", html)
+        self.assertNotIn("cls: st.result", html)
+        self.assertNotIn("it.kind === 'run' ? cur.outcome", html)
+        self.assertNotIn("Recorded as</span>", html)
+        self.assertNotIn("Recorded runs (verified)", html)
+        self.assertIn("st.frame && measured(st)", html)
+        self.assertIn("(another commit)", html)
+        self.assertIn("after a failed try", html)
 
 
 class ConsoleIsOffline(unittest.TestCase):

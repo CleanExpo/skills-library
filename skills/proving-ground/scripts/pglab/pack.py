@@ -22,6 +22,8 @@ import json
 import os
 import shutil
 
+from . import proof as _proof
+
 SCHEMA = "proving-ground.pack/1"
 EVENT_VERSION = 1
 
@@ -112,6 +114,9 @@ def build(world, table, sim, bar, runs, label="", commit="", drift=None, world_f
                 st["persona"] = reach.get(st["cell"].split("/")[0], "") if st.get("cell") else ""
     for run in runs or []:
         for st in run["steps"]:
+            if not st.get("admitted") and st.get("result") != "unmeasured":
+                # A run saved before ingest recorded admission: nothing shows it was taken in.
+                _proof.refuse(st, "saved without a record that the ledger took it in")
             st["label"] = step_label(run, st, commit)
     counts = {}
     for c in cells.values():
@@ -148,6 +153,7 @@ def events(pack):
         for st in run["steps"]:
             out.append({"v": v, "type": "step", "run": run["id"], "lane": run["lane"], "cell": st["cell"],
                         "key": st["key"], "title": st["title"], "outcome": st["outcome"],
+                        "admitted": bool(st.get("admitted")), "refused": st.get("refused", ""),
                         "result": st["result"], "at": st["at"], "ms": st["ms"], "frame": st["frame"],
                         "label": step_label(run, st, pack["commit"])})
     if pack["sim"]:

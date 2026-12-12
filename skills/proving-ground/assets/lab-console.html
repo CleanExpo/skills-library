@@ -372,12 +372,19 @@ tr.row{cursor:pointer}tr.row:hover{background:var(--hover)}tr.row[aria-selected=
     to = S.pack.states[x.op.to];
     return to ? (to.end === 'goal' ? 'Reaches the goal: ' : 'Carries on to: ') + to.title + '.' : '';
   }
+  function measured(st) { return !!st && st.admitted === true && ['pass', 'fail', 'gap'].indexOf(st.result) >= 0; }
   function steps(it) {
     if (!it) { return []; }
     if (it.kind === 'run') {
       return it.steps.map(function (st) {
-        return { title: st.title, action: '', cls: st.result, result: st.result, admitted: st.admitted, outcome: st.outcome, cell: st.cell, frame: st.frame, note: st.note, url: st.url, ms: st.ms,
-          errs: st.console_errors || [], bad: st.bad_responses || [], ok: st.result === 'pass', key: st.key };
+        // Every chip, tick, colour and word below reads `cls`, which is the result only for a step
+        // the ledger took in; anything else shows as not measured, whatever the source file said.
+        var shown = measured(st) ? st.result : 'unmeasured';
+        var retried = shown === 'pass' && (st.tries || []).some(function (t) { return t.result === 'fail'; });
+        var other = shown !== 'unmeasured' && !(it.run.commit && it.run.commit === S.pack.commit);
+        var qual = (retried ? ' after a failed try' : '') + (other ? ' (another commit)' : '');
+        return { title: st.title, action: '', cls: shown, result: st.result, admitted: st.admitted, outcome: st.outcome, cell: st.cell, frame: st.frame, note: st.note, url: st.url, ms: st.ms,
+          errs: st.console_errors || [], bad: st.bad_responses || [], ok: shown === 'pass' && !retried, qual: qual, key: st.key };
       });
     }
     /* A simulated customer is shown as the whole lap they set out on. The scenario decides where they are stopped. */
@@ -401,9 +408,9 @@ tr.row{cursor:pointer}tr.row:hover{background:var(--hover)}tr.row[aria-selected=
   function subline(x, it) {
     if (it.kind === 'run') {
       var short = (x.note || '').slice(0, 60);
-      if (x.cls === 'pass') { return 'Completed' + (x.ms ? ' · ' + secs(x.ms) : ''); }
-      if (x.cls === 'fail') { return 'Failed · ' + short; }
-      if (x.cls === 'gap') { return 'Known gap · ' + short; }
+      if (x.cls === 'pass') { return 'Completed' + (x.qual || '') + (x.ms ? ' · ' + secs(x.ms) : ''); }
+      if (x.cls === 'fail') { return 'Failed' + (x.qual || '') + ' · ' + short; }
+      if (x.cls === 'gap') { return 'Known gap' + (x.qual || '') + ' · ' + short; }
       return 'Not measured · ' + short;
     }
     if (x.beyond) { return 'Not reached'; }
@@ -414,7 +421,7 @@ tr.row{cursor:pointer}tr.row:hover{background:var(--hover)}tr.row[aria-selected=
   }
   /* The same rule as pack.step_label, worked out here too, so a pack's own label is never trusted. */
   function stepKind(run, st) {
-    if (!st || !st.admitted || ['pass', 'fail', 'gap'].indexOf(st.result) < 0) { return 'unm'; }
+    if (!measured(st)) { return 'unm'; }
     return run && run.commit && run.commit === S.pack.commit ? 'ver' : 'rec';
   }
   function runKind(it) {
@@ -442,7 +449,7 @@ tr.row{cursor:pointer}tr.row:hover{background:var(--hover)}tr.row[aria-selected=
   }
   function evidenceFrame(cellId) {
     var hit = null;
-    (S.pack.runs || []).forEach(function (run) { run.steps.forEach(function (st) { if (st.cell === cellId && st.frame) { hit = st; } }); });
+    (S.pack.runs || []).forEach(function (run) { run.steps.forEach(function (st) { if (st.cell === cellId && st.frame && measured(st)) { hit = st; } }); });
     return hit;
   }
   function runCommand() {
@@ -477,7 +484,7 @@ tr.row{cursor:pointer}tr.row:hover{background:var(--hover)}tr.row[aria-selected=
       var o = '<option value="' + i + '"' + (i === S.item ? ' selected' : '') + '>' + esc(itemTitle(x)) + '</option>';
       if (x.kind === 'run') { runs += o; } else { sims += o; }
     });
-    h = '<div class="ph"><select class="jsel" id="journey" aria-label="Journey">' + (runs ? '<optgroup label="Recorded runs (verified)">' + runs + '</optgroup>' : '') +
+    h = '<div class="ph"><select class="jsel" id="journey" aria-label="Journey">' + (runs ? '<optgroup label="Recorded runs">' + runs + '</optgroup>' : '') +
       (sims ? '<optgroup label="Simulated customers">' + sims + '</optgroup>' : '') + '</select></div><ol class="steps">';
     st.forEach(function (x, i) {
       h += '<li><button class="st ' + esc(x.cls) + (x.beyond ? ' beyond' : '') + '" data-step="' + i + '" aria-current="' + (i === S.step) + '"><span class="ic">' + (GLYPH[x.cls] || '') + '</span><span><b>' + (i + 1) + '. ' + esc(x.title) +
@@ -552,12 +559,13 @@ tr.row{cursor:pointer}tr.row:hover{background:var(--hover)}tr.row[aria-selected=
     c = p.cells[cur.cell];
     if (it.kind === 'run') {
       chip = { pass: ['pass', '✓ Passed'], fail: ['fail', '✕ Failed'], gap: ['gap', '! Known gap'], unmeasured: ['', '? Not measured'] }[cur.cls] || ['', cur.cls];
+      chip = [chip[0], chip[1] + (cur.qual || '')];
       act = '<h3>Actual</h3><div class="box ' + (cur.cls === 'fail' ? 'fail' : cur.cls === 'gap' ? 'gap' : '') + '">' + esc(cur.note || cur.outcome) +
         (cur.errs.length ? '<div class="ref">' + cur.errs.length + ' console error(s): ' + esc(cur.errs[0]) + '</div>' : '') +
         (cur.bad.length ? '<div class="ref">' + cur.bad.length + ' failed response(s): ' + esc(cur.bad[0].status + ' ' + cur.bad[0].url) + '</div>' : '') + '</div>';
       rows = '<span>Where</span><b>' + esc(it.run.env || 'not named') + '</b><span>Commit</span><b class="mono">' + esc((it.run.commit || '').slice(0, 16)) + '</b><span>Run</span><b class="mono">' + esc(it.run.id) + '</b>' +
         (it.who ? '<span>Persona</span><b>' + esc((p.personas[it.who] || {}).label || it.who) + '</b>' : '') + (cur.ms ? '<span>Took</span><b>' + secs(cur.ms) + '</b>' : '') +
-        '<span>Recorded as</span><b class="mono">' + esc(cur.outcome) + '</b>';
+        '<span>Source file said</span><b class="mono">' + esc(cur.outcome) + '</b>';
     } else {
       chip = cur.beyond ? ['', 'Not reached'] : cur.halted ? [cur.cls === 'halt' ? 'halt' : 'stop', '■ Stopped'] : cur.status === 'proven' ? ['proven', '✓ Proven'] : cur.status === 'none' ? ['', 'No proof needed'] : ['', 'Assumed'];
       act = '<h3>Evidence</h3><div class="box ' + (cur.cls === 'fail' ? 'fail' : cur.cls === 'gap' ? 'gap' : '') + '">' +
@@ -641,7 +649,7 @@ tr.row{cursor:pointer}tr.row:hover{background:var(--hover)}tr.row[aria-selected=
   function evidenceCard() {
     var p = S.pack, B = S.base, total = 0, h;
     ORDER.forEach(function (k) { total += p.counts[k] || 0; });
-    h = '<div class="tcard"><div class="head"><h2 class="k">Evidence by cell</h2>' + label('ver') + '</div><div class="big">' + (p.counts.proven || 0) + '<span class="dim" style="font-size:15px"> of ' + total + ' proven</span>' +
+    h = '<div class="tcard"><div class="head"><h2 class="k">Evidence by cell</h2></div><div class="big">' + (p.counts.proven || 0) + '<span class="dim" style="font-size:15px"> of ' + total + ' proven</span> ' + label('ver') +
       delta(p.counts.proven || 0, B ? (B.counts.proven || 0) : null) + '</div><div class="stack">';
     ORDER.forEach(function (k) { if (p.counts[k]) { h += '<i class="' + k + '" style="width:' + (100 * p.counts[k] / total) + '%" title="' + p.counts[k] + ' ' + k + '"></i>'; } });
     h += '</div><div class="legend">';
@@ -698,7 +706,7 @@ tr.row{cursor:pointer}tr.row:hover{background:var(--hover)}tr.row[aria-selected=
     list.forEach(function (it, n) {
       if (solo >= 0 && n !== solo) { return; }
       var st = steps(it), i = st.length ? S.wallTick % st.length : 0, cur = st[i];
-      var word = !cur ? '' : it.kind === 'run' ? cur.outcome : cur.halted ? 'stopped' : cur.beyond ? 'not reached' : cur.status === 'none' ? 'leaves' : cur.status;
+      var word = !cur ? '' : it.kind === 'run' ? ({ pass: 'passed', fail: 'failed', gap: 'known gap' }[cur.cls] || 'not measured') + (cur.qual || '') : cur.halted ? 'stopped' : cur.beyond ? 'not reached' : cur.status === 'none' ? 'leaves' : cur.status;
       h += '<div class="tile"><div class="hd"><span class="pill">' + (n + 1) + '</span><b>' + esc(itemTitle(it)) + '</b>' + label(it.kind === 'run' ? runKind(it) : 'sim') + '</div>';
       if (it.kind === 'run' && cur && cur.frame) { h += '<div class="bd"><img alt="" src="' + esc(src(cur.frame)) + '"></div>'; }
       else { h += '<div class="bd sim"><b>' + esc(cur ? cur.title : 'No steps') + '</b><div class="mini">' + st.map(function (x, k) { return '<i class="' + esc(x.cls) + (x.beyond ? ' beyond' : '') + (k === i ? ' on' : '') + '"></i>'; }).join('') + '</div></div>'; }

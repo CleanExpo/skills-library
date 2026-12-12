@@ -120,7 +120,7 @@ time: claim the product on the board before a cycle.
 | `proof.json` | the ledger |
 | `policy.json` | behaviour cells from Jev or observation, each with its source |
 | `runs.json` | the last 12 ingested runs, step by step, for the console |
-| `cycles/<stamp>-<seed>/` | one folder per cycle: `summary.txt`, `sim.json`, `run-pack.json`, `events.jsonl`, `console.html`, `frames/` |
+| `cycles/<stamp>-<seed>/` | one folder per cycle (a second cycle in the same second gets -2, -3): `summary.txt`, `sim.json`, `run-pack.json`, `events.jsonl`, `console.html`, `frames/` |
 | `latest.json` | pointer to the newest cycle |
 
 ## The run pack and the event stream

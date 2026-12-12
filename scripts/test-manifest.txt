@@ -265,6 +265,7 @@ run tests/test_supabase_gate_wrapped_scripts.py
 run  tests/test_find_cred.py
 run  tests/test_context_entrypoint.py
 run  tests/test_bin_secret_free_argv.py
+run  tests/test_model_switch_guard.py
 run  tests/test_enable_artlist.py
 run  tests/test_lane_status_key_source.py
 run  tests/test_nexus_scientific_refresh.py

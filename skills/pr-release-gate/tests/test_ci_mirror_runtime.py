@@ -366,6 +366,61 @@ def _repo_with_workflow(d: Path, run: str) -> Path:
     return d
 
 
+class HiddenPathToolTests(unittest.TestCase):
+    """UNI-3886. The seal drops a PATH tool whose real target is in a hidden home folder (a
+    `~/.local/bin/pwsh` linking into `~/.local/share/powershell`). Four times a step then failed
+    with a misleading message. The seal must name what it hides. These call the opener
+    directly, so they need no sandbox and run on every host that can make a link."""
+
+    def setUp(self):
+        base = Path(os.path.realpath(tempfile.mkdtemp()))
+        self.addCleanup(shutil.rmtree, base, True)
+        self.home = base / "home"
+        self.bin = self.home / ".local" / "bin"
+        self.bin.mkdir(parents=True)
+
+    def _link(self, name: str, target: Path) -> Path:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.exists():
+            target.write_text("#!/bin/sh\necho installed\n")
+        link = self.bin / name
+        try:
+            link.symlink_to(target)
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f"this host cannot make links: {exc}")
+        return link
+
+    def _open(self, *open_first: Path) -> "mirror._Opened":
+        opened = mirror._Opened(str(self.home))
+        for folder in open_first:
+            opened.add(folder)
+            opened.toolchains.add(os.path.realpath(folder))
+        mirror._open_path_folder(opened, str(self.bin))
+        return opened
+
+    def test_a_link_into_a_hidden_home_folder_is_named(self):
+        target = self.home / ".local" / "share" / "powershell" / "7.6.6" / "pwsh"
+        link = self._link("pwsh", target)
+        opened = self._open()
+        self.assertEqual(opened.hidden, [(str(link), os.path.realpath(target))])
+        self.assertNotIn(str(link), opened.files)
+
+    def test_a_link_into_an_open_toolchain_folder_is_not_named(self):
+        # the control: the same link, once its target is under an open folder, is open
+        opt = self.home / ".local" / "opt"
+        link = self._link("pwsh", opt / "powershell" / "pwsh")
+        opened = self._open(opt)
+        self.assertEqual(opened.hidden, [])
+        self.assertIn(str(link), opened.files)
+
+    def test_a_compiled_program_beside_the_entry_is_not_named(self):
+        program = self.bin / "installed-tool"
+        program.write_bytes(mirror.MACH_O[0] + b"\0" * 16)
+        opened = self._open()
+        self.assertEqual(opened.hidden, [])
+        self.assertIn(str(program), opened.files)
+
+
 @unittest.skipUnless(sys.platform == "darwin", "the seal is macOS sandbox-exec; elsewhere the "
                                                "mirror says not-sealed and only GitHub proves it")
 class AccountFileSealTests(unittest.TestCase):
@@ -458,6 +513,31 @@ class AccountFileSealTests(unittest.TestCase):
         root = self._root("cat f && git rev-parse HEAD && tool", at=self.home / "code" / "repo")
         code, report, printed = self._mirror(root, path_prefix=str(tools))
         self.assertEqual((code, report["verdict"]), (0, "PASS"), self._step(report)["detail"])
+
+    def test_the_whole_mirror_names_a_path_tool_the_seal_hides(self):
+        # UNI-3886 end to end on macOS: a tool linked into a hidden home folder is printed and
+        # recorded, and the run still passes (naming it changes no exit code)
+        tools = self.home / ".local" / "bin"
+        tools.mkdir(parents=True)
+        hidden = self.home / ".local" / "share" / "vendor" / "run"
+        hidden.parent.mkdir(parents=True)
+        hidden.write_text("#!/bin/sh\necho hidden\n")
+        hidden.chmod(0o755)
+        (tools / "vendor-tool").symlink_to(hidden)
+        root = self._root("cat f", at=self.home / "code" / "repo")
+        code, report, printed = self._mirror(root, path_prefix=str(tools))
+        target = os.path.realpath(hidden)
+        self.assertEqual((code, report["verdict"]), (0, "PASS"), printed)
+        self.assertIn([str(tools / "vendor-tool"), target],
+                      report["account_files"]["path_tools_hidden"])
+        self.assertIn(f"seal: PATH tool hidden from steps: vendor-tool -> {target}", printed)
+
+    def test_the_whole_mirror_names_nothing_when_no_path_tool_is_hidden(self):
+        # the control: the same run with no hidden tool records an empty list and prints no line
+        code, report, printed = self._mirror(self._root("cat f"))
+        self.assertEqual((code, report["verdict"]), (0, "PASS"), printed)
+        self.assertEqual(report["account_files"]["path_tools_hidden"], [])
+        self.assertNotIn("seal: PATH tool hidden", printed)
 
     def test_a_python_venv_on_path_under_the_home_stays_that_venv(self):
         # hide its pyvenv.cfg and the same python3 silently becomes the system one

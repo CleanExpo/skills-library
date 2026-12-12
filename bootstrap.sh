@@ -142,6 +142,12 @@ step python3 "$DEST/scripts/install-model-switch-hooks.py"
 # a positive control so a blocked network cannot masquerade as "private, all good".
 step python3 "$DEST/scripts/install-repo-visibility-guard.py"
 
+# Codex standalone updater, report only (UNI-3934). `codex update` refuses on the standalone layout, so a new
+# release (and its new models) stays hidden until someone updates by hand. --check writes nothing and exits 3
+# (declined, never a failure) on a machine without that layout or without GitHub. To update: run the script
+# without --check; to undo: --rollback.
+step python3 "$DEST/scripts/update-codex-standalone.py" --check
+
 # Parse guard — reports a file left unparseable by a scripted edit, immediately.
 # 2026-09-16: one script applied 66 mechanical lint fixes and left 14 files
 # syntactically invalid; nothing said so until a ruff run minutes later, and it

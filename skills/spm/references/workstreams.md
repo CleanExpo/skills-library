@@ -1,5 +1,12 @@
 # Workstreams: how /spm runs large work
 
+## Contents
+- [1. The lead manages; it does not build](#1-the-lead-manages-it-does-not-build)
+- [2. One task folder per deliverable, written only by the lead](#2-one-task-folder-per-deliverable-written-only-by-the-lead)
+- [3. The needs-you list: the only asks sent to Phill](#3-the-needs-you-list-the-only-asks-sent-to-phill)
+- [4. Failures go back to the owner](#4-failures-go-back-to-the-owner)
+- [5. Gates that still bind](#5-gates-that-still-bind)
+
 Phill approved this on 12/12/2026 (UNI-3916). The lesson behind it: in the session that proposed
 it, the lead did the coding, the reviews and the release steps itself across 16 review rounds, and
 lost both speed and context. Use this for any Full-spec job with more than one deliverable, or any

@@ -304,7 +304,8 @@ class CodexPreflightOnWindows(unittest.TestCase):
                          ["node", "git"])
 
     @unittest.skipUnless(sys.platform == "win32" and shutil.which("powershell")
-                         and shutil.which("node"), "real PowerShell and Node only")
+                         and all(shutil.which(t) for t in ir.CODEX_PREFLIGHT_TOOLS),
+                         "real PowerShell and every preflight tool only")
     def test_the_powershell_line_really_makes_the_files(self):
         prompt = ir._preflight_prompt("real01", platform="win32")
         command = prompt.split("\n\n")[1]
@@ -316,7 +317,9 @@ class CodexPreflightOnWindows(unittest.TestCase):
             self.assertTrue((root / "preflight-real01").is_dir())
             self.assertTrue([p for p in root.iterdir() if p.name.startswith("node-")])
             listed = ir._preflight_tool_names((root / "tools-real01.txt").read_text(), "win32")
-            self.assertIn("node", listed)
+            # Every tool, as the real preflight demands: a list with node alone would pass a
+            # looser check while the preflight refuses (discovery review of b4ec0cbd, P2).
+            self.assertEqual(sorted(listed), sorted(ir.CODEX_PREFLIGHT_TOOLS))
 
 
 if __name__ == "__main__":

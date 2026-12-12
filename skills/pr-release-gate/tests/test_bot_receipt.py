@@ -459,9 +459,6 @@ class CapRowRetriesAfterALaneFix(RealRepoCase):
         row = self.cap_row("h")
         with mock.patch.object(bot, "lane_version", return_value=None):
             self.assertTrue(bot.settled(row, "h"))
-        no_stored = self.cap_row("h", version=None)
-        with mock.patch.object(bot, "lane_version", return_value=self.B):
-            self.assertTrue(bot.settled(no_stored, "h"), "a row with no stored version is final as before")
 
     def test_the_failure_cap_writes_the_lane_version_and_a_fix_earns_a_fresh_set(self):
         head = self.branch("dependabot/a", wf(NEW))
@@ -479,6 +476,47 @@ class CapRowRetriesAfterALaneFix(RealRepoCase):
         self.assertEqual(again, "failed", why)
         self.assertIn("attempt 1 of 3", why)
         self.assertEqual(gate.call_count, 4)
+
+    def test_legacy_cap_row_without_a_version_is_not_settled_and_counts_no_failures(self):
+        row = self.cap_row("h", version=None)
+        for now in (self.A, None):
+            with mock.patch.object(bot, "lane_version", return_value=now):
+                self.assertFalse(bot.settled(row, "h"))
+        self.assertEqual(bot.failed_attempts(row, "h"), 0)
+
+    def test_legacy_findings_row_without_a_version_stays_settled(self):
+        row = {"head": "h", "result": "needs-person", "at": "t",
+               "reason": "reviewer codex FAIL, 1 blocking: pin is a tag"}
+        with mock.patch.object(bot, "lane_version", return_value=self.A):
+            self.assertTrue(bot.settled(row, "h"))
+
+    def test_legacy_cap_row_gets_one_fresh_set_then_a_versioned_row_that_settles(self):
+        head = self.branch("dependabot/a", wf(NEW))
+        bot.STATE.mkdir(parents=True, exist_ok=True)
+        (bot.STATE / "attempts.json").write_text(json.dumps({"o/r#7": self.cap_row(head, version=None)}))
+        with mock.patch.object(bot, "lane_version", return_value=self.A), \
+                mock.patch.object(bot, "_run_gate", return_value=("failed", "lane down")) as gate, \
+                mock.patch.object(bot, "board_card", return_value=(True, "board stub")):
+            results = [self.run_lane(head)[0] for _ in range(4)]
+            row = json.loads((bot.STATE / "attempts.json").read_text())["o/r#7"]
+        self.assertEqual(results, ["failed", "failed", "needs-person", "done-before"])
+        self.assertEqual(gate.call_count, 3)
+        self.assertEqual(row["lane_version"], self.A)
+        with mock.patch.object(bot, "lane_version", return_value=self.A):
+            self.assertTrue(bot.settled(row, head))
+
+    def test_cap_row_written_while_git_could_not_say_is_final_not_legacy(self):
+        # Otherwise a machine that cannot read the version would retry the head forever.
+        head = self.branch("dependabot/a", wf(NEW))
+        with mock.patch.object(bot, "lane_version", return_value=None), \
+                mock.patch.object(bot, "_run_gate", return_value=("failed", "lane down")) as gate, \
+                mock.patch.object(bot, "board_card", return_value=(True, "board stub")):
+            results = [self.run_lane(head)[0] for _ in range(5)]
+            row = json.loads((bot.STATE / "attempts.json").read_text())["o/r#7"]
+        self.assertEqual(results, ["failed", "failed", "needs-person", "done-before", "done-before"])
+        self.assertEqual(gate.call_count, 3)
+        self.assertIn("lane_version", row)
+        self.assertIsNone(row["lane_version"])
 
     def test_a_reviewer_verdict_row_carries_no_lane_version(self):
         head = self.branch("dependabot/a", wf(NEW))

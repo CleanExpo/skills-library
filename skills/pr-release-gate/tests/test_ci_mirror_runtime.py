@@ -6,6 +6,7 @@ packages. Pi-Dev-Ops pins 3.12 in ci.yml and 3.11 in smoke_test.yml.
 import os
 import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -519,6 +520,55 @@ class AccountFileSealTests(unittest.TestCase):
         code, report, printed = self._mirror(self._root("installed-echo ok"),
                                              path_prefix=str(tools))
         self.assertEqual((code, report["verdict"]), (0, "PASS"), self._step(report)["detail"])
+
+    # A compiled program installed under the home loads its libraries from beside it, as a
+    # database client in ~/.local/bin loads ~/.local/lib through @loader_path/../lib. On
+    # 12/12/2026 the seal opened the program and not its library, so dyld said "no such file"
+    # and every RestoreAssist run that needed the client failed the mirror, not GitHub.
+
+    def _linked_tool(self, install_name: str, rpath: str = "") -> Path:
+        """A stand-in for such a client: bin/probe-tool loading lib/libprobe.1.dylib, which is
+        a link to the versioned file, as installed libraries are."""
+        cc = shutil.which("cc")
+        if not cc:
+            self.skipTest("no C compiler to build the stand-in program")
+        lib = self.home / ".local" / "lib"
+        tools = self.home / ".local" / "bin"
+        lib.mkdir(parents=True, exist_ok=True)
+        tools.mkdir(parents=True, exist_ok=True)
+        (self.base / "probe.c").write_text("int probe(void) { return 7; }\n")
+        (self.base / "main.c").write_text('#include <stdio.h>\nint probe(void);\n'
+                                          'int main(void) { printf("probe %d\\n", probe()); '
+                                          'return 0; }\n')
+        real = lib / "libprobe.1.0.dylib"
+        subprocess.run([cc, "-dynamiclib", "-o", str(real), "-install_name", install_name,
+                        str(self.base / "probe.c")], check=True)
+        (lib / "libprobe.1.dylib").symlink_to(real.name)
+        (lib / "secret.txt").write_text("installed")  # a sibling that must stay hidden
+        extra = ["-Wl,-rpath," + rpath] if rpath else []
+        subprocess.run([cc, "-o", str(tools / "probe-tool"), str(self.base / "main.c"),
+                        str(lib / "libprobe.1.dylib"), *extra], check=True)
+        return tools
+
+    def test_a_compiled_program_loads_its_library_from_a_sibling_lib_folder(self):
+        tools = self._linked_tool("@loader_path/../lib/libprobe.1.dylib")
+        code, report, printed = self._mirror(self._root("probe-tool"), path_prefix=str(tools))
+        self.assertEqual((code, report["verdict"]), (0, "PASS"), self._step(report)["detail"])
+        self.assertEqual(report["account_files"]["status"], "sealed")
+
+    def test_a_compiled_program_finds_its_library_through_its_rpath(self):
+        tools = self._linked_tool("@rpath/libprobe.1.dylib", rpath="@loader_path/../lib")
+        code, report, printed = self._mirror(self._root("probe-tool"), path_prefix=str(tools))
+        self.assertEqual((code, report["verdict"]), (0, "PASS"), self._step(report)["detail"])
+
+    def test_opening_a_program_s_library_leaves_the_rest_of_its_folder_hidden(self):
+        tools = self._linked_tool("@loader_path/../lib/libprobe.1.dylib")
+        secret = self.home / ".local" / "lib" / "secret.txt"
+        status, detail = self._ran(self._root(f"probe-tool && {self._read(secret)}"),
+                                   path_prefix=str(tools))
+        self.assertEqual(status, "FAIL", detail)
+        self.assertIn("probe 7", detail)  # the program ran; only the sibling was refused
+        self.assertIn("FileNotFoundError", detail)
 
     def test_a_toolchain_that_is_itself_a_shortcut_still_runs(self):
         # the Mini keeps whole toolchains on another volume behind a link in the home

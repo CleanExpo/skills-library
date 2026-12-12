@@ -615,6 +615,16 @@ class SourceFilesAreUntrusted(unittest.TestCase):
                 go()
             self.assertEqual(led["observations"], [], repr(bad))
 
+    def test_a_line_that_is_not_json_refuses_the_run(self):
+        d = tempfile.mkdtemp(dir=self.tmp)
+        with open(os.path.join(d, "results.jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps(self._line()) + "\n")
+            f.write('{"step": "S1", "runId": "r1", "outcome": "FAIL", "at": "2026-12-02T00:0\n')
+        led = proof.new_ledger(self.world.product)
+        with self.assertRaises(proof.LedgerError):
+            proof.ingest_walkthrough(led, self.world, d, "c1", "e")
+        self.assertEqual(led["observations"], [])
+
     def test_an_unreadable_pass_is_dropped_and_the_rest_kept(self):
         led, go = self._walk(self._line(step="S2"), self._line(runId=""))
         run = go()
@@ -633,12 +643,38 @@ class SourceFilesAreUntrusted(unittest.TestCase):
     def test_odd_types_in_a_playwright_report_do_not_crash(self):
         def bad(report):
             t = report["suites"][0]["specs"][0]["tests"][0]
-            t["results"][0]["status"] = ["passed"]
             t["annotations"] = "cell"
             report["stats"] = []
-            report["suites"].append(5)
         led, run = self._pw(bad)
         proof.statuses(led, "c1")
+
+    def test_an_entry_that_is_not_a_test_record_refuses_the_report(self):
+        for where in ("suites", "specs", "tests", "results"):
+            def bad(report, where=where):
+                spec = report["suites"][0]["specs"][0]
+                target = {"suites": report["suites"], "specs": report["suites"][0]["specs"],
+                          "tests": spec["tests"], "results": spec["tests"][0]["results"]}[where]
+                target.append("failed")
+            with self.assertRaises(proof.LedgerError, msg=where):
+                self._pw(bad)
+
+    def test_a_try_status_playwright_never_writes_refuses_the_report(self):
+        for status in (["passed"], "crashed", None, 1):
+            def bad(report, status=status):
+                report["suites"][0]["specs"][0]["tests"][0]["results"][0]["status"] = status
+            with self.assertRaises(proof.LedgerError, msg=repr(status)):
+                self._pw(bad)
+
+    def test_a_timeless_test_that_failed_refuses_the_report(self):
+        def bad(report):
+            report.get("stats", {}).pop("startTime", None)
+            for r in report["suites"][0]["specs"][1]["tests"][0]["results"]:
+                r.pop("startTime", None)
+        with open(REPORT, encoding="utf-8") as f:
+            spec = json.load(f)["suites"][0]["specs"][1]
+        self.assertIn("failed", [r["status"] for r in spec["tests"][0]["results"]])
+        with self.assertRaises(proof.LedgerError):
+            self._pw(bad)
 
     def test_a_test_marked_expected_to_fail(self):
         def mark(report):

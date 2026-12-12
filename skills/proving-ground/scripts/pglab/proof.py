@@ -286,6 +286,7 @@ def read_walkthrough(run_dir, outcomes=None):
             rec = json.loads(line)
         except ValueError:
             problems.append(f"line {n}: not JSON")
+            unsafe.append(n)    # cannot tell what it recorded, so it could be a failure
             continue
         outcome = rec.get("outcome") if isinstance(rec, dict) else None
         if isinstance(rec, dict) and _text(rec.get("step")):
@@ -393,12 +394,25 @@ _PW_TRY = {"passed": "pass", "failed": "fail", "timedOut": "fail", "interrupted"
            "skipped": "unmeasured"}
 
 
-def _walk_suites(suites, trail=()):
-    for s in _items(suites):
+def _entries(x, bad):
+    """The entries of a list that must hold objects. Anything else found where results are kept
+    is noted in `bad`, because what it held cannot be known and could be a failure."""
+    if x is None:
+        return []
+    if not isinstance(x, list):
+        bad.append(type(x).__name__)
+        return []
+    out = [d for d in x if isinstance(d, dict)]
+    bad.extend(type(d).__name__ for d in x if not isinstance(d, dict))
+    return out
+
+
+def _walk_suites(suites, bad, trail=()):
+    for s in _entries(suites, bad):
         here = trail + (_text(s.get("title")),)
-        for spec in _items(s.get("specs")):
+        for spec in _entries(s.get("specs"), bad):
             yield here, spec, _text(s.get("file")) or _text(spec.get("file"))
-        for item in _walk_suites(s.get("suites"), here):
+        for item in _walk_suites(s.get("suites"), bad, here):
             yield item
 
 
@@ -414,7 +428,7 @@ def _try_result(status, expected):
     return "unmeasured"
 
 
-def read_playwright(report):
+def read_playwright(report, bad=None):
     """Flatten a Playwright JSON-reporter report into step records, one per test.
 
     A test names its cell with an annotation {type: "cell", description: "state/option"} or a
@@ -422,12 +436,13 @@ def read_playwright(report):
     is kept in `tries`, so a test that failed and then passed on retry is recorded as both.
     """
     steps = []
+    bad = [] if bad is None else bad
     report = _obj(report)
-    for _trail, spec, file in _walk_suites(report.get("suites")):
+    for _trail, spec, file in _walk_suites(report.get("suites"), bad):
         title = _text(spec.get("title"))
         tags = spec.get("tags") if isinstance(spec.get("tags"), list) else []
         words = title.split() + [t for t in tags if isinstance(t, str)]
-        for t in _items(spec.get("tests")):
+        for t in _entries(spec.get("tests"), bad):
             cell = ""
             for a in _items(t.get("annotations")):
                 if a.get("type") == "cell" and _text(a.get("description")):
@@ -436,7 +451,9 @@ def read_playwright(report):
                 word = word.lstrip("@")
                 if not cell and word.startswith("cell:"):
                     cell = word[len("cell:"):]
-            results = _items(t.get("results"))
+            results = _entries(t.get("results"), bad)
+            bad.extend(f"status {r.get('status')!r}" for r in results
+                       if not isinstance(r.get("status"), str) or r.get("status") not in _PW_TRY)
             last = results[-1] if results else {}
             frame = ""
             for att in _items(last.get("attachments")):
@@ -471,7 +488,17 @@ def ingest_playwright(led, world, report_path, run_id, commit, env, lane="L3"):
         raise LedgerError("a Playwright report must be a JSON object")
     digest = hashlib.sha256(blob).hexdigest()
     ref = f"{report_path} sha256:{digest}"
-    steps = read_playwright(report)
+    bad = []
+    steps = read_playwright(report, bad)
+    if bad:
+        raise LedgerError(f"the report holds {len(bad)} entr(ies) that are not test records "
+                          f"({', '.join(sorted(set(bad)))}); they could record failures, so nothing ingested")
+    hidden = [st["key"] for st in steps if st["cell"] in world.cells and st["tries"]
+              and any(not tr["at"] for tr in st["tries"])
+              and any(tr["result"] in ("fail", "gap") for tr in st["tries"])]
+    if hidden:
+        raise LedgerError(f"{len(hidden)} test(s) recorded a failure but have no start time, so the "
+                          f"failure cannot be placed in time ({', '.join(hidden[:5])}); nothing ingested")
     added, unmapped, problems = 0, [], []
     for t_index, st in enumerate(steps):
         if not st["cell"] or st["cell"] not in world.cells:

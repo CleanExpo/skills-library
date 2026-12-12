@@ -38,8 +38,10 @@ marks a pass after a failed try and a result from another commit in the step's o
 
 Source files are untrusted. Every value read from one is type-checked (`_text`, `_items`,
 `_whole`, `_when` in proof.py), and every observation needs an ISO 8601 time; observations are
-ordered by real time, not text. A walkthrough line that cannot be read and could record a
-failure or gap refuses the whole run; an unreadable PASS line is only dropped. A document
+ordered by real time, not text. A walkthrough line that cannot be read (including a line that is
+not JSON) and could record a failure or gap refuses the whole run; an unreadable PASS line is only dropped.
+A Playwright report is refused whole when it holds an entry that is not a test record, a try
+status Playwright never writes, or a test that recorded a failure but has no start time. A document
 records file is all or nothing and every cell must be on the map. A Playwright test marked
 expected to fail (`test.fail()`) records a failing try as a known gap and a passing try as
 unmeasured. A file in a shape the readers do not expect is refused before the ledger is written. The console page makes no network

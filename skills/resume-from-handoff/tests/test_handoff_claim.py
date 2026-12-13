@@ -838,38 +838,48 @@ class HandoffClaimRound2(unittest.TestCase):
         self.assertIn("session A", out)
         self.assertEqual(self.assert_readable()["session_id"], "A")
 
-    def test_uni3942_stale_temps_of_this_handoff_only_are_collected(self):
-        old = time.time() - 120
+    def test_uni3942_stale_crash_leftover_is_never_deleted(self):
+        # Documented limit (UNI-3942 round 3): the tool deletes nothing it did not create in
+        # the same call, so a dead writer's temp stays until removed by hand.
+        old = time.time() - 3600
         reserved = self.dir / TMP_DIR
         reserved.mkdir(mode=0o700)
-        inside = {
-            "own_stale": "handoff-1.md.0123456789abcdef.tmp",
-            "own_fresh": "handoff-1.md.fedcba9876543210.tmp",
-            "other_handoff": "other.md.0123456789abcdef.tmp",
-            "longer_name": "handoff-1.md.x.0123456789abcdef.tmp",
+        files = {
+            reserved / "handoff-1.md.0123456789abcdef.tmp": "own stale temp",
+            reserved / "other.md.0123456789abcdef.tmp": "other handoff temp",
+            self.dir / ".handoff-1.md.claim-tmp-0123456789abcdef.tmp": "round-2 shape",
+            self.dir / ".claim-abcdefgh": "round-1 shape",
         }
-        outside = {  # shaped like this or earlier temp names, but outside the reserved folder
-            "old_prefix": ".claim-abcdefgh",
-            "round2_name": ".handoff-1.md.claim-tmp-0123456789abcdef.tmp",
-            "beside_name": "handoff-1.md.0123456789abcdef.tmp",
-            "not_a_temp": "notes.txt",
-        }
-        for folder, names in ((reserved, inside), (self.dir, outside)):
-            for key, name in names.items():
-                path = folder / name
-                path.write_text(key)
-                if key != "own_fresh":
-                    os.utime(path, (old, old))
-        own_dir = reserved / "handoff-1.md.aaaaaaaaaaaaaaaa.tmp"  # matching name, not a file
-        own_dir.mkdir()
-        os.utime(own_dir, (old, old))
+        for path, text in files.items():
+            path.write_text(text)
+            os.utime(path, (old, old))
+        before = sorted(self.listing()), sorted(p.name for p in reserved.iterdir())
         self.assertEqual(hc.acquire(self.h, "A", hostname="mini", now=T0)[0], "CLAIMED")
-        self.assertFalse((reserved / inside["own_stale"]).exists())
-        self.assertTrue(own_dir.is_dir())
-        for folder, names in ((reserved, inside), (self.dir, outside)):
-            for key, name in names.items():
-                if key != "own_stale":
-                    self.assertEqual((folder / name).read_text(), key, key)
+        self.assertEqual(hc.acquire(self.h, "A", hostname="mini", now=T0 + timedelta(minutes=5))[0],
+                         "RENEWED")
+        for path, text in files.items():
+            self.assertEqual(path.read_text(), text, path.name)
+        self.assertEqual(sorted(p.name for p in reserved.iterdir()), before[1])
+        self.assertEqual(sorted(self.listing()), sorted(before[0] + ["handoff-1.md.claim.json",
+                                                                     "handoff-1.md.claim.lock"]))
+
+    def test_uni3942_case_variant_reserved_folder_never_loses_a_handoff(self):
+        # Review round-2 reproduction: on a case-insensitive volume .HANDOFF-CLAIM-TMP is the
+        # reserved folder; a handoff inside it must survive another handoff's acquire.
+        job = self.dir / "job.md"
+        job.write_text("# job\n")
+        variant = self.dir / TMP_DIR.upper()
+        variant.mkdir(mode=0o700)
+        if not (self.dir / TMP_DIR).exists() or not os.path.samefile(variant, self.dir / TMP_DIR):
+            self.skipTest("volume is case-sensitive: .HANDOFF-CLAIM-TMP is not the reserved folder")
+        inner = variant / "job.md.0123456789abcdef.tmp"
+        inner.write_bytes(b"# separate handoff B\n")
+        os.utime(inner, (1, 1))
+        self.assertEqual(hc.acquire(str(inner), "B", hostname="pc", now=T0)[0], "CLAIMED")
+        self.assertEqual(hc.acquire(str(job), "A", hostname="mini", now=T0)[0], "CLAIMED")
+        self.assertEqual(inner.read_bytes(), b"# separate handoff B\n")
+        self.assertEqual(hc.release(str(inner), "B", now=T0)[0], "RELEASED")
+        self.assertEqual(hc.release(str(job), "A", now=T0)[0], "RELEASED")
 
     def test_uni3942_collection_never_deletes_a_handoff_named_like_a_temp(self):
         # Review reproduction: a handoff whose name has the round-2 temp shape, 120 s old.
@@ -909,20 +919,6 @@ class HandoffClaimRound2(unittest.TestCase):
         self.assertIn(TMP_DIR, ctx.exception.message)
         self.assertEqual(reserved.read_text(), "not a folder")
         self.assertFalse(self.sidecar.exists())
-
-    def test_uni3942_handoff_inside_the_reserved_temp_folder_is_refused(self):
-        reserved = self.dir / TMP_DIR
-        reserved.mkdir(mode=0o700)
-        inner = reserved / "x.md"
-        inner.write_text("# x\n")
-        for call in (lambda: hc.acquire(str(inner), "A", hostname="mini", now=T0),
-                     lambda: hc.release(str(inner), "A", now=T0),
-                     lambda: hc.status(str(inner))):
-            with self.assertRaises(hc.ClaimError) as ctx:
-                call()
-            self.assertEqual(ctx.exception.code, 3)
-            self.assertIn("reserved", ctx.exception.message)
-        self.assertEqual(sorted(p.name for p in reserved.iterdir()), ["x.md"])
 
     def test_uni3942_reserved_temp_folder_is_private(self):
         hc.acquire(self.h, "A", hostname="mini", now=T0)

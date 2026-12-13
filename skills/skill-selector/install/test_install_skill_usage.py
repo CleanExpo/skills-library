@@ -445,7 +445,7 @@ class TestSlowProbe(Fixture):
             limits.append(kwargs.get("timeout"))
             return real_run(*args, **{**kwargs, "timeout": HANG})
 
-        fresh = load(self.home)  # without the per-event limits above
+        fresh = load()  # without the per-event limits above; setUp has moved both home names
         with mock.patch.object(subprocess, "run", spy):
             self.assertTrue(fresh.run_hook(fresh.resolve_hook(None), "InstallProbe", "limit-1"))
         self.assertGreaterEqual(limits[0], 60, "a loaded runner has taken over 10 s to run the probe")

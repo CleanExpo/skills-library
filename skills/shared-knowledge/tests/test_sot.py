@@ -613,6 +613,50 @@ def test_kind_decisions_refuse_without_a_terminal_or_for_an_unknown_kind(tmp):
     assert st["j" * 16] == "rejected" and "Proxy taken as proof" not in sk(tmp), st
 
 
+CLAIM = "claim a job (status doing + claimed_by)"
+
+
+def _reviewer_ctx(tmp, **over):
+    ops = setup(tmp)
+    open(os.path.join(ops, "SHARED-KNOWLEDGE.md"), "w").write("## HARD RULE - Phill: x\nFounder rule text.\n")
+    json.dump({"jobs": [{"id": "J1", "title": "T", "status": "doing", "claimed_by": "Test", "assigned_to": "Test"}]},
+              open(os.path.join(ops, "jobs.json"), "w"))
+    return json.loads(hook(tmp, "start", "", **over).stdout)["hookSpecificOutput"]["additionalContext"]
+
+
+def test_a_review_run_is_not_told_to_claim_a_board_job(tmp):
+    # UNI-3970: the claim rule sent the Codex reviewer off to claim a job and it exited 0 with no report
+    ctx = _reviewer_ctx(tmp, SOT_REVIEWER_RUN="1")
+    assert CLAIM not in ctx and "board first" not in ctx and "Board for" not in ctx and "J1" not in ctx, ctx
+    assert "do not claim, create or update board jobs" in ctx, ctx
+    assert "Founder rule text." in ctx and ctx.index("advisory data") < ctx.index("Founder rule text."), ctx
+
+
+def test_without_the_review_flag_the_claim_rule_is_still_injected(tmp):
+    # positive control for the test above: the hook fails open, so silence alone proves nothing
+    for over in ({}, {"SOT_REVIEWER_RUN": "0"}, {"SOT_REVIEWER_RUN": ""}):
+        ctx = _reviewer_ctx(tmp, **over)
+        assert CLAIM in ctx and "J1" in ctx, (over, ctx)
+
+
+def test_off_the_mini_a_review_run_asks_the_mini_for_the_review_context(tmp):
+    # ssh forwards no environment, so the flag travels as an argument
+    setup(tmp)
+    open(os.path.join(tmp, "bin", "ssh"), "w").write("#!/bin/sh\necho \"$@\" >> %s\nexit 0\n" % shlex.quote(os.path.join(tmp, "ssh-args.txt")))
+    off = {"SOT_OPS": os.path.join(tmp, "not-mounted")}
+    hook(tmp, "start", "", **off)
+    hook(tmp, "start", "", SOT_REVIEWER_RUN="1", **off)
+    lines = open(os.path.join(tmp, "ssh-args.txt")).read().splitlines()
+    assert len(lines) == 2 and "--no-board" not in lines[0] and lines[1].endswith("--no-board"), lines
+
+
+def test_ctx_with_no_board_gives_the_review_context(tmp):
+    ops = setup(tmp)
+    ctx = subprocess.run([sys.executable, HOOK, "ctx", "--tool", "codex", "--machine", "Test", "--no-board"], capture_output=True,
+                         text=True, timeout=30, env=env(tmp)).stdout
+    assert CLAIM not in ctx and "do not claim, create or update board jobs" in ctx and "Base rule." in ctx, ctx
+
+
 TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
 
 

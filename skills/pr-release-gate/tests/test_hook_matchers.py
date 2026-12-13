@@ -146,13 +146,15 @@ class MatcherFitsTheInstalledGate(unittest.TestCase):
 
 
 class InstallerHomeIsHome(unittest.TestCase):
-    """A test that sets HOME must never reach the real settings.json. Path.home() ignores HOME
-    on Windows, and on 04/12/2026 test_pr_release_gate.py wrote the real file four times."""
+    """A test that moves the home must never reach the real settings.json. Path.home() ignores HOME
+    on Windows, and on 04/12/2026 test_pr_release_gate.py wrote the real file four times. The rule
+    is hook_entry.home(); hooks/lib/test_installer_home.py holds the Windows half (UNI-3643)."""
 
     def test_settings_follow_home_on_every_os(self):
         import os
         from unittest import mock
-        with tempfile.TemporaryDirectory() as raw, mock.patch.dict(os.environ, {"HOME": raw}):
+        with tempfile.TemporaryDirectory() as raw, \
+                mock.patch.dict(os.environ, {"HOME": raw, "USERPROFILE": raw}):
             installer = load_installer()
         self.assertEqual(installer.SETTINGS, Path(raw) / ".claude" / "settings.json")
 

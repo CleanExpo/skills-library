@@ -190,19 +190,42 @@ def ensure(pre: list, matchers: Iterable[str], command: str,
     return Change(added, removed, _unplaced(pre, matchers, command))
 
 
+WINDOWS = os.name == "nt"
+SPLIT_HOME = "refused, nothing written: HOME and the Windows profile name two different folders"
+
+
+def _same_folder(a: str, b: str) -> bool:
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
+
 def home() -> Path:
-    """The home every installer writes under: HOME when it names an absolute folder, on every OS.
+    """The home every installer writes under. One rule here, so no installer resolves home another
+    way (hooks/lib/test_installer_home.py finds every installer and holds it).
 
     Path.home() ignores HOME on Windows and reads USERPROFILE. A test that set only HOME to a
-    temporary folder then ran the installer against the REAL settings.json: on 04/12/2026 the
-    pr-release-gate suite did that four times on PHILL_DESKTOP and left a hook that blocked
-    every MCP tool. One rule here, so no installer resolves home another way.
-    Git Bash passes HOME to Windows programs as a drive path, so a real run is unchanged.
-    A POSIX-style HOME such as /c/Users/x has no drive on Windows and is not used."""
+    temporary folder then ran an installer against the REAL settings.json: 17/08, 15/10 and
+    30/11/2026 (UNI-3643), and on 04/12/2026 the pr-release-gate suite did it four times on
+    PHILL_DESKTOP and left a hook that blocked every MCP tool (UNI-3774).
+
+    macOS and Linux: HOME when it names an absolute folder, else Path.home().
+    Windows: Claude Code reads %USERPROFILE%\\.claude, so the profile is the answer. When HOME is
+    set and names another folder, nobody can say which was meant: writing to the profile reaches the
+    real file a test moved away from, and writing to HOME installs a gate Claude Code never reads.
+    So the installer stops here, before anything is read or written. Git Bash passes HOME as the
+    same drive path, so a real run is unchanged. A test sets both names with home_env()."""
     given = os.environ.get("HOME", "")
-    if given and os.path.isabs(given) and (os.name != "nt" or os.path.splitdrive(given)[0]):
-        return Path(given)
-    return Path.home()
+    if not WINDOWS:
+        return Path(given) if given and os.path.isabs(given) else Path.home()
+    profile = os.environ.get("USERPROFILE") or str(Path.home())
+    if given and not _same_folder(given, profile):
+        raise SystemExit(f"{SPLIT_HOME}.\n  HOME:    {given}\n  profile: {profile}\n"
+                         "Point both at the same folder, or unset HOME. A test: use home_env().")
+    return Path(profile)
+
+
+def home_env(folder) -> dict[str, str]:
+    """For a test: the names that move the home folder, on every system, together."""
+    return {"HOME": str(folder), "USERPROFILE": str(folder)}
 
 
 # A call that runs no command and reaches no service. A hook registered for every tool must let

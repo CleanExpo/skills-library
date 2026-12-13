@@ -38,6 +38,9 @@ import tempfile
 import time
 import uuid
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "hooks", "lib"))
+import hook_entry  # noqa: E402  the one home rule (UNI-3643)
+
 MARKER = "skill-usage-telemetry"
 EVENTS = ("PostToolUse", "PostToolUseFailure", "SessionStart")
 MATCHERS = {"PostToolUse": "Skill", "PostToolUseFailure": "Skill", "SessionStart": None}
@@ -51,7 +54,7 @@ PROBE_LIMIT_S = 60
 
 
 def home():
-    return os.environ.get("HOME") or os.path.expanduser("~")
+    return str(hook_entry.home())  # read at each call: a test may move the home after import
 
 
 def claude_dir():

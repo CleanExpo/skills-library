@@ -76,7 +76,12 @@ that red is FAILED at once, so a waiter cannot tell whether the other checks are
 - Only a declared check that finished `failure` AND carries the declared marker counts as a
   founder step, together with its workflow run when nothing else in that run failed. The
   marker is read from the check's annotations, every page, up to the count GitHub reports
-  (`pr_merge_ready.read_founder_markers`); a short or unreadable read is UNKNOWN. The check
+  (`pr_merge_ready.read_founder_markers`). Only a check that could be a founder step is read
+  (`pr_merge_ready.founder_candidates`, the one owner of eligibility). A note with no title is
+  not the marker. A short or unreadable read is UNKNOWN for that check only: a proven failure
+  elsewhere on the head is still `CI_WAIT_FAILED`, with the unread marker listed beside it.
+  Before each poll the waiter keeps `MARKER_PAGES` x 2 calls per declared step on top of its
+  reserve, including the first poll. The check
   must come from GitHub Actions, and be the only check of its name in its suite. It must join exactly one
   workflow run through a valid check-suite id (`pr_merge_ready.workflow_of`, the one join that
   supersession in `read_checks` and in `pr_release_gate.py` also uses; a suite two workflow runs
@@ -98,7 +103,7 @@ that red is FAILED at once, so a waiter cannot tell whether the other checks are
   runs stay apart. It reads the declaration on every fetch (ci_wait reads it once per run), so
   its `--wait` loop sees a change. Losing the declaration only turns the step back into a
   failure. Its `--wait` stops once only founder steps are left. A founder step never hides a
-  merge conflict: with one present, `mergeStateStatus DIRTY` is still a hard blocker.
+  merge conflict: with one present, `mergeStateStatus DIRTY` is always a hard blocker, beside any other.
 
 The following are UNKNOWN, never a failed check and never green:
 

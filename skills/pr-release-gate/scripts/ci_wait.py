@@ -46,7 +46,8 @@ import time
 
 # check_blockers is re-exported on purpose: tests pin that ci_wait and pr_merge_ready share one rule.
 from pr_merge_ready import (strict_json, ReadError, check_blockers, classify_checks, founder_check_runs,  # noqa: F401
-                            http_status, read_checks, read_founder_markers, read_founder_steps)
+                            http_status, read_checks, read_founder_markers, read_founder_steps,
+                            MARKER_PAGES)
 
 FLOOR = 300           # seconds between reads, at least
 RESERVE = 200         # leave this much of the hourly allowance for other sessions
@@ -117,9 +118,12 @@ def judge(runs, statuses, workflow_runs, required, founder_steps=frozenset()):
     FOUNDER_STEP: nothing failed and nothing is still running, but a check the repository declares
     as a founder step (pr_merge_ready.read_founder_steps) finished red as designed. Never GREEN.
     Checked last, so a real failure is still FAILED and a running check is still PENDING."""
-    hard, pending, founder = classify_checks(runs, statuses, workflow_runs, founder_steps)
-    if hard:
-        return "FAILED", hard + [f"founder step (also red): {f}" for f in founder]
+    hard, pending, founder, unread = classify_checks(runs, statuses, workflow_runs, founder_steps)
+    if hard:  # a proven failure decides on its own; an unread marker beside it is only listed
+        return "FAILED", (hard + [f"founder-step marker unread (also red): {u}" for u in unread]
+                          + [f"founder step (also red): {f}" for f in founder])
+    if unread:
+        return "UNKNOWN", unread + [f"founder step (also red): {f}" for f in founder]
     req_pending, _ = required_gaps(runs, statuses, required)
     # A required name is let off its proof only when every finished non-success run of that name is
     # an ACTIVE founder step (founder_check_runs): a same-named neutral check, a skipped rerun, or a
@@ -154,7 +158,9 @@ def wait(repo, sha, required, interval, timeout, run, sleep, now):
             remaining, reset = allowance(call)
         except (ReadError, KeyError, TypeError, ValueError) as e:
             return "UNKNOWN", [f"could not read the remaining allowance: {e}"], None
-        if remaining < RESERVE:
+        # Marker reads come on top of the usual poll: up to MARKER_PAGES pages for each of (at most)
+        # two candidates per declared step, so a poll never spends into the reserve to read them.
+        if remaining < RESERVE + MARKER_PAGES * 2 * len(founder_steps or ()):
             # Never a zero-second sleep: a reset time already past (clock skew, stale answer) waits
             # MIN_ALLOWANCE_WAIT, so the loop always moves toward the deadline.
             pause = max(reset + RESET_SLACK - now(), MIN_ALLOWANCE_WAIT)
@@ -168,6 +174,8 @@ def wait(repo, sha, required, interval, timeout, run, sleep, now):
                 founder_steps = read_founder_steps(repo, call)
             except (ReadError, KeyError, TypeError) as e:
                 return "UNKNOWN", [f"could not read the founder-step declaration: {e}"], None
+            if founder_steps:
+                continue  # the allowance was judged before the marker cost was known; judge it again
         try:
             runs, statuses, workflow_runs = read_checks(repo, sha, call)
             read_founder_markers(repo, runs, workflow_runs, founder_steps, call)

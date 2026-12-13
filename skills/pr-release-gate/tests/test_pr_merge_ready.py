@@ -319,7 +319,7 @@ class FakeGitHub:
             return {"state": "success" if statuses else "pending", "total_count": count, "statuses": statuses}
         if "/actions/runs" in path:
             return {"total_count": 0, "workflow_runs": []}
-        if "/contents/.github/pr-release-gate-founder-steps" in path:  # no founder-step declaration on this repository (the answer every repository but RestoreAssist gives)
+        if "/contents/.github/pr-release-gate-founder-steps" in path:  # no declaration: the answer almost every repository gives
             raise pr_merge_ready.ReadError("gh api repos/o/r/contents exit 1: gh: Not Found (HTTP 404)", status=404)
         raise AssertionError(f"unexpected gh call: {args}")
 
@@ -529,17 +529,37 @@ def step_json(workflow=DECLARED[0], check=DECLARED[1], marker=DECLARED[2], **ext
 class FounderGitHub(FakeGitHub):
     """FakeGitHub answering with the real migration head and a founder-step declaration."""
 
-    def __init__(self, declared=(DECLARED,), **kw):
+    def __init__(self, declared=(DECLARED,), full=False, notes_by=None, **kw):
+        """full keeps the head's three unrelated startup_failure workflow runs. notes_by serves
+        annotation pages by (check-run id, page); an answer that is an exception is raised. By
+        default each declared-name run has one page: the runner's note and the marker."""
         super().__init__(**kw)
         self.declared = declared
-        self.runs, self.wf = designed_red_head()
+        if full:
+            data = json.loads(FIXTURE.read_text())
+            self.runs, self.wf = data["check_runs"], data["workflow_runs"]
+        else:
+            self.runs, self.wf = designed_red_head()
+        two_notes = [{"title": "", "message": "Process completed with exit code 1."},
+                     {"title": MARKER, "message": "red by design"}]
+        self.notes_by = notes_by if notes_by is not None else {
+            (r["id"], 1): two_notes for r in self.runs if r["name"] == MIGRATION}
+        self.notes_read = []
 
     def __call__(self, args):
         import base64
+        import re
         path = args[1]
         if "/annotations?" in path:  # before "/check-runs", which this path also holds
-            return [{"title": "", "message": "Process completed with exit code 1."},
-                    {"title": MARKER, "message": "red by design"}]
+            m = re.fullmatch(r"repos/o/r/check-runs/([0-9]+)/annotations\?per_page=100&page=([0-9]+)", path)
+            key = (int(m.group(1)), int(m.group(2))) if m else None
+            if key not in self.notes_by:
+                raise AssertionError(f"annotations request not served: {args}")
+            self.notes_read.append(key)
+            answer = self.notes_by[key]
+            if isinstance(answer, Exception):
+                raise answer
+            return copy.deepcopy(answer)
         if "/check-runs" in path:
             return {"total_count": len(self.runs), "check_runs": copy.deepcopy(self.runs)}
         if "/actions/runs" in path:
@@ -713,13 +733,67 @@ class FounderStepRound3Guards(unittest.TestCase):
         gate = next(w for w in wf if w["name"] == "Migration merge gate")
         lint = {"id": 7998, "name": "Lint", "status": "completed", "conclusion": "failure",
                 "app": {"slug": "github-actions"}, "check_suite": {"id": gate["check_suite_id"]}}
-        hard, _, founder = pr_merge_ready.classify_checks(marked(runs), [], wf, frozenset({DECLARED}))
+        hard, _, founder, _ = pr_merge_ready.classify_checks(marked(runs), [], wf, frozenset({DECLARED}))
         self.assertIn(f"workflow run failure: Migration merge gate (suite {gate['check_suite_id']})",
                       founder)  # control: alone, the designed red's workflow run is a founder item
-        hard, _, founder = pr_merge_ready.classify_checks(marked(runs + [lint]), [], wf, frozenset({DECLARED}))
+        hard, _, founder, _ = pr_merge_ready.classify_checks(marked(runs + [lint]), [], wf, frozenset({DECLARED}))
         self.assertIn("workflow run failure: Migration merge gate", hard)
         self.assertNotIn(f"workflow run failure: Migration merge gate (suite {gate['check_suite_id']})", founder)
         self.assertIn("check failure: Lint", hard)
+
+
+class FounderStepRound4Guards(unittest.TestCase):
+    """Round 4: precedence of a proven failure over an unread marker, the merge conflict beside
+    other hard blockers, the founder-suite edges, and a refused declaration read."""
+
+    def test_an_unread_marker_beside_a_proven_failure_is_not_ready_never_unreadable(self):  # item 3
+        runs = json.loads(FIXTURE.read_text())["check_runs"]
+        down = pr_merge_ready.ReadError("gh api repos/o/r/check-runs exit 1: gh: Bad Gateway (HTTP 502)", status=502)
+        notes_by = {(r["id"], 1): down for r in runs if r["name"] == MIGRATION}
+        state, head, why = run_verdict(FounderGitHub(full=True, notes_by=notes_by, polls=[RECEIPTED]))
+        self.assertEqual((state, head), ("not_ready", SHA), why)
+        self.assertIn("workflow run startup_failure: Migration additive-only check", why)
+        self.assertTrue(any(w.startswith("unknown: check failure: Migration applied on production (suite ")
+                            and "founder-step marker unread" in w for w in why), why)
+        code, out, _ = run_main(FounderGitHub(full=True, notes_by=notes_by, polls=[RECEIPTED]))
+        self.assertEqual(code, 1, out)
+        self.assertIn("PR_MERGE_NOT_READY", out)
+
+    def test_a_draft_with_a_founder_step_still_names_its_merge_conflict(self):  # item 4
+        runs, wf = designed_red_head()
+        p = dict(PR, isDraft=True, mergeStateStatus="DIRTY", founderSteps=frozenset({DECLARED}))
+        hard, pending = evaluate(p, marked(runs), STATUSES, SHA, workflow_runs=wf)
+        self.assertIn("PR is a draft", hard)
+        self.assertIn("mergeStateStatus DIRTY", hard)
+        self.assertTrue(any(b.startswith(pr_merge_ready.FOUNDER_STEP) for b in pending), pending)
+
+    def test_a_cancelled_workflow_run_over_a_founder_check_stays_hard(self):  # item 5
+        runs, wf = designed_red_head()
+        gate = next(w for w in wf if w["name"] == "Migration merge gate" and w["check_suite_id"] == 1002)
+        wf = [dict(w, conclusion="cancelled") if w is gate else w for w in wf]
+        hard, _, founder, _ = pr_merge_ready.classify_checks(marked(runs), [], wf, frozenset({DECLARED}))
+        self.assertIn("workflow run cancelled: Migration merge gate", hard)
+        self.assertNotIn("workflow run cancelled: Migration merge gate (suite 1002)", founder)
+        self.assertIn(f"check failure: {MIGRATION} (suite 1002)", founder)  # the check itself is still excused
+
+    def test_a_failed_workflow_run_with_no_check_runs_stays_hard(self):  # item 5
+        runs, wf = designed_red_head()
+        empty = {"id": 5999, "workflow_id": 199, "name": "Empty", "check_suite_id": 1999, "status": "completed",
+                 "conclusion": "failure", "created_at": "2026-12-09T12:08:00Z"}
+        hard, _, founder, _ = pr_merge_ready.classify_checks(marked(runs), [], wf + [empty], frozenset({DECLARED}))
+        self.assertIn("workflow run failure: Empty", hard)
+        self.assertTrue(founder)  # control: the founder step beside it is still a founder item
+
+    def test_a_refused_declaration_read_is_unread_never_absence(self):  # item 7
+        def refused(args):
+            raise pr_merge_ready.ReadError("gh api repos/o/r exit 1: gh: Resource not accessible (HTTP 403)",
+                                           status=403)
+
+        def missing(args):
+            raise pr_merge_ready.ReadError("gh api repos/o/r exit 1: gh: Not Found (HTTP 404)", status=404)
+        self.assertEqual(pr_merge_ready.read_founder_steps("o/r", missing), frozenset())  # control
+        with self.assertRaises(pr_merge_ready.ReadError):
+            pr_merge_ready.read_founder_steps("o/r", refused)
 
 
 if __name__ == "__main__":

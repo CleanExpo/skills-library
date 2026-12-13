@@ -259,7 +259,7 @@
    "status": "completed"
   }
  ],
- "source": "A real migration pull request head, read through pr_merge_ready.read_checks and trimmed to names, states and times; suite, workflow and check-run ids renumbered. The annotation count on each \"Migration applied on production\" run was added from a real run of that check, which carried two failure annotations.",
+ "source": "A real migration pull request head, trimmed to the fields the gate reads; every id renumbered. The annotation count on each declared check mirrors a real run of that check.",
  "statuses": [
   {
    "context": "Vercel",

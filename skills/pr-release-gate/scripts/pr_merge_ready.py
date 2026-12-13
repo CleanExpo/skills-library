@@ -278,44 +278,76 @@ def read_checks(repo, sha, call=None):
     return runs, statuses, wf
 
 
-def read_founder_markers(repo, runs, workflow_runs, founder_steps, call=None):
-    """Attach `annotation_titles` to each check run that could be a declared founder step.
+MARKER_PAGES = 10  # at most 1000 annotations are read for one candidate
 
-    A candidate is a finished `failure` from GitHub Actions whose suite joins one workflow run
-    (workflow_of) and whose (workflow name, check name) a step declares. Its annotations are read
-    in full, page by page, until the count GitHub reports for the run (output.annotations_count)
-    is reached. A count that is missing, a page that is not a list of objects with string titles,
-    or a short read raises ReadError: an unread marker is not an absent one, and not a present one.
-    Other runs are not read and carry no titles, so they can never be excused."""
+
+def founder_candidates(runs, workflow_runs, founder_steps):
+    """Return [(run, markers)] for each check run that could be a declared founder step, where
+    markers are the titles its declaration accepts. The one owner of eligibility: the marker reader
+    reads only these, and founder_check_runs excuses only these. A candidate finished `failure`;
+    GitHub Actions made it; its suite joins exactly one workflow run (workflow_of); that workflow's
+    name denotes one workflow id on this head; no other check of its name sits in its suite; no
+    later green run superseded it; and a step declares its exact (workflow name, check name)."""
     if not founder_steps:
-        return runs
-    call = call or gh
-    names = {(w, c) for w, c, _ in founder_steps}
+        return []
     owners = suite_owners(workflow_runs)
+    named = unique_workflow_names(workflow_runs)
+    per_suite = {}
     for r in runs:
-        w = workflow_of(r, owners)
+        key = ((r.get("check_suite") or {}).get("id"), r.get("name"))
+        per_suite[key] = per_suite.get(key, 0) + 1
+    out = []
+    for r in runs:
         sid = (r.get("check_suite") or {}).get("id")
         if not (r.get("status") == "completed" and r.get("conclusion") == "failure"
-                and (r.get("app") or {}).get("slug") == ACTIONS_APP and w is not None
-                and (owners[sid].get("name"), r.get("name")) in names):
+                and (r.get("app") or {}).get("slug") == ACTIONS_APP
+                and workflow_of(r, owners) is not None
+                and owners[sid].get("name") in named
+                and per_suite[(sid, r.get("name"))] == 1
+                and not superseded(r, runs)):
             continue
-        count = (r.get("output") or {}).get("annotations_count")
-        if not valid_suite_id(r.get("id")) or not isinstance(count, int) or isinstance(count, bool) or count < 0:
-            raise ReadError(f"check {r.get('name')!r} has no check-run id or annotation count to read its marker")
-        titles, n = [], 1
-        while len(titles) < count:
-            if n > 10:
-                raise ReadError(f"check {r['name']!r} has over 1000 annotations; not all were read")
-            got = call(["api", f"repos/{repo}/check-runs/{r['id']}/annotations?per_page=100&page={n}"])
-            if (not isinstance(got, list) or not got
-                    or not all(isinstance(a, dict) and isinstance(a.get("title"), str) for a in got)):
-                raise ReadError(f"annotations of check {r['name']!r} are not a full list of titled notes")
-            titles += [a["title"] for a in got]
-            n += 1
-        if len(titles) != count:
-            raise ReadError(f"check {r['name']!r}: {len(titles)} annotations read, GitHub reports {count}")
-        r["annotation_titles"] = frozenset(titles)
+        markers = {m for w, c, m in founder_steps if w == owners[sid].get("name") and c == r.get("name")}
+        if markers:
+            out.append((r, frozenset(markers)))
+    return out
+
+
+def read_founder_markers(repo, runs, workflow_runs, founder_steps, call=None):
+    """Read each founder candidate's annotation titles (founder_candidates; nothing else is read).
+
+    A candidate's annotations are read in full, page by page, up to the count GitHub reports for
+    the run (output.annotations_count). The titles go on the run as `annotation_titles`. A read
+    that fails, or is short, or has no count or id to read by, is recorded on the run as
+    `marker_unread` (the reason) instead of raised: an unread marker is not an absent one and not
+    a present one, but it says nothing about the head's other checks, so a proven failure
+    elsewhere still decides the verdict (classify_checks)."""
+    call = call or gh
+    for r, _ in founder_candidates(runs, workflow_runs, founder_steps):
+        try:
+            r["annotation_titles"] = _annotation_titles(repo, r, call)
+        except UNREADABLE as e:
+            r["marker_unread"] = f"{type(e).__name__}: {e}"
     return runs
+
+
+def _annotation_titles(repo, r, call):
+    count = (r.get("output") or {}).get("annotations_count")
+    if not valid_suite_id(r.get("id")) or not isinstance(count, int) or isinstance(count, bool) or count < 0:
+        raise ReadError(f"check {r.get('name')!r} has no check-run id or annotation count to read its marker")
+    titles, n = [], 1
+    while len(titles) < count:
+        if n > MARKER_PAGES:
+            raise ReadError(f"check {r['name']!r} has over {MARKER_PAGES * 100} annotations; not all were read")
+        got = call(["api", f"repos/{repo}/check-runs/{r['id']}/annotations?per_page=100&page={n}"])
+        if (not isinstance(got, list) or not got
+                or not all(isinstance(a, dict) and isinstance(a.get("title", None), (str, type(None)))
+                           for a in got)):
+            raise ReadError(f"annotations of check {r['name']!r} are not a full list of notes")
+        titles += [a.get("title") or "" for a in got]  # GitHub's title is nullable: no title is no marker
+        n += 1
+    if len(titles) != count:
+        raise ReadError(f"check {r['name']!r}: {len(titles)} annotations read, GitHub reports {count}")
+    return frozenset(titles)
 
 
 def page(answer, key, sha):
@@ -358,7 +390,7 @@ def check_blockers(runs, statuses, workflow_runs):
     A workflow run that finished non-green blocks even when every check run under it is green:
     a workflow that fails at startup leaves no failed check run behind. It is superseded only
     by a later-triggered run of the same workflow on this head that finished green."""
-    hard, pending, _ = classify_checks(runs, statuses, workflow_runs)
+    hard, pending, _, _ = classify_checks(runs, statuses, workflow_runs)
     return hard, pending
 
 
@@ -386,7 +418,7 @@ def workflow_of(run, owners):
     and never excused."""
     sid = (run.get("check_suite") or {}).get("id")
     w = owners.get(sid) if valid_suite_id(sid) else None
-    if not w or not valid_suite_id(w.get("workflow_id")) or not isinstance(w.get("created_at"), str):
+    if not w or not valid_suite_id(w.get("workflow_id")) or not valid_time(w.get("created_at")):
         return None
     return {"id": w["workflow_id"], "created_at": w["created_at"]}
 
@@ -414,34 +446,19 @@ def founder_check_runs(runs, workflow_runs, founder_steps):
         marker among its annotation titles (read_founder_markers). The name says which check
         ran; only the marker says it is red for the designed reason;
       - no later green run superseded it.
-    A run with no titles attached (never read) carries no marker, so it is never excused."""
-    if not founder_steps:
-        return []
-    owners = suite_owners(workflow_runs)
-    named = unique_workflow_names(workflow_runs)
-    per_suite = {}
-    for r in runs:
-        key = ((r.get("check_suite") or {}).get("id"), r.get("name"))
-        per_suite[key] = per_suite.get(key, 0) + 1
-    out = []
-    for r in runs:
-        sid = (r.get("check_suite") or {}).get("id")
-        if not (r.get("status") == "completed" and r.get("conclusion") == "failure"
-                and (r.get("app") or {}).get("slug") == ACTIONS_APP
-                and workflow_of(r, owners) is not None
-                and owners[sid].get("name") in named
-                and per_suite[(sid, r.get("name"))] == 1
-                and not superseded(r, runs)):
-            continue
-        titles = r.get("annotation_titles") or frozenset()
-        if any(w == owners[sid].get("name") and c == r.get("name") and m in titles
-               for w, c, m in founder_steps):
-            out.append(r)
-    return out
+    A run with no titles attached (never read) carries no marker, so it is never excused.
+    Eligibility is founder_candidates, the one owner; this adds only the marker."""
+    return [r for r, markers in founder_candidates(runs, workflow_runs, founder_steps)
+            if markers & (r.get("annotation_titles") or frozenset())]
 
 
 def classify_checks(runs, statuses, workflow_runs, founder_steps=frozenset()):
-    """Return (hard, pending, founder): check_blockers' rule, with declared founder steps named apart.
+    """Return (hard, pending, founder, unread): check_blockers' rule, with declared founder steps named apart.
+
+    unread holds the reds that could be a founder step but whose marker could not be read
+    (read_founder_markers set `marker_unread`), and their workflow run when nothing else in it
+    failed. They are neither a proven failure nor an excused one: callers keep them blocking and
+    report them as unknown, while a proven failure in `hard` still decides on its own.
 
     founder holds the non-green items that are a declared founder step (founder_check_runs): such a
     check run, and its workflow run when that run finished `failure` and every non-green check run
@@ -449,19 +466,29 @@ def classify_checks(runs, statuses, workflow_runs, founder_steps=frozenset()):
     (startup_failure) stays hard: nothing declared explains it. Running checks stay pending. A
     founder item is never green; callers keep it blocking and only stop treating it as a failure
     that ends the wait. With no declaration this is check_blockers exactly."""
-    hard, pending, founder = [], [], []
+    hard, pending, founder, unread = [], [], [], []
     designed = founder_check_runs(runs, workflow_runs, frozenset(founder_steps))
     designed_ids = {id(r) for r in designed}
+    unread_ids = {id(r) for r, _ in founder_candidates(runs, workflow_runs, frozenset(founder_steps))
+                  if r.get("marker_unread") and id(r) not in designed_ids}
 
     owners = suite_owners(workflow_runs)
 
     def founder_suite(w):
+        """"founder" when every non-green check in this workflow run's suite is an excused founder
+        step, "unread" when each is excused or has an unread marker (at least one unread), else None."""
         sid = w.get("check_suite_id")
         if w.get("conclusion") != "failure" or owners.get(sid) is not w:
-            return False
+            return None
         mine = [r for r in runs if (r.get("check_suite") or {}).get("id") == sid
                 and r.get("status") == "completed" and r.get("conclusion") not in GREEN]
-        return bool(mine) and all(id(r) in designed_ids for r in mine)
+        if not mine:
+            return None
+        if all(id(r) in designed_ids for r in mine):
+            return "founder"
+        if all(id(r) in designed_ids or id(r) in unread_ids for r in mine):
+            return "unread"
+        return None
 
     for w in workflow_runs:
         name = w.get("name") or f"workflow {w.get('workflow_id')}"
@@ -472,8 +499,12 @@ def classify_checks(runs, statuses, workflow_runs, founder_steps=frozenset()):
                 and o.get("created_at", "") > w.get("created_at", "")
                 and o.get("status") == "completed" and o.get("conclusion") in GREEN
                 for o in workflow_runs):
-            if designed and founder_suite(w):
+            kind = founder_suite(w)
+            if kind == "founder":
                 founder.append(f"workflow run {w.get('conclusion')}: {name} (suite {w.get('check_suite_id')})")
+            elif kind == "unread":
+                unread.append(f"workflow run {w.get('conclusion')}: {name} (suite {w.get('check_suite_id')}; "
+                              "founder-step marker unread)")
             else:
                 hard.append(f"workflow run {w.get('conclusion')}: {name}")
     for r in runs:
@@ -484,6 +515,9 @@ def classify_checks(runs, statuses, workflow_runs, founder_steps=frozenset()):
         elif r["conclusion"] not in GREEN and not superseded(r, runs):
             if id(r) in designed_ids:
                 founder.append(f"check {r['conclusion']}: {r['name']} (suite {r['check_suite']['id']})")
+            elif id(r) in unread_ids:
+                unread.append(f"check {r['conclusion']}: {r['name']} (suite {r['check_suite']['id']}; "
+                              f"founder-step marker unread: {r['marker_unread']})")
             else:
                 hard.append(f"check {r['conclusion']}: {r['name']}")
     for s in statuses:
@@ -493,7 +527,7 @@ def classify_checks(runs, statuses, workflow_runs, founder_steps=frozenset()):
             pending.append(f"status pending: {s['context']}")
         elif s["state"] != "success":
             hard.append(f"status {s['state']}: {s['context']}")
-    return hard, pending, founder
+    return hard, pending, founder, unread
 
 
 def codex_blockers(p, statuses):
@@ -549,10 +583,12 @@ def evaluate(p, runs, statuses, want_head=None, *, workflow_runs):
         pending.append(f"release receipt on head {sha[:8]} changed between reads "
                        f"(status list {in_list or 'none'}, combined {in_combined or 'none'}); reading again")
     others = [s for s in statuses if s["context"] != RECEIPT_CONTEXT]
-    check_hard, check_pending, founder = classify_checks(runs, others, workflow_runs,
-                                                         p.get("founderSteps") or frozenset())
+    check_hard, check_pending, founder, unread = classify_checks(runs, others, workflow_runs,
+                                                                 p.get("founderSteps") or frozenset())
     hard += check_hard
     pending += check_pending
+    # An unread founder-step marker is not known red or excused: pending, so it is read again.
+    pending += [f"unknown: {u}" for u in unread]
     # Never ready while a founder step is red; pending, not hard, so a waiter keeps waiting on the rest.
     pending += [FOUNDER_STEP + f for f in founder]
     codex_hard, codex_pending = codex_blockers(p, statuses)
@@ -570,7 +606,7 @@ def evaluate(p, runs, statuses, want_head=None, *, workflow_runs):
     ms = p["mergeStateStatus"]
     if ms == "UNKNOWN":
         pending.append("mergeStateStatus UNKNOWN (GitHub still computing)")
-    elif ms == "DIRTY" and founder and not hard:
+    elif ms == "DIRTY" and founder:
         # A founder step keeps the PR pending, which would otherwise hide that it also conflicts
         # with its base: the conflict is the author's to fix, not the founder's.
         hard.append(f"mergeStateStatus {ms}")

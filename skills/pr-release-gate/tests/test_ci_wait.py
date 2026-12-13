@@ -7,6 +7,7 @@ and a fake clock, so the 403 test sees the same refusal text the real CLI printe
 import io
 import json
 import pathlib
+import re
 import sys
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -53,10 +54,15 @@ def workflows(items=(WF_DONE,)):
 
 
 class FakeGh:
-    """Answers each `gh api <endpoint>` from a per-endpoint queue; the last answer repeats."""
+    """Answers each `gh api <endpoint>` from a per-endpoint queue; the last answer repeats.
+    Annotation pages are the exception: they are served by (check-run id, page) from `notes_by`, and a
+    request for any other id or page fails the test, so a reader that asks for the wrong run or the
+    wrong page is caught instead of being handed a plausible answer."""
 
-    def __init__(self, **queues):
+    def __init__(self, notes_by=None, **queues):
         self.queues = {k: list(v) for k, v in queues.items()}
+        self.notes_by = dict(notes_by or {})
+        self.notes_read = []  # (check-run id, page) in request order
         self.calls = []
         self.sleeps = []
         self.clock = T0
@@ -76,8 +82,16 @@ class FakeGh:
         assert args[0] == "api", args
         k = self.kind(args)
         self.calls.append(k)
-        if k == "founder" and k not in self.queues:  # no founder-step declaration on this repository (the answer every repository but RestoreAssist gives)
+        if k == "founder" and k not in self.queues:  # no declaration: the answer almost every repository gives
             return (1, "", "gh: Not Found (HTTP 404)")
+        if k == "annotations":
+            m = re.fullmatch(r"repos/%s/check-runs/([0-9]+)/annotations\?per_page=100&page=([0-9]+)" % REPO, args[1])
+            assert m and len(args) == 2, "unexpected annotations request: %r" % (args,)
+            key = (int(m.group(1)), int(m.group(2)))
+            if key not in self.notes_by:
+                raise AssertionError("annotations of run %d page %d were not served: %r" % (key + (args,)))
+            self.notes_read.append(key)
+            return self.notes_by[key]
         if k not in self.queues:  # fail loudly: the waiter would report a KeyError as UNKNOWN
             raise AssertionError("no answer queued for %r: %r" % (k, args))
         q = self.queues[k]
@@ -439,6 +453,14 @@ class OneOwner(unittest.TestCase):
     def test_check_rules_come_from_pr_merge_ready(self):
         self.assertIs(ci_wait.check_blockers, pr_merge_ready.check_blockers)
         self.assertIs(ci_wait.read_checks, pr_merge_ready.read_checks)
+        self.assertIs(ci_wait.classify_checks, pr_merge_ready.classify_checks)
+        # judge's verdict must come from that one rule: replace it and the verdict follows.
+        self.assertEqual(ci_wait.judge([GREEN_RUN], [], [WF_DONE], ["Build"]), ("GREEN", []))  # control
+        from unittest import mock
+        with mock.patch.object(ci_wait, "classify_checks", return_value=(["sentinel hard"], [], [], [])):
+            self.assertEqual(ci_wait.judge([GREEN_RUN], [], [WF_DONE], ["Build"]), ("FAILED", ["sentinel hard"]))
+        with mock.patch.object(ci_wait, "classify_checks", return_value=([], [], [], ["sentinel unread"])):
+            self.assertEqual(ci_wait.judge([GREEN_RUN], [], [WF_DONE], ["Build"]), ("UNKNOWN", ["sentinel unread"]))
 
 
 # Board card ONEPCT-CIWAIT-MIGRATION-RED-HIDES-PENDING-20261123. The fixture is a real migration pull request
@@ -490,13 +512,18 @@ def declaration(*steps):
     return ok({"type": "file", "encoding": "base64", "content": base64.b64encode(json.dumps(doc).encode()).decode()})
 
 
-def founder_fake(runs, sts, wf, founder=None, checks_queue=None, notes_queue=None):
+def founder_fake(runs, sts, wf, founder=None, checks_queue=None, notes_queue=None, notes_by=None):
+    """notes_queue gives each declared-name run (with an id) the same pages: page n is notes_queue[n-1].
+    notes_by, when given, is served as it is: {(check-run id, page): answer}."""
     q = dict(rate=[allowance()], checks=checks_queue or [checks(runs)], status=[statuses(sts)],
              workflows=[workflows(wf)])
     if founder is not None:
         q["founder"] = [founder]
-        q["annotations"] = notes_queue or [DESIGNED_NOTES]
-    return FakeGh(**q)
+    if notes_by is None and founder is not None:
+        pages = notes_queue or [DESIGNED_NOTES]
+        notes_by = {(r["id"], n): answer for r in runs if r["name"] == MIGRATION and "id" in r
+                    for n, answer in enumerate(pages, 1)}
+    return FakeGh(notes_by=notes_by, **q)
 
 
 class FounderStepTests(unittest.TestCase):
@@ -648,9 +675,17 @@ class FounderStepSweepGuards(unittest.TestCase):
         self.assertEqual(code, 3, out)
 
     def test_the_public_fixture_names_no_private_source(self):  # private-source-metadata
+        # The provenance is stated generically; this test names no identifier itself, it rules out
+        # their shapes: a pull request number (#123), a commit or hex id (7+ hex characters), or an
+        # owner/repository path.
         text = FIXTURE.read_text()
-        for leak in ("RestoreAssist", "CleanExpo", "2831", "c73d2cb8"):
-            self.assertNotIn(leak, text)
+        source = json.loads(text)["source"]
+        self.assertEqual(source, "A real migration pull request head, trimmed to the fields the gate reads; "
+                                 "every id renumbered. The annotation count on each declared check mirrors a "
+                                 "real run of that check.")
+        self.assertIsNone(re.search(r"#\s*[0-9]", text))
+        self.assertIsNone(re.search(r"[0-9a-fA-F]{7,}", text))
+        self.assertIsNone(re.search(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", source))
 
 
 
@@ -912,7 +947,7 @@ class MarkerEvidenceGuards(unittest.TestCase):
         cases = {
             "a page short of the count": (runs, [notes(MARKER), ok([])]),
             "a page that is not a list": (runs, [ok({"message": "Not Found"})]),
-            "a note without a string title": (runs, [ok([{"message": "x"}, {"title": MARKER}])]),
+            "a note whose title is not text": (runs, [ok([{"title": 5}, {"title": MARKER}])]),
             "a page longer than the count": (runs, [notes("", MARKER, "extra")]),
             "no annotation count": (with_output(runs), [DESIGNED_NOTES]),
             "a count that is not an int": (with_output(runs, annotations_count="2"), [DESIGNED_NOTES]),
@@ -924,7 +959,28 @@ class MarkerEvidenceGuards(unittest.TestCase):
                                "--require", "Unit Tests")
                 self.assertEqual(code, 3, out)
                 self.assertTrue(out.startswith("CI_WAIT_UNKNOWN"), out)
-                self.assertIn("could not read the checks", out)
+                self.assertIn("founder-step marker unread", out)
+
+    def test_an_unread_marker_never_hides_a_proven_failure(self):  # sweep 4 P1 (Astra, Codex, Claude)
+        # The real head keeps its three unrelated startup_failure workflow runs: proven failures.
+        runs, sts, wf = real_head()
+        code, out = go(founder_fake(runs, sts, wf, founder=declaration(DECLARED),
+                                    notes_queue=[(1, "", "gh: Bad Gateway (HTTP 502)")]), "--require", "Unit Tests")
+        self.assertEqual(code, 1, out)
+        self.assertTrue(out.startswith("CI_WAIT_FAILED"), out)
+        self.assertIn("workflow run startup_failure: Migration additive-only check", out)
+        self.assertIn("founder-step marker unread (also red)", out)
+
+    def test_a_note_without_a_title_is_no_marker_not_an_unread_page(self):
+        # GitHub's annotation title is nullable; a missing or null title is simply not the marker.
+        runs, sts, wf = only_the_designed_red()
+        code, out = go(founder_fake(runs, sts, wf, founder=declaration(DECLARED),
+                                    notes_queue=[ok([{"message": "x"}, {"title": None}])]), "--require", "Unit Tests")
+        self.assertEqual(code, 1, out)
+        self.assertTrue(out.startswith("CI_WAIT_FAILED"), out)
+        code, out = go(founder_fake(runs, sts, wf, founder=declaration(DECLARED),
+                                    notes_queue=[ok([{"title": None}, {"title": MARKER}])]), "--require", "Unit Tests")
+        self.assertEqual(code, 4, out)  # control: the same page with the marker is the founder step
 
 
 class OneValidatorGuards(unittest.TestCase):
@@ -1026,6 +1082,110 @@ class ReportingGuards(unittest.TestCase):
         self.assertIn("required check Unit Tests finished skipped, not success", reasons)
         self.assertTrue(any(r.startswith(f"founder step (also red): check failure: {MIGRATION} (suite ")
                             for r in reasons), reasons)
+
+
+def one_designed_red():
+    """The designed-red head with one declared run only (suite 1002): the suite-1011 run and its
+    workflow run are left out, so a test can say exactly which run may be read."""
+    runs, sts, wf = only_the_designed_red()
+    return ([r for r in runs if (r["check_suite"]["id"], r["name"]) != (1011, MIGRATION)], sts,
+            [w for w in wf if w["check_suite_id"] != 1011])
+
+
+def run_id(runs, suite):
+    return next(r["id"] for r in runs if r["name"] == MIGRATION and r["check_suite"]["id"] == suite)
+
+
+class MarkerReadGuards(unittest.TestCase):
+    """Round 4: which runs are read, and that the reader asks for the right run and the right page."""
+
+    def test_only_a_candidate_is_read(self):  # item 1
+        runs, sts, wf = one_designed_red()
+        fake = founder_fake(runs, sts, wf, founder=declaration(DECLARED))
+        self.assertEqual(go(fake, "--require", "Unit Tests")[0], 4)  # control: the lone candidate is read
+        self.assertEqual(fake.notes_read, [(run_id(runs, 1002), 1)])
+        twin = dict(next(r for r in runs if r["name"] == MIGRATION), id=7999)
+        fake = founder_fake(runs + [twin], sts, wf, founder=declaration(DECLARED))
+        code, out = go(fake, "--require", "Unit Tests")
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("annotations", fake.calls, "two same-named checks in one suite: neither is a candidate")
+
+    def test_a_superseded_declared_red_is_not_read(self):  # item 1
+        runs, sts, wf = only_the_designed_red()
+        green = {"id": 7998, "name": MIGRATION, "status": "completed", "conclusion": "success",
+                 "app": {"slug": "github-actions"}, "check_suite": {"id": 9002}}
+        rerun = {"id": 5998, "workflow_id": 102, "name": "Migration merge gate", "check_suite_id": 9002,
+                 "status": "completed", "conclusion": "success", "created_at": "2026-12-09T13:00:00Z"}
+        fake = founder_fake(runs + [green], sts, wf + [rerun], founder=declaration(DECLARED))
+        code, out = go(fake, "--require", "Unit Tests")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("annotations", fake.calls)
+
+    def test_each_candidate_is_judged_by_its_own_annotations(self):  # item 2
+        runs, sts, wf = only_the_designed_red()
+        a, b = run_id(runs, 1002), run_id(runs, 1011)
+        for marked_id, marked_suite, plain_suite in ((a, 1002, 1011), (b, 1011, 1002)):
+            with self.subTest(marked_suite=marked_suite):
+                plain_id = b if marked_id == a else a
+                fake = founder_fake(runs, sts, wf, founder=declaration(DECLARED),
+                                    notes_by={(marked_id, 1): DESIGNED_NOTES, (plain_id, 1): notes("", OLD_TITLE)})
+                code, out = go(fake, "--require", "Unit Tests")
+                self.assertEqual(code, 1, out)
+                self.assertIn(f"founder step (also red): check failure: {MIGRATION} (suite {marked_suite})", out)
+                self.assertNotIn(f"(suite {plain_suite}", out)
+                self.assertIn(f"\n  - check failure: {MIGRATION}\n", out)
+                self.assertEqual(sorted(fake.notes_read), sorted([(a, 1), (b, 1)]))
+
+    def test_the_marker_on_page_two_is_found(self):  # item 2
+        runs, sts, wf = only_the_designed_red()
+        runs = with_output(runs, annotations_count=101)
+        first = ok([{"title": "", "message": "noise"}] * 100)
+        by = {}
+        for r in runs:
+            if r["name"] == MIGRATION:
+                by[(r["id"], 1)], by[(r["id"], 2)] = first, notes(MARKER)
+        fake = founder_fake(runs, sts, wf, founder=declaration(DECLARED), notes_by=by)
+        code, out = go(fake, "--require", "Unit Tests")
+        self.assertEqual(code, 4, out)
+        a, b = run_id(runs, 1002), run_id(runs, 1011)
+        self.assertEqual(sorted(fake.notes_read), sorted([(a, 1), (a, 2), (b, 1), (b, 2)]))
+
+    def test_a_run_claiming_over_a_thousand_notes_is_unread_after_ten_pages(self):  # item 8
+        runs, sts, wf = only_the_designed_red()
+        runs = with_output(runs, annotations_count=1500)
+        full = ok([{"title": ""}] * 100)
+        by = {(r["id"], n): full for r in runs if r["name"] == MIGRATION for n in range(1, 16)}
+        fake = founder_fake(runs, sts, wf, founder=declaration(DECLARED), notes_by=by)
+        code, out = go(fake, "--require", "Unit Tests")
+        self.assertEqual(code, 3, out)
+        self.assertIn("founder-step marker unread", out)
+        for rid in (run_id(runs, 1002), run_id(runs, 1011)):
+            self.assertEqual([p for i, p in fake.notes_read if i == rid], list(range(1, 11)))
+
+
+class AllowanceForMarkersGuard(unittest.TestCase):
+    def test_marker_reads_are_budgeted_before_every_poll_including_the_first(self):  # item 10
+        runs, sts, wf = only_the_designed_red()
+        running = [dict(r, status="in_progress", conclusion=None) if r["name"] == "Unit Tests" else r for r in runs]
+        self.assertEqual(ci_wait.MARKER_PAGES * 2, 20)  # one declared step: up to 20 pages a poll
+        # One short of the marker budget: no check is read at all, not even on the first poll.
+        for spare, want_code, want_reads in ((19, 3, 0), (20, 4, 2)):
+            with self.subTest(spare=spare):
+                fake = founder_fake(runs, sts, wf, founder=declaration(DECLARED),
+                                    checks_queue=[checks(running), checks(runs)])
+                fake.queues["rate"] = [allowance(remaining=ci_wait.RESERVE + spare)]
+                code, out = go(fake, "--require", "Unit Tests")
+                self.assertEqual(code, want_code, out)
+                self.assertEqual(fake.calls.count("checks"), want_reads, out)
+                if spare == 19:
+                    self.assertIn("API allowance", out)
+                    self.assertEqual(fake.calls.count("annotations"), 0, out)
+
+
+class HttpStatusCountGuard(unittest.TestCase):
+    def test_two_gh_status_lines_are_ambiguous(self):  # item 6
+        self.assertIsNone(ci_wait.http_status("gh: x (HTTP 500)\ngh: Not Found (HTTP 404)"))
+        self.assertEqual(ci_wait.http_status("gh: x\ngh: Not Found (HTTP 404)"), 404)  # control
 
 
 if __name__ == "__main__":

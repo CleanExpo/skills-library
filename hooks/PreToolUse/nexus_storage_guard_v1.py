@@ -107,7 +107,129 @@ def segment_targets(seg):
     return None
 
 
+ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+GIT_FLAGS = {"--no-pager", "--no-optional-locks", "--no-replace-objects", "-p", "--bare"}
+GIT_FLAGS_WITH_VALUE = {"-C", "-c"}
+GIT_EQ_FLAGS = ("--git-dir=", "--work-tree=", "--namespace=")
+MESSAGE_SHORT = re.compile(r"-[A-Za-z]*m")   # -m, -am, -sm: the next word is the message
+
+
+def _read_words(command):
+    """Split a command into shell segments of (start, end, value) words, honouring quotes.
+
+    Returns None whenever the text holds anything this small reader does not judge: an unbalanced
+    quote, a command or process substitution (`$(`, a backtick, `<(`, `>(`), a heredoc, `$'...'`,
+    or a Windows backslash before a quote. The caller then reads the command exactly as before."""
+    segments = [[]]
+    i, n = 0, len(command)
+    start, value = None, []
+
+    def end_word(stop):
+        nonlocal start, value
+        if start is not None:
+            segments[-1].append((start, stop, "".join(value)))
+        start, value = None, []
+
+    while i < n:
+        ch = command[i]
+        if ch == "'":
+            j = command.find("'", i + 1)
+            if j < 0:
+                return None
+            start = i if start is None else start
+            value.append(command[i + 1:j])
+            i = j + 1
+            continue
+        if ch == '"':
+            start = i if start is None else start
+            i += 1
+            while i < n and command[i] != '"':
+                c = command[i]
+                if c == "`" or (c == "$" and command[i + 1:i + 2] == "("):
+                    return None
+                if c == "\\" and not WIN and i + 1 < n:
+                    value.append(command[i + 1])
+                    i += 2
+                    continue
+                if c == "\\" and WIN and command[i + 1:i + 2] == '"':
+                    return None
+                value.append(c)
+                i += 1
+            if i >= n:
+                return None
+            i += 1
+            continue
+        if ch == "`" or (ch == "$" and command[i + 1:i + 2] in ("(", "'")):
+            return None
+        if ch in "<>" and command[i + 1:i + 2] in ("(", "<"):
+            return None
+        if ch == "\\" and not WIN:
+            if i + 1 >= n:
+                return None
+            start = i if start is None else start
+            value.append(command[i + 1])
+            i += 2
+            continue
+        if ch == "\\" and WIN and command[i + 1:i + 2] in ("'", '"'):
+            return None
+        if ch in " \t\r<>":
+            end_word(i)
+        elif ch in "&|;\n()":
+            end_word(i)
+            segments.append([])
+        else:
+            start = i if start is None else start
+            value.append(ch)
+        i += 1
+    end_word(n)
+    return segments
+
+
+def commit_messages_removed(command):
+    """The command with the message of each `git commit` / `git tag` blanked, or unchanged.
+
+    A message is text, never a checkout, so `git commit -m 'explain git worktree add'` must not be
+    read as one (UNI-3584). Only the value of -m / --message (also -am style clusters and
+    --message=TEXT) in a segment whose command is git and whose subcommand is commit or tag is
+    blanked. Everything else, `bash -c '...'`, a `-c alias.x=!...` value, any other flag, stays in
+    the text the guard reads. Where the command cannot be read with confidence the original text is
+    returned and the guard judges it as it always did."""
+    segments = _read_words(command)
+    if segments is None:
+        return command
+    spans = []
+    for words in segments:
+        vals = [w[2] for w in words]
+        k = 0
+        while k < len(vals) and ASSIGNMENT.match(vals[k]):
+            k += 1
+        if k >= len(vals):
+            continue
+        program = os.path.basename(vals[k].replace("\\", "/")).lower()
+        if program not in ("git", "git.exe"):
+            continue
+        k += 1
+        while k < len(vals):
+            if vals[k] in GIT_FLAGS_WITH_VALUE:
+                k += 2
+            elif vals[k] in GIT_FLAGS or vals[k].startswith(GIT_EQ_FLAGS):
+                k += 1
+            else:
+                break
+        if k >= len(vals) or vals[k] not in ("commit", "tag"):
+            continue
+        for idx in range(k + 1, len(vals)):
+            if vals[idx].startswith("--message="):
+                spans.append((words[idx][0], words[idx][1], "--message=''"))
+            elif (vals[idx] == "--message" or MESSAGE_SHORT.fullmatch(vals[idx])) and idx + 1 < len(vals):
+                spans.append((words[idx + 1][0], words[idx + 1][1], "''"))
+    for begin, stop, text in sorted(spans, reverse=True):
+        command = command[:begin] + text + command[stop:]
+    return command
+
+
 def check_bash(command, cwd):
+    command = commit_messages_removed(command)
     if not GIT_CREATE.search(command):
         return 0
     for seg in SEGMENT_SPLIT.split(command):

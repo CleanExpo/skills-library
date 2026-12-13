@@ -141,6 +141,10 @@ Never ask, suggest or route Phill to buy or enrol a YubiKey, FIDO2 or hardware s
 - Codex reviews the BUILT thing, not repeated plan versions.
 - Claude allowance is limited. Use Codex, Sonnet subagents and scripts for grunt work; keep Opus for lead decisions.
 
+## Orchestration
+
+Model routing (founder rule, 13/12/2026): read skills/context-cockpit/references/model-routing.md before planning or delegating.
+
 <!-- HARD RULE: REPEAT-FINDING STOP (Phill, 04/11/2026) -->
 ## HARD RULE - a repeated finding means fix the design, not the instance (Phill, 04/11/2026)
 

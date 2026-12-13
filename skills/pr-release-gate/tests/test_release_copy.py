@@ -211,7 +211,7 @@ class CallersUseTheCopy(unittest.TestCase):
 
     @unittest.skipUnless(hasattr(os, "getuid"), "the launchd installer needs a POSIX uid")
     def test_autopublish_plist_runs_through_the_launcher_and_refuses_without_it(self):
-        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home}):
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home, "USERPROFILE": home}):
             inst = load("install_receipt_autopublish_t", SKILL / "install" / "install-receipt-autopublish.py")
             inst.PLIST.parent.mkdir(parents=True)
             fake = lambda *a: mock.Mock(returncode=0, stderr="")  # noqa: E731

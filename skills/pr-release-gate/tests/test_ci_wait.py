@@ -63,7 +63,9 @@ class FakeGh:
 
     def kind(self, args):
         path = args[1] if len(args) > 1 else ""
-        for key, frag in (("rate", "rate_limit"), ("checks", "/check-runs"), ("status", "/status"),
+        # "annotations" first: its path, repos/o/r/check-runs/<id>/annotations, also holds "/check-runs".
+        for key, frag in (("annotations", "/annotations?"), ("rate", "rate_limit"), ("checks", "/check-runs"),
+                          ("status", "/status"),
                           ("workflows", "/actions/runs"),
                           ("founder", "/contents/.github/pr-release-gate-founder-steps")):
             if frag in path:
@@ -76,6 +78,8 @@ class FakeGh:
         self.calls.append(k)
         if k == "founder" and k not in self.queues:  # no founder-step declaration on this repository (the answer every repository but RestoreAssist gives)
             return (1, "", "gh: Not Found (HTTP 404)")
+        if k not in self.queues:  # fail loudly: the waiter would report a KeyError as UNKNOWN
+            raise AssertionError("no answer queued for %r: %r" % (k, args))
         q = self.queues[k]
         return q.pop(0) if len(q) > 1 else q[0]
 
@@ -441,7 +445,12 @@ class OneOwner(unittest.TestCase):
 # head read through pr_merge_ready.read_checks, trimmed to the fields the judge reads, ids renumbered. Its
 # "Migration applied on production" check is red by design until the migration is applied.
 FIXTURE = pathlib.Path(__file__).resolve().parent / "fixtures" / "ra_migration_founder_step.json"
-DECLARED = ("Migration merge gate", "Migration applied on production")
+# The annotation title the check writes only when it is red for the designed reason (migration not applied).
+MARKER = "Founder step: migration not applied on production"
+# The title the check wrote for EVERY non-pass before the marker existed, including "could not check".
+OLD_TITLE = "Migration not applied on production"
+MIGRATION = "Migration applied on production"
+DECLARED = ("Migration merge gate", MIGRATION, MARKER)
 FOUNDER_PATH = "repos/owner/repo/contents/.github/pr-release-gate-founder-steps.json"
 
 
@@ -457,18 +466,36 @@ def only_the_designed_red():
     return runs, sts, [w for w in wf if w["conclusion"] != "startup_failure"]
 
 
-def declaration(*pairs):
-    """The contents-API answer for a .github/pr-release-gate-founder-steps.json declaring these pairs."""
+def marked(runs, titles=frozenset({MARKER})):
+    """Copies of the runs with the annotation titles read_founder_markers attaches to the declared check,
+    for tests that call judge or classify_checks directly, without the fake."""
+    return [dict(r, annotation_titles=titles) if r["name"] == MIGRATION else r for r in runs]
+
+
+def notes(*titles):
+    """The annotations-API answer for one check run: one failure note per title. An empty title is the
+    runner's own note, as GitHub returned it for the real check."""
+    return ok([{"title": t, "annotation_level": "failure",
+                "message": "Process completed with exit code 1." if not t else "red by design"} for t in titles])
+
+
+# Two notes, as the real check carried: the runner's untitled exit note and the gate's titled one.
+DESIGNED_NOTES = notes("", MARKER)
+
+
+def declaration(*steps):
+    """The contents-API answer for a .github/pr-release-gate-founder-steps.json declaring these steps."""
     import base64
-    doc = {"founder_steps": [{"workflow": w, "check": c, "why": "red by design"} for w, c in pairs]}
+    doc = {"founder_steps": [{"workflow": w, "check": c, "marker": m, "why": "red by design"} for w, c, m in steps]}
     return ok({"type": "file", "encoding": "base64", "content": base64.b64encode(json.dumps(doc).encode()).decode()})
 
 
-def founder_fake(runs, sts, wf, founder=None, checks_queue=None):
+def founder_fake(runs, sts, wf, founder=None, checks_queue=None, notes_queue=None):
     q = dict(rate=[allowance()], checks=checks_queue or [checks(runs)], status=[statuses(sts)],
              workflows=[workflows(wf)])
     if founder is not None:
         q["founder"] = [founder]
+        q["annotations"] = notes_queue or [DESIGNED_NOTES]
     return FakeGh(**q)
 
 
@@ -494,7 +521,7 @@ class FounderStepTests(unittest.TestCase):
                    for r in runs]
         fake = founder_fake(runs, sts, wf, founder=declaration(DECLARED),
                             checks_queue=[checks(running), checks(runs)])
-        verdict, reasons = ci_wait.judge(running, sts, wf, ["Unit Tests"], frozenset({DECLARED}))
+        verdict, reasons = ci_wait.judge(marked(running), sts, wf, ["Unit Tests"], frozenset({DECLARED}))
         self.assertEqual(verdict, "PENDING", reasons)
         code, out = go(fake, "--require", "Unit Tests")
         self.assertEqual(code, 4, out)
@@ -516,17 +543,22 @@ class FounderStepTests(unittest.TestCase):
 
     def test_a_same_named_check_in_another_workflow_is_not_covered(self):
         fake = founder_fake(*only_the_designed_red(),
-                            founder=declaration(("Some other workflow", "Migration applied on production")))
+                            founder=declaration(("Some other workflow", MIGRATION, MARKER)))
         code, _ = go(fake, "--require", "Unit Tests")
         self.assertEqual(code, 1)
 
     def test_a_cancelled_or_timed_out_declared_check_is_a_failure(self):
+        # The workflow run stays `failure` and the run carries the marker, so only the check's own
+        # conclusion decides: a rule that excused every non-green conclusion would say FOUNDER_STEP.
+        self.assertEqual(ci_wait.judge(marked(only_the_designed_red()[0]), [], only_the_designed_red()[2],
+                                       ["Unit Tests"], frozenset({DECLARED}))[0], "FOUNDER_STEP")  # control
         for conclusion in ("cancelled", "timed_out"):
             with self.subTest(conclusion):
                 runs, sts, wf = only_the_designed_red()
-                runs = [dict(r, conclusion=conclusion) if r["name"] == "Migration applied on production" else r
-                        for r in runs]
-                wf = [dict(w, conclusion=conclusion) if w["name"] == "Migration merge gate" else w for w in wf]
+                runs = [dict(r, conclusion=conclusion) if r["name"] == MIGRATION else r for r in runs]
+                verdict, reasons = ci_wait.judge(marked(runs), sts, wf, ["Unit Tests"], frozenset({DECLARED}))
+                self.assertEqual(verdict, "FAILED", reasons)
+                self.assertIn(f"check {conclusion}: {MIGRATION}", reasons)
                 code, _ = go(founder_fake(runs, sts, wf, founder=declaration(DECLARED)), "--require", "Unit Tests")
                 self.assertEqual(code, 1)
 
@@ -564,13 +596,14 @@ class FounderStepSweepGuards(unittest.TestCase):
 
     def test_a_same_named_neutral_check_keeps_the_required_name_unproven(self):  # ambiguous-name-match
         runs, sts, wf = only_the_designed_red()
-        runs = runs + [{"name": "Migration applied on production", "status": "completed", "conclusion": "neutral",
+        runs = marked(runs) + [{"name": "Migration applied on production", "status": "completed", "conclusion": "neutral",
                         "app": {"slug": "other-robot"}, "check_suite": {"id": 9001}}]
         verdict, reasons = ci_wait.judge(runs, sts, wf, ["Migration applied on production"], frozenset({DECLARED}))
         self.assertEqual(verdict, "UNKNOWN", reasons)
 
     def test_a_superseded_red_with_a_skipped_rerun_is_unknown_never_green(self):  # inactive-founder-exemption
         runs, sts, wf = only_the_designed_red()
+        runs = marked(runs)
         mig = next(r for r in runs if r["name"] == "Migration applied on production")
         gate = next(w for w in wf if w["check_suite_id"] == mig["check_suite"]["id"])
         runs = runs + [dict(mig, conclusion="skipped", check_suite={"id": 9002})]
@@ -586,8 +619,8 @@ class FounderStepSweepGuards(unittest.TestCase):
 
     def test_a_missing_suite_id_excuses_nothing(self):  # invalid-suite-join
         runs, sts, wf = only_the_designed_red()
-        runs = [dict(r, check_suite={"id": None}) if r["name"] == "Migration applied on production" else r
-                for r in runs]
+        runs = marked([dict(r, check_suite={"id": None}) if r["name"] == "Migration applied on production" else r
+                       for r in runs])
         wf = [dict(w, check_suite_id=None) if w["name"] == "Migration merge gate" else w for w in wf]
         verdict, _ = ci_wait.judge(runs, sts, wf, ["Unit Tests"], frozenset({DECLARED}))
         self.assertEqual(verdict, "FAILED")
@@ -596,6 +629,8 @@ class FounderStepSweepGuards(unittest.TestCase):
         runs, sts, wf = only_the_designed_red()
         gate = next(w for w in wf if w["name"] == "Migration merge gate")
         other = dict(gate, name="Some other workflow", workflow_id=999)
+        runs = marked(runs)
+        self.assertEqual(ci_wait.judge(runs, sts, wf, ["Unit Tests"], frozenset({DECLARED}))[0], "FOUNDER_STEP")
         for order in ([other] + wf, wf + [other]):
             with self.subTest(first=order[0]["name"]):
                 verdict, _ = ci_wait.judge(runs, sts, order, ["Unit Tests"], frozenset({DECLARED}))
@@ -626,6 +661,7 @@ class FounderStepTier1Guards(unittest.TestCase):
         runs, sts, wf = only_the_designed_red()
         gate = next(w for w in wf if w["name"] == "Migration merge gate")
         twin = dict(gate, name="Other", conclusion="success")
+        runs = marked(runs)
         for order in ([twin] + wf, wf + [twin]):
             with self.subTest(first=order[0]["name"]):
                 verdict, _ = ci_wait.judge(runs, sts, order, ["Unit Tests"], frozenset({DECLARED}))
@@ -634,13 +670,15 @@ class FounderStepTier1Guards(unittest.TestCase):
     def test_a_pair_excuses_only_its_exact_workflow_and_check(self):  # declaration parse
         runs, sts, wf = only_the_designed_red()
         gate = next(w for w in wf if w["name"] == "Migration merge gate")
-        runs = [dict(r, name="B / X") if r["name"] == "Migration applied on production" else r for r in runs]
+        runs = [dict(r, name="B / X") if r["name"] == "Migration applied on production" else r
+                for r in marked(runs)]
         wf = [dict(w, name="W") if w is gate or w["name"] == "Migration merge gate" else w for w in wf]
-        for pair in (("W / B", "X"), ("W", "B /"), ("W /", "X")):
-            with self.subTest(pair=pair):
-                verdict, _ = ci_wait.judge(runs, sts, wf, ["Unit Tests"], frozenset({pair}))
+        for step in (("W / B", "X", MARKER), ("W", "B /", MARKER), ("W /", "X", MARKER),
+                     ("W", "B / X", MARKER[:-1]), ("W", "B / X", MARKER + " ")):
+            with self.subTest(step=step):
+                verdict, _ = ci_wait.judge(runs, sts, wf, ["Unit Tests"], frozenset({step}))
                 self.assertEqual(verdict, "FAILED")
-        self.assertEqual(ci_wait.judge(runs, sts, wf, ["Unit Tests"], frozenset({("W", "B / X")}))[0],
+        self.assertEqual(ci_wait.judge(runs, sts, wf, ["Unit Tests"], frozenset({("W", "B / X", MARKER)}))[0],
                          "FOUNDER_STEP")
 
     def test_a_404_cut_off_by_truncation_is_unknown_not_absence(self):  # 404 detection
@@ -655,7 +693,7 @@ class FounderStepTier1Guards(unittest.TestCase):
 
     def test_http_status_reads_only_the_final_line(self):
         self.assertEqual(ci_wait.http_status("gh: Not Found (HTTP 404)\n"), 404)
-        self.assertEqual(ci_wait.http_status("gh: upstream (HTTP 404) (HTTP 502)"), 502)
+        self.assertIsNone(ci_wait.http_status("gh: upstream (HTTP 404) (HTTP 502)"))  # two statuses: ambiguous
         self.assertIsNone(ci_wait.http_status("gh: Not Found (HTTP 404)\nretrying"))
         self.assertIsNone(ci_wait.http_status(""))
 
@@ -693,7 +731,7 @@ class FounderStepRound2Guards(unittest.TestCase):
         for other_first in (True, False):
             with self.subTest(other_first=other_first):
                 runs, sts, wf = ambiguous_suite_head(other_first)
-                code, out = go(founder_fake(runs, sts, wf, founder=declaration(("W", "X"))), "--require", "X")
+                code, out = go(founder_fake(runs, sts, wf, founder=declaration(("W", "X", MARKER))), "--require", "X")
                 self.assertEqual(code, 1, out)
                 self.assertTrue(out.startswith("CI_WAIT_FAILED"), out)
                 read = pr_merge_ready.read_checks(REPO, SHA, call=ci_wait.make_call(
@@ -705,19 +743,22 @@ class FounderStepRound2Guards(unittest.TestCase):
         for other_first in (True, False):
             with self.subTest(other_first=other_first):
                 runs, _, wf = ambiguous_suite_head(other_first)
-                kept = pr_release_gate.without_superseded_runs(runs, {"workflow_runs": wf})
+                kept = pr_release_gate.without_superseded_runs(runs, {"total_count": len(wf), "workflow_runs": wf},
+                                                               SHA)
                 self.assertIn(runs[0], kept)
 
     def test_repeated_keys_and_non_json_constants_are_unreadable(self):  # declaration parse
+        # Each text is the valid declaration below with one defect, so only that defect is refused.
+        step = '"workflow":"Migration merge gate","check":"Migration applied on production","marker":"%s"' % MARKER
+        code, out = go(founder_fake(*only_the_designed_red(), founder=raw_declaration(
+            '{"founder_steps":[{%s,"why":"x"}]}' % step)), "--require", "Unit Tests")
+        self.assertEqual(code, 4, out)  # control: the same text without a defect is read
         bad = {
-            "repeated entry key": '{"founder_steps":[{"workflow":"Migration merge gate","check":"Y",'
-                                  '"check":"Migration applied on production"}]}',
-            "repeated top key": '{"founder_steps":[],"founder_steps":[{"workflow":"Migration merge gate",'
-                                '"check":"Migration applied on production"}]}',
-            "NaN why": '{"founder_steps":[{"workflow":"Migration merge gate",'
-                       '"check":"Migration applied on production","why":NaN}]}',
-            "number why": '{"founder_steps":[{"workflow":"Migration merge gate",'
-                          '"check":"Migration applied on production","why":1}]}',
+            "repeated entry key": '{"founder_steps":[{"check":"Y",%s}]}' % step,
+            "repeated top key": '{"founder_steps":[],"founder_steps":[{%s}]}' % step,
+            "repeated marker": '{"founder_steps":[{%s,"marker":"Other"}]}' % step,
+            "NaN why": '{"founder_steps":[{%s,"why":NaN}]}' % step,
+            "number why": '{"founder_steps":[{%s,"why":1}]}' % step,
         }
         for label, text in bad.items():
             with self.subTest(label):
@@ -727,8 +768,9 @@ class FounderStepRound2Guards(unittest.TestCase):
 
     def test_a_declared_name_two_workflows_share_excuses_nothing(self):  # workflow identity
         runs, sts, wf = only_the_designed_red()
-        runs = runs + [{"name": "Migration applied on production", "status": "completed",
-                        "conclusion": "failure", "check_suite": {"id": 1999}, "app": {"slug": "github-actions"}}]
+        runs = runs + [{"id": 7999, "name": "Migration applied on production", "status": "completed",
+                        "conclusion": "failure", "check_suite": {"id": 1999}, "app": {"slug": "github-actions"},
+                        "output": {"annotations_count": 2}}]
         wf = wf + [{"id": 6999, "workflow_id": 199, "name": "Migration merge gate", "check_suite_id": 1999,
                     "status": "completed", "conclusion": "failure", "created_at": "2026-12-09T12:08:00Z"}]
         code, out = go(founder_fake(runs, sts, wf, founder=declaration(DECLARED)), "--require", "Unit Tests")
@@ -791,14 +833,14 @@ class GithubEvidenceStrictReaderGuards(unittest.TestCase):
     def test_the_release_filter_supersedes_nothing_from_an_incomplete_or_invalid_page(self):
         import pr_release_gate
         runs, _, wf = red_then_green_head("2026-12-01T00:00:00Z", "2026-12-01T01:00:00Z")
-        whole = pr_release_gate.without_superseded_runs(runs, {"total_count": 2, "workflow_runs": wf})
+        whole = pr_release_gate.without_superseded_runs(runs, {"total_count": 2, "workflow_runs": wf}, SHA)
         self.assertNotIn(runs[0], whole)  # a complete, valid page still supersedes
         for label, answer in (("partial page", {"total_count": 3, "workflow_runs": wf}),
                               ("one run twice", {"total_count": 2, "workflow_runs": [wf[0], dict(wf[1], id=1)]}),
                               ("local time", {"total_count": 2, "workflow_runs": [
                                   wf[0], dict(wf[1], created_at="2026-12-01T01:00:00+02:00")]})):
             with self.subTest(label):
-                self.assertIn(runs[0], pr_release_gate.without_superseded_runs(runs, answer))
+                self.assertIn(runs[0], pr_release_gate.without_superseded_runs(runs, answer, SHA))
 
 
 class PublicationErrorStrictReaderGuard(unittest.TestCase):
@@ -813,6 +855,178 @@ class PublicationErrorStrictReaderGuard(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         pr_release_gate._publication_api(
                             "repos/o/r/branches/main/protection/required_status_checks", pathlib.Path("."))
+
+
+def with_output(runs, **output):
+    """Copies of the runs with the declared check's `output` (its annotation count) replaced."""
+    return [dict(r, output=output) if r["name"] == MIGRATION else r for r in runs]
+
+
+class MarkerEvidenceGuards(unittest.TestCase):
+    """Round 3, kind K1: a name proves which check ran, never why it failed. Only the declared marker,
+    read in full from the check's annotations, excuses a red; anything less is FAILED or UNKNOWN."""
+
+    def test_the_designed_red_with_its_marker_is_founder_step(self):  # positive control for this class
+        fake = founder_fake(*only_the_designed_red(), founder=declaration(DECLARED))
+        code, out = go(fake, "--require", "Unit Tests")
+        self.assertEqual(code, 4, out)
+        self.assertEqual(fake.calls.count("annotations"), 2, "one page for each of the two declared runs")
+
+    def test_a_declared_red_without_the_marker_is_failed(self):  # guard 1
+        cases = {"the old shared title (the real answer today)": (2, notes("", OLD_TITLE)),
+                 "only the runner's exit note": (1, notes(""))}
+        for label, (count, answer) in cases.items():
+            with self.subTest(label):
+                runs, sts, wf = only_the_designed_red()
+                code, out = go(founder_fake(with_output(runs, annotations_count=count), sts, wf,
+                                            founder=declaration(DECLARED), notes_queue=[answer]),
+                               "--require", "Unit Tests")
+                self.assertEqual(code, 1, out)
+                self.assertTrue(out.startswith("CI_WAIT_FAILED"), out)
+                self.assertIn(f"check failure: {MIGRATION}", out)
+                self.assertNotIn("founder step", out)
+
+    def test_two_same_named_checks_in_one_suite_excuse_neither(self):  # guard 2
+        runs, sts, wf = only_the_designed_red()
+        mig = next(r for r in runs if r["name"] == MIGRATION)
+        twin = dict(mig, id=7999)
+        verdict, reasons = ci_wait.judge(marked(runs + [twin]), sts, wf, ["Unit Tests"], frozenset({DECLARED}))
+        self.assertEqual(verdict, "FAILED", reasons)
+        self.assertEqual(reasons.count(f"check failure: {MIGRATION}"), 2, reasons)
+        code, out = go(founder_fake(runs + [twin], sts, wf, founder=declaration(DECLARED)), "--require", "Unit Tests")
+        self.assertEqual(code, 1, out)
+
+    def test_a_check_from_another_app_is_never_excused(self):  # guard 3
+        runs, sts, wf = only_the_designed_red()
+        runs = [dict(r, app={"slug": "other"}) if r["name"] == MIGRATION else r for r in runs]
+        verdict, reasons = ci_wait.judge(marked(runs), sts, wf, ["Unit Tests"], frozenset({DECLARED}))
+        self.assertEqual(verdict, "FAILED", reasons)
+        self.assertNotIn("founder step", " ".join(reasons))
+        fake = founder_fake(runs, sts, wf, founder=declaration(DECLARED))
+        code, out = go(fake, "--require", "Unit Tests")
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("annotations", fake.calls, "another app's check is not a candidate, so nothing is read")
+
+    def test_an_unread_marker_is_unknown(self):  # guard 4
+        runs, sts, wf = only_the_designed_red()
+        cases = {
+            "a page short of the count": (runs, [notes(MARKER), ok([])]),
+            "a page that is not a list": (runs, [ok({"message": "Not Found"})]),
+            "a note without a string title": (runs, [ok([{"message": "x"}, {"title": MARKER}])]),
+            "a page longer than the count": (runs, [notes("", MARKER, "extra")]),
+            "no annotation count": (with_output(runs), [DESIGNED_NOTES]),
+            "a count that is not an int": (with_output(runs, annotations_count="2"), [DESIGNED_NOTES]),
+            "no check-run id": ([{k: v for k, v in r.items() if k != "id"} for r in runs], [DESIGNED_NOTES]),
+        }
+        for label, (these, answers) in cases.items():
+            with self.subTest(label):
+                code, out = go(founder_fake(these, sts, wf, founder=declaration(DECLARED), notes_queue=answers),
+                               "--require", "Unit Tests")
+                self.assertEqual(code, 3, out)
+                self.assertTrue(out.startswith("CI_WAIT_UNKNOWN"), out)
+                self.assertIn("could not read the checks", out)
+
+
+class OneValidatorGuards(unittest.TestCase):
+    """Round 3, kind K2: one validator for every GitHub page. Evidence with two readings is unread
+    (UNKNOWN in the waiter; the release filter supersedes nothing), never resolved to one."""
+
+    GOOD = ("2026-12-01T00:00:00Z", "2026-12-01T01:00:00Z")
+
+    def assert_unread(self, runs, wf):
+        import pr_release_gate
+        code, out = go(founder_fake(runs, [], wf), "--require", "X")
+        self.assertEqual(code, 3, out)
+        self.assertTrue(out.startswith("CI_WAIT_UNKNOWN"), out)
+        return pr_release_gate.without_superseded_runs(runs, {"total_count": len(wf), "workflow_runs": wf}, SHA)
+
+    def test_control_a_well_formed_rerun_is_superseded_by_both_readers(self):
+        import pr_release_gate
+        runs, _, wf = red_then_green_head(*self.GOOD)
+        self.assertEqual(go(founder_fake(runs, [], wf), "--require", "X")[0], 0)
+        self.assertNotIn(runs[0], pr_release_gate.without_superseded_runs(
+            runs, {"total_count": 2, "workflow_runs": wf}, SHA))
+
+    def test_an_impossible_or_non_ascii_trigger_time_supersedes_nothing(self):  # guard 5
+        for green_at in ("2026-13-99T99:99:99Z", "２０２６-12-01T01:00:00Z"):
+            with self.subTest(green_at=green_at):
+                runs, _, wf = red_then_green_head(self.GOOD[0], green_at)
+                self.assertIn(runs[0], self.assert_unread(runs, wf))
+
+    def test_a_workflow_run_of_another_head_supersedes_nothing(self):  # guard 6
+        runs, _, wf = red_then_green_head(*self.GOOD)
+        wf = [dict(wf[0], head_sha=SHA), dict(wf[1], head_sha="e" * 40)]
+        self.assertIn(runs[0], self.assert_unread(runs, wf))
+
+    def test_a_check_run_of_another_head_is_unknown(self):  # guard 6, check-run side
+        runs, _, wf = red_then_green_head(*self.GOOD)
+        code, out = go(founder_fake([runs[0], dict(runs[1], head_sha="e" * 40)], [], wf), "--require", "X")
+        self.assertEqual(code, 3, out)
+
+    def test_one_check_run_id_described_twice_is_unknown(self):  # guard 7
+        import pr_release_gate
+        runs, _, wf = red_then_green_head(*self.GOOD)
+        page = {"total_count": len(wf), "workflow_runs": wf}
+        distinct = [dict(runs[0], id=7), dict(runs[1], id=8)]
+        self.assertNotIn(distinct[0], pr_release_gate.without_superseded_runs(distinct, page, SHA))  # control
+        twice = [dict(runs[0], id=7), dict(runs[1], id=7)]
+        self.assertIn(twice[0], pr_release_gate.without_superseded_runs(twice, page, SHA),
+                      "the release filter dropped a red run whose id another run also claims")
+        self.assertEqual(go(founder_fake([dict(runs[0], id=7), dict(runs[1], id=8)], [], wf), "--require", "X")[0],
+                         0)  # control: distinct ids
+        for ids in ((7, 7), (True, 8), ("7", 8), (0, 8)):
+            with self.subTest(ids=ids):
+                code, out = go(founder_fake([dict(runs[0], id=ids[0]), dict(runs[1], id=ids[1])], [], wf),
+                               "--require", "X")
+                self.assertEqual(code, 3, out)
+
+
+class AmbiguousAbsenceGuards(unittest.TestCase):
+    """Round 3, kind K3: only gh's own single, final "(HTTP 404)" line means the file is absent, and a
+    declaration that cannot be read is UNKNOWN, never a crash or an empty list."""
+
+    def test_http_status_counts_only_one_final_gh_line(self):  # guard 8
+        self.assertIsNone(ci_wait.http_status("gh: Bad Gateway (HTTP 502)\nupstream said (HTTP 404)"))
+        self.assertEqual(ci_wait.http_status("gh: Not Found (HTTP 404)"), 404)
+        self.assertIsNone(ci_wait.http_status("error (HTTP 404)"))
+
+    def test_an_ambiguous_404_through_the_waiter_is_unknown_not_absence(self):  # guard 8
+        fake = founder_fake(*only_the_designed_red(),
+                            founder=(1, "", "gh: Bad Gateway (HTTP 502)\nupstream said (HTTP 404)"))
+        code, out = go(fake, "--require", "Unit Tests")
+        self.assertEqual(code, 3, out)
+        self.assertIn("could not read the founder-step declaration", out)
+
+    def test_a_declaration_nested_too_deep_is_unknown_not_a_crash(self):  # guard 10
+        # Python 3.14 parses 2000 levels; its JSON parser hits RecursionError only near a million.
+        for depth in (2000, 10 ** 6):
+            with self.subTest(depth=depth):
+                fake = founder_fake(*only_the_designed_red(), founder=raw_declaration("[" * depth + "]" * depth))
+                code, out = go(fake, "--require", "Unit Tests")
+                self.assertEqual(code, 3, out)
+                self.assertIn("could not read the founder-step declaration", out)
+
+    def test_nan_inside_a_github_answer_is_unknown(self):  # mutation guard: strict_json keeps parse_constant
+        # NaN sits in a field nothing else validates, on an otherwise green answer.
+        text = ('{"total_count":1,"check_runs":[{"name":"Build","status":"completed","conclusion":"success",'
+                '"check_suite":{"id":1},"started_at":NaN}]}')
+        self.assertEqual(go(green_fake(checks=[(0, text.replace("NaN", '"x"'), "")]))[0], 0)  # control
+        code, out = go(green_fake(checks=[(0, text, "")]))
+        self.assertEqual(code, 3, out)
+
+
+class ReportingGuards(unittest.TestCase):
+    """Round 3, kind K4: a founder note is added to the other reasons, never instead of them."""
+
+    def test_an_unproven_required_check_still_names_the_founder_red(self):  # guard 12
+        runs, sts, wf = only_the_designed_red()
+        runs = [dict(r, conclusion="skipped") if r["name"] == "Unit Tests" else r for r in runs]
+        verdict, reasons = ci_wait.judge(marked(runs), sts, wf, ["Unit Tests"], frozenset({DECLARED}))
+        self.assertEqual(verdict, "UNKNOWN", reasons)
+        self.assertIn("required check Unit Tests finished skipped, not success", reasons)
+        self.assertTrue(any(r.startswith(f"founder step (also red): check failure: {MIGRATION} (suite ")
+                            for r in reasons), reasons)
+
 
 if __name__ == "__main__":
     unittest.main()

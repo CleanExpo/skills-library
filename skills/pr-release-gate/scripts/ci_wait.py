@@ -27,7 +27,7 @@ Verdicts (one line on stdout, reasons indented under it):
                            that finished without success (neutral, skipped), or anything still
                            running at --timeout. Never a failure, never a pass: read again later.
   CI_WAIT_FOUNDER_STEP exit 4  nothing failed and nothing is running, but a check the repository
-                           declares in .github/pr-release-gate-founder-steps (default branch, read
+                           declares in .github/pr-release-gate-founder-steps.json (default branch, read
                            once per run) finished `failure` as designed: a named step only the
                            founder can take, e.g. applying a migration. Never a pass. While other
                            checks still run the verdict stays PENDING, so the wait goes on.
@@ -46,7 +46,7 @@ import time
 
 # check_blockers is re-exported on purpose: tests pin that ci_wait and pr_merge_ready share one rule.
 from pr_merge_ready import (strict_json, ReadError, check_blockers, classify_checks, founder_check_runs,  # noqa: F401
-                            http_status, read_checks, read_founder_steps)
+                            http_status, read_checks, read_founder_markers, read_founder_steps)
 
 FLOOR = 300           # seconds between reads, at least
 RESERVE = 200         # leave this much of the hourly allowance for other sessions
@@ -133,7 +133,7 @@ def judge(runs, statuses, workflow_runs, required, founder_steps=frozenset()):
         return bool(done) and not theirs and all(id(r) in active for r in done)
     _, unproven = required_gaps(runs, statuses, [n for n in required if not excused(n)])
     if unproven:
-        return "UNKNOWN", unproven
+        return "UNKNOWN", unproven + [f"founder step (also red): {f}" for f in founder]
     pending += req_pending
     if not runs:
         pending.append("no check runs on this SHA yet")
@@ -170,6 +170,7 @@ def wait(repo, sha, required, interval, timeout, run, sleep, now):
                 return "UNKNOWN", [f"could not read the founder-step declaration: {e}"], None
         try:
             runs, statuses, workflow_runs = read_checks(repo, sha, call)
+            read_founder_markers(repo, runs, workflow_runs, founder_steps, call)
         except (ReadError, KeyError, TypeError) as e:
             return "UNKNOWN", [f"could not read the checks: {e}"], None
         verdict, reasons = judge(runs, statuses, workflow_runs, required, founder_steps)

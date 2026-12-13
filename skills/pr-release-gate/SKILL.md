@@ -255,8 +255,11 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    hand-made poll loop; rules in [`references/ci-wait.md`](references/ci-wait.md).
    A check that is red by design until Phill acts (RestoreAssist's "Migration applied on
    production") is declared by the repository in `.github/pr-release-gate-founder-steps.json`
-   as exact `{"workflow", "check"}` pairs, read from the default branch. Then `ci_wait.py` keeps
-   waiting on the other checks and ends `CI_WAIT_FOUNDER_STEP` (exit 4) instead of FAILED, and
+   as exact `{"workflow", "check", "marker"}` steps, read from the default branch. The red is
+   excused only when the check carries the marker: an annotation title the check writes only when
+   it is red for the designed reason, so a check that broke at checkout stays FAILED. Then
+   `ci_wait.py` keeps waiting on the other checks and ends `CI_WAIT_FOUNDER_STEP` (exit 4) instead
+   of FAILED, and
    `pr_merge_ready.py` names it as `founder step: ...`. Neither ever calls such a head green or
    ready; report it as the founder's named step.
 

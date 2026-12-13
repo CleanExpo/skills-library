@@ -4132,7 +4132,7 @@ def _merge_ready_module():
     return module
 
 
-def without_superseded_runs(runs: list, workflows) -> list:
+def without_superseded_runs(runs: list, workflows, head: str) -> list:
     """Drop the finished non-green check runs a later-triggered green run of the same check and
     workflow replaced, on this head. The rule is pr_merge_ready.superseded (the one owner, also
     used by ci_wait); the workflow facts come from pr_merge_ready.workflow_of, the one join
@@ -4143,8 +4143,9 @@ def without_superseded_runs(runs: list, workflows) -> list:
     so the two tools disagreed about one commit. An unreadable workflow list attaches nothing,
     and a run with no known workflow is never superseded: unknown keeps the refusal."""
     module = _merge_ready_module()
-    try:  # only a complete, valid page joins anything; otherwise every run is judged as it is
-        listed = module.checked_workflow_runs(module.page(workflows, "workflow_runs", "head"), "head")
+    try:  # only valid check runs and a complete, valid workflow page join anything; otherwise every run is judged as it is
+        module.checked_check_runs(runs, head)  # one check-run id described twice has no single reading
+        listed = module.checked_workflow_runs(module.page(workflows, "workflow_runs", head), head)
     except module.UNREADABLE:
         listed = []
     owners = module.suite_owners(listed)
@@ -4232,7 +4233,7 @@ def head_github_problems(head: str, cwd: str, api=_gh_api) -> list[str]:
         workflows = api(f"repos/{{owner}}/{{repo}}/actions/runs?head_sha={head}&per_page=100", cwd)
     except Exception:  # noqa: BLE001 - unread workflows supersede nothing; every run is judged
         workflows = None
-    runs = without_superseded_runs(runs, workflows)
+    runs = without_superseded_runs(runs, workflows, head)
     # The diagnosis: at most two entries whatever the repository declares, and always first,
     # because the callers print only the first eight problems.
     diagnosis, problems = [], []
@@ -6041,7 +6042,7 @@ def publication_checks(root: Path, repo: str, head: str) -> tuple[list[dict], li
         workflows = _publication_api(f"repos/{repo}/actions/runs?head_sha={head}&per_page=100", root)
     except Exception:  # noqa: BLE001 - unread workflows supersede nothing; every run is judged
         workflows = None
-    return without_superseded_runs(runs, workflows), statuses
+    return without_superseded_runs(runs, workflows, head), statuses
 
 
 class MissingRequiredCheck(ValueError):

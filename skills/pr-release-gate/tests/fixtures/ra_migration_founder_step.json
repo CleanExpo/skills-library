@@ -8,6 +8,7 @@
     "id": 1001
    },
    "conclusion": "success",
+   "id": 7001,
    "name": "Unit Tests",
    "status": "completed"
   },
@@ -19,6 +20,7 @@
     "id": 1001
    },
    "conclusion": "success",
+   "id": 7002,
    "name": "Quality Checks",
    "status": "completed"
   },
@@ -30,6 +32,7 @@
     "id": 1001
    },
    "conclusion": "success",
+   "id": 7003,
    "name": "Unit Tests shard 2/4",
    "status": "completed"
   },
@@ -41,6 +44,7 @@
     "id": 1001
    },
    "conclusion": "success",
+   "id": 7004,
    "name": "Unit Tests shard 3/4",
    "status": "completed"
   },
@@ -52,6 +56,7 @@
     "id": 1001
    },
    "conclusion": "success",
+   "id": 7005,
    "name": "money-oracle",
    "status": "completed"
   },
@@ -63,6 +68,7 @@
     "id": 1001
    },
    "conclusion": "success",
+   "id": 7006,
    "name": "Unit Tests shard 1/4",
    "status": "completed"
   },
@@ -74,6 +80,7 @@
     "id": 1001
    },
    "conclusion": "success",
+   "id": 7007,
    "name": "Unit Tests shard 4/4",
    "status": "completed"
   },
@@ -85,7 +92,11 @@
     "id": 1002
    },
    "conclusion": "failure",
+   "id": 7008,
    "name": "Migration applied on production",
+   "output": {
+    "annotations_count": 2
+   },
    "status": "completed"
   },
   {
@@ -96,6 +107,7 @@
     "id": 1003
    },
    "conclusion": "success",
+   "id": 7009,
    "name": "Vercel Preview Comments",
    "status": "completed"
   },
@@ -107,6 +119,7 @@
     "id": 1004
    },
    "conclusion": "skipped",
+   "id": 7010,
    "name": "Ready guard",
    "status": "completed"
   },
@@ -118,6 +131,7 @@
     "id": 1005
    },
    "conclusion": "success",
+   "id": 7011,
    "name": "deterministic-acceptance",
    "status": "completed"
   },
@@ -129,6 +143,7 @@
     "id": 1006
    },
    "conclusion": "success",
+   "id": 7012,
    "name": "Route Safety Scan",
    "status": "completed"
   },
@@ -140,6 +155,7 @@
     "id": 1007
    },
    "conclusion": "success",
+   "id": 7013,
    "name": "RLS InitPlan forward-guard (static)",
    "status": "completed"
   },
@@ -151,6 +167,7 @@
     "id": 1008
    },
    "conclusion": "success",
+   "id": 7014,
    "name": "Agentic Browsing audit",
    "status": "completed"
   },
@@ -162,6 +179,7 @@
     "id": 1007
    },
    "conclusion": "success",
+   "id": 7015,
    "name": "RLS tenant isolation harness",
    "status": "completed"
   },
@@ -173,6 +191,7 @@
     "id": 1009
    },
    "conclusion": "success",
+   "id": 7016,
    "name": "Sketch E2E (chromium)",
    "status": "completed"
   },
@@ -184,6 +203,7 @@
     "id": 1010
    },
    "conclusion": "success",
+   "id": 7017,
    "name": "Harness tests and dry-run (live pilot not requested)",
    "status": "completed"
   },
@@ -195,7 +215,11 @@
     "id": 1011
    },
    "conclusion": "failure",
+   "id": 7018,
    "name": "Migration applied on production",
+   "output": {
+    "annotations_count": 2
+   },
    "status": "completed"
   },
   {
@@ -206,6 +230,7 @@
     "id": 1012
    },
    "conclusion": "success",
+   "id": 7019,
    "name": "Build and publish digest-pinned image",
    "status": "completed"
   },
@@ -217,6 +242,7 @@
     "id": 1013
    },
    "conclusion": "success",
+   "id": 7020,
    "name": "Validate .claude/DESIGN.md",
    "status": "completed"
   },
@@ -228,11 +254,12 @@
     "id": 1014
    },
    "conclusion": "success",
+   "id": 7021,
    "name": "check-visuals",
    "status": "completed"
   }
  ],
- "source": "A real migration pull request head, read through pr_merge_ready.read_checks and trimmed to names, states and times; suite and workflow ids renumbered.",
+ "source": "A real migration pull request head, read through pr_merge_ready.read_checks and trimmed to names, states and times; suite, workflow and check-run ids renumbered. The annotation count on each \"Migration applied on production\" run was added from a real run of that check, which carried two failure annotations.",
  "statuses": [
   {
    "context": "Vercel",

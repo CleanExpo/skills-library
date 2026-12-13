@@ -305,6 +305,8 @@ class FakeGitHub:
         if path == "graphql":
             self.reads += 1
             return {"data": {"repository": {"pullRequest": copy.deepcopy(self.pr)}}}
+        if "/annotations?" in path:  # checked before "/check-runs", which its path also holds
+            raise AssertionError(f"no annotations expected without a declaration: {args}")
         if "/check-runs" in path:
             return {"total_count": len(RUNS), "check_runs": copy.deepcopy(RUNS)}
         if "/statuses?" in path:
@@ -501,7 +503,10 @@ class Verdict(unittest.TestCase):
 
 
 FIXTURE = pathlib.Path(__file__).resolve().parent / "fixtures" / "ra_migration_founder_step.json"
-DECLARED = ("Migration merge gate", "Migration applied on production")
+# The annotation title the check writes only when it is red for the designed reason (migration not applied).
+MARKER = "Founder step: migration not applied on production"
+MIGRATION = "Migration applied on production"
+DECLARED = ("Migration merge gate", MIGRATION, MARKER)
 
 
 def designed_red_head():
@@ -509,6 +514,16 @@ def designed_red_head():
     import json
     data = json.loads(FIXTURE.read_text())
     return data["check_runs"], [w for w in data["workflow_runs"] if w["conclusion"] != "startup_failure"]
+
+
+def marked(runs, titles=frozenset({MARKER})):
+    """Copies of the runs with the annotation titles read_founder_markers attaches to the declared check,
+    for tests that call evaluate or classify_checks directly."""
+    return [dict(r, annotation_titles=titles) if r["name"] == MIGRATION else r for r in runs]
+
+
+def step_json(workflow=DECLARED[0], check=DECLARED[1], marker=DECLARED[2], **extra):
+    return dict({"workflow": workflow, "check": check, "marker": marker}, **extra)
 
 
 class FounderGitHub(FakeGitHub):
@@ -522,13 +537,16 @@ class FounderGitHub(FakeGitHub):
     def __call__(self, args):
         import base64
         path = args[1]
+        if "/annotations?" in path:  # before "/check-runs", which this path also holds
+            return [{"title": "", "message": "Process completed with exit code 1."},
+                    {"title": MARKER, "message": "red by design"}]
         if "/check-runs" in path:
             return {"total_count": len(self.runs), "check_runs": copy.deepcopy(self.runs)}
         if "/actions/runs" in path:
             return {"total_count": len(self.wf), "workflow_runs": copy.deepcopy(self.wf)}
         if "/contents/.github/pr-release-gate-founder-steps" in path:
             assert "?ref=" not in path, "the declaration is read from the default branch"
-            doc = {"founder_steps": [{"workflow": w, "check": c} for w, c in self.declared]}
+            doc = {"founder_steps": [{"workflow": w, "check": c, "marker": m} for w, c, m in self.declared]}
             body = base64.b64encode(json.dumps(doc).encode()).decode()
             return {"type": "file", "encoding": "base64", "content": body}
         return super().__call__(args)
@@ -537,6 +555,7 @@ class FounderGitHub(FakeGitHub):
 class FounderStepTests(unittest.TestCase):
     def test_a_founder_step_is_a_named_blocker_never_ready(self):
         runs, wf = designed_red_head()
+        runs = marked(runs)
         p = dict(PR, founderSteps=frozenset({DECLARED}))
         hard, pending = evaluate(p, runs, STATUSES, SHA, workflow_runs=wf)
         self.assertEqual(hard, [])
@@ -561,7 +580,7 @@ class FounderStepTests(unittest.TestCase):
     def test_read_founder_steps_reads_exact_json_pairs(self):
         import base64
         import json
-        text = json.dumps({"founder_steps": [{"workflow": DECLARED[0], "check": DECLARED[1], "why": "RA-8529"}]})
+        text = json.dumps({"founder_steps": [step_json(why="RA-8529")]})
         b64 = base64.b64encode(text.encode()).decode()
         answer = {"type": "file", "encoding": "base64", "content": b64[:20] + "\n" + b64[20:]}  # GitHub wraps
         seen = []
@@ -596,6 +615,11 @@ class FounderStepSweepGuards(unittest.TestCase):
     def answer(content):
         return {"type": "file", "encoding": "base64", "content": content}
 
+    @classmethod
+    def steps(cls, *entries):
+        import base64
+        return cls.answer(base64.b64encode(json.dumps({"founder_steps": list(entries)}).encode()).decode())
+
     def test_bad_content_is_unreadable_never_an_empty_declaration(self):  # invalid-declaration
         import base64
         cases = {"missing": {"type": "file", "encoding": "base64"}, "null": self.answer(None),
@@ -605,13 +629,17 @@ class FounderStepSweepGuards(unittest.TestCase):
                  "old line format": self.answer(base64.b64encode(b"W / X").decode()),
                  "not an object": self.answer(base64.b64encode(b"[]").decode()),
                  "extra key": self.answer(base64.b64encode(b'{"founder_steps": [], "x": 1}').decode()),
-                 "empty check": self.answer(base64.b64encode(
-                     b'{"founder_steps": [{"workflow": "W", "check": " "}]}').decode()),
-                 "unknown entry key": self.answer(base64.b64encode(
-                     b'{"founder_steps": [{"workflow": "W", "check": "X", "job": "Y"}]}').decode()),
-                 "number check": self.answer(base64.b64encode(
-                     b'{"founder_steps": [{"workflow": "W", "check": 1}]}').decode()),
                  "empty file": self.answer("")}
+        # Each entry below is the valid step with one defect, so only that defect is refused.
+        self.assertEqual(pr_merge_ready.read_founder_steps("o/r", lambda args: self.steps(step_json())),
+                         frozenset({DECLARED}))  # control
+        for name, step in {"empty check": step_json(check=" "), "number check": step_json(check=1),
+                           "unknown entry key": step_json(job="Y"), "no marker": step_json(marker=None),
+                           "empty marker": step_json(marker=" "), "number marker": step_json(marker=1),
+                           "list marker": step_json(marker=[MARKER]), "number why": step_json(why=1)}.items():
+            if step.get("marker") is None and "marker" in step:
+                del step["marker"]
+            cases[name] = self.steps(step)
         for name, answer in cases.items():
             with self.subTest(name):
                 with self.assertRaises(pr_merge_ready.ReadError):
@@ -624,6 +652,7 @@ class FounderStepSweepGuards(unittest.TestCase):
 
     def test_each_founder_run_is_named_apart(self):  # ambiguous-run-output
         runs, wf = designed_red_head()
+        runs = marked(runs)
         p = dict(PR, founderSteps=frozenset({DECLARED}))
         _, pending = evaluate(p, runs, STATUSES, SHA, workflow_runs=wf)
         self.assertEqual(len(pending), len(set(pending)), pending)
@@ -640,6 +669,57 @@ class FounderStepSweepGuards(unittest.TestCase):
                 return inner(args)
         run_main(Counting(), wait=900)
         self.assertEqual(len(reads), 2, "one read per fetch: a --wait loop sees a declaration change")
+
+
+class FounderStepRound3Guards(unittest.TestCase):
+    """One guard per kind of the round-3 kind table that pr_merge_ready owns."""
+
+    @staticmethod
+    def contents(text):
+        import base64
+        return {"type": "file", "encoding": "base64", "content": base64.b64encode(text.encode()).decode()}
+
+    def test_base64_is_split_by_newlines_only(self):  # guard 9 (K3)
+        # A declaration both the old and the new reader accept, so only the whitespace decides.
+        b64 = self.contents('{"founder_steps": []}')["content"]
+        wrapped = dict(self.contents(""), content=b64[:8] + "\n" + b64[8:] + "\n")
+        self.assertEqual(pr_merge_ready.read_founder_steps("o/r", lambda args: wrapped), frozenset())  # control
+        for gap in (" ", "\t", "\r\n", "\x0b"):
+            with self.subTest(gap=gap):
+                answer = dict(wrapped, content=b64[:8] + gap + b64[8:])
+                with self.assertRaises(pr_merge_ready.ReadError):
+                    pr_merge_ready.read_founder_steps("o/r", lambda args, a=answer: a)
+
+    def test_a_declaration_nested_too_deep_is_a_read_error(self):  # guard 10 (K3)
+        # Python 3.14 parses 2000 levels; its JSON parser hits RecursionError only near a million.
+        for depth in (2000, 10 ** 6):
+            with self.subTest(depth=depth):
+                answer = self.contents("[" * depth + "]" * depth)
+                with self.assertRaises(pr_merge_ready.ReadError):
+                    pr_merge_ready.read_founder_steps("o/r", lambda args, a=answer: a)
+
+    def test_a_founder_step_never_hides_a_merge_conflict(self):  # guard 11 (K4)
+        runs, wf = designed_red_head()
+        p = dict(PR, founderSteps=frozenset({DECLARED}))
+        hard, pending = evaluate(p, marked(runs), STATUSES, SHA, workflow_runs=wf)
+        self.assertEqual(hard, [])  # control: CLEAN with only the founder red left
+        self.assertTrue(pending and all(b.startswith(pr_merge_ready.FOUNDER_STEP) for b in pending), pending)
+        hard, pending = evaluate(dict(p, mergeStateStatus="DIRTY"), marked(runs), STATUSES, SHA, workflow_runs=wf)
+        self.assertIn("mergeStateStatus DIRTY", hard)
+        self.assertTrue(any(b.startswith(pr_merge_ready.FOUNDER_STEP) for b in pending), pending)
+
+    def test_a_founder_suite_needs_every_red_in_it_to_be_a_founder_step(self):  # mutation guard: all, not any
+        runs, wf = designed_red_head()
+        gate = next(w for w in wf if w["name"] == "Migration merge gate")
+        lint = {"id": 7998, "name": "Lint", "status": "completed", "conclusion": "failure",
+                "app": {"slug": "github-actions"}, "check_suite": {"id": gate["check_suite_id"]}}
+        hard, _, founder = pr_merge_ready.classify_checks(marked(runs), [], wf, frozenset({DECLARED}))
+        self.assertIn(f"workflow run failure: Migration merge gate (suite {gate['check_suite_id']})",
+                      founder)  # control: alone, the designed red's workflow run is a founder item
+        hard, _, founder = pr_merge_ready.classify_checks(marked(runs + [lint]), [], wf, frozenset({DECLARED}))
+        self.assertIn("workflow run failure: Migration merge gate", hard)
+        self.assertNotIn(f"workflow run failure: Migration merge gate (suite {gate['check_suite_id']})", founder)
+        self.assertIn("check failure: Lint", hard)
 
 
 if __name__ == "__main__":

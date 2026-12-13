@@ -36,6 +36,7 @@ on 28/11/2026 the shepherd's own copy called two PRs with open threads merge-rea
 """
 import argparse
 import base64
+import datetime
 import json
 import re
 import subprocess
@@ -49,6 +50,7 @@ IGNORED_STATUSES = {"CodeRabbit"}  # founder, 16/11/2026: stop using CodeRabbit
 IGNORED_CHECK_APPS = {"cursor"}  # founder, 18/11/2026: Cursor GitHub app is not a lane we use; its checks never finish.
 DRAFT = "PR is a draft"
 FOUNDER_STEPS_FILE = ".github/pr-release-gate-founder-steps.json"
+ACTIONS_APP = "github-actions"  # the only app whose check runs a declared workflow produces
 FOUNDER_STEP = "founder step: "  # prefix of a pending item that waits on the founder, not on CI
 # The merge states GitHub gives a draft that has nothing else wrong (measured 28/11/2026:
 # BLOCKED; DIRTY when it conflicts with main). An allow-list: a state not named here is not ready.
@@ -67,17 +69,22 @@ class ReadError(Exception):
         self.status = status
 
 
-HTTP_STATUS_RE = re.compile(r"\(HTTP (\d{3})\)\s*$")
+HTTP_STATUS_LINE = re.compile(r"gh: [^()\n]*\(HTTP ([0-9]{3})\)")
 
 
 def http_status(stderr):
-    """The HTTP status gh reports on the LAST line of its full stderr, e.g. "gh: Not Found (HTTP 404)".
+    """The HTTP status gh reports as the LAST line of its full stderr, exactly "gh: <text> (HTTP NNN)".
 
-    One owner, used by every gh adapter before it truncates the message: a status quoted inside
-    an earlier line, or cut away by truncation, is never read as the answer."""
-    lines = (stderr or "").strip().splitlines()
-    m = HTTP_STATUS_RE.search(lines[-1]) if lines else None
-    return int(m.group(1)) if m else None
+    One owner, used by every gh adapter before it truncates the message. The status counts only
+    when that whole line has gh's own shape AND it is the only "(HTTP " in the text: a second
+    status anywhere (a diagnostic, an upstream message) makes the answer ambiguous, so None,
+    which every caller treats as an unread answer, never as a missing file."""
+    text = (stderr or "").strip()
+    lines = text.splitlines()
+    m = HTTP_STATUS_LINE.fullmatch(lines[-1].strip()) if lines else None
+    if not m or text.count("(HTTP ") != 1:
+        return None
+    return int(m.group(1))
 
 
 # What a failed or wrong-shape read of GitHub raises (e.g. "repository": null, a missing
@@ -114,11 +121,13 @@ def fetch(repo, pr, publisher=None):
     # Read on every fetch, so a --wait loop sees a declaration change; ci_wait reads once per run.
     # Losing the declaration between polls only turns the founder step back into a failure.
     p["founderSteps"] = read_founder_steps(repo)
-    return (p, *read_checks(repo, sha))
+    runs, statuses, wf = read_checks(repo, sha)
+    read_founder_markers(repo, runs, wf, p["founderSteps"])
+    return p, runs, statuses, wf
 
 
 def read_founder_steps(repo, call=None):
-    """Read the (workflow, check) pairs a repository declares as founder steps, from its DEFAULT branch.
+    """Read the (workflow, check, marker) steps a repository declares as founder steps, from its DEFAULT branch.
 
     A founder step is a check that is red by design until the founder acts, e.g. RestoreAssist's
     "Migration applied on production", red until the migration is applied to production. It is
@@ -127,8 +136,11 @@ def read_founder_steps(repo, call=None):
     PENDING-20261123). The file is read from the default branch, never the PR head, so a pull
     request cannot declare its own red check.
 
-    The file is JSON: {"founder_steps": [{"workflow": "...", "check": "...", "why": "..."}]}.
-    Each pair is matched exactly; there is no delimiter to parse, so no line can mean two pairs.
+    The file is JSON: {"founder_steps": [{"workflow": "...", "check": "...", "marker": "...", "why": "..."}]}.
+    `marker` is the exact title of the annotation the check writes ONLY when it is red for the
+    designed reason (RestoreAssist: the migration is not applied). A name proves which check ran,
+    never why it failed; the marker is that proof, so a check that broke at checkout, or could not
+    reach production, is never excused (founder_check_runs). Each field is matched exactly.
     Only gh's own HTTP 404 (ReadError.status) means no file; any other failed or wrong-shape read
     raises ReadError: an unread declaration is not an empty one. Errors name the field, never
     the response body, which is repository content."""
@@ -146,23 +158,43 @@ def read_founder_steps(repo, call=None):
     if not isinstance(content, str):
         raise ReadError(f"{where} has no content string")
     try:
-        data = strict_json(base64.b64decode("".join(content.split()), validate=True).decode("utf-8"))
-    except ValueError:  # bad base64, bad UTF-8 (UnicodeDecodeError) and bad JSON are all ValueError
+        # GitHub breaks the base64 with "\n" only; any other whitespace is not its encoding.
+        data = strict_json(base64.b64decode(content.replace("\n", ""), validate=True).decode("utf-8"))
+    except (ValueError, RecursionError):  # bad base64, UTF-8 or JSON, or nesting too deep to read
         raise ReadError(f"{where} is not valid base64 UTF-8 JSON")
     steps = data.get("founder_steps") if isinstance(data, dict) else None
     if not isinstance(steps, list) or set(data) != {"founder_steps"}:
         raise ReadError(f"{where} must be exactly {{\"founder_steps\": [...]}}")
-    pairs = set()
+    declared = set()
     for i, step in enumerate(steps):
-        if (not isinstance(step, dict) or not set(step) <= {"workflow", "check", "why"}
-                or not all(isinstance(step.get(k), str) and step[k].strip() for k in ("workflow", "check"))
+        if (not isinstance(step, dict) or not set(step) <= {"workflow", "check", "marker", "why"}
+                or not all(isinstance(step.get(k), str) and step[k].strip()
+                           for k in ("workflow", "check", "marker"))
                 or not isinstance(step.get("why", ""), str)):
-            raise ReadError(f"{where} entry {i} needs non-empty string workflow and check (and optional why)")
-        pairs.add((step["workflow"], step["check"]))
-    return frozenset(pairs)
+            raise ReadError(f"{where} entry {i} needs non-empty string workflow, check and marker "
+                            "(and optional why)")
+        declared.add((step["workflow"], step["check"], step["marker"]))
+    return frozenset(declared)
 
 
-GITHUB_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+GITHUB_TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+
+
+def valid_time(value):
+    """GitHub's UTC time, YYYY-MM-DDTHH:MM:SSZ in ASCII digits, naming a real calendar moment.
+    Only such text sorts in time order, so only it may order two runs."""
+    if not isinstance(value, str) or not GITHUB_TIME.fullmatch(value):
+        return False
+    try:
+        datetime.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return False
+    return True
+
+
+def same_head(item, sha):
+    """An item read for one SHA may not name another. `sha` "head" is a caller with no SHA in hand."""
+    return sha == "head" or item.get("head_sha", sha) == sha
 
 
 def strict_json(text):
@@ -181,11 +213,32 @@ def checked_workflow_runs(wf, sha):
     for w in wf:
         if (not isinstance(w, dict) or not valid_suite_id(w.get("id")) or w["id"] in seen
                 or not valid_suite_id(w.get("check_suite_id")) or not valid_suite_id(w.get("workflow_id"))
-                or not isinstance(w.get("created_at"), str) or not GITHUB_TIME.fullmatch(w["created_at"])):
-            raise ReadError(f"a workflow run on {sha[:8]} lacks a unique run id, suite id, workflow id "
-                            "or UTC trigger time")
+                or not valid_time(w.get("created_at")) or not isinstance(w.get("name", ""), str)
+                or not same_head(w, sha)):
+            raise ReadError(f"a workflow run on {sha[:8]} lacks a unique run id, suite id, workflow id, "
+                            "string name or real UTC trigger time, or names another head")
         seen.add(w["id"])
     return wf
+
+
+def checked_check_runs(runs, sha):
+    """The one validator for a head's check runs, used before any join: each is an object with a
+    string name, status and (when finished) conclusion; a check-run id, when given, is a positive
+    int that no other run on the page carries; and it names this head. Two descriptions of one
+    check run, or a run of another commit, are unread evidence and raise ReadError."""
+    seen = set()
+    for r in runs:
+        rid = r.get("id") if isinstance(r, dict) else None
+        if (not isinstance(r, dict) or not isinstance(r.get("name"), str)
+                or not isinstance(r.get("status"), str)
+                or (r["status"] == "completed" and not isinstance(r.get("conclusion"), str))
+                or ("id" in r and (not valid_suite_id(rid) or rid in seen))
+                or not same_head(r, sha)):
+            raise ReadError(f"a check run on {sha[:8]} lacks a string name, status or conclusion, repeats "
+                            "a check-run id, or names another head")
+        if "id" in r:
+            seen.add(rid)
+    return runs
 
 
 def _unique_keys(pairs):
@@ -208,7 +261,8 @@ def read_checks(repo, sha, call=None):
     `call` runs one `gh` argument list and returns parsed JSON; default `gh`.
     A partial page raises ReadError: an unread check is not a passed check."""
     call = call or gh
-    runs = page(call(["api", f"repos/{repo}/commits/{sha}/check-runs?per_page=100"]), "check_runs", sha)
+    runs = checked_check_runs(
+        page(call(["api", f"repos/{repo}/commits/{sha}/check-runs?per_page=100"]), "check_runs", sha), sha)
     status = call(["api", f"repos/{repo}/commits/{sha}/status?per_page=100"])
     statuses = page(status, "statuses", sha)
     if status.get("state") not in ("success", "pending", "failure", "error"):
@@ -222,6 +276,46 @@ def read_checks(repo, sha, call=None):
     for r in runs:
         r["workflow"] = workflow_of(r, owners)
     return runs, statuses, wf
+
+
+def read_founder_markers(repo, runs, workflow_runs, founder_steps, call=None):
+    """Attach `annotation_titles` to each check run that could be a declared founder step.
+
+    A candidate is a finished `failure` from GitHub Actions whose suite joins one workflow run
+    (workflow_of) and whose (workflow name, check name) a step declares. Its annotations are read
+    in full, page by page, until the count GitHub reports for the run (output.annotations_count)
+    is reached. A count that is missing, a page that is not a list of objects with string titles,
+    or a short read raises ReadError: an unread marker is not an absent one, and not a present one.
+    Other runs are not read and carry no titles, so they can never be excused."""
+    if not founder_steps:
+        return runs
+    call = call or gh
+    names = {(w, c) for w, c, _ in founder_steps}
+    owners = suite_owners(workflow_runs)
+    for r in runs:
+        w = workflow_of(r, owners)
+        sid = (r.get("check_suite") or {}).get("id")
+        if not (r.get("status") == "completed" and r.get("conclusion") == "failure"
+                and (r.get("app") or {}).get("slug") == ACTIONS_APP and w is not None
+                and (owners[sid].get("name"), r.get("name")) in names):
+            continue
+        count = (r.get("output") or {}).get("annotations_count")
+        if not valid_suite_id(r.get("id")) or not isinstance(count, int) or isinstance(count, bool) or count < 0:
+            raise ReadError(f"check {r.get('name')!r} has no check-run id or annotation count to read its marker")
+        titles, n = [], 1
+        while len(titles) < count:
+            if n > 10:
+                raise ReadError(f"check {r['name']!r} has over 1000 annotations; not all were read")
+            got = call(["api", f"repos/{repo}/check-runs/{r['id']}/annotations?per_page=100&page={n}"])
+            if (not isinstance(got, list) or not got
+                    or not all(isinstance(a, dict) and isinstance(a.get("title"), str) for a in got)):
+                raise ReadError(f"annotations of check {r['name']!r} are not a full list of titled notes")
+            titles += [a["title"] for a in got]
+            n += 1
+        if len(titles) != count:
+            raise ReadError(f"check {r['name']!r}: {len(titles)} annotations read, GitHub reports {count}")
+        r["annotation_titles"] = frozenset(titles)
+    return runs
 
 
 def page(answer, key, sha):
@@ -310,25 +404,38 @@ def unique_workflow_names(workflow_runs):
 def founder_check_runs(runs, workflow_runs, founder_steps):
     """Return the check runs that are an ACTIVE declared founder step: finished red as designed.
 
-    The one owner of which red is excused (classify_checks and ci_wait.judge both call it). A
-    declaration is an exact (workflow name, check name) pair, so a same-named check in another
-    workflow is never covered. Only a `failure` counts: a cancelled, timed-out or
-    action_required run is not the designed red. The run must join to exactly one workflow run
-    (workflow_of), and the declared workflow name must denote one workflow id on this head; a run of an ignored app or one superseded by a later green run
-    is not active, so it can never excuse a missing proof."""
+    The one owner of which red is excused (classify_checks and ci_wait.judge both call it). Every
+    one of these must hold, or the red is an ordinary failure:
+      - it finished `failure` (cancelled, timed out or action_required is not the designed red);
+      - GitHub Actions made it, and its suite joins exactly one workflow run (workflow_of);
+      - that workflow's name denotes one workflow id on this head, and no other check of the
+        same name sits in the same suite (a name must point at one job);
+      - a step declares that exact (workflow name, check name), and the run carries that step's
+        marker among its annotation titles (read_founder_markers). The name says which check
+        ran; only the marker says it is red for the designed reason;
+      - no later green run superseded it.
+    A run with no titles attached (never read) carries no marker, so it is never excused."""
     if not founder_steps:
         return []
     owners = suite_owners(workflow_runs)
     named = unique_workflow_names(workflow_runs)
+    per_suite = {}
+    for r in runs:
+        key = ((r.get("check_suite") or {}).get("id"), r.get("name"))
+        per_suite[key] = per_suite.get(key, 0) + 1
     out = []
     for r in runs:
         sid = (r.get("check_suite") or {}).get("id")
-        if (r.get("status") == "completed" and r.get("conclusion") == "failure"
+        if not (r.get("status") == "completed" and r.get("conclusion") == "failure"
+                and (r.get("app") or {}).get("slug") == ACTIONS_APP
                 and workflow_of(r, owners) is not None
                 and owners[sid].get("name") in named
-                and (r.get("app") or {}).get("slug") not in IGNORED_CHECK_APPS
-                and not superseded(r, runs)
-                and (owners[sid].get("name"), r.get("name")) in founder_steps):
+                and per_suite[(sid, r.get("name"))] == 1
+                and not superseded(r, runs)):
+            continue
+        titles = r.get("annotation_titles") or frozenset()
+        if any(w == owners[sid].get("name") and c == r.get("name") and m in titles
+               for w, c, m in founder_steps):
             out.append(r)
     return out
 
@@ -463,6 +570,10 @@ def evaluate(p, runs, statuses, want_head=None, *, workflow_runs):
     ms = p["mergeStateStatus"]
     if ms == "UNKNOWN":
         pending.append("mergeStateStatus UNKNOWN (GitHub still computing)")
+    elif ms == "DIRTY" and founder and not hard:
+        # A founder step keeps the PR pending, which would otherwise hide that it also conflicts
+        # with its base: the conflict is the author's to fix, not the founder's.
+        hard.append(f"mergeStateStatus {ms}")
     elif ms != "CLEAN" and not hard and not pending:
         if not (ms == "UNSTABLE" and has_non_green_ignored_check(runs)):
             hard.append(f"mergeStateStatus {ms}")

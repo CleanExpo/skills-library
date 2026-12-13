@@ -197,7 +197,7 @@ class Pagination(unittest.TestCase):
 class Installer(unittest.TestCase):
     def setUp(self):
         self.home = tempfile.TemporaryDirectory()
-        patcher = mock.patch.dict(os.environ, {"HOME": self.home.name})
+        patcher = mock.patch.dict(os.environ, {"HOME": self.home.name, "USERPROFILE": self.home.name})
         patcher.start()
         self.addCleanup(patcher.stop)
         self.addCleanup(self.home.cleanup)

@@ -22,6 +22,8 @@ from unittest import mock
 
 SKILL = Path(__file__).resolve().parents[1]
 REPO = SKILL.parents[1]
+sys.path.insert(0, str(REPO / "hooks" / "lib"))
+from hook_entry import home_env  # noqa: E402  (sets HOME and USERPROFILE together, UNI-3643)
 TOOL = SKILL / "scripts" / "release_copy.py"
 GATE_REL = "skills/pr-release-gate/scripts/pr_release_gate.py"
 COPIED = ("skills/pr-release-gate", "hooks/lib", "skills/engineering-requirements")
@@ -211,7 +213,7 @@ class CallersUseTheCopy(unittest.TestCase):
 
     @unittest.skipUnless(hasattr(os, "getuid"), "the launchd installer needs a POSIX uid")
     def test_autopublish_plist_runs_through_the_launcher_and_refuses_without_it(self):
-        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home}):
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, home_env(home)):
             inst = load("install_receipt_autopublish_t", SKILL / "install" / "install-receipt-autopublish.py")
             inst.PLIST.parent.mkdir(parents=True)
             fake = lambda *a: mock.Mock(returncode=0, stderr="")  # noqa: E731

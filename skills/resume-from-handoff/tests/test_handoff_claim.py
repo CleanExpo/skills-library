@@ -18,6 +18,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import types
 import unittest
 import unittest.mock as mock
 from datetime import datetime, timedelta, timezone
@@ -276,12 +278,15 @@ class HandoffClaimFollowUps(unittest.TestCase):
         shutil.rmtree(self.dir, ignore_errors=True)
 
     def temps(self):
-        return sorted(p.name for p in self.dir.iterdir() if p.name.startswith(".claim-"))
+        # UNI-3942: temps carry a handoff-specific prefix; the old ".claim-" form is still
+        # matched so a leftover from either form fails the "no temp left" assertions.
+        return sorted(p.name for p in self.dir.iterdir()
+                      if p.name.startswith(".claim-") or ".claim-tmp-" in p.name)
 
-    def main(self, *argv):
+    def main(self, *argv, now=None):
         err = io.StringIO()
         with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
-            code = hc.main(list(argv))
+            code = hc.main(list(argv), now=now)
         return code, err.getvalue()
 
     # A. crash-safe exclusive create
@@ -305,20 +310,24 @@ class HandoffClaimFollowUps(unittest.TestCase):
     def test_uni3942_failure_before_link_leaves_no_sidecar_and_no_temp(self):
         for err in (OSError(errno.EPERM, "no links"), OSError(errno.ENOTSUP, "no links")):
             with self.subTest(err=err):
-                with mock.patch.object(hc.os, "link", side_effect=err):
+                with mock.patch.object(hc.os, "link", side_effect=err) as link:
                     with self.assertRaises(hc.ClaimError) as ctx:
                         hc.acquire(self.h, "A", now=T0)
+                self.assertEqual(link.call_count, 1)  # UNI-3942: the injected failure ran
                 self.assertEqual(ctx.exception.code, 3)
                 self.assertIn("hard links", ctx.exception.message)
                 self.assertFalse(self.sidecar.exists())
                 self.assertEqual(self.temps(), [])
 
     def test_uni3942_crash_during_write_leaves_no_sidecar(self):
-        with mock.patch.object(hc.os, "fsync", side_effect=OSError(errno.EIO, "disk")):
+        with mock.patch.object(hc.os, "fsync", side_effect=OSError(errno.EIO, "disk")) as fsync:
             with self.assertRaises(hc.ClaimError) as ctx:
                 hc.acquire(self.h, "A", now=T0)
+        self.assertEqual(fsync.call_count, 1)  # UNI-3942: the injected failure ran
         self.assertEqual(ctx.exception.code, 3)
         self.assertNotIn("Traceback", ctx.exception.message)
+        self.assertIn("cannot write a claim", ctx.exception.message)
+        self.assertIn("disk", ctx.exception.message)
         self.assertFalse(self.sidecar.exists())
         self.assertEqual(self.temps(), [])
 
@@ -340,14 +349,17 @@ class HandoffClaimFollowUps(unittest.TestCase):
 
     def test_uni3942_post_link_temp_cleanup_failure_does_not_fail_the_claim(self):
         real_unlink = hc.os.unlink
+        refused = []
 
         def unlink(path, *a, **k):
-            if os.path.basename(str(path)).startswith(".claim-"):
+            if os.path.basename(str(path)).startswith(".handoff-1.md.claim-tmp-"):
+                refused.append(str(path))
                 raise OSError(errno.EACCES, "cannot remove temp")
             return real_unlink(path, *a, **k)
 
         with mock.patch.object(hc.os, "unlink", unlink):
             outcome, rec = hc.acquire(self.h, "A", hostname="mini", now=T0)
+        self.assertEqual(len(refused), 1, refused)  # UNI-3942: the injected failure ran
         self.assertEqual(outcome, "CLAIMED")
         self.assertEqual(json.loads(self.sidecar.read_text()), rec)
 
@@ -355,10 +367,12 @@ class HandoffClaimFollowUps(unittest.TestCase):
     def test_uni3942_replace_failure_is_exit_3_and_keeps_old_claim(self):
         hc.acquire(self.h, "A", hostname="mini", now=T0)
         before = self.sidecar.read_bytes()
-        with mock.patch.object(hc.os, "replace", side_effect=OSError(errno.EIO, "disk")):
+        with mock.patch.object(hc.os, "replace", side_effect=OSError(errno.EIO, "disk")) as replace:
             with self.assertRaises(hc.ClaimError) as ctx:
                 hc.acquire(self.h, "A", hostname="mini", now=T0 + timedelta(hours=1))
+        self.assertEqual(replace.call_count, 1)  # UNI-3942: the injected failure ran
         self.assertEqual(ctx.exception.code, 3)
+        self.assertIn("cannot replace", ctx.exception.message)
         self.assertEqual(self.sidecar.read_bytes(), before)
         self.assertEqual(self.temps(), [])
 
@@ -366,15 +380,21 @@ class HandoffClaimFollowUps(unittest.TestCase):
         hc.acquire(self.h, "A", hostname="mini", now=T0)
         real_unlink = hc.os.unlink
 
+        calls = []
+
         def unlink(path, *a, **k):
             if str(path).endswith(".claim.json"):
+                calls.append(str(path))
                 raise OSError(errno.EACCES, "denied")
             return real_unlink(path, *a, **k)
 
         with mock.patch.object(hc.os, "unlink", unlink):
             with self.assertRaises(hc.ClaimError) as ctx:
-                hc.release(self.h, "A")
+                hc.release(self.h, "A", now=T0)  # UNI-3942: fixed clock, so skew cannot answer first
+        self.assertEqual(calls, [str(self.sidecar)])  # the injected failure ran
         self.assertEqual(ctx.exception.code, 3)
+        self.assertIn("cannot remove", ctx.exception.message)
+        self.assertIn("denied", ctx.exception.message)
         self.assertTrue(self.sidecar.exists())
 
     # C. timestamp sanity and encoding
@@ -399,15 +419,15 @@ class HandoffClaimFollowUps(unittest.TestCase):
         }
 
     def test_uni3942_insane_timestamps_and_bad_bytes_are_malformed_exit_3(self):
-        now = iso(T0 + timedelta(minutes=30))
+        now = T0 + timedelta(minutes=30)  # UNI-3942: injected via main(now=...), not --now
         for name, raw in self.malformed_cases().items():
             self.sidecar.write_bytes(raw)
-            for argv in (("acquire", self.h, "--session", "B", "--now", now),
-                         ("acquire", self.h, "--session", "A", "--now", now),
-                         ("release", self.h, "--session", "A", "--now", now),
+            for argv in (("acquire", self.h, "--session", "B"),
+                         ("acquire", self.h, "--session", "A"),
+                         ("release", self.h, "--session", "A"),
                          ("status", self.h)):
                 with self.subTest(case=name, cmd=argv[0]):
-                    code, err = self.main(*argv)
+                    code, err = self.main(*argv, now=now)
                     self.assertEqual(code, 3, err)
                     self.assertNotIn("Traceback", err)
                     self.assertIn("delete", err)
@@ -453,10 +473,10 @@ class HandoffClaimFollowUps(unittest.TestCase):
     def test_uni3942_status_reports_skew_without_changing_files(self):
         hc.acquire(self.h, "A", hostname="mini", now=T0 + timedelta(seconds=400))
         before = (self.sidecar.read_bytes(), sorted(p.name for p in self.dir.iterdir()))
-        self.assertEqual(self.main("status", self.h, "--now", iso(T0))[0], 0)
+        self.assertEqual(self.main("status", self.h, now=T0)[0], 0)  # UNI-3942: not --now
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            hc.main(["status", self.h, "--now", iso(T0)])
+            hc.main(["status", self.h], now=T0)
         self.assertIn("ahead", out.getvalue())
         self.assertEqual((self.sidecar.read_bytes(), sorted(p.name for p in self.dir.iterdir())), before)
 
@@ -551,6 +571,285 @@ class HandoffClaimFollowUps(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 3)
         self.assertIn("macOS or Linux", ctx.exception.message)
         self.assertFalse(self.sidecar.exists())
+
+
+def _crash_at_link(handoff, when):
+    """Child process: acquire as A, dying with os._exit just before or just after os.link."""
+    real_link = os.link
+
+    def link(src, dst, *a, **k):
+        if when == "before":
+            os._exit(0)
+        real_link(src, dst, *a, **k)
+        os._exit(0)
+
+    with mock.patch.object(hc.os, "link", link):
+        hc.acquire(handoff, "A", hostname="mini")
+    os._exit(1)  # the hook never ran: the parent sees exit 1
+
+
+def run_crash_child(handoff, when):
+    ctx = multiprocessing.get_context("fork" if "fork" in multiprocessing.get_all_start_methods()
+                                      else "spawn")
+    p = ctx.Process(target=_crash_at_link, args=(handoff, when))
+    p.start()
+    p.join(timeout=60)
+    return p.exitcode
+
+
+class HandoffClaimRound2(unittest.TestCase):
+    """UNI-3942 round 2: the writer cannot publish what its reader rejects, one handoff has
+    one identity, no caller-supplied clock on the command line, lock errors are classified,
+    the crash boundary is tested and leftover temps are collected."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="handoff-claim-"))
+        self.handoff = self.dir / "handoff-1.md"
+        self.handoff.write_text("# handoff\n", encoding="utf-8")
+        self.sidecar = Path(str(self.handoff) + ".claim.json")
+        self.h = str(self.handoff)
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def cli(self, *args, session_env=""):
+        env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID")}
+        env["CLAUDE_CODE_SESSION_ID"] = session_env
+        r = subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True,
+                           timeout=60, env=env)
+        return r.returncode, r.stdout + r.stderr
+
+    def listing(self):
+        return sorted(p.name for p in self.dir.iterdir())
+
+    def assert_readable(self):
+        """Class oracle: whatever the writer published, the reader accepts."""
+        claim = hc.status(self.h)
+        self.assertIsNotNone(claim)
+        return claim
+
+    # 1. writer publishes a record its own reader rejects
+    def test_uni3942_renew_with_clock_stepped_back_stays_readable(self):
+        hc.acquire(self.h, "A", hostname="mini", now=T0)
+        outcome, rec = hc.acquire(self.h, "A", hostname="mini", now=T0 - timedelta(seconds=60))
+        self.assertEqual(outcome, "RENEWED")
+        claim = self.assert_readable()
+        self.assertEqual(claim["acquired_at"], iso(T0))
+        self.assertGreaterEqual(claim.get("renewed_at", claim["acquired_at"]), claim["acquired_at"])
+        self.assertEqual(claim["expires_at"], iso(T0 + timedelta(hours=2)))
+        self.assertEqual(hc.acquire(self.h, "A", hostname="mini", now=T0 + timedelta(minutes=5))[0],
+                         "RENEWED")
+        self.assertEqual(hc.release(self.h, "A", now=T0 + timedelta(minutes=6))[0], "RELEASED")
+
+    def test_uni3942_renew_keeps_a_later_renewal_base(self):
+        # A renewal written up to the skew margin ahead is never moved backwards.
+        hc.acquire(self.h, "A", hostname="mini", now=T0)
+        hc.acquire(self.h, "A", hostname="mini", now=T0 + timedelta(minutes=10))
+        hc.acquire(self.h, "A", hostname="mini", now=T0 + timedelta(minutes=8))
+        claim = self.assert_readable()
+        self.assertEqual(claim["renewed_at"], iso(T0 + timedelta(minutes=10)))
+        self.assertEqual(claim["expires_at"], iso(T0 + timedelta(hours=2, minutes=10)))
+
+    def test_uni3942_empty_hostname_falls_back_and_stays_readable(self):
+        with mock.patch.object(hc.socket, "gethostname", return_value="") as gh:
+            outcome, rec = hc.acquire(self.h, "A", now=T0)
+        self.assertEqual(gh.call_count, 1)
+        self.assertEqual(outcome, "CLAIMED")
+        self.assertEqual(rec["hostname"], "unknown-host")
+        self.assertEqual(self.assert_readable()["hostname"], "unknown-host")
+
+    def test_uni3942_non_utc_aware_now_is_normalised_to_utc(self):
+        for offset in (-1, 1, 10):
+            with self.subTest(offset=offset):
+                local = T0.astimezone(timezone(timedelta(hours=offset)))
+                outcome, rec = hc.acquire(self.h, "A", hostname="mini", now=local)
+                self.assertEqual(outcome, "CLAIMED")
+                self.assertEqual(rec["acquired_at"], iso(T0))
+                self.assertEqual(rec["expires_at"], iso(T0 + timedelta(hours=2)))
+                self.assert_readable()
+                self.assertEqual(hc.release(self.h, "A", now=T0)[0], "RELEASED")
+
+    def test_uni3942_naive_now_is_refused_and_nothing_written(self):
+        naive = datetime(2026, 12, 13, 1, 0, 0)
+        for call in (lambda: hc.acquire(self.h, "A", hostname="mini", now=naive),
+                     lambda: hc.release(self.h, "A", now=naive)):
+            hc_dir_before = self.listing()
+            with self.assertRaises(hc.ClaimError) as ctx:
+                call()
+            self.assertEqual(ctx.exception.code, 3)
+            self.assertIn("time zone", ctx.exception.message)
+            self.assertFalse(self.sidecar.exists())
+            self.assertEqual([n for n in self.listing() if n not in hc_dir_before], [])
+
+    def test_uni3942_writer_refuses_a_record_its_reader_would_reject(self):
+        # Any publish path (create, renew, takeover) goes through the one validator.
+        def bad_record(session, hostname, acquired_at, now, ttl, extra=None):
+            return {"session_id": session, "hostname": hostname, "acquired_at": iso(T0),
+                    "renewed_at": iso(T0 - timedelta(minutes=1)),
+                    "expires_at": iso(T0 + timedelta(hours=2))}
+
+        with mock.patch.object(hc, "_record", bad_record):  # create
+            with self.assertRaises(hc.ClaimError) as ctx:
+                hc.acquire(self.h, "A", hostname="mini", now=T0)
+        self.assertEqual(ctx.exception.code, 3)
+        self.assertIn("refusing to write", ctx.exception.message)
+        self.assertFalse(self.sidecar.exists())
+        self.assertEqual([n for n in self.listing() if "claim-" in n and "lock" not in n], [])
+
+        hc.acquire(self.h, "A", hostname="mini", now=T0)
+        before = self.sidecar.read_bytes()
+        for session, now in (("A", T0 + timedelta(minutes=1)),        # renew
+                             ("B", T0 + timedelta(hours=3))):         # takeover
+            with self.subTest(session=session):
+                with mock.patch.object(hc, "_record", bad_record):
+                    with self.assertRaises(hc.ClaimError) as ctx:
+                        hc.acquire(self.h, session, hostname="pc", now=now)
+                self.assertEqual(ctx.exception.code, 3)
+                self.assertIn("refusing to write", ctx.exception.message)
+                self.assertEqual(self.sidecar.read_bytes(), before)
+
+    def test_uni3942_dates_at_the_maximum_never_overflow(self):
+        top = datetime.max.replace(microsecond=0, tzinfo=timezone.utc)
+        # reader path: a valid claim expiring at the last representable second
+        self.sidecar.write_text(json.dumps({
+            "session_id": "A", "hostname": "mini", "acquired_at": iso(top - timedelta(hours=1)),
+            "expires_at": iso(top)}))
+        before = self.sidecar.read_bytes()
+        with self.assertRaises(hc.ClaimError) as ctx:  # skew-margin comparison at datetime.max
+            hc.acquire(self.h, "B", hostname="pc", now=top)
+        self.assertEqual(ctx.exception.code, 2)
+        self.assertEqual(self.sidecar.read_bytes(), before)
+        # writer path: renewing or creating would put the expiry past datetime.max
+        for session in ("A", "C"):
+            with self.subTest(session=session):
+                if session == "C":
+                    self.sidecar.unlink()
+                with self.assertRaises(hc.ClaimError) as ctx:
+                    hc.acquire(self.h, session, hostname="pc", now=top - timedelta(minutes=30))
+                self.assertEqual(ctx.exception.code, 3)
+                if session == "A":
+                    self.assertEqual(self.sidecar.read_bytes(), before)
+                else:
+                    self.assertFalse(self.sidecar.exists())
+        # an aware time whose UTC form is past datetime.max
+        edge = datetime.max.replace(microsecond=0, tzinfo=timezone(timedelta(hours=-1)))
+        with self.assertRaises(hc.ClaimError) as ctx:
+            hc.acquire(self.h, "A", hostname="pc", now=edge)
+        self.assertEqual(ctx.exception.code, 3)
+
+    # 2. one handoff, two identities
+    def test_uni3942_hard_linked_handoff_is_refused(self):
+        other = self.dir / "b.md"
+        os.link(self.handoff, other)
+        for path in (self.h, str(other)):
+            for call in (lambda: hc.acquire(path, "A", hostname="mini", now=T0),
+                         lambda: hc.release(path, "A", now=T0),
+                         lambda: hc.status(path)):
+                with self.subTest(path=path):
+                    with self.assertRaises(hc.ClaimError) as ctx:
+                        call()
+                    self.assertEqual(ctx.exception.code, 3)
+                    self.assertIn("hard link", ctx.exception.message)
+        self.assertEqual(self.listing(), sorted(["handoff-1.md", "b.md"]))
+        other.unlink()
+        self.assertEqual(hc.acquire(self.h, "A", hostname="mini", now=T0)[0], "CLAIMED")
+
+    # 3. untrusted clock on the command line
+    def test_uni3942_now_on_the_command_line_is_rejected(self):
+        hc.acquire(self.h, "A", hostname="mini")  # live claim on the real clock
+        before = (self.sidecar.read_bytes(), self.listing())
+        future = iso(datetime.now(timezone.utc) + timedelta(hours=5))
+        code, out = self.cli("acquire", self.h, "--now", future, session_env="B")
+        self.assertEqual(code, 2, out)
+        self.assertIn("unrecognized arguments", out)
+        self.assertNotIn("TOOK_OVER", out)
+        self.assertEqual((self.sidecar.read_bytes(), self.listing()), before)
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as ctx:
+                hc.main(["release", self.h, "--session", "A", "--now", future])
+        self.assertEqual(ctx.exception.code, 2)
+        self.assertEqual((self.sidecar.read_bytes(), self.listing()), before)
+
+    # 4. lock error classification
+    def fake_fcntl(self, err):
+        calls = []
+
+        def flock(fd, op):
+            calls.append(op)
+            raise err
+
+        return types.SimpleNamespace(LOCK_EX=hc.fcntl.LOCK_EX, LOCK_NB=hc.fcntl.LOCK_NB, flock=flock), calls
+
+    def test_uni3942_contended_lock_is_busy_after_the_deadline(self):
+        fake, calls = self.fake_fcntl(OSError(errno.EWOULDBLOCK, "would block"))
+        with mock.patch.object(hc, "fcntl", fake), mock.patch.object(hc, "LOCK_WAIT_SECONDS", 0.2):
+            with self.assertRaises(hc.ClaimError) as ctx:
+                hc.acquire(self.h, "A", hostname="mini", now=T0)
+        self.assertEqual(ctx.exception.code, 3)
+        self.assertIn("busy", ctx.exception.message)
+        self.assertGreater(len(calls), 1)
+        self.assertFalse(self.sidecar.exists())
+
+    def test_uni3942_unsupported_locking_fails_at_once_naming_the_errno(self):
+        # EACCES is a fcntl-lock contention code, not flock's: it must not be retried either.
+        for num in sorted({errno.EOPNOTSUPP, errno.ENOTSUP, errno.ENOLCK, errno.EACCES}):
+            with self.subTest(errno=errno.errorcode[num]):
+                fake, calls = self.fake_fcntl(OSError(num, os.strerror(num)))
+                started = time.monotonic()
+                with mock.patch.object(hc, "fcntl", fake), mock.patch.object(hc, "LOCK_WAIT_SECONDS", 2.0):
+                    with self.assertRaises(hc.ClaimError) as ctx:
+                        hc.acquire(self.h, "A", hostname="mini", now=T0)
+                self.assertLess(time.monotonic() - started, 1.0)
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(ctx.exception.code, 3)
+                self.assertIn("not supported", ctx.exception.message)
+                self.assertIn(errno.errorcode[num], ctx.exception.message)
+                self.assertNotIn("busy", ctx.exception.message)
+                self.assertFalse(self.sidecar.exists())
+
+    # 5. crash boundary and temp collection
+    def own_temps(self):
+        return sorted(n for n in self.listing() if n.startswith(".handoff-1.md.claim-tmp-"))
+
+    def test_uni3942_crash_just_before_link_leaves_no_sidecar(self):
+        self.assertEqual(run_crash_child(self.h, "before"), 0)
+        self.assertFalse(self.sidecar.exists())
+        self.assertEqual(len(self.own_temps()), 1, self.listing())  # the dead writer's temp
+        code, out = self.cli("acquire", self.h, session_env="B")
+        self.assertEqual(code, 0, out)
+        self.assertIn("CLAIMED", out)
+        self.assertEqual(self.assert_readable()["session_id"], "B")
+
+    def test_uni3942_crash_just_after_link_leaves_a_complete_sidecar(self):
+        self.assertEqual(run_crash_child(self.h, "after"), 0)
+        claim = self.assert_readable()
+        self.assertEqual((claim["session_id"], claim["hostname"]), ("A", "mini"))
+        code, out = self.cli("acquire", self.h, session_env="B")
+        self.assertEqual(code, 2, out)
+        self.assertIn("session A", out)
+        self.assertEqual(self.assert_readable()["session_id"], "A")
+
+    def test_uni3942_stale_temps_of_this_handoff_only_are_collected(self):
+        old = time.time() - 120
+        names = {
+            "own_stale": ".handoff-1.md.claim-tmp-0123456789abcdef.tmp",
+            "own_fresh": ".handoff-1.md.claim-tmp-fedcba9876543210.tmp",
+            "old_prefix": ".claim-abcdefgh",
+            "other_handoff": ".other.md.claim-tmp-0123456789abcdef.tmp",
+            "longer_name": ".handoff-1.md.claim-tmp-x.claim-tmp-0123456789abcdef.tmp",
+            "not_a_temp": "notes.txt",
+        }
+        for key, name in names.items():
+            path = self.dir / name
+            path.write_text(key)
+            if key != "own_fresh":
+                os.utime(path, (old, old))
+        self.assertEqual(hc.acquire(self.h, "A", hostname="mini", now=T0)[0], "CLAIMED")
+        left = set(self.listing())
+        self.assertNotIn(names["own_stale"], left)
+        for key in ("own_fresh", "old_prefix", "other_handoff", "longer_name", "not_a_temp"):
+            self.assertIn(names[key], left, key)
+            self.assertEqual((self.dir / names[key]).read_text(), key)
 
 
 if __name__ == "__main__":

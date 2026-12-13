@@ -19,8 +19,12 @@ Every read-modify-write of the sidecar happens under a short flock on
 cannot both win. A malformed sidecar is evidence: the run stops and never overwrites it.
 Malformed includes impossible times (renewed before acquired, a lifetime under a minute or
 over a week) and bytes that are not UTF-8. Recovery: confirm no session is still working
-from this handoff, then delete the sidecar by hand. Symlinked handoff, sidecar or lock file
-are refused. A missing session identity is refused. A disk error becomes exit 3, not a traceback.
+from this handoff, then delete the sidecar by hand. The same validator checks every record
+before it is published, so this script never writes a claim it would itself refuse.
+Symlinked handoff, sidecar or lock file are refused, and so is a handoff with other hard
+links (one handoff, one claim path). A missing session identity is refused. A disk error
+becomes exit 3, not a traceback. Temp files are named `.<handoff>.claim-tmp-<hex>.tmp`;
+acquire removes this handoff's own temps older than a minute (left by a crashed writer).
 
 Exit codes: 0 done, 2 refused (fresh claim held by another / not the holder),
 3 cannot proceed safely (malformed or unsafe claim, no identity, lock unavailable, bad input).
@@ -33,15 +37,18 @@ minutes ahead of this machine is refused (exit 3). A session paused longer than 
 must acquire again before continuing.
 
 Usage: handoff_claim.py {acquire|release|status} <handoff-file> [--session ID] [--ttl SECONDS]
-       [--now ISO-UTC]   (--now exists for tests)
+The clock is always this machine's; tests inject a time through the Python API only.
 Session id defaults to $CLAUDE_CODE_SESSION_ID, which Claude Code sets in every session.
 """
 import argparse
+import errno
 import json
 import os
+import re
+import secrets
 import socket
+import stat
 import sys
-import tempfile
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -55,6 +62,9 @@ TTL_MIN, TTL_MAX = 60, 7 * 24 * 60 * 60  # a claim lasts at least a minute, at m
 SKEW_SECONDS = 300  # tolerated clock difference between machines sharing a handoff folder
 LOCK_WAIT_SECONDS = 10.0
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+STALE_TEMP_SECONDS = 60  # a temp older than this, found under the lock, belongs to a dead writer
+LOCK_CONTENTION = {errno.EWOULDBLOCK, errno.EAGAIN}  # flock(2) "held by another" (macOS, Linux)
+UNKNOWN_HOST = "unknown-host"
 FIELDS = ("session_id", "hostname", "acquired_at", "expires_at")
 PLATFORM_MESSAGE = ("claims need macOS or Linux (fcntl locking and hard links); "
                     "run the resume from a Mac or Linux machine; refusing")
@@ -86,11 +96,19 @@ def _refuse_link(path):
 
 
 def _checked_handoff(handoff):
-    """The one place every command checks the handoff path: a regular file, never a link."""
+    """The one place every command checks the handoff path: a regular file with exactly one
+    name. A symbolic or hard link would give one handoff two claim sidecars and two locks."""
     handoff, sidecar, lock_path = _paths(handoff)
     _refuse_link(handoff)
-    if not os.path.isfile(handoff):
+    try:
+        st = os.lstat(handoff)
+    except OSError:
+        st = None
+    if st is None or not stat.S_ISREG(st.st_mode):
         raise ClaimError(3, f"handoff {handoff} is not a regular file; refusing")
+    if st.st_nlink != 1:
+        raise ClaimError(3, f"handoff {handoff} has other hard links ({st.st_nlink} names); a claim "
+                            "needs one path per handoff, so remove the extra links; refusing")
     return handoff, sidecar, lock_path
 
 
@@ -113,7 +131,12 @@ def _open_lock(lock_path):
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return fd
-        except OSError:
+        except OSError as exc:
+            if exc.errno not in LOCK_CONTENTION:  # not contention: waiting cannot help
+                os.close(fd)
+                name = errno.errorcode.get(exc.errno, str(exc.errno))
+                raise ClaimError(3, f"locking is not supported on this filesystem for {lock_path} "
+                                    f"({name}: {exc.strerror}); refusing")
             if time.monotonic() >= deadline:
                 os.close(fd)
                 raise ClaimError(3, f"lock {lock_path} busy for {LOCK_WAIT_SECONDS:.0f}s; refusing")
@@ -123,6 +146,31 @@ def _open_lock(lock_path):
 def _base_time(claim):
     """When the claim was last written: its renewal if it has one, else its acquisition."""
     return _parse_time(claim.get("renewed_at") or claim["acquired_at"])
+
+
+def _validate(data):
+    """The one definition of a well-formed claim, used by the reader on every sidecar and by
+    the writer on every record before publication. Raises ValueError naming the defect."""
+    if not isinstance(data, dict):
+        raise ValueError("not an object")
+    for key in FIELDS:
+        if not isinstance(data.get(key), str) or not data[key]:
+            raise ValueError(f"missing or empty {key}")
+    acquired = _parse_time(data["acquired_at"])
+    expires = _parse_time(data["expires_at"])
+    if "renewed_at" in data:
+        if not isinstance(data["renewed_at"], str):
+            raise ValueError("renewed_at is not text")
+        renewed = _parse_time(data["renewed_at"])
+        if renewed < acquired:
+            raise ValueError("renewed before it was acquired")
+        base = renewed
+    else:
+        base = acquired
+    lifetime = (expires - base).total_seconds()  # subtracting two valid times cannot overflow
+    if not TTL_MIN <= lifetime <= TTL_MAX:
+        raise ValueError(f"lifetime {lifetime:.0f}s is outside {TTL_MIN} to {TTL_MAX}s")
+    return data
 
 
 def _read_claim(sidecar):
@@ -136,30 +184,10 @@ def _read_claim(sidecar):
     except OSError as exc:
         raise ClaimError(3, f"cannot read {sidecar}: {exc}")
     try:
-        data = json.loads(raw.decode("utf-8"))  # UnicodeDecodeError is a ValueError
-        if not isinstance(data, dict):
-            raise ValueError("not an object")
-        for key in FIELDS:
-            if not isinstance(data.get(key), str) or not data[key]:
-                raise ValueError(f"missing or empty {key}")
-        acquired = _parse_time(data["acquired_at"])
-        expires = _parse_time(data["expires_at"])
-        if "renewed_at" in data:
-            if not isinstance(data["renewed_at"], str):
-                raise ValueError("renewed_at is not text")
-            renewed = _parse_time(data["renewed_at"])
-            if renewed < acquired:
-                raise ValueError("renewed before it was acquired")
-            base = renewed
-        else:
-            base = acquired
-        lifetime = (expires - base).total_seconds()
-        if not TTL_MIN <= lifetime <= TTL_MAX:
-            raise ValueError(f"lifetime {lifetime:.0f}s is outside {TTL_MIN} to {TTL_MAX}s")
+        return _validate(json.loads(raw.decode("utf-8")))  # UnicodeDecodeError is a ValueError
     except ValueError as exc:
         raise ClaimError(3, f"malformed claim {sidecar} ({exc}); left untouched. Confirm no session "
                             f"is still working from this handoff, then delete {sidecar} by hand")
-    return data
 
 
 def _check_skew(claim, now):
@@ -170,8 +198,12 @@ def _check_skew(claim, now):
 
 
 def _record(session, hostname, acquired_at, now, ttl, extra=None):
+    try:
+        expires = now + timedelta(seconds=ttl)
+    except OverflowError:
+        raise ClaimError(3, f"an expiry {ttl}s after {_fmt(now)} is past the largest date; refusing")
     rec = {"session_id": session, "hostname": hostname, "acquired_at": _fmt(acquired_at),
-           "expires_at": _fmt(now + timedelta(seconds=ttl))}
+           "expires_at": _fmt(expires)}
     if now != acquired_at:
         rec["renewed_at"] = _fmt(now)
     rec.update(extra or {})
@@ -185,15 +217,52 @@ def _discard(path):
         pass
 
 
-def _write_temp(sidecar, rec):
-    """The one place a record is written: a complete, fsynced temp file beside the sidecar."""
+def _temp_prefix(sidecar):
+    """Temps are named `.<handoff-basename>.claim-tmp-<16 hex>.tmp`, so each handoff's are its own."""
+    return "." + os.path.basename(sidecar)[:-len(".claim.json")] + ".claim-tmp-"
+
+
+def _collect_stale_temps(sidecar):
+    """Under the lock no other writer of this handoff is running, so a temp of this handoff
+    older than STALE_TEMP_SECONDS was left by a writer that died. Best effort: only regular
+    files whose whole name matches this handoff's pattern, by real file age."""
+    folder = os.path.dirname(sidecar)
+    pattern = re.compile(re.escape(_temp_prefix(sidecar)) + r"[0-9a-f]{16}\.tmp")
     try:
-        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(sidecar), prefix=".claim-")
+        names = os.listdir(folder)
+    except OSError:
+        return
+    cutoff = time.time() - STALE_TEMP_SECONDS
+    for name in names:
+        if not pattern.fullmatch(name):
+            continue
+        path = os.path.join(folder, name)
+        try:
+            st = os.lstat(path)
+            if stat.S_ISREG(st.st_mode) and st.st_mtime < cutoff:
+                os.unlink(path)
+        except OSError:
+            pass
+
+
+def _write_temp(sidecar, rec):
+    """The one place a record is written: a complete, fsynced temp file beside the sidecar.
+    The record is first checked by the reader's own validator, so every publish path (create,
+    renew, takeover) can only publish what the reader accepts."""
+    text = json.dumps(rec, indent=2) + "\n"
+    try:
+        _validate(json.loads(text))
+    except ValueError as exc:
+        raise ClaimError(3, f"refusing to write a claim this script would itself reject ({exc}); "
+                            f"nothing written to {sidecar}")
+    tmp = os.path.join(os.path.dirname(sidecar), _temp_prefix(sidecar) + secrets.token_hex(8) + ".tmp")
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     except OSError as exc:
         raise ClaimError(3, f"cannot write a claim beside {sidecar}: {exc}")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps(rec, indent=2) + "\n")
+            fh.write(text)
             fh.flush()
             os.fsync(fh.fileno())
     except OSError as exc:
@@ -245,8 +314,23 @@ def _describe(claim, now=None):
     return text
 
 
+def _given_time(given):
+    """A time passed through the Python API (tests only), normalised to UTC; None if not given.
+    A naive time is refused: its zone is unknown. Checked before the lock is taken."""
+    if given is None:
+        return None
+    if given.tzinfo is None or given.utcoffset() is None:
+        raise ClaimError(3, "a time without a time zone was given; refusing")
+    try:
+        return given.astimezone(timezone.utc).replace(microsecond=0)
+    except OverflowError:
+        raise ClaimError(3, "the given time is outside the representable range in UTC; refusing")
+
+
 def _now(given):
-    return given or datetime.now(timezone.utc).replace(microsecond=0)
+    """The given time in UTC, else this machine's clock in UTC."""
+    given = _given_time(given)
+    return given if given is not None else datetime.now(timezone.utc).replace(microsecond=0)
 
 
 def _need_session(session):
@@ -258,12 +342,14 @@ def _need_session(session):
 def acquire(handoff, session, hostname=None, now=None, ttl=TTL_SECONDS):
     """Take, renew or take over the claim. Returns (outcome, record)."""
     session = _need_session(session)
-    hostname = hostname or socket.gethostname()
+    now = _given_time(now)
+    hostname = (hostname or socket.gethostname() or "").strip() or UNKNOWN_HOST
     ttl = _checked_ttl(ttl)
     handoff, sidecar, lock_path = _checked_handoff(handoff)
     lock_fd = _open_lock(lock_path)
     try:
         now = _now(now)  # sampled after the lock wait, so the decision uses the real time
+        _collect_stale_temps(sidecar)
         claim = _read_claim(sidecar)
         if claim is None:
             rec = _record(session, hostname, now, now, ttl)
@@ -279,12 +365,15 @@ def acquire(handoff, session, hostname=None, now=None, ttl=TTL_SECONDS):
                 rec = _record(session, hostname, now, now, ttl)
                 _replace_atomic(sidecar, rec)
                 return "CLAIMED", rec
-            rec = _record(session, hostname, _parse_time(claim["acquired_at"]), now, ttl)
+            # A clock stepped back (within the skew margin) never moves the claim backwards.
+            effective = max(now, _base_time(claim))
+            rec = _record(session, hostname, _parse_time(claim["acquired_at"]), effective, ttl)
             _replace_atomic(sidecar, rec)
             return "RENEWED", rec
-        if now < expires:
+        past_expiry = (now - expires).total_seconds()  # subtraction, never addition: no overflow
+        if past_expiry < 0:
             raise ClaimError(2, "REFUSED: handoff " + _describe(claim))
-        if now < expires + timedelta(seconds=SKEW_SECONDS):
+        if past_expiry < SKEW_SECONDS:
             raise ClaimError(2, f"REFUSED: claim expired but is inside the {SKEW_SECONDS}s clock-skew "
                                 "margin; try again shortly. Handoff " + _describe(claim))
         rec = _record(session, hostname, now, now, ttl,
@@ -297,6 +386,7 @@ def acquire(handoff, session, hostname=None, now=None, ttl=TTL_SECONDS):
 
 def release(handoff, session, now=None):
     session = _need_session(session)
+    now = _given_time(now)
     handoff, sidecar, lock_path = _checked_handoff(handoff)
     lock_fd = _open_lock(lock_path)
     try:
@@ -330,16 +420,16 @@ def status(handoff):
         os.close(lock_fd)
 
 
-def main(argv=None):
+def main(argv=None, *, now=None):
+    """`now` is for tests only and never comes from the command line: a caller-supplied
+    clock could claim a live claim had expired and take it over."""
     parser = argparse.ArgumentParser(description="Exclusive claim on a session handoff.")
     parser.add_argument("command", choices=("acquire", "release", "status"))
     parser.add_argument("handoff")
     parser.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID", ""))
     parser.add_argument("--ttl", type=int, default=TTL_SECONDS)
-    parser.add_argument("--now", default=None)
     args = parser.parse_args(argv)
     try:
-        now = _parse_time(args.now) if args.now else None
         if args.command == "acquire":
             outcome, rec = acquire(args.handoff, args.session, now=now, ttl=args.ttl)
             print(f"{outcome}: session {rec['session_id']} on {rec['hostname']}, expires {rec['expires_at']}")

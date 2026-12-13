@@ -75,7 +75,10 @@ sync (NTP): a claim written by a clock more than five minutes ahead is refused w
 another session may take over only five minutes after the expiry (exit 2 until then). A session
 paused longer than the expiry must run `acquire` again before continuing; it then starts a new
 claim, not a renewal. A "malformed claim" exit 3 leaves the file untouched: confirm no session
-is still working from this handoff, then delete the sidecar by hand (UNI-3942).
+is still working from this handoff, then delete the sidecar by hand (UNI-3942). The script never
+writes a claim it would itself refuse. A handoff with other hard links is refused (exit 3): one
+handoff, one path. The clock is always the machine's own; there is no `--now` option. Temp
+files left by a crashed claim are removed by the next `acquire` after a minute.
 
 **0b. Expire old release evidence.** The release gate refuses a review or receipt older than
 `MAX_AGE` (24 h, `skills/pr-release-gate/scripts/pr_release_gate.py`), measured from its own

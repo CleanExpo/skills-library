@@ -78,7 +78,9 @@ claim, not a renewal. A "malformed claim" exit 3 leaves the file untouched: conf
 is still working from this handoff, then delete the sidecar by hand (UNI-3942). The script never
 writes a claim it would itself refuse. A handoff with other hard links is refused (exit 3): one
 handoff, one path. The clock is always the machine's own; there is no `--now` option. Temp
-files left by a crashed claim are removed by the next `acquire` after a minute.
+files live only in the private `.handoff-claim-tmp/` folder beside the handoff; the next
+`acquire` removes that handoff's temps there after a minute and never deletes anything outside
+it. A link or a non-folder at that name, or a handoff inside it, is refused (exit 3).
 
 **0b. Expire old release evidence.** The release gate refuses a review or receipt older than
 `MAX_AGE` (24 h, `skills/pr-release-gate/scripts/pr_release_gate.py`), measured from its own

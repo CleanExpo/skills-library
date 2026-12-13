@@ -23,8 +23,10 @@ from this handoff, then delete the sidecar by hand. The same validator checks ev
 before it is published, so this script never writes a claim it would itself refuse.
 Symlinked handoff, sidecar or lock file are refused, and so is a handoff with other hard
 links (one handoff, one claim path). A missing session identity is refused. A disk error
-becomes exit 3, not a traceback. Temp files are named `.<handoff>.claim-tmp-<hex>.tmp`;
-acquire removes this handoff's own temps older than a minute (left by a crashed writer).
+becomes exit 3, not a traceback. Temp files live only in `.handoff-claim-tmp/` beside the
+handoff (created 0700; refused if it is a link or not a folder), named `<handoff>.<hex>.tmp`;
+acquire removes this handoff's own temps there older than a minute (left by a crashed
+writer). Nothing outside that folder is ever collected, and a handoff inside it is refused.
 
 Exit codes: 0 done, 2 refused (fresh claim held by another / not the holder),
 3 cannot proceed safely (malformed or unsafe claim, no identity, lock unavailable, bad input).
@@ -65,6 +67,7 @@ TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 STALE_TEMP_SECONDS = 60  # a temp older than this, found under the lock, belongs to a dead writer
 LOCK_CONTENTION = {errno.EWOULDBLOCK, errno.EAGAIN}  # flock(2) "held by another" (macOS, Linux)
 UNKNOWN_HOST = "unknown-host"
+TEMP_DIR_NAME = ".handoff-claim-tmp"  # the one folder whose files this tool owns and collects
 FIELDS = ("session_id", "hostname", "acquired_at", "expires_at")
 PLATFORM_MESSAGE = ("claims need macOS or Linux (fcntl locking and hard links); "
                     "run the resume from a Mac or Linux machine; refusing")
@@ -100,6 +103,10 @@ def _checked_handoff(handoff):
     name. A symbolic or hard link would give one handoff two claim sidecars and two locks."""
     handoff, sidecar, lock_path = _paths(handoff)
     _refuse_link(handoff)
+    parent = os.path.dirname(handoff)
+    if TEMP_DIR_NAME in (os.path.basename(parent), os.path.basename(os.path.realpath(parent))):
+        raise ClaimError(3, f"handoff {handoff} is inside the reserved temp folder {TEMP_DIR_NAME}; "
+                            "refusing")
     try:
         st = os.lstat(handoff)
     except OSError:
@@ -217,17 +224,45 @@ def _discard(path):
         pass
 
 
-def _temp_prefix(sidecar):
-    """Temps are named `.<handoff-basename>.claim-tmp-<16 hex>.tmp`, so each handoff's are its own."""
-    return "." + os.path.basename(sidecar)[:-len(".claim.json")] + ".claim-tmp-"
+def _handoff_name(sidecar):
+    return os.path.basename(sidecar)[:-len(".claim.json")]
+
+
+def _temp_dir(sidecar, create):
+    """The reserved temp folder beside the handoff: same filesystem, so a temp can be
+    hard-linked into place. Returns its path, or None when absent and not asked to create.
+    A link or a non-folder at that name is refused rather than written into or collected."""
+    path = os.path.join(os.path.dirname(sidecar), TEMP_DIR_NAME)
+    for _ in range(2):
+        try:
+            st = os.lstat(path)
+        except FileNotFoundError:
+            if not create:
+                return None
+            try:
+                os.mkdir(path, 0o700)
+            except FileExistsError:
+                continue
+            except OSError as exc:
+                raise ClaimError(3, f"cannot create the temp folder {path}: {exc}")
+            continue
+        except OSError as exc:
+            raise ClaimError(3, f"cannot inspect the temp folder {path}: {exc}")
+        if not stat.S_ISDIR(st.st_mode):  # lstat: a symbolic link is not a folder here
+            raise ClaimError(3, f"unsafe: {path} ({TEMP_DIR_NAME}) is a link or not a folder; refusing")
+        return path
+    raise ClaimError(3, f"cannot create the temp folder {path}; refusing")
 
 
 def _collect_stale_temps(sidecar):
     """Under the lock no other writer of this handoff is running, so a temp of this handoff
-    older than STALE_TEMP_SECONDS was left by a writer that died. Best effort: only regular
-    files whose whole name matches this handoff's pattern, by real file age."""
-    folder = os.path.dirname(sidecar)
-    pattern = re.compile(re.escape(_temp_prefix(sidecar)) + r"[0-9a-f]{16}\.tmp")
+    older than STALE_TEMP_SECONDS was left by a writer that died. Only the reserved temp
+    folder is looked at, and only regular files with this handoff's whole temp name.
+    Ownership comes from the folder, never from a name alone."""
+    folder = _temp_dir(sidecar, create=False)
+    if folder is None:
+        return
+    pattern = re.compile(re.escape(_handoff_name(sidecar)) + r"\.[0-9a-f]{16}\.tmp")
     try:
         names = os.listdir(folder)
     except OSError:
@@ -255,7 +290,8 @@ def _write_temp(sidecar, rec):
     except ValueError as exc:
         raise ClaimError(3, f"refusing to write a claim this script would itself reject ({exc}); "
                             f"nothing written to {sidecar}")
-    tmp = os.path.join(os.path.dirname(sidecar), _temp_prefix(sidecar) + secrets.token_hex(8) + ".tmp")
+    tmp = os.path.join(_temp_dir(sidecar, create=True),
+                       _handoff_name(sidecar) + "." + secrets.token_hex(8) + ".tmp")
     try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     except OSError as exc:

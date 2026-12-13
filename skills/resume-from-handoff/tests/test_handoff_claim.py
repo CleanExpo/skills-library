@@ -28,6 +28,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SCRIPT = HERE.parent / "scripts" / "handoff_claim.py"
 RACE_ROUNDS = 60
+TMP_DIR = ".handoff-claim-tmp"  # UNI-3942: the one folder whose files the tool owns
 T0 = datetime(2026, 12, 13, 1, 0, 0, tzinfo=timezone.utc)
 
 spec = importlib.util.spec_from_file_location("handoff_claim", SCRIPT)
@@ -278,10 +279,14 @@ class HandoffClaimFollowUps(unittest.TestCase):
         shutil.rmtree(self.dir, ignore_errors=True)
 
     def temps(self):
-        # UNI-3942: temps carry a handoff-specific prefix; the old ".claim-" form is still
-        # matched so a leftover from either form fails the "no temp left" assertions.
-        return sorted(p.name for p in self.dir.iterdir()
-                      if p.name.startswith(".claim-") or ".claim-tmp-" in p.name)
+        # UNI-3942: temps live in the reserved folder; earlier in-folder forms are still
+        # matched so a leftover of any form fails the "no temp left" assertions.
+        found = [p.name for p in self.dir.iterdir()
+                 if p.name.startswith(".claim-") or ".claim-tmp-" in p.name]
+        reserved = self.dir / TMP_DIR
+        if reserved.is_dir():
+            found += [TMP_DIR + "/" + p.name for p in reserved.iterdir()]
+        return sorted(found)
 
     def main(self, *argv, now=None):
         err = io.StringIO()
@@ -352,7 +357,8 @@ class HandoffClaimFollowUps(unittest.TestCase):
         refused = []
 
         def unlink(path, *a, **k):
-            if os.path.basename(str(path)).startswith(".handoff-1.md.claim-tmp-"):
+            if (os.path.basename(os.path.dirname(str(path))) == TMP_DIR
+                    and os.path.basename(str(path)).startswith("handoff-1.md.")):
                 refused.append(str(path))
                 raise OSError(errno.EACCES, "cannot remove temp")
             return real_unlink(path, *a, **k)
@@ -694,7 +700,9 @@ class HandoffClaimRound2(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 3)
         self.assertIn("refusing to write", ctx.exception.message)
         self.assertFalse(self.sidecar.exists())
-        self.assertEqual([n for n in self.listing() if "claim-" in n and "lock" not in n], [])
+        reserved = self.dir / TMP_DIR
+        self.assertEqual(sorted(p.name for p in reserved.iterdir()) if reserved.is_dir() else [], [])
+        self.assertEqual([n for n in self.listing() if ".claim-" in n], [])
 
         hc.acquire(self.h, "A", hostname="mini", now=T0)
         before = self.sidecar.read_bytes()
@@ -809,7 +817,8 @@ class HandoffClaimRound2(unittest.TestCase):
 
     # 5. crash boundary and temp collection
     def own_temps(self):
-        return sorted(n for n in self.listing() if n.startswith(".handoff-1.md.claim-tmp-"))
+        reserved = self.dir / TMP_DIR
+        return sorted(n.name for n in reserved.iterdir()) if reserved.is_dir() else []
 
     def test_uni3942_crash_just_before_link_leaves_no_sidecar(self):
         self.assertEqual(run_crash_child(self.h, "before"), 0)
@@ -831,26 +840,96 @@ class HandoffClaimRound2(unittest.TestCase):
 
     def test_uni3942_stale_temps_of_this_handoff_only_are_collected(self):
         old = time.time() - 120
-        names = {
-            "own_stale": ".handoff-1.md.claim-tmp-0123456789abcdef.tmp",
-            "own_fresh": ".handoff-1.md.claim-tmp-fedcba9876543210.tmp",
+        reserved = self.dir / TMP_DIR
+        reserved.mkdir(mode=0o700)
+        inside = {
+            "own_stale": "handoff-1.md.0123456789abcdef.tmp",
+            "own_fresh": "handoff-1.md.fedcba9876543210.tmp",
+            "other_handoff": "other.md.0123456789abcdef.tmp",
+            "longer_name": "handoff-1.md.x.0123456789abcdef.tmp",
+        }
+        outside = {  # shaped like this or earlier temp names, but outside the reserved folder
             "old_prefix": ".claim-abcdefgh",
-            "other_handoff": ".other.md.claim-tmp-0123456789abcdef.tmp",
-            "longer_name": ".handoff-1.md.claim-tmp-x.claim-tmp-0123456789abcdef.tmp",
+            "round2_name": ".handoff-1.md.claim-tmp-0123456789abcdef.tmp",
+            "beside_name": "handoff-1.md.0123456789abcdef.tmp",
             "not_a_temp": "notes.txt",
         }
-        for key, name in names.items():
-            path = self.dir / name
-            path.write_text(key)
-            if key != "own_fresh":
-                os.utime(path, (old, old))
+        for folder, names in ((reserved, inside), (self.dir, outside)):
+            for key, name in names.items():
+                path = folder / name
+                path.write_text(key)
+                if key != "own_fresh":
+                    os.utime(path, (old, old))
+        own_dir = reserved / "handoff-1.md.aaaaaaaaaaaaaaaa.tmp"  # matching name, not a file
+        own_dir.mkdir()
+        os.utime(own_dir, (old, old))
         self.assertEqual(hc.acquire(self.h, "A", hostname="mini", now=T0)[0], "CLAIMED")
-        left = set(self.listing())
-        self.assertNotIn(names["own_stale"], left)
-        for key in ("own_fresh", "old_prefix", "other_handoff", "longer_name", "not_a_temp"):
-            self.assertIn(names[key], left, key)
-            self.assertEqual((self.dir / names[key]).read_text(), key)
+        self.assertFalse((reserved / inside["own_stale"]).exists())
+        self.assertTrue(own_dir.is_dir())
+        for folder, names in ((reserved, inside), (self.dir, outside)):
+            for key, name in names.items():
+                if key != "own_stale":
+                    self.assertEqual((folder / name).read_text(), key, key)
 
+    def test_uni3942_collection_never_deletes_a_handoff_named_like_a_temp(self):
+        # Review reproduction: a handoff whose name has the round-2 temp shape, 120 s old.
+        a = self.dir / "a.md"
+        a.write_text("# a\n")
+        lookalike = self.dir / ".a.md.claim-tmp-0123456789abcdef.tmp"
+        lookalike.write_bytes(b"# independent handoff B\n")
+        old = time.time() - 120
+        os.utime(lookalike, (old, old))
+        self.assertEqual(hc.acquire(str(lookalike), "B", hostname="pc", now=T0)[0], "CLAIMED")
+        self.assertEqual(hc.acquire(str(a), "A", hostname="mini", now=T0)[0], "CLAIMED")
+        self.assertEqual(lookalike.read_bytes(), b"# independent handoff B\n")
+        self.assertEqual(hc.release(str(lookalike), "B", now=T0)[0], "RELEASED")
+        self.assertEqual(hc.release(str(a), "A", now=T0)[0], "RELEASED")
+
+    def test_uni3942_reserved_temp_folder_that_is_a_link_or_file_is_refused(self):
+        elsewhere = Path(tempfile.mkdtemp(prefix="handoff-claim-elsewhere-"))
+        self.addCleanup(shutil.rmtree, elsewhere, True)
+        victim = elsewhere / "handoff-1.md.0123456789abcdef.tmp"
+        victim.write_text("keep")
+        old = time.time() - 120
+        os.utime(victim, (old, old))
+        reserved = self.dir / TMP_DIR
+        os.symlink(elsewhere, reserved)
+        with self.assertRaises(hc.ClaimError) as ctx:
+            hc.acquire(self.h, "A", hostname="mini", now=T0)
+        self.assertEqual(ctx.exception.code, 3)
+        self.assertIn(TMP_DIR, ctx.exception.message)
+        self.assertEqual(victim.read_text(), "keep")
+        self.assertEqual(sorted(p.name for p in elsewhere.iterdir()), [victim.name])
+        self.assertFalse(self.sidecar.exists())
+        reserved.unlink()
+        reserved.write_text("not a folder")
+        with self.assertRaises(hc.ClaimError) as ctx:
+            hc.acquire(self.h, "A", hostname="mini", now=T0)
+        self.assertEqual(ctx.exception.code, 3)
+        self.assertIn(TMP_DIR, ctx.exception.message)
+        self.assertEqual(reserved.read_text(), "not a folder")
+        self.assertFalse(self.sidecar.exists())
+
+    def test_uni3942_handoff_inside_the_reserved_temp_folder_is_refused(self):
+        reserved = self.dir / TMP_DIR
+        reserved.mkdir(mode=0o700)
+        inner = reserved / "x.md"
+        inner.write_text("# x\n")
+        for call in (lambda: hc.acquire(str(inner), "A", hostname="mini", now=T0),
+                     lambda: hc.release(str(inner), "A", now=T0),
+                     lambda: hc.status(str(inner))):
+            with self.assertRaises(hc.ClaimError) as ctx:
+                call()
+            self.assertEqual(ctx.exception.code, 3)
+            self.assertIn("reserved", ctx.exception.message)
+        self.assertEqual(sorted(p.name for p in reserved.iterdir()), ["x.md"])
+
+    def test_uni3942_reserved_temp_folder_is_private(self):
+        hc.acquire(self.h, "A", hostname="mini", now=T0)
+        reserved = self.dir / TMP_DIR
+        self.assertTrue(reserved.is_dir() and not reserved.is_symlink())
+        self.assertEqual(reserved.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(sorted(p.name for p in reserved.iterdir()), [])
 
 if __name__ == "__main__":
     unittest.main()

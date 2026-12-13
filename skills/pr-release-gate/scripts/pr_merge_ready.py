@@ -89,6 +89,8 @@ def http_status(stderr):
 
 # What a failed or wrong-shape read of GitHub raises (e.g. "repository": null, a missing
 # field). It is unreadable: never a crash, never a guess, and never ready or not ready.
+# The one owner of "this answer could not be read" (pr_merge_ready, ci_wait and the release filter
+# all catch exactly this set): a malformed answer is unread, never a crash and never a verdict.
 UNREADABLE = (ReadError, RuntimeError, ValueError, KeyError, TypeError, AttributeError)
 
 
@@ -102,8 +104,8 @@ def gh_run(args):
     try:
         p = subprocess.run(["gh", *args], capture_output=True, text=True, encoding="utf-8",
                            timeout=GH_TIMEOUT)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        return 1, "", f"gh did not answer: {e}"
+    except (OSError, subprocess.TimeoutExpired, ValueError) as e:  # ValueError: output that is not UTF-8
+        return 1, "", f"gh did not answer: {type(e).__name__}: {e}"
     return p.returncode, p.stdout, p.stderr
 
 
@@ -226,8 +228,12 @@ def same_head(item, sha):
 
 def strict_json(text):
     """The one JSON reader for GitHub answers and the founder-step declaration: a repeated key or a
-    NaN/Infinity constant has no single meaning, so it raises ValueError instead of being resolved."""
-    return json.loads(text, object_pairs_hook=_unique_keys, parse_constant=_no_constant)
+    NaN/Infinity constant has no single meaning, so it raises ValueError instead of being resolved.
+    Nesting too deep to parse raises ValueError too, so every reader refuses it the usual way."""
+    try:
+        return json.loads(text, object_pairs_hook=_unique_keys, parse_constant=_no_constant)
+    except RecursionError:
+        raise ValueError("JSON nested too deeply to read") from None
 
 
 def checked_workflow_runs(wf, sha):

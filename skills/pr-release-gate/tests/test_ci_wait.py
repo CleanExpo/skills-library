@@ -1251,5 +1251,75 @@ class Round5Guards(unittest.TestCase):
                 self.assertEqual(pr_release_gate.without_superseded_runs(these, page, SHA), these)
 
 
+
+class OneUnreadableSetGuard(unittest.TestCase):
+    """Review of ef834b58 (Claude, P1): output from gh that is not UTF-8 raised UnicodeDecodeError
+    (a ValueError), which escaped the waiter as a traceback with exit 1, the code of CI_WAIT_FAILED.
+    Design: pr_merge_ready.UNREADABLE is the one set of 'could not read' errors, and every except in
+    the waiter catches exactly that set; the one adapter turns a decode failure into a failed read."""
+
+    def test_undecodable_gh_output_is_unknown_not_a_crash(self):
+        from unittest import mock
+        fake = green_fake()
+
+        def bad_bytes(*a, **k):
+            raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+
+        def run(args):
+            if "check-runs" in " ".join(args):
+                with mock.patch.object(pr_merge_ready.subprocess, "run", bad_bytes):
+                    return pr_merge_ready.gh_run(args)  # the real adapter, on the bad answer
+            return fake.run(args)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = ci_wait.main(["--repo", REPO, "--sha", SHA, "--require", "Build"],
+                                run=run, sleep=fake.sleep, now=fake.now)
+        self.assertEqual(code, 3, out.getvalue())
+        self.assertTrue(out.getvalue().startswith("CI_WAIT_UNKNOWN"), out.getvalue())
+        self.assertIn("UnicodeDecodeError", out.getvalue())
+
+    def test_a_malformed_record_that_breaks_the_judge_is_unknown(self):
+        from unittest import mock
+        with mock.patch.object(ci_wait, "judge", side_effect=AttributeError("'str' object has no attribute 'get'")):
+            code, out = go(green_fake())
+        self.assertEqual(code, 3, out)
+        self.assertTrue(out.startswith("CI_WAIT_UNKNOWN"), out)
+
+    def test_every_except_in_the_waiter_catches_the_one_set(self):
+        import ast
+        tree = ast.parse(pathlib.Path(ci_wait.__file__).read_text())
+        handlers = [h for h in ast.walk(tree) if isinstance(h, ast.ExceptHandler)]
+        self.assertTrue(handlers)
+        for h in handlers:
+            self.assertTrue(isinstance(h.type, ast.Name) and h.type.id == "UNREADABLE",
+                            f"line {h.lineno}: a waiter except must catch UNREADABLE, the one owner")
+        self.assertIs(ci_wait.UNREADABLE, pr_merge_ready.UNREADABLE)
+        self.assertTrue(issubclass(UnicodeDecodeError, pr_merge_ready.UNREADABLE))
+        self.assertTrue(issubclass(RecursionError, pr_merge_ready.UNREADABLE))
+
+
+class DeepJsonIsOrdinaryMalformedJson(unittest.TestCase):
+    """Codex sweep of ef834b58: the release readers let RecursionError through. strict_json, the one
+    JSON reader, now raises ValueError for nesting too deep to parse, so each reader refuses it on
+    the path it already has for malformed JSON."""
+    DEEP = "[" * 1000000 + "]" * 1000000
+
+    def test_strict_json_raises_value_error(self):
+        with self.assertRaises(ValueError):
+            pr_merge_ready.strict_json(self.DEEP)
+
+    def test_the_release_readers_refuse_without_a_recursion_error(self):
+        import subprocess
+        from unittest import mock
+        import pr_release_gate
+        answer = subprocess.CompletedProcess([], 0, stdout=self.DEEP, stderr="")
+        with mock.patch.object(pr_release_gate.subprocess, "run", return_value=answer):
+            problems = pr_release_gate.remote_checks_problems("gh pr ready 1", ".")
+            self.assertTrue(problems and "not single-meaning JSON" in problems[0], problems)
+            for read in (lambda: pr_release_gate._gh_api("x", "."),
+                         lambda: pr_release_gate._publication_api("x", pathlib.Path("."))):
+                with self.assertRaises(ValueError):
+                    read()
+
 if __name__ == "__main__":
     unittest.main()

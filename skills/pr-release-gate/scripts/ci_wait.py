@@ -45,7 +45,7 @@ import sys
 import time
 
 # check_blockers is re-exported on purpose: tests pin that ci_wait and pr_merge_ready share one rule.
-from pr_merge_ready import (gh_run, make_call, GH_TIMEOUT, strict_json, ReadError, check_blockers, classify_checks, founder_check_runs,  # noqa: F401
+from pr_merge_ready import (UNREADABLE, gh_run, make_call, GH_TIMEOUT, strict_json, ReadError, check_blockers, classify_checks, founder_check_runs,  # noqa: F401
                             http_status, read_checks, read_founder_markers, read_founder_steps,
                             MARKER_PAGES)
 
@@ -133,7 +133,7 @@ def wait(repo, sha, required, interval, timeout, run, sleep, now):
     while True:
         try:
             remaining, reset = allowance(call)
-        except (ReadError, KeyError, TypeError, ValueError) as e:
+        except UNREADABLE as e:
             return "UNKNOWN", [f"could not read the remaining allowance: {e}"], None
         # Marker reads come on top of the usual poll: up to MARKER_PAGES pages for each of (at most)
         # two candidates per declared step, so a poll never spends into the reserve to read them.
@@ -149,16 +149,16 @@ def wait(repo, sha, required, interval, timeout, run, sleep, now):
         if founder_steps is None:
             try:
                 founder_steps = read_founder_steps(repo, call)
-            except (ReadError, KeyError, TypeError) as e:
+            except UNREADABLE as e:
                 return "UNKNOWN", [f"could not read the founder-step declaration: {e}"], None
             if founder_steps:
                 continue  # the allowance was judged before the marker cost was known; judge it again
         try:
             runs, statuses, workflow_runs = read_checks(repo, sha, call)
             read_founder_markers(repo, runs, workflow_runs, founder_steps, call)
-        except (ReadError, KeyError, TypeError) as e:
+            verdict, reasons = judge(runs, statuses, workflow_runs, required, founder_steps)
+        except UNREADABLE as e:
             return "UNKNOWN", [f"could not read the checks: {e}"], None
-        verdict, reasons = judge(runs, statuses, workflow_runs, required, founder_steps)
         counts = (len(runs), len(statuses), len(workflow_runs))
         if verdict != "PENDING":
             return verdict, reasons, counts

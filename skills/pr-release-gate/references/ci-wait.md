@@ -114,13 +114,16 @@ The following are UNKNOWN, never a failed check and never green:
   does not match the list;
 - an answer with a repeated key or a `NaN`/`Infinity` constant (`pr_merge_ready.strict_json`,
   the one JSON reader for GitHub answers here and in `pr_release_gate.py`);
-- a workflow run without a unique run id, a check-suite id, a workflow id, a text name and
+- a workflow run without a unique run id, a check-suite id, a workflow id and
   GitHub's UTC trigger time `YYYY-MM-DDTHH:MM:SSZ` in ASCII digits naming a real date and time,
   or one that names another head (`pr_merge_ready.checked_workflow_runs`), because the suite
   join and supersession depend on them; `pr_release_gate.py`'s supersession filter supersedes
-  nothing from such a page, or from an incomplete one;
-- a check run without a text name, status and conclusion, one that repeats another's check-run
-  id, or one that names another head (`pr_merge_ready.checked_check_runs`);
+  nothing from such a page, or from an incomplete one. A workflow name may be absent or null,
+  as GitHub's schema allows: that run is read, but it can never match a founder-step declaration;
+  a name that is present must be text;
+- a check run without a text name and status, a finished one without a text conclusion, one
+  that repeats another's check-run id, or one that names another head
+  (`pr_merge_ready.checked_check_runs`); a queued or running check has no conclusion yet;
 - a combined commit status that is missing, or is not one of success, pending, failure or
   error;
 - a combined commit status of failure or error with no failed status in the list;

@@ -22,6 +22,7 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -57,12 +58,18 @@ def make_repo(root):
 # The fake codex. MODE: "silent" exits 0 with nothing; "empty" leaves a zero-byte report; "hook"
 # runs the real hook with the environment it was given and behaves as the incident did when told
 # to claim a job; otherwise it writes a valid FAIL report. It records what the hook printed.
-FAKE = """#!{python}
-import json, os, subprocess, sys
+FAKE = """import json, os, subprocess, sys
 mode = os.environ["FAKE_CODEX_MODE"]
 brief = sys.stdin.buffer.read().decode("utf-8", "replace")
 open(os.environ["FAKE_CODEX_LOG"], "w").write(json.dumps({{"brief": brief, "env": os.environ.get("SOT_REVIEWER_RUN")}}))
-if mode == "silent":
+if mode in ("silent", "msg"):
+    if mode == "msg" or os.environ.get("FAKE_MSG"):
+        argv = sys.argv
+        open(argv[argv.index("--output-last-message") + 1], "w").write(os.environ["FAKE_MSG"])
+    sys.stderr.write(os.environ.get("FAKE_ERR", ""))
+    sys.exit(0)
+if mode in ("array", "null"):
+    open("reviewer-report.json", "w").write("[]" if mode == "array" else "null")
     sys.exit(0)
 if mode == "empty":
     open("reviewer-report.json", "w").close()
@@ -90,23 +97,31 @@ class Base(unittest.TestCase):
         self.outdir.mkdir()
         self.out = self.outdir / "report.json"
         self.log = self.root / "fake.log"
+        self.extra_env = {}
         self.ops = self.root / "ops"
         self.ops.mkdir()
         (self.ops / "SHARED-KNOWLEDGE.md").write_text("## HARD RULE - Phill: base\n\nBase rule.\n")
         (self.ops / "jobs.json").write_text(json.dumps({"jobs": []}))
-        fake = self.root / "bin" / "codex"
+        fake = self.root / "bin dir" / "codex"
         fake.parent.mkdir()
-        fake.write_text(FAKE.format(python=sys.executable, hook=str(HOOK), rule=CLAIM_RULE, base=BASE))
+        body = fake.parent / "fake_codex.py"
+        body.write_text(FAKE.format(python=sys.executable, hook=str(HOOK), rule=CLAIM_RULE, base=BASE))
+        # a /bin/sh launcher, so an interpreter path with spaces survives (the shebang splits at spaces)
+        fake.write_text("#!/bin/sh\nexec %s %s \"$@\"\n" % (shlex.quote(sys.executable), shlex.quote(str(body))))
         fake.chmod(0o755)
         self.fake = str(fake)
 
     def run_lane(self, mode, lane="lane_codex", brief="brief"):
         env = {"FAKE_CODEX_MODE": mode, "FAKE_CODEX_LOG": str(self.log), "SOT_OPS": str(self.ops),
                "SOT_STATE": str(self.root / "state"), "SOT_DEBUG_DIR": str(self.root)}
+        env.update(self.extra_env)
+        # The suite may itself run inside a review (the flag is then already 1). Only the runner may set
+        # it for the child, so the test starts from an environment without it.
         with mock.patch.dict(os.environ, env), \
                 mock.patch.object(review, "which", return_value=self.fake), \
                 mock.patch.object(review, "_codex_limit_reached", return_value=None), \
                 mock.patch.object(review, "_codex_tmp_preflight", return_value=None):
+            os.environ.pop("SOT_REVIEWER_RUN", None)
             return getattr(review, lane)(brief, self.repo, self.out, BASE, self.head)
 
 
@@ -115,7 +130,7 @@ class RunnerHalfTests(Base):
         ok, why = self.run_lane("silent")
         self.assertFalse(ok)
         self.assertIn("exit 0", why)
-        self.assertIn("wrote no report", why)
+        self.assertIn("left no report at the repository root", why)
         self.assertIn("not a pass", why)
         self.assertFalse(self.out.exists())
 
@@ -125,6 +140,23 @@ class RunnerHalfTests(Base):
         self.assertIn("report written but rejected", why)
         self.assertIn("not readable JSON", why)
         self.assertFalse(self.out.exists())
+
+    def test_a_report_that_is_not_a_json_object_is_rejected_not_a_crash(self):
+        for mode in ("array", "null"):
+            ok, why = self.run_lane(mode)
+            self.assertFalse(ok, mode)
+            self.assertIn("report written but rejected: report is not a JSON object", why)
+            self.assertFalse(self.out.exists())
+
+    def test_the_cause_is_this_runs_output_never_an_earlier_runs_last_message(self):
+        self.extra_env = {"FAKE_MSG": "first run only"}
+        ok, why = self.run_lane("msg")
+        self.assertIn("last message: first run only", why)
+        self.extra_env = {"FAKE_ERR": "second run only"}
+        ok, why = self.run_lane("silent")
+        self.assertFalse(ok)
+        self.assertNotIn("first run only", why)
+        self.assertIn("process output: second run only", why)
 
     def test_the_checked_lane_reports_a_missing_review_report_after_a_good_preflight(self):
         ok, why = self.run_lane("silent", lane="lane_codex_checked")
@@ -153,7 +185,7 @@ class RunnerHalfTests(Base):
             code = review.main()
         self.assertEqual(code, 2, buf.getvalue())
         self.assertIn("NO LANE PRODUCED A VALID REPORT", buf.getvalue())
-        self.assertIn("wrote no report", buf.getvalue())
+        self.assertIn("left no report at the repository root", buf.getvalue())
         self.assertFalse(out.exists())
 
 
@@ -175,7 +207,7 @@ class HookHalfTests(Base):
             ok, why = self.run_lane("hook")
         self.assertIn(CLAIM_RULE, self.hook_text())   # the planted instruction did reach the model
         self.assertFalse(ok)
-        self.assertIn("wrote no report", why)         # and it fails loudly, not as a pass
+        self.assertIn("left no report at the repository root", why)   # and it fails loudly, not as a pass
         self.assertFalse(self.out.exists())
 
     def test_the_brief_tells_the_reviewer_board_work_is_not_its_job(self):

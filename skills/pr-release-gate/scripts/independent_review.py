@@ -391,6 +391,8 @@ def validate_report(path: Path, base: str, head: str, reviewer: str,
         d = json.loads(path.read_text(encoding="utf-8-sig"))
     except (json.JSONDecodeError, OSError, UnicodeDecodeError) as exc:
         return False, f"report is not readable JSON: {exc}"
+    if not isinstance(d, dict):
+        return False, f"report is not a JSON object (got {type(d).__name__})"
     if d.get("schema") not in (1, 2):
         return False, f"schema must be 1 or 2, got {d.get('schema')!r}"
     if d.get("base_sha") != base or d.get("head_sha") != head:
@@ -1168,6 +1170,7 @@ def lane_codex(brief: str, workdir: Path, out: Path, base: str, head: str) -> tu
                 with lane_environment(workdir, out) as (env, tmp):
                     env.update(deps.env)
                     cmd, last_msg = _codex_cmd(exe, out, tmp, protect=workdir)
+                    last_msg.unlink(missing_ok=True)   # one left by an earlier run is not this run's word
                     proc = stdin_bytes.run(
                         cmd,
                         brief + _shell_run_facts(base, head, "codex", temp_folder=tmp,
@@ -1215,12 +1218,14 @@ def lane_codex(brief: str, workdir: Path, out: Path, base: str, head: str) -> tu
     limit = _codex_limit_reached(started)
     if limit:
         return False, f"quota exhausted ({limit}) — note it EXITED {proc.returncode} with no report"
-    tail = _read_tail(last_msg) or blob.strip()[-300:]
+    # Only a message this run wrote is "the last message"; process output is labelled as such.
+    final = _read_tail(last_msg)
+    tail = f"last message: {final}" if final else f"process output: {blob.strip()[-300:]}"
     if proc.returncode == 0:
         # UNI-3970: a clean exit with no report is the reviewer stopping early, not a pass.
         # 14/12/2026 (RA-8513): a start-up note sent the reviewer off to claim a board job first.
-        return False, ("no valid report (exit 0): codex exited 0 but wrote no report, so the review did "
-                       f"not finish; this is a failure, not a pass. Last message: {tail}")
+        return False, ("no valid report (exit 0): codex exited 0 but left no report at the repository "
+                       f"root, so the review did not finish; this is a failure, not a pass. {tail}")
     return False, f"no valid report (exit {proc.returncode}): {tail}"
 
 

@@ -213,6 +213,8 @@ class FakeGh(Base):
                 branch = args[list(args).index("--head") + 1]
                 self.gh_asked.append(branch)
                 code, out = self.gh_answers.get(branch, (0, "[]"))
+                if code is None:  # gh is not installed on this machine
+                    raise FileNotFoundError(2, "No such file or directory", "gh")
                 return subprocess.CompletedProcess(args, code, out, "gh: HTTP 502" if code else "")
             return real(args, *a, **k)
 
@@ -283,7 +285,7 @@ class RetiredBranchTests(FakeGh):
         self.assertNotIn("READY", out)
 
     def test_pr_lookup_failure_fails_closed_as_duplicate_work(self):
-        for answer in ((1, ""), (0, "not json"), (0, '{"state": "CLOSED"}'),
+        for answer in ((1, ""), (None, ""), (0, "not json"), (0, '{"state": "CLOSED"}'),
                        (0, '[{"number": 1, "state": "DRAFT"}]')):
             with self.subTest(answer):
                 self.gh_answers["uni-3584-permission-bench"] = answer

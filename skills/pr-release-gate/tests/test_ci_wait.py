@@ -1188,5 +1188,68 @@ class HttpStatusCountGuard(unittest.TestCase):
         self.assertEqual(ci_wait.http_status("gh: x\ngh: Not Found (HTTP 404)"), 404)  # control
 
 
+class Round5Guards(unittest.TestCase):
+    """Round 5: one GitHub adapter, a nullable workflow name, and a required list read only once."""
+
+    def test_the_waiter_uses_the_one_github_adapter(self):  # item 1
+        self.assertIs(ci_wait.make_call, pr_merge_ready.make_call)
+        self.assertIs(ci_wait.gh_run, pr_merge_ready.gh_run)
+
+    def test_a_null_workflow_name_is_read_and_its_failure_is_failed(self):  # item 2
+        fake = green_fake(checks=[checks([FAILED_RUN])], workflows=[workflows([dict(WF_DONE, name=None,
+                                                                                     conclusion="failure")])])
+        code, out = go(fake)
+        self.assertEqual(code, 1, out)
+        self.assertTrue(out.startswith("CI_WAIT_FAILED"), out)
+        self.assertIn("workflow run failure: workflow 10", out)
+        code, out = go(green_fake(workflows=[workflows([dict(WF_DONE, name=5)])]))
+        self.assertEqual(code, 3, out)  # a name that is neither text nor null is still unread
+
+    def test_a_null_named_red_run_is_still_superseded_by_the_release_filter(self):  # item 2
+        import pr_release_gate
+        runs, _, wf = red_then_green_head("2026-12-01T00:00:00Z", "2026-12-01T01:00:00Z")
+        wf = [dict(wf[0], name=None), wf[1]]
+        kept = pr_release_gate.without_superseded_runs(runs, {"total_count": 2, "workflow_runs": wf}, SHA)
+        self.assertEqual(kept, [runs[1]])
+
+    def test_a_one_shot_required_list_is_never_green(self):  # item 3
+        neutral = dict(GREEN_RUN, conclusion="neutral")
+        fake = green_fake(checks=[checks([neutral])])
+        verdict, reasons, _ = ci_wait.wait(REPO, SHA, iter(["Build"]), ci_wait.FLOOR, 3600, fake.run,
+                                           fake.sleep, fake.now)
+        self.assertEqual(verdict, "UNKNOWN", reasons)
+        self.assertIn("required check Build finished neutral, not success", reasons)
+        # Two polls: the required list must survive the first judge call, not only the first read.
+        fake = green_fake(checks=[checks([RUNNING_RUN]), checks([neutral])])
+        verdict, reasons, _ = ci_wait.wait(REPO, SHA, iter(["Build"]), ci_wait.FLOOR, 3600, fake.run,
+                                           fake.sleep, fake.now)
+        self.assertEqual((verdict, len(fake.sleeps)), ("UNKNOWN", 1), reasons)
+        verdict, reasons = ci_wait.judge([neutral], [], [WF_DONE], iter(["Build"]))
+        self.assertEqual(verdict, "UNKNOWN", reasons)
+        self.assertEqual(ci_wait.judge([neutral], [], [WF_DONE], ["Build"])[0], "UNKNOWN")  # control: a list
+
+    def test_a_github_answer_nested_too_deep_is_unknown_not_a_crash(self):  # item 6
+        # Python 3.14 parses 100000 levels; its JSON parser raises RecursionError near a million.
+        deep = "[" * 10 ** 6 + "]" * 10 ** 6
+        for label, fake in (("allowance", green_fake(rate=[(0, deep, "")])),
+                            ("checks", green_fake(checks=[(0, deep, "")]))):
+            with self.subTest(label):
+                code, out = go(fake)
+                self.assertEqual(code, 3, out)
+                self.assertTrue(out.startswith("CI_WAIT_UNKNOWN"), out)
+                self.assertNotIn("Traceback", out)
+
+    def test_the_release_filter_judges_unreadable_check_runs_as_they_are(self):  # item 7
+        import pr_release_gate
+        runs, _, wf = red_then_green_head("2026-12-01T00:00:00Z", "2026-12-01T01:00:00Z")
+        page = {"total_count": 2, "workflow_runs": wf}
+        self.assertEqual(pr_release_gate.without_superseded_runs(runs, page, SHA), [runs[1]])  # control
+        for label, these in (("a run that is not an object", runs + ["not a run"]),
+                             ("non-string names", [dict(r, name=5) for r in runs]),
+                             ("one check-run id twice", [dict(r, id=7) for r in runs])):
+            with self.subTest(label):
+                self.assertEqual(pr_release_gate.without_superseded_runs(these, page, SHA), these)
+
+
 if __name__ == "__main__":
     unittest.main()

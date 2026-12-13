@@ -4147,7 +4147,7 @@ def without_superseded_runs(runs: list, workflows, head: str) -> list:
         module.checked_check_runs(runs, head)  # one check-run id described twice has no single reading
         listed = module.checked_workflow_runs(module.page(workflows, "workflow_runs", head), head)
     except module.UNREADABLE:
-        listed = []
+        return list(runs)  # nothing is superseded: every run is judged as it is
     owners = module.suite_owners(listed)
     annotated = [dict(r, workflow=module.workflow_of(r, owners)) for r in runs]
     return [original for original, run in zip(runs, annotated)

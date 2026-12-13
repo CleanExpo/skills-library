@@ -45,7 +45,7 @@ import sys
 import time
 
 # check_blockers is re-exported on purpose: tests pin that ci_wait and pr_merge_ready share one rule.
-from pr_merge_ready import (strict_json, ReadError, check_blockers, classify_checks, founder_check_runs,  # noqa: F401
+from pr_merge_ready import (gh_run, make_call, GH_TIMEOUT, strict_json, ReadError, check_blockers, classify_checks, founder_check_runs,  # noqa: F401
                             http_status, read_checks, read_founder_markers, read_founder_steps,
                             MARKER_PAGES)
 
@@ -53,33 +53,8 @@ FLOOR = 300           # seconds between reads, at least
 RESERVE = 200         # leave this much of the hourly allowance for other sessions
 RESET_SLACK = 5       # seconds after GitHub's reset time before reading again
 MIN_ALLOWANCE_WAIT = 60  # shortest wait for the allowance, even when the reset time has passed
-GH_TIMEOUT = 120      # seconds for one `gh` call
 SHA_RE = re.compile(r"[0-9a-f]{40}")
 REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
-
-
-def gh_run(args):
-    """Run `gh <args>`; return (exit code, stdout, stderr). Never raises for a gh failure."""
-    try:
-        p = subprocess.run(["gh", *args], capture_output=True, text=True, encoding="utf-8",
-                           timeout=GH_TIMEOUT)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        return 1, "", f"gh did not answer: {e}"
-    return p.returncode, p.stdout, p.stderr
-
-
-def make_call(run):
-    def call(args):
-        rc, out, err = run(args)
-        if rc != 0:
-            # A rate-limit refusal (HTTP 403/429) lands here like any other failed read: gh's own
-            # message names it, and the caller reports it as UNKNOWN, never as a failed check.
-            raise ReadError(f"gh {' '.join(args[:2])} exit {rc}: {err.strip()[:300]}", status=http_status(err))
-        try:
-            return strict_json(out)
-        except ValueError:
-            raise ReadError(f"gh {' '.join(args[:2])} answered something that is not JSON")
-    return call
 
 
 def allowance(call):
@@ -118,6 +93,7 @@ def judge(runs, statuses, workflow_runs, required, founder_steps=frozenset()):
     FOUNDER_STEP: nothing failed and nothing is still running, but a check the repository declares
     as a founder step (pr_merge_ready.read_founder_steps) finished red as designed. Never GREEN.
     Checked last, so a real failure is still FAILED and a running check is still PENDING."""
+    required = list(required)
     hard, pending, founder, unread = classify_checks(runs, statuses, workflow_runs, founder_steps)
     if hard:  # a proven failure decides on its own; an unread marker beside it is only listed
         return "FAILED", (hard + [f"founder-step marker unread (also red): {u}" for u in unread]
@@ -151,6 +127,7 @@ def judge(runs, statuses, workflow_runs, required, founder_steps=frozenset()):
 def wait(repo, sha, required, interval, timeout, run, sleep, now):
     """Return (verdict, reasons, counts); verdict is GREEN, FAILED, FOUNDER_STEP or UNKNOWN."""
     call = make_call(run)
+    required = list(required)
     deadline = now() + timeout
     founder_steps = None  # read once per run, from the default branch, after the first allowance check
     while True:

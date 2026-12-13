@@ -796,5 +796,76 @@ class FounderStepRound4Guards(unittest.TestCase):
             pr_merge_ready.read_founder_steps("o/r", refused)
 
 
+class FounderStepRound5Guards(unittest.TestCase):
+    """Round 5: the one gh adapter end to end, a nullable workflow name, the merge conflict beside an
+    unread marker, and marker state that never outlives the read that set it."""
+
+    def test_a_gh_that_cannot_start_for_the_marker_read_is_not_ready_never_a_crash(self):  # item 1
+        import subprocess
+        github = FounderGitHub(full=True, polls=[RECEIPTED])
+
+        def fake_run(cmd, **kw):
+            assert cmd[0] == "gh", cmd
+            if "/annotations?" in cmd[2]:
+                raise OSError(24, "Too many open files")
+            try:
+                answer = github(cmd[1:])
+            except pr_merge_ready.ReadError as e:
+                return subprocess.CompletedProcess(cmd, 1, "", str(e))
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(answer), "")
+        with mock.patch.object(pr_merge_ready.subprocess, "run", fake_run), \
+                mock.patch.object(pr_merge_ready, "publisher_id", lambda: PUBLISHER):
+            state, head, why = pr_merge_ready.verdict("o/r", 1)
+        self.assertEqual((state, head), ("not_ready", SHA), why)
+        self.assertEqual(why.count("workflow run startup_failure: Migration additive-only check"), 2, why)
+        self.assertIn("workflow run startup_failure: Nexus release receipt (CI)", why)
+        self.assertTrue(any(w.startswith(f"unknown: check failure: {MIGRATION} (suite ")
+                            and "founder-step marker unread" in w for w in why), why)
+
+    def test_gh_run_turns_a_gh_that_cannot_answer_into_exit_1(self):  # item 1
+        import subprocess
+        for err in (OSError(24, "Too many open files"), subprocess.TimeoutExpired(["gh"], 120)):
+            with self.subTest(err=type(err).__name__):
+                with mock.patch.object(pr_merge_ready.subprocess, "run", side_effect=err):
+                    rc, out, msg = pr_merge_ready.gh_run(["api", "rate_limit"])
+                self.assertEqual((rc, out), (1, ""))
+                self.assertIn("gh did not answer", msg)
+
+    def test_a_null_workflow_name_is_read_and_never_a_founder_step(self):  # item 2
+        runs, wf = designed_red_head()
+        wf = [dict(w, name=None) if w["name"] == "Migration merge gate" else w for w in wf]
+        self.assertIs(pr_merge_ready.checked_workflow_runs(wf, SHA), wf)
+        self.assertEqual(pr_merge_ready.founder_check_runs(marked(runs), wf, frozenset({DECLARED})), [])
+        with self.assertRaises(pr_merge_ready.ReadError):
+            pr_merge_ready.checked_workflow_runs([dict(wf[0], name=5)], SHA)
+
+    def test_an_unread_marker_never_hides_a_merge_conflict(self):  # item 4
+        runs, wf = designed_red_head()
+        unread = [dict(r, marker_unread="ReadError: gh did not answer") if r["name"] == MIGRATION else r
+                  for r in runs]
+        p = dict(PR, mergeStateStatus="DIRTY", founderSteps=frozenset({DECLARED}))
+        hard, pending = evaluate(p, unread, STATUSES, SHA, workflow_runs=wf)
+        self.assertIn("mergeStateStatus DIRTY", hard)
+        self.assertTrue(any(b.startswith("unknown: ") for b in pending), pending)
+        self.assertFalse(any(b.startswith(pr_merge_ready.FOUNDER_STEP) for b in pending), pending)
+
+    def test_marker_state_never_outlives_the_read_that_set_it(self):  # item 5
+        two_notes = [{"title": ""}, {"title": MARKER}]
+
+        def good(args):
+            return copy.deepcopy(two_notes)
+
+        def down(args):
+            raise pr_merge_ready.ReadError("gh api annotations exit 1: gh: Bad Gateway (HTTP 502)", status=502)
+        for first, second, titles_left in ((good, down, False), (down, good, True)):
+            with self.subTest(first=first.__name__):
+                runs, wf = designed_red_head()
+                for call in (first, second):
+                    pr_merge_ready.read_founder_markers("o/r", runs, wf, frozenset({DECLARED}), call)
+                for r in (r for r in runs if r["name"] == MIGRATION):
+                    self.assertEqual("annotation_titles" in r, titles_left, r)
+                    self.assertEqual("marker_unread" in r, not titles_left, r)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -92,12 +92,39 @@ def http_status(stderr):
 UNREADABLE = (ReadError, RuntimeError, ValueError, KeyError, TypeError, AttributeError)
 
 
+GH_TIMEOUT = 120      # seconds for one gh call
+
+
+def gh_run(args):
+    """Run gh with args; return (exit code, stdout, stderr). Never raises: a gh that cannot be
+    started or does not answer in time is a failed read like any other (exit 1), so it reaches
+    the caller as ReadError, never as an escaped exception that discards what is already known."""
+    try:
+        p = subprocess.run(["gh", *args], capture_output=True, text=True, encoding="utf-8",
+                           timeout=GH_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, "", f"gh did not answer: {e}"
+    return p.returncode, p.stdout, p.stderr
+
+
+def make_call(run):
+    """The one GitHub adapter (pr_merge_ready, ci_wait and auto_merge all read through it):
+    a failed or unparsable answer raises ReadError, carrying the HTTP status when gh names one."""
+    def call(args):
+        rc, out, err = run(args)
+        if rc != 0:
+            # A rate-limit refusal (HTTP 403/429) lands here like any other failed read: gh's own
+            # message names it, and the caller reports it as unknown, never as a failed check.
+            raise ReadError(f"gh {' '.join(args[:2])} exit {rc}: {err.strip()[:300]}", status=http_status(err))
+        try:
+            return strict_json(out)
+        except (ValueError, RecursionError):  # nesting too deep to parse is no reading either
+            raise ReadError(f"gh {' '.join(args[:2])} answered something that is not JSON")
+    return call
+
+
 def gh(args):
-    p = subprocess.run(["gh", *args], capture_output=True, text=True, encoding="utf-8")
-    if p.returncode != 0:
-        raise ReadError(f"gh {' '.join(args[:2])} exit {p.returncode}: {p.stderr.strip()[:300]}",
-                        status=http_status(p.stderr))
-    return strict_json(p.stdout)
+    return make_call(gh_run)(args)
 
 
 def fetch(repo, pr, publisher=None):
@@ -213,7 +240,7 @@ def checked_workflow_runs(wf, sha):
     for w in wf:
         if (not isinstance(w, dict) or not valid_suite_id(w.get("id")) or w["id"] in seen
                 or not valid_suite_id(w.get("check_suite_id")) or not valid_suite_id(w.get("workflow_id"))
-                or not valid_time(w.get("created_at")) or not isinstance(w.get("name", ""), str)
+                or not valid_time(w.get("created_at")) or not isinstance(w.get("name"), (str, type(None)))
                 or not same_head(w, sha)):
             raise ReadError(f"a workflow run on {sha[:8]} lacks a unique run id, suite id, workflow id, "
                             "string name or real UTC trigger time, or names another head")
@@ -322,6 +349,10 @@ def read_founder_markers(repo, runs, workflow_runs, founder_steps, call=None):
     a present one, but it says nothing about the head's other checks, so a proven failure
     elsewhere still decides the verdict (classify_checks)."""
     call = call or gh
+    for r in runs:
+        if isinstance(r, dict):
+            r.pop("annotation_titles", None)
+            r.pop("marker_unread", None)
     for r, _ in founder_candidates(runs, workflow_runs, founder_steps):
         try:
             r["annotation_titles"] = _annotation_titles(repo, r, call)
@@ -606,9 +637,9 @@ def evaluate(p, runs, statuses, want_head=None, *, workflow_runs):
     ms = p["mergeStateStatus"]
     if ms == "UNKNOWN":
         pending.append("mergeStateStatus UNKNOWN (GitHub still computing)")
-    elif ms == "DIRTY" and founder:
-        # A founder step keeps the PR pending, which would otherwise hide that it also conflicts
-        # with its base: the conflict is the author's to fix, not the founder's.
+    elif ms == "DIRTY" and (founder or unread):
+        # A founder step (or an unread marker that may be one) keeps the PR pending, which would
+        # otherwise hide that it also conflicts with its base: the conflict is the author's to fix.
         hard.append(f"mergeStateStatus {ms}")
     elif ms != "CLEAN" and not hard and not pending:
         if not (ms == "UNSTABLE" and has_non_green_ignored_check(runs)):

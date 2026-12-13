@@ -800,5 +800,19 @@ class GithubEvidenceStrictReaderGuards(unittest.TestCase):
             with self.subTest(label):
                 self.assertIn(runs[0], pr_release_gate.without_superseded_runs(runs, answer))
 
+
+class PublicationErrorStrictReaderGuard(unittest.TestCase):
+    def test_a_repeated_message_key_never_reads_as_branch_not_protected(self):  # strict JSON
+        import subprocess
+        from unittest import mock
+        import pr_release_gate
+        for first, second in (("Not Found", "Branch not protected"), ("Branch not protected", "Not Found")):
+            with self.subTest(first=first):
+                answer = subprocess.CompletedProcess([], 1, f'{{"message":"{first}","message":"{second}"}}', "HTTP 404")
+                with mock.patch.object(pr_release_gate.subprocess, "run", return_value=answer):
+                    with self.assertRaises(ValueError):
+                        pr_release_gate._publication_api(
+                            "repos/o/r/branches/main/protection/required_status_checks", pathlib.Path("."))
+
 if __name__ == "__main__":
     unittest.main()

@@ -5929,8 +5929,8 @@ def _publication_api(path: str, root: Path) -> object:
         # required checks, from an inaccessible repository. A generic 404/403 is not
         # evidence that no required checks exist.
         if path.endswith("/protection/required_status_checks"):
-            try:
-                body = json.loads(cp.stdout)
+            try:  # one meaning only: a repeated "message" key must not choose "not protected"
+                body = _merge_ready_module().strict_json(cp.stdout)
             except (ValueError, TypeError):
                 body = {}
             if body.get("message") in ("Branch not protected", "Required status checks not enabled"):

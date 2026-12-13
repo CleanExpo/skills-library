@@ -13,6 +13,8 @@ import importlib.util, json, os, subprocess, sys, tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[2] / "hooks" / "lib"))
+from hook_entry import home_env  # noqa: E402  (sets HOME and USERPROFILE together)
 SCRIPT = HERE.parent / "scripts" / "permission_bench.py"
 spec = importlib.util.spec_from_file_location("pb", SCRIPT)
 pb = importlib.util.module_from_spec(spec)
@@ -58,7 +60,7 @@ def run(cases):
     if led.exists():
         led.unlink()
     p = subprocess.run([sys.executable, str(SCRIPT), "--ledger", str(led), "--cases", str(cf)],
-                       env=dict(os.environ, HOME=str(home)), capture_output=True, text=True, cwd=home)
+                       env=dict(os.environ, **home_env(home)), capture_output=True, text=True, cwd=home)
     rows = [json.loads(l) for l in led.read_text().splitlines()]
     return p.returncode, rows
 
@@ -83,7 +85,7 @@ def run_raw(cases_text, *extra, cwd=None, env_home=None):
     if led.exists():
         led.unlink()
     p = subprocess.run([sys.executable, str(SCRIPT), "--ledger", str(led), "--cases", str(cf), *extra],
-                       env=dict(os.environ, HOME=str(env_home or home)), capture_output=True, text=True,
+                       env=dict(os.environ, **home_env(env_home or home)), capture_output=True, text=True,
                        cwd=cwd or home)
     rows = [json.loads(l) for l in led.read_text().splitlines()] if led.exists() else []
     return p.returncode, rows

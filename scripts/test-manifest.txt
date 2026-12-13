@@ -40,10 +40,12 @@ run  hooks/unite-loop-breaker/test_structured_result.py
 run  hooks/unite-loop-breaker/test_failure_labels.py
 run  hooks/unite-loop-breaker/test_binding_blockers.py
 run  hooks/unite-loop-breaker/test_failure_records.py
+run  hooks/unite-loop-breaker/test_quoted_substitution.py
 run  hooks/Stop/test_05_worktree_scan.py
 run  hooks/Stop/test_05_remote_sha.py
 run  hooks/Stop/test_05_remote_path.py
 run  hooks/PreToolUse/test_nexus_storage_guard.py
+run  hooks/PreToolUse/test_nexus_storage_guard_messages.py
 run  hooks/Stop/test_05_wsl_and_hashes.py
 run  hooks/SessionStart/test_20_context_handoff_resume.py
 run  hooks/test_context_read_guard.py
@@ -267,6 +269,8 @@ run  tests/test_cloud_secrets_gate_author.py
 run  tests/test_cloud_secrets_gate_author_cleanup.py
 run  tests/test_cloud_secrets_gate_shipped.py
 run  tests/test_cloud_secrets_gate_single_line.py
+run  tests/test_cloud_secrets_gate_false_positives.py
+run  skills/permission-bench/tests/test_permission_bench.py
 run  tests/test_harness_skill_slots.py
 run  tests/test_py39_floor.py
 run  tests/test_gates_spaced_cd_paths.py

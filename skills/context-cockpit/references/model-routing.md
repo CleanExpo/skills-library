@@ -49,14 +49,14 @@ new session never loads another folder's memory.
 - **A dead lane is part of the task.** Diagnose it, then fix or replace it. Never drop quietly
   to one model.
 - **Which lanes answer on each machine** (checked 14/12/2026; recheck before relying on it):
-  - Mac mini: only codex (OpenAI) answers. openrouter has no key here (it is kept on the
-    MacBook). The Claude lane is held and its driver refuses current CLI output (UNI-3950).
+  - Mac mini: only codex (OpenAI) answers. The Kimi and DeepSeek review lanes have no key
+    here (it is kept on the MacBook). The Claude lane is held and its driver refuses current CLI output (UNI-3950).
     So a sweep run only through discovery_sweep.py on the Mini reaches at most one family,
     and none if codex also fails (then no record is written: restore a lane and rerun). Until
     UNI-3971 gives the Mini a second discovery family, run a Claude reviewer subagent on the
     same brief in parallel and fold its findings into the list. It is not release evidence.
-  - MacBook: the openrouter key is kept there (Keychain `openrouter-api-key`). Whether the
-    Kimi and DeepSeek lanes answer there is not checked from the Mini: UNVERIFIED.
+  - MacBook: the Kimi and DeepSeek lane key is kept there (skills/library/connections.md
+    says where). Whether those lanes answer there is not checked from the Mini: UNVERIFIED.
   - Cursor is not a review lane (UNI-3617).
 - **While the Claude verdict lane is held** (B2 hold, UNI-3696, UNI-3950): code built by
   Codex has no eligible release reviewer on the Mini. So Claude builds releasable code and

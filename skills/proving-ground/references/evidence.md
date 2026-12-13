@@ -225,7 +225,7 @@ time: claim the product on the board before a cycle.
 | `runs.json` | the last 12 ingested runs, step by step, for the console |
 | `jev-report.json` | what the last `jev-ingest` did with each card: stable, unstable, does not fit or unavailable |
 | `calibration.json` | the last `calibrate` score of the policy against observed counts |
-| `cycles/<stamp>-<seed>/` | one folder per cycle (a second cycle in the same second gets -2, -3): `summary.txt`, `sim.json`, `run-pack.json`, `events.jsonl`, `console.html`, `frames/` |
+| `cycles/<stamp>-<seed>/` | one folder per published cycle (a second cycle in the same second gets -2, -3; a failed one stays as a hidden `.<stamp>-<seed>.partial` folder, which readers ignore): `summary.txt`, `sim.json`, `run-pack.json`, `events.jsonl`, `console.html`, `frames/` |
 | `latest.json` | pointer to the newest cycle |
 
 ## The run pack and the event stream

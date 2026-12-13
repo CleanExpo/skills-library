@@ -82,7 +82,8 @@ def validate(raw):
     tags = set(value_axis)
     for pid, p in personas.items():
         if isinstance(p, dict):
-            tags.update(t for t in p.get("fixed", []) if isinstance(t, str))
+            fixed = p.get("fixed", [])
+            tags.update(t for t in (fixed if isinstance(fixed, list) else []) if isinstance(t, str))
 
     # ---- states and options ------------------------------------------------------
     ids = set(states) | {BLOCKED}
@@ -180,6 +181,9 @@ def validate(raw):
         if not isinstance(p, dict) or not isinstance(p.get("label"), str):
             err.append(f"persona {pid}: needs a label")
             continue
+        fixed = p.get("fixed", [])
+        if not isinstance(fixed, list) or not all(shapes.text(t) for t in fixed):
+            err.append(f"persona {pid}: fixed must be a list of text tags")
         start = p.get("start")
         first = states.get(start) if isinstance(start, str) else None
         if not isinstance(first, dict) or "end" in first:

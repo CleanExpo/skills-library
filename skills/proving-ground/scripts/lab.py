@@ -47,9 +47,16 @@ def _world(path):
         raise SystemExit(2)
 
 
-def _state_dir(args, product):
+def _state_dir(args, product, create=True):
+    """The state folder. A command that only reads passes create=False, so looking at a product
+    never leaves an empty folder behind."""
     d = args.state or os.path.join(os.path.expanduser("~"), ".local", "state", "proving-ground", product)
-    os.makedirs(d, exist_ok=True)
+    if create:
+        os.makedirs(d, exist_ok=True)
+    elif os.path.islink(d):
+        raise NotADirectoryError(f"{d} is a link, not a folder; give the folder itself")
+    elif os.path.exists(d) and not os.path.isdir(d):
+        raise NotADirectoryError(f"{d} is not a folder")
     return d
 
 
@@ -133,6 +140,8 @@ def cmd_cycle(a):
     if bar_problems:
         print("BAR NOT USABLE\n  - " + "\n  - ".join(bar_problems))
         return 1
+    if not os.path.isfile(a.console):
+        raise FileNotFoundError(f"the console page {a.console} does not exist; check --console")
     sd = _state_dir(a, w.product)
     led = proof.load(os.path.join(sd, "proof.json"), w.product)
     held = led.get("world_sha256")
@@ -151,25 +160,34 @@ def cmd_cycle(a):
             drift = gates.drift(w, [ln.strip() for ln in f if ln.strip()])
     bar = gates.evaluate(w, table, result, drift)
     runs = proof.reconcile_runs(led, _json(os.path.join(sd, "runs.json"), []))
-    template = pack.read_console(a.console) if os.path.exists(a.console) else None
+    template = pack.read_console(a.console)
     pk = pack.build(w, table, result, bar, runs, label=a.label or w.raw.get("label", ""), commit=commit,
                     drift=drift, world_file=a.world)
     latest = os.path.join(sd, "latest.json")
     shapes.ready_to_save(latest)          # before the cycle folder or any file in it is made
     stamp = pk["generated_at"].replace(":", "").replace("-", "")[:15]
-    out = pack.new_cycle_dir(sd, stamp, a.seed)
-    pack.place_frames(pk, out, embed=a.embed_frames)
-    shapes.save(os.path.join(out, "sim.json"), result)
-    shapes.save(os.path.join(out, "run-pack.json"), pk)
-    pack.write_events(os.path.join(out, "events.jsonl"), pk)
-    where = ""
-    if template:
-        where = os.path.join(out, "console.html")
-        pack.write_console(template, pk, where)
-    lines = summary_lines(w, pk, where)
-    shapes.save_text(os.path.join(out, "summary.txt"), "\n".join(lines) + "\n")
-    # Last: latest.json names this cycle only once every file in it is written.
-    shapes.save(latest, {"cycle": out, "generated_at": pk["generated_at"], "commit": commit})
+    out, final = pack.new_cycle_dir(sd, stamp, a.seed)       # written hidden, named only when whole
+    published = False
+    try:
+        pack.place_frames(pk, out, embed=a.embed_frames)
+        shapes.save(os.path.join(out, "sim.json"), result)
+        shapes.save(os.path.join(out, "run-pack.json"), pk)
+        pack.write_events(os.path.join(out, "events.jsonl"), pk)
+        where = ""
+        if template:
+            where = os.path.join(final, "console.html")       # where it will be, once published
+            pack.write_console(template, pk, os.path.join(out, "console.html"))
+        lines = summary_lines(w, pk, where)
+        shapes.save_text(os.path.join(out, "summary.txt"), "\n".join(lines) + "\n")
+        pack.publish_cycle(out, final)
+        published = True
+        # Last: latest.json names this cycle only once it is whole and public.
+        shapes.save(latest, {"cycle": final, "generated_at": pk["generated_at"], "commit": commit})
+    except (OSError, ValueError) as e:
+        # The tool deletes nothing. An unfinished cycle stays in its hidden folder to be looked at.
+        left = (f"the cycle was published at {final} but latest.json was not updated" if published
+                else f"the unfinished cycle was left at {out}; look at it, then remove it yourself")
+        raise (OSError if isinstance(e, OSError) else ValueError)(f"{e}; {left}") from e
     print("\n".join(lines))
     return 0 if bar["met"] else 1
 
@@ -225,7 +243,7 @@ def cmd_ingest(a):
             if had_runs:
                 shapes.save(runs_path, old_runs)
             else:
-                os.remove(runs_path)
+                shapes.save(runs_path, [])           # no runs, as a missing file reads
             print(f"NOT INGESTED  {e}; nothing was changed")
         except OSError as e2:
             print(f"NOT INGESTED  {e}; {runs_path} could not be put back ({e2}) and lists run "
@@ -248,7 +266,7 @@ def cmd_ingest(a):
 
 def cmd_journey(a):
     w = _world(a.world)
-    sd = _state_dir(a, w.product)
+    sd = _state_dir(a, w.product, create=False)
     table = proof.statuses(proof.load(os.path.join(sd, "proof.json"), w.product), a.commit or None)
     j = sim.replay(w, table, _json(os.path.join(sd, "policy.json"), None), a.seed, a.id, w.raw.get("p_works"))
     print(f"SIMULATED customer {j['id']} (seed {a.seed}): {j['persona']}"
@@ -264,7 +282,7 @@ def cmd_journey(a):
 
 def cmd_jev_plan(a):
     w = _world(a.world)
-    sd = _state_dir(a, w.product)
+    sd = _state_dir(a, w.product, create=False)
     latest = _json(os.path.join(sd, "latest.json"), None)
     last_sim = _json(os.path.join(latest["cycle"], "sim.json"), None) if isinstance(latest, dict) \
         and isinstance(latest.get("cycle"), str) else None

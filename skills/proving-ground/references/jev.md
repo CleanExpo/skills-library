@@ -48,7 +48,7 @@ This needs no platform change. Keep the first pilot to the 12 busiest decision s
      --out <product checkout>/proving-ground/jev --repo-prefix proving-ground/jev
    ```
 
-   This writes `cards/<state>/<persona>__<traits>.md`, `plan.json` and
+   This writes `cards/<map version>/<state>/<persona>__<traits>.md`, `plan.json` and
    `manifest-proposal.json`. It sends nothing and it does not touch `.jev-approved.json`.
    It exits 1 if a question is over the platform's 1,000-character limit or a card contains
    text the boundary refuses (IICRC or Standards Australia wording); fix the map, not the limit.

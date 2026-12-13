@@ -146,6 +146,24 @@ not be able to mistake a simulated figure for a measured one.
 10. **Merging, production, spend, secrets and visual acceptance are Phill's.** Park them;
     never act on them.
 
+## Known limits of the tool
+
+- The tool deletes nothing, with no exception (a test holds it to this).
+- A cycle is written into a hidden folder, `cycles/.<stamp>-<seed>.partial`, and renamed to
+  `cycles/<stamp>-<seed>` only when every file is in it. A cycle that fails leaves its `.partial`
+  folder for a person to inspect and remove; the message names it. Anything that lists `cycles/`
+  must ignore names starting with a dot. `latest.json` only ever names a published cycle.
+- `jev-plan` writes cards under `cards/<map version>/<state>/`, one folder per version of the map.
+  Cards from an earlier plan or map version stay on disk and are never read: the plan's globs
+  match only its own folder, and `jev-ingest` counts only the cards `plan.json` lists. A card a
+  person adds beside the plan's cards is likewise not read. `plan.json` is the single list.
+- A temporary file left by a save that failed or was killed (error, SIGKILL, power cut) is a hidden
+  `.<name>.<random>.tmp` file beside the target. A failed save names it in its message ("temporary
+  file left at <path>"). It is never removed automatically; delete it by hand.
+- `jev-plan` and `cycle` do not check that the `--out` or `--state` folder itself, or its parents,
+  are not links, except that `journey` and `jev-plan` refuse a `--state` that is itself a link;
+  only folders the tool makes inside them are checked.
+
 ## Provenance
 
 Method and sources are in [references/method.md](references/method.md). The Jev seat follows

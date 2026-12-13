@@ -42,6 +42,25 @@ def _slug(text):
     return _SAFE.sub("-", text).strip("-") or "all"
 
 
+def _refuse_link(root, *parts):
+    """Refuse a link anywhere on the way from root to a card folder. A link planted where a card
+    folder belongs would carry the cards to wherever it points."""
+    path = root
+    for part in parts:
+        path = os.path.join(path, part)
+        if os.path.islink(path):
+            raise ValueError(f"{path} is a link, not a folder; the plan does not write through links. "
+                             "Remove the link or choose another --out folder")
+    return path
+
+
+def _real_folder(root, *parts):
+    """Make (if needed) and return a folder inside root, refusing a link on the way."""
+    path = _refuse_link(root, *parts)
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
 def decision_states(world, sim=None, top=None):
     """States where a person chooses among two or more options, busiest first."""
     out = []
@@ -106,13 +125,18 @@ def plan(world, out_dir, repo_prefix, sim=None, top=None, usd_per_mtok=0.042):
     "proving-ground/jev". Paths in the plan and the proposal use it.
     """
     os.makedirs(out_dir, exist_ok=True)
+    # Every card folder is checked before anything is read, written or removed, so a refused plan
+    # leaves the folder exactly as it was.
+    folder = _slug((world.sha256 or "unhashed")[:12])      # one card folder per version of the map
+    _refuse_link(out_dir, "cards")
+    for s_ in decision_states(world, sim, top):
+        _refuse_link(out_dir, "cards", folder, _slug(world.state_ids[s_]))
     plan_path, manifest_path = os.path.join(out_dir, "plan.json"), os.path.join(out_dir, "manifest-proposal.json")
     shapes.ready_to_save(plan_path, manifest_path)     # before the first card is written
     # The plan is saved last and is what jev-ingest reads. An earlier plan in this folder stops
     # matching once the first card is rewritten, so it goes first: a run that stops partway
     # leaves no plan, never an old plan beside new cards.
-    if os.path.lexists(plan_path):
-        os.remove(plan_path)
+    shapes.save(plan_path, {"schema": SCHEMA, "incomplete": True})
     problems, files, questions, states = [], {}, {}, []
     chars = 0
     slug_owner = {}
@@ -142,7 +166,7 @@ def plan(world, out_dir, repo_prefix, sim=None, top=None, usd_per_mtok=0.042):
                 values_by_axis = dict(pairs)
                 sig = world.sig(s, values_by_axis)
                 name = f"{world.personas[p].id}__{_slug(sig)}.md"
-                rel = f"{repo_prefix}/cards/{_slug(sid)}/{name}"
+                rel = f"{repo_prefix}/cards/{folder}/{_slug(sid)}/{name}"
                 text = card_text(world, p, s, pairs)
                 if rel in files:
                     problems.append(f"{rel}: two cards would share the same file name; "
@@ -150,8 +174,7 @@ def plan(world, out_dir, repo_prefix, sim=None, top=None, usd_per_mtok=0.042):
                     continue
                 if _REFUSED.search(text):
                     problems.append(f"{rel}: contains text the Jev boundary refuses (a standards body's name)")
-                full = os.path.join(out_dir, "cards", _slug(sid), name)
-                os.makedirs(os.path.dirname(full), exist_ok=True)
+                full = os.path.join(_real_folder(out_dir, "cards", folder, _slug(sid)), name)
                 shapes.save_text(full, text)
                 files[rel] = hashlib.sha256(text.encode("utf-8")).hexdigest()
                 chars += len(text) + sum(len(json.dumps(q)) for q in qs.values())
@@ -159,7 +182,7 @@ def plan(world, out_dir, repo_prefix, sim=None, top=None, usd_per_mtok=0.042):
                               "key": world.policy_key(p, s, values_by_axis)})
         if len(cards) > MAX_SCOUT_FILES:
             problems.append(f"{sid}: {len(cards)} cards; one scout run takes at most {MAX_SCOUT_FILES}")
-        states.append({"state": sid, "glob": f"{repo_prefix}/cards/{_slug(sid)}/*.md", "templates": ids,
+        states.append({"state": sid, "glob": f"{repo_prefix}/cards/{folder}/{_slug(sid)}/*.md", "templates": ids,
                        "orders": orders, "cards": cards,
                        "max_usd": round(len(cards) * RESERVE_USD + 0.01, 4)})
     n_cards = sum(len(st["cards"]) for st in states)
@@ -188,6 +211,8 @@ def ingest(world, plan_doc, answer_docs, max_spread=0.25):
     answer_docs are the parsed JSON objects `jev_platform scout` printed. A card becomes a
     policy cell only if every rotation answered and the rotations agree within max_spread.
     """
+    if isinstance(plan_doc, dict) and plan_doc.get("incomplete"):
+        raise ValueError("the plan was not finished (a plan run stopped part way); make a new plan")
     if not isinstance(plan_doc, dict) or plan_doc.get("product") != world.product \
             or (world.sha256 and plan_doc.get("world_sha256") != world.sha256):
         raise ValueError("the plan was made for another product or another version of the map; "

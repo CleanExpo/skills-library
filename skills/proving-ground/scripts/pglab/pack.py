@@ -28,23 +28,37 @@ EVENT_VERSION = 1
 
 
 def new_cycle_dir(state_dir, stamp, seed):
-    """Create and return a cycle folder no earlier cycle owns.
+    """Make the folder a cycle is written into. Returns (partial, final).
 
-    The name is <stamp>-<seed>; a second cycle in the same second with the same seed gets
-    -2, -3 and so on. The folder is created exclusively, so an earlier cycle is never
-    overwritten, even by a run started at the same moment.
+    A cycle is written into the hidden folder cycles/.<name>.partial, created exclusively, and
+    moved to cycles/<name> by publish_cycle only when every file is in it. A cycle that fails
+    leaves its partial folder where it is for a person to inspect; the tool never deletes it, and
+    no reader treats a name starting with "." as a cycle.
+
+    The name is <stamp>-<seed>; a second cycle in the same second with the same seed gets -2, -3
+    and so on, and a name whose partial folder was left behind is not used again.
     """
     base = os.path.join(state_dir, "cycles")
     os.makedirs(base, exist_ok=True)
     n = 1
     while True:
         name = f"{stamp}-{seed}" if n == 1 else f"{stamp}-{seed}-{n}"
-        path = os.path.join(base, name)
-        try:
-            os.mkdir(path)
-            return path
-        except FileExistsError:
-            n += 1
+        final = os.path.join(base, name)
+        partial = os.path.join(base, f".{name}.partial")
+        if not os.path.lexists(final):
+            try:
+                os.mkdir(partial)
+                return partial, final
+            except FileExistsError:
+                pass
+        n += 1
+
+
+def publish_cycle(partial, final):
+    """Give a finished cycle its public name in one step. Refuses a name already taken."""
+    if os.path.lexists(final):
+        raise FileExistsError(f"{final} already exists; the cycle was not published")
+    os.rename(partial, final)
 
 
 def step_label(run, step, pack_commit):

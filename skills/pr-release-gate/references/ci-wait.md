@@ -55,13 +55,16 @@ Some checks are red by design until Phill acts. RestoreAssist's "Migration appli
 production" stays red until the migration is applied to production. Without a declaration
 that red is FAILED at once, so a waiter cannot tell whether the other checks are still running.
 
-- A repository declares such checks in `.github/pr-release-gate-founder-steps`. Write one
-  `Workflow name / Check name` per line, as GitHub shows it, with exactly one ` / `. `#` starts
-  a comment. A line with no ` / ` or with two is refused as unreadable, because `W / B / X`
-  could mean either of two pairs. So is content that is not valid base64 UTF-8.
+- A repository declares such checks in `.github/pr-release-gate-founder-steps.json`:
+  `{"founder_steps": [{"workflow": "Migration merge gate", "check": "Migration applied on
+  production", "why": "..."}]}`. Names are written as GitHub shows them and matched as exact
+  pairs, so no name can be split two ways. `why` is optional. Any other shape (a missing or
+  extra key, an empty or non-string name, content that is not strict base64, UTF-8 and JSON)
+  is refused as unreadable. An empty list declares nothing.
 - The file is read once per run from the repository's default branch, never from the PR head,
-  so a pull request cannot declare its own red check. No file means none are declared. Any
-  other failed read is UNKNOWN, never an empty list.
+  so a pull request cannot declare its own red check. Only gh's own final `(HTTP 404)` line
+  means no file, and so none declared. Any other failed read, including one whose error text
+  was cut short, is UNKNOWN, never an empty list.
 - Only a declared check that finished `failure` counts as a founder step, together with its
   workflow run when nothing else in that run failed. The check run must join exactly one
   workflow run through a valid check-suite id. A run superseded by a later green run, or a run

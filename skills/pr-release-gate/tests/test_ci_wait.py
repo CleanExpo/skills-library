@@ -441,8 +441,8 @@ class OneOwner(unittest.TestCase):
 # head read through pr_merge_ready.read_checks, trimmed to the fields the judge reads, ids renumbered. Its
 # "Migration applied on production" check is red by design until the migration is applied.
 FIXTURE = pathlib.Path(__file__).resolve().parent / "fixtures" / "ra_migration_founder_step.json"
-DECLARED = "Migration merge gate / Migration applied on production"
-FOUNDER_PATH = "repos/owner/repo/contents/.github/pr-release-gate-founder-steps"
+DECLARED = ("Migration merge gate", "Migration applied on production")
+FOUNDER_PATH = "repos/owner/repo/contents/.github/pr-release-gate-founder-steps.json"
 
 
 def real_head():
@@ -457,10 +457,11 @@ def only_the_designed_red():
     return runs, sts, [w for w in wf if w["conclusion"] != "startup_failure"]
 
 
-def declaration(*lines):
+def declaration(*pairs):
+    """The contents-API answer for a .github/pr-release-gate-founder-steps.json declaring these pairs."""
     import base64
-    body = base64.b64encode("\n".join(lines).encode()).decode()
-    return ok({"type": "file", "encoding": "base64", "content": body})
+    doc = {"founder_steps": [{"workflow": w, "check": c, "why": "red by design"} for w, c in pairs]}
+    return ok({"type": "file", "encoding": "base64", "content": base64.b64encode(json.dumps(doc).encode()).decode()})
 
 
 def founder_fake(runs, sts, wf, founder=None, checks_queue=None):
@@ -475,7 +476,7 @@ class FounderStepTests(unittest.TestCase):
     MIGRATION = ("--require", "Migration applied on production")
 
     def test_only_the_designed_red_left_is_founder_step_exit_4_never_green(self):
-        fake = founder_fake(*only_the_designed_red(), founder=declaration("# RA-8529", DECLARED))
+        fake = founder_fake(*only_the_designed_red(), founder=declaration(DECLARED))
         code, out = go(fake, "--require", "Unit Tests")
         self.assertEqual(code, 4, out)
         self.assertTrue(out.startswith("CI_WAIT_FOUNDER_STEP"), out)
@@ -515,7 +516,7 @@ class FounderStepTests(unittest.TestCase):
 
     def test_a_same_named_check_in_another_workflow_is_not_covered(self):
         fake = founder_fake(*only_the_designed_red(),
-                            founder=declaration("Some other workflow / Migration applied on production"))
+                            founder=declaration(("Some other workflow", "Migration applied on production")))
         code, _ = go(fake, "--require", "Unit Tests")
         self.assertEqual(code, 1)
 
@@ -616,6 +617,47 @@ class FounderStepSweepGuards(unittest.TestCase):
         for leak in ("RestoreAssist", "CleanExpo", "2831", "c73d2cb8"):
             self.assertNotIn(leak, text)
 
+
+
+class FounderStepTier1Guards(unittest.TestCase):
+    """One guard per kind the Tier 1 round on d1205eda found again (the kinds the sweep found first)."""
+
+    def test_a_suite_carried_by_two_runs_of_the_same_workflow_excuses_nothing(self):  # suite join
+        runs, sts, wf = only_the_designed_red()
+        gate = next(w for w in wf if w["name"] == "Migration merge gate")
+        twin = dict(gate, name="Other", conclusion="success")
+        for order in ([twin] + wf, wf + [twin]):
+            with self.subTest(first=order[0]["name"]):
+                verdict, _ = ci_wait.judge(runs, sts, order, ["Unit Tests"], frozenset({DECLARED}))
+                self.assertEqual(verdict, "FAILED")
+
+    def test_a_pair_excuses_only_its_exact_workflow_and_check(self):  # declaration parse
+        runs, sts, wf = only_the_designed_red()
+        gate = next(w for w in wf if w["name"] == "Migration merge gate")
+        runs = [dict(r, name="B / X") if r["name"] == "Migration applied on production" else r for r in runs]
+        wf = [dict(w, name="W") if w is gate or w["name"] == "Migration merge gate" else w for w in wf]
+        for pair in (("W / B", "X"), ("W", "B /"), ("W /", "X")):
+            with self.subTest(pair=pair):
+                verdict, _ = ci_wait.judge(runs, sts, wf, ["Unit Tests"], frozenset({pair}))
+                self.assertEqual(verdict, "FAILED")
+        self.assertEqual(ci_wait.judge(runs, sts, wf, ["Unit Tests"], frozenset({("W", "B / X")}))[0],
+                         "FOUNDER_STEP")
+
+    def test_a_404_cut_off_by_truncation_is_unknown_not_absence(self):  # 404 detection
+        fake = founder_fake(*only_the_designed_red(), founder=(1, "", "x" * 290 + "(HTTP 404) (HTTP 502)"))
+        code, out = go(fake, "--require", "Unit Tests")
+        self.assertEqual(code, 3, out)
+
+    def test_a_long_genuine_404_is_still_absence(self):  # 404 detection
+        fake = founder_fake(*only_the_designed_red(), founder=(1, "", "y" * 400 + "\ngh: Not Found (HTTP 404)"))
+        code, out = go(fake, "--require", "Unit Tests")
+        self.assertEqual(code, 1, out)  # no declaration: the designed red is a failure, as before
+
+    def test_http_status_reads_only_the_final_line(self):
+        self.assertEqual(ci_wait.http_status("gh: Not Found (HTTP 404)\n"), 404)
+        self.assertEqual(ci_wait.http_status("gh: upstream (HTTP 404) (HTTP 502)"), 502)
+        self.assertIsNone(ci_wait.http_status("gh: Not Found (HTTP 404)\nretrying"))
+        self.assertIsNone(ci_wait.http_status(""))
 
 if __name__ == "__main__":
     unittest.main()

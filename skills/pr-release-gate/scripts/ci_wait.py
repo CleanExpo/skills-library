@@ -46,7 +46,7 @@ import time
 
 # check_blockers is re-exported on purpose: tests pin that ci_wait and pr_merge_ready share one rule.
 from pr_merge_ready import (ReadError, check_blockers, classify_checks, founder_check_runs,  # noqa: F401
-                            read_checks, read_founder_steps)
+                            http_status, read_checks, read_founder_steps)
 
 FLOOR = 300           # seconds between reads, at least
 RESERVE = 200         # leave this much of the hourly allowance for other sessions
@@ -73,7 +73,7 @@ def make_call(run):
         if rc != 0:
             # A rate-limit refusal (HTTP 403/429) lands here like any other failed read: gh's own
             # message names it, and the caller reports it as UNKNOWN, never as a failed check.
-            raise ReadError(f"gh {' '.join(args[:2])} exit {rc}: {err.strip()[:300]}")
+            raise ReadError(f"gh {' '.join(args[:2])} exit {rc}: {err.strip()[:300]}", status=http_status(err))
         try:
             return json.loads(out)
         except ValueError:

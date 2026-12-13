@@ -1,6 +1,7 @@
 import contextlib
 import copy
 import io
+import json
 import pathlib
 import sys
 import unittest
@@ -317,7 +318,7 @@ class FakeGitHub:
         if "/actions/runs" in path:
             return {"total_count": 0, "workflow_runs": []}
         if "/contents/.github/pr-release-gate-founder-steps" in path:  # no founder-step declaration on this repository (the answer every repository but RestoreAssist gives)
-            raise pr_merge_ready.ReadError("gh api repos/o/r/contents exit 1: gh: Not Found (HTTP 404)")
+            raise pr_merge_ready.ReadError("gh api repos/o/r/contents exit 1: gh: Not Found (HTTP 404)", status=404)
         raise AssertionError(f"unexpected gh call: {args}")
 
 
@@ -500,7 +501,7 @@ class Verdict(unittest.TestCase):
 
 
 FIXTURE = pathlib.Path(__file__).resolve().parent / "fixtures" / "ra_migration_founder_step.json"
-DECLARED = "Migration merge gate / Migration applied on production"
+DECLARED = ("Migration merge gate", "Migration applied on production")
 
 
 def designed_red_head():
@@ -527,7 +528,8 @@ class FounderGitHub(FakeGitHub):
             return {"total_count": len(self.wf), "workflow_runs": copy.deepcopy(self.wf)}
         if "/contents/.github/pr-release-gate-founder-steps" in path:
             assert "?ref=" not in path, "the declaration is read from the default branch"
-            body = base64.b64encode("\n".join(self.declared).encode()).decode()
+            doc = {"founder_steps": [{"workflow": w, "check": c} for w, c in self.declared]}
+            body = base64.b64encode(json.dumps(doc).encode()).decode()
             return {"type": "file", "encoding": "base64", "content": body}
         return super().__call__(args)
 
@@ -556,27 +558,33 @@ class FounderStepTests(unittest.TestCase):
         self.assertIn("founder step: check failure: Migration applied on production", out)
         self.assertNotIn("PR_MERGE_READY", out)
 
-    def test_read_founder_steps_parses_comments_and_blank_lines(self):
+    def test_read_founder_steps_reads_exact_json_pairs(self):
         import base64
-        text = "# RA-8529\n\n" + DECLARED + "  # red until applied\n"
-        answer = {"type": "file", "encoding": "base64", "content": base64.b64encode(text.encode()).decode()}
+        import json
+        text = json.dumps({"founder_steps": [{"workflow": DECLARED[0], "check": DECLARED[1], "why": "RA-8529"}]})
+        b64 = base64.b64encode(text.encode()).decode()
+        answer = {"type": "file", "encoding": "base64", "content": b64[:20] + "\n" + b64[20:]}  # GitHub wraps
         seen = []
 
         def call(args):
             seen.append(args)
             return answer
         self.assertEqual(pr_merge_ready.read_founder_steps("o/r", call), frozenset({DECLARED}))
-        self.assertEqual(seen, [["api", "repos/o/r/contents/.github/pr-release-gate-founder-steps"]])
+        self.assertEqual(seen, [["api", "repos/o/r/contents/.github/pr-release-gate-founder-steps.json"]])
 
     def test_read_founder_steps_404_is_none_anything_else_is_unreadable(self):
         def missing(args):
+            raise pr_merge_ready.ReadError("gh api repos/o/r exit 1: gh: Not Found (HTTP 404)", status=404)
+
+        def text_only(args):  # a 404 in the text but no status from the adapter is not absence
             raise pr_merge_ready.ReadError("gh api repos/o/r exit 1: gh: Not Found (HTTP 404)")
 
         def broken(args):
             raise pr_merge_ready.ReadError("gh api repos/o/r exit 1: gh: Server Error (HTTP 502)")
         self.assertEqual(pr_merge_ready.read_founder_steps("o/r", missing), frozenset())
-        with self.assertRaises(pr_merge_ready.ReadError):
-            pr_merge_ready.read_founder_steps("o/r", broken)
+        for call in (broken, text_only):
+            with self.assertRaises(pr_merge_ready.ReadError):
+                pr_merge_ready.read_founder_steps("o/r", call)
         with self.assertRaises(pr_merge_ready.ReadError):
             pr_merge_ready.read_founder_steps("o/r", lambda args: [{"type": "dir"}])
 
@@ -594,15 +602,25 @@ class FounderStepSweepGuards(unittest.TestCase):
                  "list": self.answer([]), "not base64": self.answer("!!!!"),
                  "trailing junk": self.answer("VyAvIFg=!!!"),
                  "not utf-8": self.answer(base64.b64encode(b"\xff\xfe").decode()),
-                 "two separators": self.answer(base64.b64encode(b"W / B / X").decode()),
-                 "no separator": self.answer(base64.b64encode(b"Migration applied on production").decode())}
+                 "old line format": self.answer(base64.b64encode(b"W / X").decode()),
+                 "not an object": self.answer(base64.b64encode(b"[]").decode()),
+                 "extra key": self.answer(base64.b64encode(b'{"founder_steps": [], "x": 1}').decode()),
+                 "empty check": self.answer(base64.b64encode(
+                     b'{"founder_steps": [{"workflow": "W", "check": " "}]}').decode()),
+                 "unknown entry key": self.answer(base64.b64encode(
+                     b'{"founder_steps": [{"workflow": "W", "check": "X", "job": "Y"}]}').decode()),
+                 "number check": self.answer(base64.b64encode(
+                     b'{"founder_steps": [{"workflow": "W", "check": 1}]}').decode()),
+                 "empty file": self.answer("")}
         for name, answer in cases.items():
             with self.subTest(name):
                 with self.assertRaises(pr_merge_ready.ReadError):
                     pr_merge_ready.read_founder_steps("o/r", lambda args, a=answer: a)
 
-    def test_an_empty_file_declares_nothing(self):
-        self.assertEqual(pr_merge_ready.read_founder_steps("o/r", lambda args: self.answer("")), frozenset())
+    def test_an_empty_list_declares_nothing(self):
+        import base64
+        empty = self.answer(base64.b64encode(b'{"founder_steps": []}').decode())
+        self.assertEqual(pr_merge_ready.read_founder_steps("o/r", lambda args: empty), frozenset())
 
     def test_each_founder_run_is_named_apart(self):  # ambiguous-run-output
         runs, wf = designed_red_head()

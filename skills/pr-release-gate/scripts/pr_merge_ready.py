@@ -37,6 +37,7 @@ on 28/11/2026 the shepherd's own copy called two PRs with open threads merge-rea
 import argparse
 import base64
 import json
+import re
 import subprocess
 import sys
 import time
@@ -47,7 +48,7 @@ GREEN = {"success", "skipped", "neutral"}
 IGNORED_STATUSES = {"CodeRabbit"}  # founder, 16/11/2026: stop using CodeRabbit
 IGNORED_CHECK_APPS = {"cursor"}  # founder, 18/11/2026: Cursor GitHub app is not a lane we use; its checks never finish.
 DRAFT = "PR is a draft"
-FOUNDER_STEPS_FILE = ".github/pr-release-gate-founder-steps"
+FOUNDER_STEPS_FILE = ".github/pr-release-gate-founder-steps.json"
 FOUNDER_STEP = "founder step: "  # prefix of a pending item that waits on the founder, not on CI
 # The merge states GitHub gives a draft that has nothing else wrong (measured 28/11/2026:
 # BLOCKED; DIRTY when it conflicts with main). An allow-list: a state not named here is not ready.
@@ -59,7 +60,24 @@ comments(first:1){nodes{author{login} body}}}}}}}"""
 
 
 class ReadError(Exception):
-    pass
+    """A failed or wrong-shape read. `status` is the HTTP status gh itself reported, or None."""
+
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status
+
+
+HTTP_STATUS_RE = re.compile(r"\(HTTP (\d{3})\)\s*$")
+
+
+def http_status(stderr):
+    """The HTTP status gh reports on the LAST line of its full stderr, e.g. "gh: Not Found (HTTP 404)".
+
+    One owner, used by every gh adapter before it truncates the message: a status quoted inside
+    an earlier line, or cut away by truncation, is never read as the answer."""
+    lines = (stderr or "").strip().splitlines()
+    m = HTTP_STATUS_RE.search(lines[-1]) if lines else None
+    return int(m.group(1)) if m else None
 
 
 # What a failed or wrong-shape read of GitHub raises (e.g. "repository": null, a missing
@@ -70,7 +88,8 @@ UNREADABLE = (ReadError, RuntimeError, ValueError, KeyError, TypeError, Attribut
 def gh(args):
     p = subprocess.run(["gh", *args], capture_output=True, text=True, encoding="utf-8")
     if p.returncode != 0:
-        raise ReadError(f"gh {' '.join(args[:2])} exit {p.returncode}: {p.stderr.strip()[:300]}")
+        raise ReadError(f"gh {' '.join(args[:2])} exit {p.returncode}: {p.stderr.strip()[:300]}",
+                        status=http_status(p.stderr))
     return json.loads(p.stdout)
 
 
@@ -99,45 +118,47 @@ def fetch(repo, pr, publisher=None):
 
 
 def read_founder_steps(repo, call=None):
-    """Read the check names a repository declares as founder steps, from its DEFAULT branch.
+    """Read the (workflow, check) pairs a repository declares as founder steps, from its DEFAULT branch.
 
     A founder step is a check that is red by design until the founder acts, e.g. RestoreAssist's
     "Migration applied on production", red until the migration is applied to production. It is
     never green while red; it is only named for what it is, so a waiter can keep waiting on the
     other checks instead of stopping as failed (board card ONEPCT-CIWAIT-MIGRATION-RED-HIDES-
     PENDING-20261123). The file is read from the default branch, never the PR head, so a pull
-    request cannot declare its own red check. No file (HTTP 404) means none; any other failed
-    or wrong-shape read raises ReadError: an unread declaration is not an empty one."""
+    request cannot declare its own red check.
+
+    The file is JSON: {"founder_steps": [{"workflow": "...", "check": "...", "why": "..."}]}.
+    Each pair is matched exactly; there is no delimiter to parse, so no line can mean two pairs.
+    Only gh's own HTTP 404 (ReadError.status) means no file; any other failed or wrong-shape read
+    raises ReadError: an unread declaration is not an empty one. Errors name the field, never
+    the response body, which is repository content."""
     call = call or gh
     where = f"{FOUNDER_STEPS_FILE} on {repo}"
     try:
         answer = call(["api", f"repos/{repo}/contents/{FOUNDER_STEPS_FILE}"])
     except ReadError as e:
-        # Only gh's own final status counts: a 404 quoted inside another error is not absence.
-        if str(e).rstrip().endswith("(HTTP 404)"):
+        if e.status == 404:
             return frozenset()
         raise
-    # Errors name the field, never the response body: the answer is repository content.
     if not isinstance(answer, dict) or answer.get("type") != "file" or answer.get("encoding") != "base64":
         raise ReadError(f"{where} is not a base64 file answer")
     content = answer.get("content")
     if not isinstance(content, str):
         raise ReadError(f"{where} has no content string")
     try:
-        text = base64.b64decode("".join(content.split()), validate=True).decode("utf-8")
-    except (ValueError, UnicodeDecodeError):
-        raise ReadError(f"{where} is not valid base64 UTF-8")
-    names = set()
-    for number, line in enumerate(text.splitlines(), 1):
-        entry = line.split("#", 1)[0].strip()
-        if not entry:
-            continue
-        # Exactly one " / ": "W / B / X" could mean workflow "W / B" or check "B / X", so it is refused.
-        parts = entry.split(" / ")
-        if len(parts) != 2 or not all(p.strip() for p in parts):
-            raise ReadError(f"{where} line {number} is not one 'Workflow name / Check name'")
-        names.add(entry)
-    return frozenset(names)
+        data = json.loads(base64.b64decode("".join(content.split()), validate=True).decode("utf-8"))
+    except ValueError:  # bad base64, bad UTF-8 (UnicodeDecodeError) and bad JSON are all ValueError
+        raise ReadError(f"{where} is not valid base64 UTF-8 JSON")
+    steps = data.get("founder_steps") if isinstance(data, dict) else None
+    if not isinstance(steps, list) or set(data) != {"founder_steps"}:
+        raise ReadError(f"{where} must be exactly {{\"founder_steps\": [...]}}")
+    pairs = set()
+    for i, step in enumerate(steps):
+        if (not isinstance(step, dict) or not set(step) <= {"workflow", "check", "why"}
+                or not all(isinstance(step.get(k), str) and step[k].strip() for k in ("workflow", "check"))):
+            raise ReadError(f"{where} entry {i} needs non-empty string workflow and check (and optional why)")
+        pairs.add((step["workflow"], step["check"]))
+    return frozenset(pairs)
 
 
 def read_checks(repo, sha, call=None):
@@ -211,25 +232,23 @@ def valid_suite_id(value):
 
 
 def suite_owners(workflow_runs):
-    """Map a check-suite id to its one workflow run. An id that is missing or malformed, or that two
-    workflow runs with different workflows claim, maps to nothing: an unclear join excuses nothing."""
-    owners, conflicted = {}, set()
+    """Map a check-suite id to the ONE workflow run that carries it. An id that is missing or
+    malformed, or that more than one workflow run carries (another workflow, or another run of the
+    same one), maps to nothing: there is no owner to choose, so an unclear join excuses nothing."""
+    seen = {}
     for w in workflow_runs:
         sid = w.get("check_suite_id")
-        if not valid_suite_id(sid):
-            continue
-        if sid in owners and owners[sid].get("workflow_id") != w.get("workflow_id"):
-            conflicted.add(sid)
-        owners.setdefault(sid, w)
-    return {sid: w for sid, w in owners.items() if sid not in conflicted}
+        if valid_suite_id(sid):
+            seen.setdefault(sid, []).append(w)
+    return {sid: ws[0] for sid, ws in seen.items() if len(ws) == 1}
 
 
 def founder_check_runs(runs, workflow_runs, founder_steps):
     """Return the check runs that are an ACTIVE declared founder step: finished red as designed.
 
     The one owner of which red is excused (classify_checks and ci_wait.judge both call it). A
-    declaration line is "<workflow name> / <check name>", as GitHub shows it, so a same-named check
-    in another workflow is never covered. Only a `failure` counts: a cancelled, timed-out or
+    declaration is an exact (workflow name, check name) pair, so a same-named check in another
+    workflow is never covered. Only a `failure` counts: a cancelled, timed-out or
     action_required run is not the designed red. The run must join to exactly one workflow run
     through a valid check-suite id; a run of an ignored app or one superseded by a later green run
     is not active, so it can never excuse a missing proof."""
@@ -243,7 +262,7 @@ def founder_check_runs(runs, workflow_runs, founder_steps):
                 and valid_suite_id(sid) and sid in owners
                 and (r.get("app") or {}).get("slug") not in IGNORED_CHECK_APPS
                 and not superseded(r, runs)
-                and f"{owners[sid].get('name')} / {r.get('name')}" in founder_steps):
+                and (owners[sid].get("name"), r.get("name")) in founder_steps):
             out.append(r)
     return out
 

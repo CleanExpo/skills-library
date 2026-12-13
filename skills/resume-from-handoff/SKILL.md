@@ -44,9 +44,30 @@ written outside the repo, because a tracked file would change the head a receipt
 | `docs/session-handoffs/` | the repo folder may change |
 | `.session-handoff/` | older sessions |
 | `%APPDATA%/Claude/side-session-notes/<session>/` (`AppData/Roaming/Claude/side-session-notes/`) | side sessions, and any worktree whose head must not move |
+| `~/session-handoffs/` | `/session-handoff` outside a repo |
 
 Compare by the time written inside the file, then by file time. Name the file you chose and
 the homes you searched; "no handoff found" is true only for the homes listed.
+
+**Claim it straight after choosing it (UNI-3935).** On 13/12/2026 two sessions resumed one
+handoff and both acted on it. Run (the session id comes from `CLAUDE_CODE_SESSION_ID`, which
+Claude Code sets; pass `--session <id>` only where that variable is absent):
+
+```bash
+python3 ~/.claude/skills/resume-from-handoff/scripts/handoff_claim.py acquire <handoff-file>
+```
+
+This applies to a handoff read from a file. A handoff pasted into the conversation has no file
+to claim: carry on without a claim and say so in your first report.
+
+Exit 0 means the file is yours for two hours. Run the same command again at least every hour
+while you work: it renews your claim, and if it ever returns exit 2 another session has taken
+over after yours expired, so stop and report that. Exit 2 on the first run means another
+session holds it and the message names who and until when: stop, report that, and do not pick
+an older handoff to get round it. Exit 3 (damaged claim, no session id, no lock) also stops the
+run. If you abandon the resume early, release the claim (see session-handoff). If you claimed
+with `--session <id>`, pass the same `--session <id>` to every renew and release. The claim
+file is the one write allowed before Phase 3 ends.
 
 **0b. Expire old release evidence.** The release gate refuses a review or receipt older than
 `MAX_AGE` (24 h, `skills/pr-release-gate/scripts/pr_release_gate.py`), measured from its own

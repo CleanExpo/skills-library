@@ -318,6 +318,10 @@ class GateTests(unittest.TestCase):
                 "from pathlib import Path\n"
                 f"Path({str(marker)!r}).write_text('yes')\n"
             )
+            # The pre-push hook reaches the gate through the release-copy launcher (UNI-3944).
+            launcher = home / ".claude-release/release_copy.py"
+            launcher.parent.mkdir(parents=True)
+            launcher.write_text(gate_path.read_text())
             settings = home / ".claude/settings.json"
             settings.write_text('{"hooks": {}}\n')
             prior_hooks = home / "custom-hooks"
@@ -368,6 +372,9 @@ class GateTests(unittest.TestCase):
             gate_path = home / ".claude/skills/pr-release-gate/scripts/pr_release_gate.py"
             gate_path.parent.mkdir(parents=True)
             gate_path.write_text("print('gate')\n")
+            launcher = home / ".claude-release/release_copy.py"  # UNI-3944
+            launcher.parent.mkdir(parents=True)
+            launcher.write_text("print('launcher')\n")
             settings = home / ".claude/settings.json"
             settings.write_text('{"hooks": {}}\n')
             env = dict(os.environ, HOME=str(home))

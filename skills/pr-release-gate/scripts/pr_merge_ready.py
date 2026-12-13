@@ -92,6 +92,8 @@ def fetch(repo, pr, publisher=None):
         raise ReadError(f"status list for {sha[:8]} is not a list: {json.dumps(listed)[:200]}")
     p["receiptStatuses"] = [s for s in listed if s.get("context") == RECEIPT_CONTEXT]
     p["publisherId"] = publisher_id() if publisher is None else publisher
+    # Read on every fetch, so a --wait loop sees a declaration change; ci_wait reads once per run.
+    # Losing the declaration between polls only turns the founder step back into a failure.
     p["founderSteps"] = read_founder_steps(repo)
     return (p, *read_checks(repo, sha))
 
@@ -107,20 +109,35 @@ def read_founder_steps(repo, call=None):
     request cannot declare its own red check. No file (HTTP 404) means none; any other failed
     or wrong-shape read raises ReadError: an unread declaration is not an empty one."""
     call = call or gh
+    where = f"{FOUNDER_STEPS_FILE} on {repo}"
     try:
         answer = call(["api", f"repos/{repo}/contents/{FOUNDER_STEPS_FILE}"])
     except ReadError as e:
-        if "(HTTP 404)" in str(e):
+        # Only gh's own final status counts: a 404 quoted inside another error is not absence.
+        if str(e).rstrip().endswith("(HTTP 404)"):
             return frozenset()
         raise
+    # Errors name the field, never the response body: the answer is repository content.
     if not isinstance(answer, dict) or answer.get("type") != "file" or answer.get("encoding") != "base64":
-        raise ReadError(f"{FOUNDER_STEPS_FILE} on {repo} is not a readable file: {json.dumps(answer)[:200]}")
+        raise ReadError(f"{where} is not a base64 file answer")
+    content = answer.get("content")
+    if not isinstance(content, str):
+        raise ReadError(f"{where} has no content string")
     try:
-        text = base64.b64decode(answer.get("content") or "").decode("utf-8")
-    except (ValueError, UnicodeDecodeError) as e:
-        raise ReadError(f"{FOUNDER_STEPS_FILE} on {repo} did not decode: {e}")
-    names = (line.split("#", 1)[0].strip() for line in text.splitlines())
-    return frozenset(n for n in names if n)
+        text = base64.b64decode("".join(content.split()), validate=True).decode("utf-8")
+    except (ValueError, UnicodeDecodeError):
+        raise ReadError(f"{where} is not valid base64 UTF-8")
+    names = set()
+    for number, line in enumerate(text.splitlines(), 1):
+        entry = line.split("#", 1)[0].strip()
+        if not entry:
+            continue
+        # Exactly one " / ": "W / B / X" could mean workflow "W / B" or check "B / X", so it is refused.
+        parts = entry.split(" / ")
+        if len(parts) != 2 or not all(p.strip() for p in parts):
+            raise ReadError(f"{where} line {number} is not one 'Workflow name / Check name'")
+        names.add(entry)
+    return frozenset(names)
 
 
 def read_checks(repo, sha, call=None):
@@ -189,20 +206,46 @@ def check_blockers(runs, statuses, workflow_runs):
     return hard, pending
 
 
-def founder_check_runs(runs, workflow_runs, founder_steps):
-    """Return the check runs that are a declared founder step, finished red as designed.
+def valid_suite_id(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
-    A declaration line is "<workflow name> / <check name>", as GitHub shows it, so a same-named
-    check in another workflow is never covered. Only a `failure` counts: a cancelled, timed-out or
-    action_required run is not the designed red and stays a failure. A check run with no workflow
-    run on this head (not GitHub Actions) is never a founder step."""
+
+def suite_owners(workflow_runs):
+    """Map a check-suite id to its one workflow run. An id that is missing or malformed, or that two
+    workflow runs with different workflows claim, maps to nothing: an unclear join excuses nothing."""
+    owners, conflicted = {}, set()
+    for w in workflow_runs:
+        sid = w.get("check_suite_id")
+        if not valid_suite_id(sid):
+            continue
+        if sid in owners and owners[sid].get("workflow_id") != w.get("workflow_id"):
+            conflicted.add(sid)
+        owners.setdefault(sid, w)
+    return {sid: w for sid, w in owners.items() if sid not in conflicted}
+
+
+def founder_check_runs(runs, workflow_runs, founder_steps):
+    """Return the check runs that are an ACTIVE declared founder step: finished red as designed.
+
+    The one owner of which red is excused (classify_checks and ci_wait.judge both call it). A
+    declaration line is "<workflow name> / <check name>", as GitHub shows it, so a same-named check
+    in another workflow is never covered. Only a `failure` counts: a cancelled, timed-out or
+    action_required run is not the designed red. The run must join to exactly one workflow run
+    through a valid check-suite id; a run of an ignored app or one superseded by a later green run
+    is not active, so it can never excuse a missing proof."""
     if not founder_steps:
         return []
-    by_suite = {w.get("check_suite_id"): w.get("name") for w in workflow_runs}
-    return [r for r in runs
-            if r.get("status") == "completed" and r.get("conclusion") == "failure"
-            and (r.get("check_suite") or {}).get("id") in by_suite
-            and f"{by_suite[(r.get('check_suite') or {}).get('id')]} / {r.get('name')}" in founder_steps]
+    owners = suite_owners(workflow_runs)
+    out = []
+    for r in runs:
+        sid = (r.get("check_suite") or {}).get("id")
+        if (r.get("status") == "completed" and r.get("conclusion") == "failure"
+                and valid_suite_id(sid) and sid in owners
+                and (r.get("app") or {}).get("slug") not in IGNORED_CHECK_APPS
+                and not superseded(r, runs)
+                and f"{owners[sid].get('name')} / {r.get('name')}" in founder_steps):
+            out.append(r)
+    return out
 
 
 def classify_checks(runs, statuses, workflow_runs, founder_steps=frozenset()):
@@ -218,10 +261,13 @@ def classify_checks(runs, statuses, workflow_runs, founder_steps=frozenset()):
     designed = founder_check_runs(runs, workflow_runs, frozenset(founder_steps))
     designed_ids = {id(r) for r in designed}
 
+    owners = suite_owners(workflow_runs)
+
     def founder_suite(w):
-        if w.get("conclusion") != "failure":
+        sid = w.get("check_suite_id")
+        if w.get("conclusion") != "failure" or owners.get(sid) is not w:
             return False
-        mine = [r for r in runs if (r.get("check_suite") or {}).get("id") == w.get("check_suite_id")
+        mine = [r for r in runs if (r.get("check_suite") or {}).get("id") == sid
                 and r.get("status") == "completed" and r.get("conclusion") not in GREEN]
         return bool(mine) and all(id(r) in designed_ids for r in mine)
 
@@ -234,8 +280,10 @@ def classify_checks(runs, statuses, workflow_runs, founder_steps=frozenset()):
                 and o.get("created_at", "") > w.get("created_at", "")
                 and o.get("status") == "completed" and o.get("conclusion") in GREEN
                 for o in workflow_runs):
-            item = f"workflow run {w.get('conclusion')}: {name}"
-            (founder if designed and founder_suite(w) else hard).append(item)
+            if designed and founder_suite(w):
+                founder.append(f"workflow run {w.get('conclusion')}: {name} (suite {w.get('check_suite_id')})")
+            else:
+                hard.append(f"workflow run {w.get('conclusion')}: {name}")
     for r in runs:
         if (r.get("app") or {}).get("slug") in IGNORED_CHECK_APPS:
             continue
@@ -243,7 +291,7 @@ def classify_checks(runs, statuses, workflow_runs, founder_steps=frozenset()):
             pending.append(f"check running: {r['name']}")
         elif r["conclusion"] not in GREEN and not superseded(r, runs):
             if id(r) in designed_ids:
-                founder.append(f"check {r['conclusion']}: {r['name']}")
+                founder.append(f"check {r['conclusion']}: {r['name']} (suite {r['check_suite']['id']})")
             else:
                 hard.append(f"check {r['conclusion']}: {r['name']}")
     for s in statuses:

@@ -56,12 +56,17 @@ production" stays red until the migration is applied to production. Without a de
 that red is FAILED at once, so a waiter cannot tell whether the other checks are still running.
 
 - A repository declares such checks in `.github/pr-release-gate-founder-steps`. Write one
-  `Workflow name / Check name` per line, as GitHub shows it. `#` starts a comment.
+  `Workflow name / Check name` per line, as GitHub shows it, with exactly one ` / `. `#` starts
+  a comment. A line with no ` / ` or with two is refused as unreadable, because `W / B / X`
+  could mean either of two pairs. So is content that is not valid base64 UTF-8.
 - The file is read once per run from the repository's default branch, never from the PR head,
   so a pull request cannot declare its own red check. No file means none are declared. Any
   other failed read is UNKNOWN, never an empty list.
 - Only a declared check that finished `failure` counts as a founder step, together with its
-  workflow run when nothing else in that run failed. A cancelled or timed-out run, a
+  workflow run when nothing else in that run failed. The check run must join exactly one
+  workflow run through a valid check-suite id. A run superseded by a later green run, or a run
+  from an ignored app, excuses nothing. A required name is let off its success proof only when
+  every finished non-success run of that name is such an active founder step. A cancelled or timed-out run, a
   same-named check in another workflow, and a workflow that failed at startup all stay failures.
 - Verdict order: any other failure is `CI_WAIT_FAILED` (the founder step is listed beside it).
   A required check that is unproven is `CI_WAIT_UNKNOWN`. Anything still running is pending,
@@ -70,8 +75,10 @@ that red is FAILED at once, so a waiter cannot tell whether the other checks are
 - `CI_WAIT_FOUNDER_STEP` is never a pass. Report it as Phill's named step. Do not report it as
   a CI failure, and do not call the head green.
 - `pr_merge_ready.py` uses the same rule (`pr_merge_ready.classify_checks`, the one owner). It
-  lists the step as a `founder step: ...` blocker, never ready. Its `--wait` stops once only
-  founder steps are left.
+  lists the step as a `founder step: ...` blocker, never ready, with the suite id so that two
+  runs stay apart. It reads the declaration on every fetch (ci_wait reads it once per run), so
+  its `--wait` loop sees a change. Losing the declaration only turns the step back into a
+  failure. Its `--wait` stops once only founder steps are left.
 
 The following are UNKNOWN, never a failed check and never green:
 

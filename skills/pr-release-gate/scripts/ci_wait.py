@@ -120,11 +120,18 @@ def judge(runs, statuses, workflow_runs, required, founder_steps=frozenset()):
     hard, pending, founder = classify_checks(runs, statuses, workflow_runs, founder_steps)
     if hard:
         return "FAILED", hard + [f"founder step (also red): {f}" for f in founder]
-    req_pending, unproven = required_gaps(runs, statuses, required)
-    # A required check is let off its proof only when it really is a founder step red as designed;
-    # a declared check that finished neutral or skipped proves nothing and stays unproven.
-    designed = {r["name"] for r in founder_check_runs(runs, workflow_runs, founder_steps)}
-    unproven = [u for u in unproven if not any(u.startswith(f"required check {n} finished ") for n in designed)]
+    req_pending, _ = required_gaps(runs, statuses, required)
+    # A required name is let off its proof only when every finished non-success run of that name is
+    # an ACTIVE founder step (founder_check_runs): a same-named neutral check, a skipped rerun, or a
+    # red that a later run superseded proves nothing and stays unproven. Exact names, never text.
+    active = {id(r) for r in founder_check_runs(runs, workflow_runs, founder_steps)}
+
+    def excused(name):
+        done = [r for r in runs if r.get("name") == name and r.get("status") == "completed"
+                and r.get("conclusion") != "success"]
+        theirs = [s for s in statuses if s.get("context") == name]
+        return bool(done) and not theirs and all(id(r) in active for r in done)
+    _, unproven = required_gaps(runs, statuses, [n for n in required if not excused(n)])
     if unproven:
         return "UNKNOWN", unproven
     pending += req_pending

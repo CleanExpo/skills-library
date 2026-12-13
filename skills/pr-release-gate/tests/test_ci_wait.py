@@ -437,9 +437,9 @@ class OneOwner(unittest.TestCase):
         self.assertIs(ci_wait.read_checks, pr_merge_ready.read_checks)
 
 
-# Board card ONEPCT-CIWAIT-MIGRATION-RED-HIDES-PENDING-20261123. The fixture is a real RestoreAssist pull
-# request head (PR 2831, 14/12/2026) read through pr_merge_ready.read_checks and trimmed to the fields the
-# judge reads. Its "Migration applied on production" check is red by design until the migration is applied.
+# Board card ONEPCT-CIWAIT-MIGRATION-RED-HIDES-PENDING-20261123. The fixture is a real migration pull request
+# head read through pr_merge_ready.read_checks, trimmed to the fields the judge reads, ids renumbered. Its
+# "Migration applied on production" check is red by design until the migration is applied.
 FIXTURE = pathlib.Path(__file__).resolve().parent / "fixtures" / "ra_migration_founder_step.json"
 DECLARED = "Migration merge gate / Migration applied on production"
 FOUNDER_PATH = "repos/owner/repo/contents/.github/pr-release-gate-founder-steps"
@@ -505,7 +505,7 @@ class FounderStepTests(unittest.TestCase):
         code, out = go(fake, "--require", "Unit Tests")
         self.assertEqual(code, 1, out)
         self.assertIn("workflow run startup_failure: Migration additive-only check", out)
-        self.assertIn("founder step (also red): check failure: Migration applied on production", out)
+        self.assertIn("founder step (also red): check failure: Migration applied on production (suite ", out)
 
     def test_no_declaration_behaves_exactly_as_before(self):
         fake = founder_fake(*only_the_designed_red())  # the fake answers HTTP 404
@@ -556,6 +556,65 @@ class FounderStepTests(unittest.TestCase):
         fake.run = run
         go(fake, "--require", "Unit Tests")
         self.assertEqual(seen, [FOUNDER_PATH], "no ?ref=: GitHub answers from the default branch")
+
+
+class FounderStepSweepGuards(unittest.TestCase):
+    """One guard per finding class from the discovery sweep on c7e24a6e."""
+
+    def test_a_same_named_neutral_check_keeps_the_required_name_unproven(self):  # ambiguous-name-match
+        runs, sts, wf = only_the_designed_red()
+        runs = runs + [{"name": "Migration applied on production", "status": "completed", "conclusion": "neutral",
+                        "app": {"slug": "other-robot"}, "check_suite": {"id": 9001}}]
+        verdict, reasons = ci_wait.judge(runs, sts, wf, ["Migration applied on production"], frozenset({DECLARED}))
+        self.assertEqual(verdict, "UNKNOWN", reasons)
+
+    def test_a_superseded_red_with_a_skipped_rerun_is_unknown_never_green(self):  # inactive-founder-exemption
+        runs, sts, wf = only_the_designed_red()
+        mig = next(r for r in runs if r["name"] == "Migration applied on production")
+        gate = next(w for w in wf if w["check_suite_id"] == mig["check_suite"]["id"])
+        runs = runs + [dict(mig, conclusion="skipped", check_suite={"id": 9002})]
+        wf = wf + [dict(gate, check_suite_id=9002, conclusion="success", created_at="2026-12-31T10:00:00Z")]
+        for r in runs:
+            r.pop("workflow", None)
+        by = {w["check_suite_id"]: {"id": w["workflow_id"], "created_at": w["created_at"]} for w in wf}
+        for r in runs:
+            r["workflow"] = by.get(r["check_suite"]["id"])
+        verdict, reasons = ci_wait.judge(runs, sts, wf, ["Migration applied on production"], frozenset({DECLARED}))
+        self.assertNotEqual(verdict, "GREEN", reasons)
+        self.assertEqual(verdict, "UNKNOWN", reasons)
+
+    def test_a_missing_suite_id_excuses_nothing(self):  # invalid-suite-join
+        runs, sts, wf = only_the_designed_red()
+        runs = [dict(r, check_suite={"id": None}) if r["name"] == "Migration applied on production" else r
+                for r in runs]
+        wf = [dict(w, check_suite_id=None) if w["name"] == "Migration merge gate" else w for w in wf]
+        verdict, _ = ci_wait.judge(runs, sts, wf, ["Unit Tests"], frozenset({DECLARED}))
+        self.assertEqual(verdict, "FAILED")
+
+    def test_a_suite_claimed_by_two_workflows_excuses_nothing_in_either_order(self):  # invalid-suite-join
+        runs, sts, wf = only_the_designed_red()
+        gate = next(w for w in wf if w["name"] == "Migration merge gate")
+        other = dict(gate, name="Some other workflow", workflow_id=999)
+        for order in ([other] + wf, wf + [other]):
+            with self.subTest(first=order[0]["name"]):
+                verdict, _ = ci_wait.judge(runs, sts, order, ["Unit Tests"], frozenset({DECLARED}))
+                self.assertEqual(verdict, "FAILED")
+
+    def test_an_unreadable_declaration_never_prints_the_answer(self):  # diagnostic-disclosure
+        fake = founder_fake(*only_the_designed_red(), founder=ok({"type": "dir", "content": "PRIVATE_SENTINEL"}))
+        code, out = go(fake, "--require", "Unit Tests")
+        self.assertEqual(code, 3, out)
+        self.assertNotIn("PRIVATE_SENTINEL", out)
+
+    def test_a_404_inside_another_error_is_unknown_not_absence(self):  # invalid-declaration
+        fake = founder_fake(*only_the_designed_red(), founder=(1, "", "gh: upstream (HTTP 404) (HTTP 502)"))
+        code, out = go(fake, "--require", "Unit Tests")
+        self.assertEqual(code, 3, out)
+
+    def test_the_public_fixture_names_no_private_source(self):  # private-source-metadata
+        text = FIXTURE.read_text()
+        for leak in ("RestoreAssist", "CleanExpo", "2831", "c73d2cb8"):
+            self.assertNotIn(leak, text)
 
 
 if __name__ == "__main__":

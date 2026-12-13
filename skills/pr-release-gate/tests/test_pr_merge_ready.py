@@ -504,7 +504,7 @@ DECLARED = "Migration merge gate / Migration applied on production"
 
 
 def designed_red_head():
-    """A real RestoreAssist migration PR head (PR 2831), without its unrelated startup failures."""
+    """A real migration pull request head, without its unrelated startup failures."""
     import json
     data = json.loads(FIXTURE.read_text())
     return data["check_runs"], [w for w in data["workflow_runs"] if w["conclusion"] != "startup_failure"]
@@ -540,7 +540,8 @@ class FounderStepTests(unittest.TestCase):
         self.assertEqual(hard, [])
         self.assertTrue(pending)
         self.assertTrue(all(b.startswith(pr_merge_ready.FOUNDER_STEP) for b in pending), pending)
-        self.assertIn("founder step: check failure: Migration applied on production", pending)
+        self.assertTrue(any(b.startswith("founder step: check failure: Migration applied on production (suite ")
+                            for b in pending), pending)
 
     def test_without_a_declaration_it_is_a_failure_as_before(self):
         runs, wf = designed_red_head()
@@ -578,6 +579,49 @@ class FounderStepTests(unittest.TestCase):
             pr_merge_ready.read_founder_steps("o/r", broken)
         with self.assertRaises(pr_merge_ready.ReadError):
             pr_merge_ready.read_founder_steps("o/r", lambda args: [{"type": "dir"}])
+
+
+class FounderStepSweepGuards(unittest.TestCase):
+    """One guard per finding class from the discovery sweep on c7e24a6e."""
+
+    @staticmethod
+    def answer(content):
+        return {"type": "file", "encoding": "base64", "content": content}
+
+    def test_bad_content_is_unreadable_never_an_empty_declaration(self):  # invalid-declaration
+        import base64
+        cases = {"missing": {"type": "file", "encoding": "base64"}, "null": self.answer(None),
+                 "list": self.answer([]), "not base64": self.answer("!!!!"),
+                 "trailing junk": self.answer("VyAvIFg=!!!"),
+                 "not utf-8": self.answer(base64.b64encode(b"\xff\xfe").decode()),
+                 "two separators": self.answer(base64.b64encode(b"W / B / X").decode()),
+                 "no separator": self.answer(base64.b64encode(b"Migration applied on production").decode())}
+        for name, answer in cases.items():
+            with self.subTest(name):
+                with self.assertRaises(pr_merge_ready.ReadError):
+                    pr_merge_ready.read_founder_steps("o/r", lambda args, a=answer: a)
+
+    def test_an_empty_file_declares_nothing(self):
+        self.assertEqual(pr_merge_ready.read_founder_steps("o/r", lambda args: self.answer("")), frozenset())
+
+    def test_each_founder_run_is_named_apart(self):  # ambiguous-run-output
+        runs, wf = designed_red_head()
+        p = dict(PR, founderSteps=frozenset({DECLARED}))
+        _, pending = evaluate(p, runs, STATUSES, SHA, workflow_runs=wf)
+        self.assertEqual(len(pending), len(set(pending)), pending)
+
+    def test_merge_wait_reads_the_declaration_on_every_poll_by_design(self):  # declaration-refresh
+        github = FounderGitHub(polls=[OTHER_STATUSES, RECEIPTED])
+        reads = []
+        inner = github.__call__
+
+        class Counting:
+            def __call__(self, args):
+                if "/contents/" in args[1]:
+                    reads.append(args[1])
+                return inner(args)
+        run_main(Counting(), wait=900)
+        self.assertEqual(len(reads), 2, "one read per fetch: a --wait loop sees a declaration change")
 
 
 if __name__ == "__main__":

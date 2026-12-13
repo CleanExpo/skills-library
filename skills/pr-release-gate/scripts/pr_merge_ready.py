@@ -90,7 +90,7 @@ def gh(args):
     if p.returncode != 0:
         raise ReadError(f"gh {' '.join(args[:2])} exit {p.returncode}: {p.stderr.strip()[:300]}",
                         status=http_status(p.stderr))
-    return json.loads(p.stdout)
+    return strict_json(p.stdout)
 
 
 def fetch(repo, pr, publisher=None):
@@ -146,7 +146,7 @@ def read_founder_steps(repo, call=None):
     if not isinstance(content, str):
         raise ReadError(f"{where} has no content string")
     try:
-        data = json.loads(base64.b64decode("".join(content.split()), validate=True).decode("utf-8"))
+        data = strict_json(base64.b64decode("".join(content.split()), validate=True).decode("utf-8"))
     except ValueError:  # bad base64, bad UTF-8 (UnicodeDecodeError) and bad JSON are all ValueError
         raise ReadError(f"{where} is not valid base64 UTF-8 JSON")
     steps = data.get("founder_steps") if isinstance(data, dict) else None
@@ -155,10 +155,50 @@ def read_founder_steps(repo, call=None):
     pairs = set()
     for i, step in enumerate(steps):
         if (not isinstance(step, dict) or not set(step) <= {"workflow", "check", "why"}
-                or not all(isinstance(step.get(k), str) and step[k].strip() for k in ("workflow", "check"))):
+                or not all(isinstance(step.get(k), str) and step[k].strip() for k in ("workflow", "check"))
+                or not isinstance(step.get("why", ""), str)):
             raise ReadError(f"{where} entry {i} needs non-empty string workflow and check (and optional why)")
         pairs.add((step["workflow"], step["check"]))
     return frozenset(pairs)
+
+
+GITHUB_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+
+
+def strict_json(text):
+    """The one JSON reader for GitHub answers and the founder-step declaration: a repeated key or a
+    NaN/Infinity constant has no single meaning, so it raises ValueError instead of being resolved."""
+    return json.loads(text, object_pairs_hook=_unique_keys, parse_constant=_no_constant)
+
+
+def checked_workflow_runs(wf, sha):
+    """The one validator for a head's workflow runs, used before any join or supersession. Each must
+    be an object with a run id (unique on the head), a check-suite id, a workflow id and GitHub's
+    UTC trigger time (YYYY-MM-DDTHH:MM:SSZ, so text order is time order). Anything else is unread
+    evidence and raises ReadError: two descriptions of one run, or a time that does not sort, can
+    otherwise make a red run look replaced."""
+    seen = set()
+    for w in wf:
+        if (not isinstance(w, dict) or not valid_suite_id(w.get("id")) or w["id"] in seen
+                or not valid_suite_id(w.get("check_suite_id")) or not valid_suite_id(w.get("workflow_id"))
+                or not isinstance(w.get("created_at"), str) or not GITHUB_TIME.fullmatch(w["created_at"])):
+            raise ReadError(f"a workflow run on {sha[:8]} lacks a unique run id, suite id, workflow id "
+                            "or UTC trigger time")
+        seen.add(w["id"])
+    return wf
+
+
+def _unique_keys(pairs):
+    """object_pairs_hook: a repeated key has two meanings, so it is refused, never resolved."""
+    keys = [k for k, _ in pairs]
+    if len(keys) != len(set(keys)):
+        raise ValueError("repeated key")
+    return dict(pairs)
+
+
+def _no_constant(name):
+    """parse_constant: NaN and Infinity are not JSON, so they are refused."""
+    raise ValueError(f"not JSON: {name}")
 
 
 def read_checks(repo, sha, call=None):
@@ -177,9 +217,10 @@ def read_checks(repo, sha, call=None):
                                                            for s in statuses):
         raise ReadError(f"combined status on {sha[:8]} is {status['state']} but no status failed; not trusted")
     wf = page(call(["api", f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100"]), "workflow_runs", sha)
-    by_suite = {w["check_suite_id"]: {"id": w["workflow_id"], "created_at": w["created_at"]} for w in wf}
+    checked_workflow_runs(wf, sha)  # it used to fail on a missing key only by a KeyError
+    owners = suite_owners(wf)
     for r in runs:
-        r["workflow"] = by_suite.get((r.get("check_suite") or {}).get("id"))
+        r["workflow"] = workflow_of(r, owners)
     return runs, statuses, wf
 
 
@@ -237,10 +278,33 @@ def suite_owners(workflow_runs):
     same one), maps to nothing: there is no owner to choose, so an unclear join excuses nothing."""
     seen = {}
     for w in workflow_runs:
-        sid = w.get("check_suite_id")
+        sid = w.get("check_suite_id") if isinstance(w, dict) else None
         if valid_suite_id(sid):
             seen.setdefault(sid, []).append(w)
     return {sid: ws[0] for sid, ws in seen.items() if len(ws) == 1}
+
+
+def workflow_of(run, owners):
+    """The one owner of the check-run -> workflow join (read_checks, pr_release_gate's supersession
+    filter and the founder rule all use it). A run joins only through a valid check-suite id that
+    exactly one workflow run carries (suite_owners), and only when that run names its workflow id
+    and trigger time. Anything else is None: no workflow is known, so the run is never superseded
+    and never excused."""
+    sid = (run.get("check_suite") or {}).get("id")
+    w = owners.get(sid) if valid_suite_id(sid) else None
+    if not w or not valid_suite_id(w.get("workflow_id")) or not isinstance(w.get("created_at"), str):
+        return None
+    return {"id": w["workflow_id"], "created_at": w["created_at"]}
+
+
+def unique_workflow_names(workflow_runs):
+    """Workflow names that denote exactly one workflow id on this head. Two workflow files may
+    share a display name; then the name says nothing about which one ran, so it excuses nothing."""
+    ids = {}
+    for w in workflow_runs:
+        if isinstance(w, dict) and isinstance(w.get("name"), str):
+            ids.setdefault(w["name"], set()).add(w.get("workflow_id"))
+    return {name for name, found in ids.items() if len(found) == 1}
 
 
 def founder_check_runs(runs, workflow_runs, founder_steps):
@@ -250,16 +314,18 @@ def founder_check_runs(runs, workflow_runs, founder_steps):
     declaration is an exact (workflow name, check name) pair, so a same-named check in another
     workflow is never covered. Only a `failure` counts: a cancelled, timed-out or
     action_required run is not the designed red. The run must join to exactly one workflow run
-    through a valid check-suite id; a run of an ignored app or one superseded by a later green run
+    (workflow_of), and the declared workflow name must denote one workflow id on this head; a run of an ignored app or one superseded by a later green run
     is not active, so it can never excuse a missing proof."""
     if not founder_steps:
         return []
     owners = suite_owners(workflow_runs)
+    named = unique_workflow_names(workflow_runs)
     out = []
     for r in runs:
         sid = (r.get("check_suite") or {}).get("id")
         if (r.get("status") == "completed" and r.get("conclusion") == "failure"
-                and valid_suite_id(sid) and sid in owners
+                and workflow_of(r, owners) is not None
+                and owners[sid].get("name") in named
                 and (r.get("app") or {}).get("slug") not in IGNORED_CHECK_APPS
                 and not superseded(r, runs)
                 and (owners[sid].get("name"), r.get("name")) in founder_steps):

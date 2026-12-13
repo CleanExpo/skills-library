@@ -244,6 +244,7 @@
    "check_suite_id": 1015,
    "conclusion": "startup_failure",
    "created_at": "2026-12-09T12:07:13Z",
+   "id": 5001,
    "name": "Migration additive-only check",
    "status": "completed",
    "workflow_id": 101
@@ -252,6 +253,7 @@
    "check_suite_id": 1002,
    "conclusion": "failure",
    "created_at": "2026-12-09T12:07:13Z",
+   "id": 5002,
    "name": "Migration merge gate",
    "status": "completed",
    "workflow_id": 102
@@ -260,6 +262,7 @@
    "check_suite_id": 1001,
    "conclusion": "success",
    "created_at": "2026-12-09T12:06:38Z",
+   "id": 5003,
    "name": "PR Quality Gates",
    "status": "completed",
    "workflow_id": 103
@@ -268,6 +271,7 @@
    "check_suite_id": 1012,
    "conclusion": "success",
    "created_at": "2026-12-09T12:06:38Z",
+   "id": 5004,
    "name": "Build production image",
    "status": "completed",
    "workflow_id": 104
@@ -276,6 +280,7 @@
    "check_suite_id": 1008,
    "conclusion": "success",
    "created_at": "2026-12-09T12:06:38Z",
+   "id": 5005,
    "name": "Lighthouse Agentic Browsing",
    "status": "completed",
    "workflow_id": 105
@@ -284,6 +289,7 @@
    "check_suite_id": 1009,
    "conclusion": "success",
    "created_at": "2026-12-09T12:06:38Z",
+   "id": 5006,
    "name": "Sketch E2E",
    "status": "completed",
    "workflow_id": 106
@@ -292,6 +298,7 @@
    "check_suite_id": 1013,
    "conclusion": "success",
    "created_at": "2026-12-09T12:06:38Z",
+   "id": 5007,
    "name": "DESIGN.md lint",
    "status": "completed",
    "workflow_id": 107
@@ -300,6 +307,7 @@
    "check_suite_id": 1005,
    "conclusion": "success",
    "created_at": "2026-12-09T12:06:38Z",
+   "id": 5008,
    "name": "Paid pilot preflight",
    "status": "completed",
    "workflow_id": 108
@@ -308,6 +316,7 @@
    "check_suite_id": 1004,
    "conclusion": "skipped",
    "created_at": "2026-12-09T12:06:38Z",
+   "id": 5009,
    "name": "Ready guard",
    "status": "completed",
    "workflow_id": 109
@@ -316,6 +325,7 @@
    "check_suite_id": 1014,
    "conclusion": "success",
    "created_at": "2026-12-09T12:06:38Z",
+   "id": 5010,
    "name": "check-visuals",
    "status": "completed",
    "workflow_id": 110
@@ -324,6 +334,7 @@
    "check_suite_id": 1011,
    "conclusion": "failure",
    "created_at": "2026-12-09T12:06:38Z",
+   "id": 5011,
    "name": "Migration merge gate",
    "status": "completed",
    "workflow_id": 102
@@ -332,6 +343,7 @@
    "check_suite_id": 1007,
    "conclusion": "success",
    "created_at": "2026-12-09T12:06:38Z",
+   "id": 5012,
    "name": "RLS Tenant Isolation",
    "status": "completed",
    "workflow_id": 111
@@ -340,6 +352,7 @@
    "check_suite_id": 1010,
    "conclusion": "success",
    "created_at": "2026-12-09T12:06:38Z",
+   "id": 5013,
    "name": "Pilot harness self-test (PR only - no live swarm)",
    "status": "completed",
    "workflow_id": 112
@@ -348,6 +361,7 @@
    "check_suite_id": 1006,
    "conclusion": "success",
    "created_at": "2026-12-09T12:06:38Z",
+   "id": 5014,
    "name": "Route Safety Guard",
    "status": "completed",
    "workflow_id": 113
@@ -356,6 +370,7 @@
    "check_suite_id": 1016,
    "conclusion": "startup_failure",
    "created_at": "2026-12-09T12:06:37Z",
+   "id": 5015,
    "name": "Migration additive-only check",
    "status": "completed",
    "workflow_id": 101
@@ -364,6 +379,7 @@
    "check_suite_id": 1017,
    "conclusion": "startup_failure",
    "created_at": "2026-12-09T12:06:36Z",
+   "id": 5016,
    "name": "Nexus release receipt (CI)",
    "status": "completed",
    "workflow_id": 114

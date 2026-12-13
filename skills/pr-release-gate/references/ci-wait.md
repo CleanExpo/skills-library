@@ -58,16 +58,21 @@ that red is FAILED at once, so a waiter cannot tell whether the other checks are
 - A repository declares such checks in `.github/pr-release-gate-founder-steps.json`:
   `{"founder_steps": [{"workflow": "Migration merge gate", "check": "Migration applied on
   production", "why": "..."}]}`. Names are written as GitHub shows them and matched as exact
-  pairs, so no name can be split two ways. `why` is optional. Any other shape (a missing or
-  extra key, an empty or non-string name, content that is not strict base64, UTF-8 and JSON)
-  is refused as unreadable. An empty list declares nothing.
+  pairs, so no name can be split two ways. `why` is optional and must be text. Any other shape
+  (a missing, extra or repeated key, an empty or non-string name, `NaN` or `Infinity`, content
+  that is not strict base64, UTF-8 and JSON) is refused as unreadable, never resolved to one
+  reading. An empty list declares nothing.
 - The file is read once per run from the repository's default branch, never from the PR head,
   so a pull request cannot declare its own red check. Only gh's own final `(HTTP 404)` line
   means no file, and so none declared. Any other failed read, including one whose error text
   was cut short, is UNKNOWN, never an empty list.
 - Only a declared check that finished `failure` counts as a founder step, together with its
   workflow run when nothing else in that run failed. The check run must join exactly one
-  workflow run through a valid check-suite id. A run superseded by a later green run, or a run
+  workflow run through a valid check-suite id (`pr_merge_ready.workflow_of`, the one join that
+  supersession in `read_checks` and in `pr_release_gate.py` also uses; a suite two workflow runs
+  carry joins nothing, so its red is never superseded or excused). The declared workflow name
+  must denote one workflow id on the head; two workflow files sharing a display name excuse
+  nothing. A run superseded by a later green run, or a run
   from an ignored app, excuses nothing. A required name is let off its success proof only when
   every finished non-success run of that name is such an active founder step. A cancelled or timed-out run, a
   same-named check in another workflow, and a workflow that failed at startup all stay failures.
@@ -90,6 +95,12 @@ The following are UNKNOWN, never a failed check and never green:
 - a page that came back cut short;
 - an answer that is not the expected shape: a missing list or `total_count`, or a count that
   does not match the list;
+- an answer with a repeated key or a `NaN`/`Infinity` constant (`pr_merge_ready.strict_json`,
+  the one JSON reader for GitHub answers here and in `pr_release_gate.py`);
+- a workflow run without a unique run id, a check-suite id, a workflow id and GitHub's UTC
+  trigger time `YYYY-MM-DDTHH:MM:SSZ` (`pr_merge_ready.checked_workflow_runs`), because the
+  suite join and supersession depend on them; `pr_release_gate.py`'s supersession filter
+  supersedes nothing from such a page, or from an incomplete one;
 - a combined commit status that is missing, or is not one of success, pending, failure or
   error;
 - a combined commit status of failure or error with no failed status in the list;

@@ -27,9 +27,9 @@ REFUSAL_429 = "gh: You have exceeded a secondary rate limit. Please wait a few m
 GREEN_RUN = {"name": "Build", "status": "completed", "conclusion": "success", "check_suite": {"id": 1}}
 RUNNING_RUN = {"name": "Build", "status": "in_progress", "conclusion": None, "check_suite": {"id": 1}}
 FAILED_RUN = {"name": "Build", "status": "completed", "conclusion": "failure", "check_suite": {"id": 1}}
-WF_DONE = {"check_suite_id": 1, "workflow_id": 10, "created_at": "2026-11-12T10:00:00Z", "status": "completed",
+WF_DONE = {"id": 501, "check_suite_id": 1, "workflow_id": 10, "created_at": "2026-11-12T10:00:00Z", "status": "completed",
            "conclusion": "success"}
-WF_QUEUED = {"check_suite_id": 2, "workflow_id": 11, "created_at": "2026-11-12T10:00:01Z", "status": "queued"}
+WF_QUEUED = {"id": 502, "check_suite_id": 2, "workflow_id": 11, "created_at": "2026-11-12T10:00:01Z", "status": "queued"}
 
 
 def ok(obj):
@@ -188,16 +188,16 @@ class StrictShapes(unittest.TestCase):
         self.assert_unknown(green_fake(status=[ok({"state": "weird", "total_count": 0, "statuses": []})]))
 
     def test_failed_workflow_missing_its_trigger_time_is_never_superseded_to_green(self):
-        failed = {"check_suite_id": 3, "workflow_id": 10, "status": "completed", "conclusion": "failure"}
+        failed = {"id": 503, "check_suite_id": 3, "workflow_id": 10, "status": "completed", "conclusion": "failure"}
         later = dict(WF_DONE, check_suite_id=4)
         code, out = go(green_fake(workflows=[workflows((failed, later))]))
         self.assertNotEqual(code, 0, out)
         self.assertNotIn("CI_WAIT_GREEN", out)
 
     def test_failed_workflow_missing_its_workflow_id_is_never_superseded_to_green(self):
-        failed = {"check_suite_id": 3, "created_at": "2026-11-12T09:00:00Z", "status": "completed",
+        failed = {"id": 503, "check_suite_id": 3, "created_at": "2026-11-12T09:00:00Z", "status": "completed",
                   "conclusion": "failure"}
-        later = {"check_suite_id": 4, "created_at": "2026-11-12T10:00:00Z", "status": "completed",
+        later = {"id": 504, "check_suite_id": 4, "created_at": "2026-11-12T10:00:00Z", "status": "completed",
                  "conclusion": "success"}
         code, out = go(green_fake(workflows=[workflows((failed, later))]))
         self.assertNotEqual(code, 0, out)
@@ -382,7 +382,7 @@ class Verdicts(unittest.TestCase):
 
     def test_a_failed_workflow_rerun_green_later_is_superseded(self):
         old = dict(WF_DONE, conclusion="failure")
-        new = dict(WF_DONE, check_suite_id=3, created_at="2026-11-12T10:05:00Z", conclusion="success")
+        new = dict(WF_DONE, id=505, check_suite_id=3, created_at="2026-11-12T10:05:00Z", conclusion="success")
         fake = green_fake(workflows=[workflows([old, new])])
         code, out = go(fake)
         self.assertEqual(code, 0, out)
@@ -658,6 +658,147 @@ class FounderStepTier1Guards(unittest.TestCase):
         self.assertEqual(ci_wait.http_status("gh: upstream (HTTP 404) (HTTP 502)"), 502)
         self.assertIsNone(ci_wait.http_status("gh: Not Found (HTTP 404)\nretrying"))
         self.assertIsNone(ci_wait.http_status(""))
+
+
+def raw_declaration(text):
+    """A contents-API answer carrying exactly this text, for shapes declaration() cannot write."""
+    import base64
+    return ok({"type": "file", "encoding": "base64", "content": base64.b64encode(text.encode()).decode()})
+
+
+def ambiguous_suite_head(other_first):
+    """Round 2's reproduction: suite 1 is carried by two workflow runs (Other green, W red) and holds
+    a red X; suite 2 is a later green run of W with a green X. Only the record order differs."""
+    t1, t2 = "2026-12-01T00:00:00Z", "2026-12-01T01:00:00Z"
+    runs = [{"name": "X", "status": "completed", "conclusion": "failure", "check_suite": {"id": 1},
+             "app": {"slug": "github-actions"}},
+            {"name": "X", "status": "completed", "conclusion": "success", "check_suite": {"id": 2},
+             "app": {"slug": "github-actions"}}]
+    suite1 = [{"id": 1, "workflow_id": 2, "name": "Other", "check_suite_id": 1, "status": "completed",
+               "conclusion": "success", "created_at": t1},
+              {"id": 2, "workflow_id": 1, "name": "W", "check_suite_id": 1, "status": "completed",
+               "conclusion": "failure", "created_at": t1}]
+    if not other_first:
+        suite1.reverse()
+    wf = suite1 + [{"id": 3, "workflow_id": 1, "name": "W", "check_suite_id": 2, "status": "completed",
+                    "conclusion": "success", "created_at": t2}]
+    return runs, [], wf
+
+
+class FounderStepRound2Guards(unittest.TestCase):
+    """One guard per kind the Tier 1 round on 5d49a0ec found, driven through the GitHub adapters.
+    The shared kind: an ambiguous input was resolved to one reading instead of being refused."""
+
+    def test_a_suite_two_workflow_runs_carry_is_never_superseded_to_green(self):  # one join owner
+        for other_first in (True, False):
+            with self.subTest(other_first=other_first):
+                runs, sts, wf = ambiguous_suite_head(other_first)
+                code, out = go(founder_fake(runs, sts, wf, founder=declaration(("W", "X"))), "--require", "X")
+                self.assertEqual(code, 1, out)
+                self.assertTrue(out.startswith("CI_WAIT_FAILED"), out)
+                read = pr_merge_ready.read_checks(REPO, SHA, call=ci_wait.make_call(
+                    founder_fake(runs, sts, wf).run))
+                self.assertEqual(pr_merge_ready.check_blockers(*read)[0], ["check failure: X"])
+
+    def test_the_release_gate_supersession_filter_uses_the_same_join(self):  # one join owner
+        import pr_release_gate
+        for other_first in (True, False):
+            with self.subTest(other_first=other_first):
+                runs, _, wf = ambiguous_suite_head(other_first)
+                kept = pr_release_gate.without_superseded_runs(runs, {"workflow_runs": wf})
+                self.assertIn(runs[0], kept)
+
+    def test_repeated_keys_and_non_json_constants_are_unreadable(self):  # declaration parse
+        bad = {
+            "repeated entry key": '{"founder_steps":[{"workflow":"Migration merge gate","check":"Y",'
+                                  '"check":"Migration applied on production"}]}',
+            "repeated top key": '{"founder_steps":[],"founder_steps":[{"workflow":"Migration merge gate",'
+                                '"check":"Migration applied on production"}]}',
+            "NaN why": '{"founder_steps":[{"workflow":"Migration merge gate",'
+                       '"check":"Migration applied on production","why":NaN}]}',
+            "number why": '{"founder_steps":[{"workflow":"Migration merge gate",'
+                          '"check":"Migration applied on production","why":1}]}',
+        }
+        for label, text in bad.items():
+            with self.subTest(label):
+                code, out = go(founder_fake(*only_the_designed_red(), founder=raw_declaration(text)),
+                               "--require", "Unit Tests")
+                self.assertEqual(code, 3, out)
+
+    def test_a_declared_name_two_workflows_share_excuses_nothing(self):  # workflow identity
+        runs, sts, wf = only_the_designed_red()
+        runs = runs + [{"name": "Migration applied on production", "status": "completed",
+                        "conclusion": "failure", "check_suite": {"id": 1999}, "app": {"slug": "github-actions"}}]
+        wf = wf + [{"id": 6999, "workflow_id": 199, "name": "Migration merge gate", "check_suite_id": 1999,
+                    "status": "completed", "conclusion": "failure", "created_at": "2026-12-09T12:08:00Z"}]
+        code, out = go(founder_fake(runs, sts, wf, founder=declaration(DECLARED)), "--require", "Unit Tests")
+        self.assertEqual(code, 1, out)
+        self.assertTrue(out.startswith("CI_WAIT_FAILED"), out)
+
+    def test_a_workflow_run_missing_its_identity_is_unread_not_skipped(self):  # one join owner
+        runs, sts, wf = only_the_designed_red()
+        wf = [dict(w) for w in wf]
+        del wf[0]["workflow_id"]
+        code, out = go(founder_fake(runs, sts, wf, founder=declaration(DECLARED)), "--require", "Unit Tests")
+        self.assertEqual(code, 3, out)
+
+
+def red_then_green_head(failed_at, green_at, green_run_id=2):
+    """Workflow 1 ran twice on the head: red X in suite 1, then green X in suite 2."""
+    runs = [{"name": "X", "status": "completed", "conclusion": "failure", "check_suite": {"id": 1},
+             "app": {"slug": "github-actions"}},
+            {"name": "X", "status": "completed", "conclusion": "success", "check_suite": {"id": 2},
+             "app": {"slug": "github-actions"}}]
+    wf = [{"id": 1, "workflow_id": 1, "name": "W", "check_suite_id": 1, "status": "completed",
+           "conclusion": "failure", "created_at": failed_at},
+          {"id": green_run_id, "workflow_id": 1, "name": "W", "check_suite_id": 2, "status": "completed",
+           "conclusion": "success", "created_at": green_at}]
+    return runs, [], wf
+
+
+class GithubEvidenceStrictReaderGuards(unittest.TestCase):
+    """Before round 3 (pairing check): every GitHub answer goes through one strict reader, so
+    evidence with two meanings is unread (UNKNOWN), never resolved to one reading."""
+
+    def test_a_trigger_time_outside_githubs_utc_form_is_unknown(self):  # supersession by time
+        for failed_at, green_at in (("2026-12-01T00:00:00Z", "2026-12-01T01:00:00+02:00"),
+                                    ("", "2026-12-01T01:00:00Z")):
+            with self.subTest(green_at=green_at, failed_at=failed_at):
+                code, out = go(founder_fake(*red_then_green_head(failed_at, green_at)), "--require", "X")
+                self.assertEqual(code, 3, out)
+
+    def test_the_well_formed_rerun_is_still_superseded(self):  # behaviour kept
+        code, out = go(founder_fake(*red_then_green_head("2026-12-01T00:00:00Z", "2026-12-01T01:00:00Z")),
+                       "--require", "X")
+        self.assertEqual(code, 0, out)
+
+    def test_one_workflow_run_described_twice_is_unknown(self):  # unique run identity
+        code, out = go(founder_fake(*red_then_green_head("2026-12-01T00:00:00Z", "2026-12-01T01:00:00Z",
+                                                         green_run_id=1)), "--require", "X")
+        self.assertEqual(code, 3, out)
+
+    def test_a_repeated_key_in_a_github_answer_is_unknown_in_either_order(self):  # strict JSON
+        for first, second in (("failure", "success"), ("success", "failure")):
+            with self.subTest(first=first):
+                text = ('{"total_count":1,"check_runs":[{"name":"X","status":"completed",'
+                        f'"conclusion":"{first}","conclusion":"{second}"}}]}}')
+                fake = green_fake(checks=[(0, text, "")], workflows=[workflows(())])
+                code, out = go(fake, "--require", "X")
+                self.assertEqual(code, 3, out)
+        with self.assertRaises(ValueError):
+            pr_merge_ready.strict_json('{"a":1,"a":2}')
+
+    def test_the_release_filter_supersedes_nothing_from_an_incomplete_or_invalid_page(self):
+        import pr_release_gate
+        runs, _, wf = red_then_green_head("2026-12-01T00:00:00Z", "2026-12-01T01:00:00Z")
+        whole = pr_release_gate.without_superseded_runs(runs, {"total_count": 2, "workflow_runs": wf})
+        self.assertNotIn(runs[0], whole)  # a complete, valid page still supersedes
+        for label, answer in (("partial page", {"total_count": 3, "workflow_runs": wf}),
+                              ("one run twice", {"total_count": 2, "workflow_runs": [wf[0], dict(wf[1], id=1)]}),
+                              ("local time", {"total_count": 2, "workflow_runs": [
+                                  wf[0], dict(wf[1], created_at="2026-12-01T01:00:00+02:00")]})):
+            with self.subTest(label):
+                self.assertIn(runs[0], pr_release_gate.without_superseded_runs(runs, answer))
 
 if __name__ == "__main__":
     unittest.main()

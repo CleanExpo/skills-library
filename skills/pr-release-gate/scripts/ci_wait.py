@@ -45,7 +45,7 @@ import sys
 import time
 
 # check_blockers is re-exported on purpose: tests pin that ci_wait and pr_merge_ready share one rule.
-from pr_merge_ready import (ReadError, check_blockers, classify_checks, founder_check_runs,  # noqa: F401
+from pr_merge_ready import (strict_json, ReadError, check_blockers, classify_checks, founder_check_runs,  # noqa: F401
                             http_status, read_checks, read_founder_steps)
 
 FLOOR = 300           # seconds between reads, at least
@@ -75,7 +75,7 @@ def make_call(run):
             # message names it, and the caller reports it as UNKNOWN, never as a failed check.
             raise ReadError(f"gh {' '.join(args[:2])} exit {rc}: {err.strip()[:300]}", status=http_status(err))
         try:
-            return json.loads(out)
+            return strict_json(out)
         except ValueError:
             raise ReadError(f"gh {' '.join(args[:2])} answered something that is not JSON")
     return call

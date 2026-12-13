@@ -40,6 +40,31 @@
       "line": "**Standing exception: TypeSafe Jev API is authorised (founder, 28/10/2026).** Agents may call TypeSafe Jev (`api.typesafe.ai`, model `jev-latest`) with `TYPESAFE_API_KEY` for triage of missing tests, enhancements, security and speed work, without asking again. Limits that still bind: $20/day cap with a hard `--max-usd` on every run; only files in a committed `.jev-approved.json` are sent; Jev answers are advisory and never clear or block an action; CCW code or data only with Toby's written approval. The key is read from its store at run time (Keychain item `typesafe-api-key`, or the Pi-Dev-Ops Vercel/GitHub secret) and is never written into code, prompts, logs or this file. This exception covers Jev only; every other API-key lane stays forbidden.",
       "ticket": "UNI-3834",
       "reason": "CodeRabbit on #373: the Jev paragraph still forbade every other API-key lane, contradicting the OpenRouter pointer added by F2"
+    },
+    {
+      "line": "**Standing exception: TypeSafe Jev API is authorised (founder, 28/10/2026).** Agents may call TypeSafe Jev (`api.typesafe.ai`, model `jev-latest`) with `TYPESAFE_API_KEY` for triage of missing tests, enhancements, security and speed work, without asking again. Limits that still bind: $20/day cap with a hard `--max-usd` on every run; only files in a committed `.jev-approved.json` are sent; Jev answers are advisory and never clear or block an action; CCW code or data only with Toby's written approval. The key is read from its store at run time (Keychain item `typesafe-api-key`, or the Pi-Dev-Ops Vercel/GitHub secret) and is never written into code, prompts, logs or this file. This exception covers Jev only. The only other exceptions are the OpenRouter review and CARSI-research limits in founder-rule-background.md; every other API-key lane stays forbidden.",
+      "ticket": "UNI-3971",
+      "reason": "repeats the exception list already in the subscription-only line above it; removed to make room for the UNI-3971 rule under the fixed byte cap"
+    },
+    {
+      "line": "20/11/2026 rules: see founder-rule-background.md",
+      "ticket": "UNI-3971",
+      "reason": "duplicate pointer: the Context section already points to founder-rule-background.md"
+    },
+    {
+      "line": "Use current installed lane_registry.py to discover eligible review lanes. Diagnose the first unavailable lane and choose the next explicitly; exhaust authorized independent lanes before calling review unavailable. Do not repeatedly run a default chain into a metered lane. Free/included subscription capacity comes first; current zero-incremental-spend tasks prohibit metered fallback. Claude/ChatGPT subscription access has limits. Authentication status, a configured model, process exit zero, and a token estimate each prove only that observation. Inspect the actual complete report and current account/quota evidence. Never buy credits or switch subscription work to API-key billing to resolve a usage/authentication error.",
+      "ticket": "UNI-3971",
+      "reason": "dropped only the sentence 'Claude/ChatGPT subscription access has limits.', which carries no instruction; byte cap"
+    },
+    {
+      "line": "- Use every reachable machine (run `fleet.py probe` first). Grunt work goes to Codex on the Mini and to subagents. Opus is kept for lead decisions.",
+      "ticket": "UNI-3971",
+      "reason": "who does which work is now set once, by the UNI-3971 rule and model-routing.md"
+    },
+    {
+      "line": "- Claude allowance is limited. Use Codex, Sonnet subagents and scripts for grunt work; keep Opus for lead decisions.",
+      "ticket": "UNI-3971",
+      "reason": "superseded by the UNI-3971 rule and model-routing.md, which route grunt work by model"
     }
   ]
 }

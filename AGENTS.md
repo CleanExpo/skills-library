@@ -59,6 +59,10 @@ The gate used to decide which repositories it applied to by *inspecting* them â€
 
 **A marker only exempts where it is pushed.** `~/2nd-brain` carries `6b1ae91` unpushed as of this writing, so that vault is exempt on one machine and fully gated everywhere else. That direction fails safe; the reverse would not. This repo declares nothing and is gated unconditionally.
 
+## Partner and parallel models (Phill, 14/12/2026, UNI-3971)
+
+Claude and GPT-6.3-Astra work as partners: one model challenges the other's design and reviews the other's built code, and every verdict round is backed by a discovery sweep that two or more model families answered. Astra, gpt-6-sol and the codex review lane are one family (OpenAI). Do an allowed next step yourself; never hand it to Phill. The canonical text is `skills/context-cockpit/references/model-routing.md`. CLAUDE.md carries the binding review-round rules, including the cap of three failed rounds; where this file differs, CLAUDE.md wins.
+
 ## Review rounds and Claude allowance (founder rule, 24/10/2026)
 
 - Plans and config: max 2 Codex review rounds. If it still fails after round 2, park the findings in the status file (PAIR-STATUS.md), tell Phill in one line, and keep building.

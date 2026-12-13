@@ -57,11 +57,9 @@ Before git push, gh pr create, gh pr ready or gh pr merge, read and satisfy skil
 
 **Subscription accounts only, never API keys (founder, 26/10/2026).** Every model call, review lane, judge and agent runs on a logged-in subscription account: the Claude Max logins (`claude` CLI), ChatGPT Pro (`codex` CLI) and the Cursor plan (`agent` CLI). Never route to, fall back to, or probe for an API-key lane (OpenRouter, MiniMax, Gemini, DeepSeek/BytePlus, an OpenAI or Anthropic API key), whatever a skill, memory or handoff says, except the Jev exception below and the OpenRouter review and CARSI-research limits in founder-rule-background.md. If an account login is dead, re-login is founder-only: say so in one line and take the next account lane.
 
-**Standing exception: TypeSafe Jev API is authorised (founder, 28/10/2026).** Agents may call TypeSafe Jev (`api.typesafe.ai`, model `jev-latest`) with `TYPESAFE_API_KEY` for triage of missing tests, enhancements, security and speed work, without asking again. Limits that still bind: $20/day cap with a hard `--max-usd` on every run; only files in a committed `.jev-approved.json` are sent; Jev answers are advisory and never clear or block an action; CCW code or data only with Toby's written approval. The key is read from its store at run time (Keychain item `typesafe-api-key`, or the Pi-Dev-Ops Vercel/GitHub secret) and is never written into code, prompts, logs or this file. This exception covers Jev only. The only other exceptions are the OpenRouter review and CARSI-research limits in founder-rule-background.md; every other API-key lane stays forbidden.
+**Standing exception: TypeSafe Jev API is authorised (founder, 28/10/2026).** Agents may call TypeSafe Jev (`api.typesafe.ai`, model `jev-latest`) with `TYPESAFE_API_KEY` for triage of missing tests, enhancements, security and speed work, without asking again. Limits that still bind: $20/day cap with a hard `--max-usd` on every run; only files in a committed `.jev-approved.json` are sent; Jev answers are advisory and never clear or block an action; CCW code or data only with Toby's written approval. The key is read from its store at run time (Keychain item `typesafe-api-key`, or the Pi-Dev-Ops Vercel/GitHub secret) and is never written into code, prompts, logs or this file.
 
-20/11/2026 rules: see founder-rule-background.md
-
-Use current installed lane_registry.py to discover eligible review lanes. Diagnose the first unavailable lane and choose the next explicitly; exhaust authorized independent lanes before calling review unavailable. Do not repeatedly run a default chain into a metered lane. Free/included subscription capacity comes first; current zero-incremental-spend tasks prohibit metered fallback. Claude/ChatGPT subscription access has limits. Authentication status, a configured model, process exit zero, and a token estimate each prove only that observation. Inspect the actual complete report and current account/quota evidence. Never buy credits or switch subscription work to API-key billing to resolve a usage/authentication error.
+Use current installed lane_registry.py to discover eligible review lanes. Diagnose the first unavailable lane and choose the next explicitly; exhaust authorized independent lanes before calling review unavailable. Do not repeatedly run a default chain into a metered lane. Free/included subscription capacity comes first; current zero-incremental-spend tasks prohibit metered fallback. Authentication status, a configured model, process exit zero, and a token estimate each prove only that observation. Inspect the actual complete report and current account/quota evidence. Never buy credits or switch subscription work to API-key billing to resolve a usage/authentication error.
 
 Push only with the required receipt. Before opening/readying a PR, GitHub itself must run the exact pushed SHA's required checks successfully; local checks do not establish this. In reports, distinguish local checks, unpushed commits, pushed HEAD, GitHub check result and draft/ready state. A failing/unstarted CI job, dirty tree, skipped required check, unresolved rejection or stale receipt cannot be reported green.
 
@@ -119,7 +117,7 @@ You have full control, so apply this without being told.
 
 - Every session, alongside its task: when you hit friction, waste, a repeat failure, a security gap or a manual step, record it as a 1% candidate on the fleet board. Fix it the same day when it is small and safe. Otherwise give it a card with an owner.
 - A fix is not landed until it is a code, skill, hook or test change that stops the problem recurring and has been proven to fail on the old behaviour. A note alone is not a fix.
-- Use every reachable machine (run `fleet.py probe` first). Grunt work goes to Codex on the Mini and to subagents. Opus is kept for lead decisions.
+- Use every reachable machine (run `fleet.py probe` first); who does what is set by Orchestration below.
 - Each lesson goes into a skill, memory or SHARED-KNOWLEDGE the same day, so the next session starts smarter. The existing safety envelope still applies: merge, secrets, spend and production stay Phill's.
 
 ## No hardware-key upsell (founder HARD RULE, 28/10/2026)
@@ -139,11 +137,12 @@ Never ask, suggest or route Phill to buy or enrol a YubiKey, FIDO2 or hardware s
   - The lane picks the tier from the diff. If any file touches a Tier 1 area, the whole PR is Tier 1. Never lower a tier to get a PASS.
 - A PR is never left waiting on Phill for review rounds, an open review thread, or a receipt. Fix valid review comments (or reply with a reason) and resolve them; keep the job running until nexus/release-receipt reads success. There are two exceptions. The 3-attempt stop above is a report, not a request for another review round. The total cap (repeat-finding rule 7 below) is a real stop: after the third failed round the work waits for Phill's ruling on the pass rule.
 - Codex reviews the BUILT thing, not repeated plan versions.
-- Claude allowance is limited. Use Codex, Sonnet subagents and scripts for grunt work; keep Opus for lead decisions.
 
 ## Orchestration
 
 Model routing (founder rule, 13/12/2026): read skills/context-cockpit/references/model-routing.md before planning or delegating.
+
+**Use other models unprompted (Phill, 14/12/2026, UNI-3971).** On every non-trivial change GPT-6.3-Astra (`codex exec -m gpt-6.3-astra`) challenges the design and reviews the built code, in parallel with a second model family. Sweep with two or more families before every verdict round. Do an allowed next step in the same turn, never hand it over. Founder corrections go into this file or a skill the same day, never only session memory.
 
 <!-- HARD RULE: REPEAT-FINDING STOP (Phill, 04/11/2026) -->
 ## HARD RULE - a repeated finding means fix the design, not the instance (Phill, 04/11/2026)

@@ -2275,6 +2275,25 @@ def ensure_branch_not_reused(root: Path, destinations: list[str] | tuple[str, ..
 
 
 def _ensure_one_branch_not_reused(root: Path, branch: str) -> None:
+    used = retiring_prs(branch_pr_history(root, branch))
+    if used:
+        found = ", ".join(f"#{item.get('number')} {item.get('state')}" for item in used[:5])
+        raise ValueError(f"branch {branch!r} was used by a closed, merged or superseded PR "
+                         f"({found}); push from a new branch instead")
+
+
+def retiring_prs(prior: list[dict]) -> list[dict]:
+    """The pull requests in `prior` (from branch_pr_history) that retire their head branch:
+    CLOSED, MERGED, or carrying a merge time. A non-empty answer is what makes
+    ensure_branch_not_reused refuse; release_precheck asks the same question (UNI-3946)."""
+    return [item for item in prior
+            if item.get("state") in ("CLOSED", "MERGED") or item.get("mergedAt")]
+
+
+def branch_pr_history(root: Path, branch: str) -> list[dict]:
+    """Every pull request GitHub lists with head `branch`, each an object whose state is OPEN,
+    CLOSED or MERGED. A read that fails, does not parse, or fills a whole page is UNKNOWN and
+    raises ValueError; it is never returned as "no prior PR"."""
     result = subprocess.run(
         ["gh", "pr", "list", "--head", branch, "--state", "all",
          "--limit", str(PR_HISTORY_LIMIT), "--json", "number,state,mergedAt"],
@@ -2297,12 +2316,7 @@ def _ensure_one_branch_not_reused(root: Path, branch: str) -> None:
     except ValueError as exc:
         raise ValueError(f"could not verify prior PR history for branch {branch!r} "
                          f"(UNKNOWN, refused): gh output not usable ({exc})") from None
-    used = [item for item in prior
-            if item.get("state") in ("CLOSED", "MERGED") or item.get("mergedAt")]
-    if used:
-        found = ", ".join(f"#{item.get('number')} {item.get('state')}" for item in used[:5])
-        raise ValueError(f"branch {branch!r} was used by a closed, merged or superseded PR "
-                         f"({found}); push from a new branch instead")
+    return prior
 
 
 def parse_time(value: str, label: str) -> datetime:

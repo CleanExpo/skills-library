@@ -13,6 +13,8 @@ copied here, so when the gate changes this follows.
 Prints RELEASE_PRECHECK_READY (exit 0), or one `RELEASE_PRECHECK_PROBLEM <id>: <what> FIX: <how>`
 line per problem (exit 1). A check that cannot tell prints RELEASE_PRECHECK_UNKNOWN and exits 2:
 never READY when unsure. Each check runs only when its input is given or its action needs it.
+A `RELEASE_PRECHECK_NOTE` line is information only (a retired branch, UNI-3946) and never
+changes the exit code.
 """
 from __future__ import annotations
 
@@ -159,30 +161,53 @@ def check_receipt(gate, repo: Path, action: str) -> Result:
 
 
 # 5. duplicate-work: another worktree or remote branch already carries this ticket.
-def check_duplicates(repo: Path, ticket: str) -> Result:
+def check_duplicates(gate, repo: Path, ticket: str) -> tuple[list[str], list[str], list[str]]:
+    """(problems, unknowns, notes). An origin branch is retired, a note and not duplicate-work,
+    only when every PR GitHub lists for it retired it by the gate's own rule (UNI-3946): the
+    gate refuses every push to such a branch, so telling the agent to take it over sent it
+    into that refusal. Retirement is read through gate.branch_pr_history and
+    gate.retiring_prs, never restated here. A branch with an open PR, with no PR, or whose
+    PR history cannot be read stays duplicate-work."""
     match = TICKET.fullmatch(ticket)
     if not match:
-        return [], [f"duplicate-work: {ticket!r} is not a ticket like UNI-1234"]
+        return [], [f"duplicate-work: {ticket!r} is not a ticket like UNI-1234"], []
     key = re.compile(rf"(?<!\d){re.escape(ticket)}(?!\d)", re.I)
+    fix = (f"FIX: message the session working there or take over its branch; never start a "
+           f"second branch for {ticket}")
+    problems: list[str] = []
+    notes: list[str] = []
     try:
         here, branch = Path(git(repo, "rev-parse", "--show-toplevel")).resolve(), git(repo, "branch", "--show-current")
-        found: list[str] = []
         current = None
         for line in git(repo, "worktree", "list", "--porcelain").splitlines() + [""]:
             if line.startswith("worktree "):
                 current = Path(line[9:])
             elif line.startswith("branch refs/heads/") and current and key.search(line[18:]) \
                     and current.resolve() != here:
-                found.append(f"worktree {current} (branch {line[18:]})")
-        for line in git(repo, "ls-remote", "--heads", "origin").splitlines():
-            name = line.split("\trefs/heads/", 1)[-1]
-            if key.search(name) and name != branch:
-                found.append(f"origin branch {name}")
+                problems.append(f"duplicate-work: {ticket} is already being worked at worktree "
+                                f"{current} (branch {line[18:]}) {fix}")
+        remote = [line.split("\trefs/heads/", 1)[-1]
+                  for line in git(repo, "ls-remote", "--heads", "origin").splitlines()]
     except RuntimeError as exc:
-        return [], [f"duplicate-work: could not list worktrees or origin branches ({exc})"]
-    return [f"duplicate-work: {ticket} is already being worked at {where} FIX: message the session "
-            f"working there or take over its branch; never start a second branch for {ticket}"
-            for where in found], []
+        return [], [f"duplicate-work: could not list worktrees or origin branches ({exc})"], []
+    for name in remote:
+        if not key.search(name) or name == branch:
+            continue
+        try:
+            prior = gate.branch_pr_history(repo, name)
+        except (ValueError, OSError) as exc:  # unread history is never "retired"
+            problems.append(f"duplicate-work: {ticket} may already be worked at origin branch {name}; "
+                            f"its PR history could not be read ({exc}), so it counts as live work {fix}")
+            continue
+        used = gate.retiring_prs(prior)
+        if used and len(used) == len(prior):
+            found = ", ".join(f"#{item.get('number')} {item.get('state')}" for item in used[:5])
+            notes.append(f"retired-branch: origin branch {name} was used by {found}; the release gate "
+                         f"refuses every push to it, so it is not live work. Keep {ticket} on a new "
+                         "branch; do not reuse that one")
+        else:
+            problems.append(f"duplicate-work: {ticket} is already being worked at origin branch {name} {fix}")
+    return problems, [], notes
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -200,6 +225,7 @@ def main(argv: list[str] | None = None) -> int:
     repo = Path(args.repo_path).expanduser()
     gate = load(HERE / "pr_release_gate.py", "pr_release_gate_precheck")
     runs: list[Result] = []
+    notes: list[str] = []
     if not repo.is_dir() and args.action not in ("pr-create", "publish"):
         runs.append(([], [f"repo-path: {repo} does not exist on this machine, so nothing about it was checked"]))
     if args.command:
@@ -211,9 +237,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.action in ("pr-create", "publish"):
         runs.append(check_receipt(gate, repo, args.action))
     if args.ticket and repo.is_dir():
-        runs.append(check_duplicates(repo, args.ticket))
+        found, unsure, notes = check_duplicates(gate, repo, args.ticket)
+        runs.append((found, unsure))
     problems = [p for r in runs for p in r[0]]
     unknown = [u for r in runs for u in r[1]]
+    for line in notes:  # information only: a note never changes the exit code
+        print(f"RELEASE_PRECHECK_NOTE {line}")
     for line in problems:
         print(f"RELEASE_PRECHECK_PROBLEM {line}")
     for line in unknown:

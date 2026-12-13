@@ -199,13 +199,117 @@ class ReceiptTests(Base):
         self.assertEqual(calls, [{"rerun_tests": False}])
 
 
-class DuplicateWorkTests(Base):
+class FakeGh(Base):
+    """GitHub's PR list is replaced at the subprocess boundary, so the gate's own parsing of
+    `gh pr list` output runs unchanged. Every other command (git) still runs for real."""
+    def setUp(self):
+        super().setUp()
+        self.gh_answers: dict[str, tuple[int, str]] = {}
+        self.gh_asked: list[str] = []
+        real = subprocess.run
+
+        def fake(args, *a, **k):
+            if isinstance(args, (list, tuple)) and list(args[:3]) == ["gh", "pr", "list"]:
+                branch = args[list(args).index("--head") + 1]
+                self.gh_asked.append(branch)
+                code, out = self.gh_answers.get(branch, (0, "[]"))
+                return subprocess.CompletedProcess(args, code, out, "gh: HTTP 502" if code else "")
+            return real(args, *a, **k)
+
+        patch = mock.patch.object(subprocess, "run", fake)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def origin_branch(self, name):
+        sh(self.repo, "git", "branch", name, "main")
+        sh(self.repo, "git", "push", "-q", "origin", name)
+
+    def cli(self, *argv):
+        out, original = io.StringIO(), pre.load
+        with contextlib.redirect_stdout(out), mock.patch.object(
+                pre, "load", lambda path, name: gate if path.name == "pr_release_gate.py" else original(path, name)):
+            code = pre.main(["--repo-path", str(self.repo), *argv])
+        return code, out.getvalue()
+
+
+CLOSED = '[{"number": 301, "state": "CLOSED", "mergedAt": null}]'
+MERGED = '[{"number": 288, "state": "MERGED", "mergedAt": "2026-12-01T00:00:00Z"}]'
+
+
+class RetiredBranchTests(FakeGh):
+    """UNI-3946: an origin branch a CLOSED or MERGED PR already used is retired. The gate refuses
+    every push to it (ensure_branch_not_reused), so it is not live work and the precheck must not
+    tell the agent to take it over. Observed 13/12/2026: UNI-3584's re-cut was refused by the gate
+    for reusing the branch of #301 (CLOSED) and by the precheck for not reusing it."""
+
+    def setUp(self):
+        super().setUp()
+        self.origin_branch("uni-3584-permission-bench")
+        self.branch("uni-3584-permission-bench-r2")
+
+    def test_closed_or_merged_pr_branch_is_a_note_not_duplicate_work(self):
+        for answer, label in ((CLOSED, "#301 CLOSED"), (MERGED, "#288 MERGED")):
+            with self.subTest(label):
+                self.gh_answers["uni-3584-permission-bench"] = (0, answer)
+                self.gh_asked.clear()
+                code, out = self.cli("--action", "push", "--ticket", "UNI-3584")
+                self.assertEqual(code, 0, out)
+                self.assertNotIn("RELEASE_PRECHECK_PROBLEM", out)
+                notes = [line for line in out.splitlines() if line.startswith("RELEASE_PRECHECK_NOTE ")]
+                self.assertEqual(len(notes), 1, out)
+                self.assertIn("uni-3584-permission-bench", notes[0])
+                self.assertIn(label, notes[0])
+                self.assertNotIn("take over", notes[0])
+                self.assertEqual(out.strip().splitlines()[-1], "RELEASE_PRECHECK_READY")
+                self.assertEqual(self.gh_asked, ["uni-3584-permission-bench"])
+
+    def test_open_pr_branch_is_still_duplicate_work(self):
+        for answer in ('[{"number": 302, "state": "OPEN", "mergedAt": null}]',
+                       '[{"number": 302, "state": "OPEN", "mergedAt": null}, '
+                       '{"number": 301, "state": "CLOSED", "mergedAt": null}]'):
+            with self.subTest(answer):
+                self.gh_answers["uni-3584-permission-bench"] = (0, answer)
+                code, out = self.cli("--action", "push", "--ticket", "UNI-3584")
+                self.assertEqual(code, 1, out)
+                self.assertIn("RELEASE_PRECHECK_PROBLEM duplicate-work: ", out)
+                self.assertIn("origin branch uni-3584-permission-bench", out)
+                self.assertNotIn("READY", out)
+
+    def test_branch_with_no_pr_is_still_duplicate_work(self):
+        self.gh_answers["uni-3584-permission-bench"] = (0, "[]")
+        code, out = self.cli("--action", "push", "--ticket", "UNI-3584")
+        self.assertEqual(code, 1, out)
+        self.assertIn("RELEASE_PRECHECK_PROBLEM duplicate-work: ", out)
+        self.assertNotIn("READY", out)
+
+    def test_pr_lookup_failure_fails_closed_as_duplicate_work(self):
+        for answer in ((1, ""), (0, "not json"), (0, '{"state": "CLOSED"}'),
+                       (0, '[{"number": 1, "state": "DRAFT"}]')):
+            with self.subTest(answer):
+                self.gh_answers["uni-3584-permission-bench"] = answer
+                code, out = self.cli("--action", "push", "--ticket", "UNI-3584")
+                self.assertEqual(code, 1, out)
+                self.assertIn("RELEASE_PRECHECK_PROBLEM duplicate-work: ", out)
+                self.assertIn("could not be read", out)
+                self.assertNotIn("RELEASE_PRECHECK_NOTE", out)
+                self.assertNotIn("READY", out)
+
+    def test_gate_still_refuses_the_retired_branch(self):
+        """The same answer that makes the precheck call the branch retired makes the gate
+        refuse a push from it: one rule, read from one place."""
+        self.gh_answers["uni-3584-permission-bench"] = (0, CLOSED)
+        sh(self.repo, "git", "checkout", "-q", "uni-3584-permission-bench")
+        with self.assertRaisesRegex(ValueError, r"#301 CLOSED.*push from a new branch"):
+            gate.ensure_branch_not_reused(self.repo)
+
+
+class DuplicateWorkTests(FakeGh):
     def test_other_worktree_with_ticket_is_a_problem(self):
         other = self.tmp / "other"
         sh(self.repo, "git", "worktree", "add", "-q", "-b", "uni-3859-fix", str(other), "main")
         self.branch("uni-3868-precheck")
-        problems, unknown = pre.check_duplicates(self.repo, "UNI-3859")
-        self.assertEqual((len(problems), unknown), (1, []), problems)
+        problems, unknown, notes = pre.check_duplicates(gate, self.repo, "UNI-3859")
+        self.assertEqual((len(problems), unknown, notes), (1, [], []), problems)
         self.assertIn(str(other), problems[0])
         self.assertIn("never start a second branch", problems[0])
 
@@ -215,26 +319,28 @@ class DuplicateWorkTests(Base):
         sh(self.repo, "git", "push", "-q", "origin", "uni-3859-remote")
         sh(self.repo, "git", "checkout", "-q", "main")
         self.branch("uni-3868-x")
-        problems, _ = pre.check_duplicates(self.repo, "uni-3859")
+        problems, _, _ = pre.check_duplicates(gate, self.repo, "uni-3859")
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("origin branch uni-3859-remote", problems[0])
+        self.assertEqual(self.gh_asked, ["uni-3859-remote"])
 
     def test_only_the_current_branch_is_ready(self):
         self.branch("uni-3859-mine")
         commit(self.repo, "a.txt")
         sh(self.repo, "git", "push", "-q", "origin", "uni-3859-mine")
-        self.assertEqual(pre.check_duplicates(self.repo, "UNI-3859"), ([], []))
+        self.assertEqual(pre.check_duplicates(gate, self.repo, "UNI-3859"), ([], [], []))
+        self.assertEqual(self.gh_asked, [])
 
     def test_longer_number_is_not_a_match(self):
         sh(self.repo, "git", "branch", "uni-38590-other")
         sh(self.repo, "git", "push", "-q", "origin", "uni-38590-other")
         self.branch("uni-3859-mine")
-        self.assertEqual(pre.check_duplicates(self.repo, "UNI-3859"), ([], []))
+        self.assertEqual(pre.check_duplicates(gate, self.repo, "UNI-3859"), ([], [], []))
 
     def test_unreadable_origin_is_unknown_not_ready(self):
         sh(self.repo, "git", "remote", "set-url", "origin", str(self.tmp / "missing.git"))
-        problems, unknown = pre.check_duplicates(self.repo, "UNI-3859")
-        self.assertEqual((problems, len(unknown)), ([], 1))
+        problems, unknown, notes = pre.check_duplicates(gate, self.repo, "UNI-3859")
+        self.assertEqual((problems, len(unknown), notes), ([], 1, []))
 
 
 class CommandLineTests(Base):

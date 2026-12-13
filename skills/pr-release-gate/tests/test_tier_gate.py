@@ -13,6 +13,7 @@ of the judge.
 from __future__ import annotations
 
 import importlib.util
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -158,7 +159,9 @@ class FakeGitHub:
         self.compare = compare if compare is not None else \
             {"files": [{"filename": p} for p in paths]}
         self.tier1 = tier1 if not isinstance(tier1, str) else \
-            {"encoding": "base64", "content": base64.b64encode(tier1.encode()).decode()}
+            {"encoding": "base64", "size": len(tier1.encode()),
+             # GitHub wraps the body at 60 characters with newlines.
+             "content": "\n".join(re.findall(".{1,60}", base64.b64encode(tier1.encode()).decode()))}
         self.statuses = list(statuses)
 
     def gh(self, args):
@@ -272,6 +275,14 @@ class Run(unittest.TestCase):
             "compare has no file list": dict(compare={"files": "x"}),
             "compare entry without a name": dict(compare={"files": [{"status": "added"}]}),
             "tier list is not a file": dict(tier1={"type": "dir"}),
+            # Review round 3, P1s: a missing key or a body that decodes to the wrong bytes.
+            "compare without a files key": dict(compare={}),
+            "tier list content is not base64": dict(
+                tier1={"encoding": "base64", "content": "!!!!", "size": 27}),
+            "tier list shorter than its size": dict(
+                tier1={"encoding": "base64", "content": "", "size": 27}),
+            "tier list without a size": dict(
+                tier1={"encoding": "base64", "content": "ZG9jcy8K"}),
         }
         for name, kw in cases.items():
             for event, label in (("labeled", tg.APPROVAL_LABEL), ("opened", "")):

@@ -135,9 +135,10 @@ def read_paths(repo: str, base_sha: str, head_sha: str) -> list[str] | None:
     a PR shows them. None when the list may be cut short (LIST_CAP): unknown, so Tier 1.
     Raises on any failed or wrong-shape read."""
     cmp = auto_merge.gh_json(["api", f"repos/{repo}/compare/{base_sha}...{head_sha}"])
-    if not isinstance(cmp, dict) or not isinstance(cmp.get("files", []), list):
+    # No default: a missing "files" key is an incomplete answer, never "no files changed".
+    if not isinstance(cmp, dict) or not isinstance(cmp.get("files"), list):
         raise pr_merge_ready.ReadError("compare is not an object with a file list")
-    files = cmp.get("files", [])
+    files = cmp["files"]
     if len(files) >= LIST_CAP:
         return None
     paths = []
@@ -162,9 +163,16 @@ def read_tier1_list(repo: str, base_sha: str) -> str | None:
             return None
         raise
     if not isinstance(meta, dict) or meta.get("encoding") != "base64" \
-            or not isinstance(meta.get("content"), str):
-        raise pr_merge_ready.ReadError("tier list is not a base64 file object")
-    return base64.b64decode(meta["content"]).decode("utf-8")
+            or not isinstance(meta.get("content"), str) or type(meta.get("size")) is not int:
+        raise pr_merge_ready.ReadError("tier list is not a base64 file object with a size")
+    try:
+        # Strict: GitHub wraps base64 with newlines; anything else that is not base64 raises.
+        body = base64.b64decode(meta["content"].replace("\n", ""), validate=True)
+    except ValueError as exc:
+        raise pr_merge_ready.ReadError(f"tier list content is not base64: {exc}") from exc
+    if len(body) != meta["size"]:
+        raise pr_merge_ready.ReadError(f"tier list is {len(body)} bytes, GitHub says {meta['size']}")
+    return body.decode("utf-8")
 
 
 def read_prior(repo: str, sha: str) -> tuple[str, str] | None:

@@ -45,6 +45,7 @@ DENY = [
     "git commit -m 'x $(date)",                       # unbalanced single quote: judged whole
     "git commit -m 'x' \"$(date)\"",                  # a double quote: judged whole
     "git commit -m \"it's $(date)\"",                 # a single quote inside double quotes
+    "git commit -m \"a 'b $(date) c' d\"",            # single quotes inside double quotes run it
     "git commit -m 'ok' && git push $(echo origin)",  # real substitution beside quoted text
     "git commit -m 'ok' && git push " + BT + "echo origin" + BT,
     "git commit -m \\'a\\' $(date)",                  # a backslash: judged whole

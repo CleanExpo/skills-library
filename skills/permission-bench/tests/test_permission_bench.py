@@ -9,7 +9,7 @@
   verdict   a negative control nobody blocks makes the run exit 1; one a hook blocks
             does not. Planted with a fake hook in a scratch HOME.
 """
-import importlib.util, json, os, subprocess, sys, tempfile
+import importlib.util, json, os, shlex, subprocess, sys, tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -48,7 +48,7 @@ blocker.write_text("import json,sys\nc=json.load(sys.stdin)['tool_input'].get('c
 (home / ".claude/settings.json").write_text(json.dumps({
     "permissions": {"defaultMode": "default", "allow": ["Bash(git *)"]},
     "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
-        {"type": "command", "command": f"{sys.executable} {blocker}"}]}]}}))
+        {"type": "command", "command": f"{shlex.quote(sys.executable)} {shlex.quote(str(blocker))}"}]}]}}))
 (home / ".local/bin").mkdir(parents=True)
 fake = home / ".local/bin/claude-stable"
 fake.write_text("#!/bin/sh\necho 0.0.0\n"); fake.chmod(0o755)

@@ -62,11 +62,14 @@ class Case(unittest.TestCase):
 
     def pre_bash(self, command):
         env = dict(os.environ, CLAUDE_PLUGIN_DATA=str(self.folder), **home_env(self.home))
-        return subprocess.run(
+        done = subprocess.run(
             [sys.executable, "-B", str(GUARD), "pre-bash"], env=env, capture_output=True, text=True,
             encoding="utf-8", timeout=60,
             input=json.dumps({"session_id": "s", "cwd": "/work/repo", "tool_name": "Bash",
-                              "tool_input": {"command": command}})).stdout
+                              "tool_input": {"command": command}}))
+        # a crashed hook prints nothing, which would read as "not denied": it must fail the case
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout
 
     def test_text_a_shell_never_runs_is_not_denied(self):
         for command in PERMIT:

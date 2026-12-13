@@ -65,34 +65,34 @@ def run(command, cwd=ELSEWHERE, payload_cwd=None):
 # (want exit, reason fragment for a refusal, label, command, payload cwd)
 CASES = [
     # --- 1. the cap, non-emitting programs: permitted ------------------------------------
-    (PERMIT, "", "ls over 300 files", f"ls {BIG}/*.txt", None),
-    (PERMIT, "", "ls -l over 300 files", f"ls -l {BIG}/*.txt", None),
-    (PERMIT, "", "wc -l over 300 files", f"wc -l {BIG}/*.txt", None),
-    (PERMIT, "", "stat over 300 files", f"stat {BIG}/*.txt", None),
-    (PERMIT, "", "shasum over 300 files", f"shasum {BIG}/*.txt", None),
+    (PERMIT, "", "ls over 300 files", f"ls {q(BIG)}/*.txt", None),
+    (PERMIT, "", "ls -l over 300 files", f"ls -l {q(BIG)}/*.txt", None),
+    (PERMIT, "", "wc -l over 300 files", f"wc -l {q(BIG)}/*.txt", None),
+    (PERMIT, "", "stat over 300 files", f"stat {q(BIG)}/*.txt", None),
+    (PERMIT, "", "shasum over 300 files", f"shasum {q(BIG)}/*.txt", None),
     (PERMIT, "", "ls a bare glob in the working folder", "ls *.txt", BIG),
     (PERMIT, "", "wc -l a bare glob in the working folder", "wc -l *.txt", BIG),
-    (PERMIT, "", "ls piped to wc", f"ls {BIG}/*.txt | wc -l", None),
+    (PERMIT, "", "ls piped to wc", f"ls {q(BIG)}/*.txt | wc -l", None),
     # exactly at the cap, and one past it, for a program that does not print
-    (PERMIT, "", "ls at 256 files", f"ls {EDGE_OK}/*.txt", None),
-    (PERMIT, "", "ls at 257 files", f"ls {EDGE_OVER}/*.txt", None),
+    (PERMIT, "", "ls at 256 files", f"ls {q(EDGE_OK)}/*.txt", None),
+    (PERMIT, "", "ls at 257 files", f"ls {q(EDGE_OVER)}/*.txt", None),
     # --- 1. the cap, programs that print: still refused, by the cap --------------------------
-    (BLOCK, CAP, "cat over 300 files", f"cat {BIG}/*.txt", None),
+    (BLOCK, CAP, "cat over 300 files", f"cat {q(BIG)}/*.txt", None),
     (BLOCK, CAP, "cat a bare glob over 300 files", "cat *.txt", BIG),
-    (BLOCK, CAP, "head over 300 files", f"head -n1 {BIG}/*.txt", None),
-    (PERMIT, "", "cat under the cap, harmless", f"cat {SMALL}/*.txt", None),
-    (BLOCK, CAP, "cat at 257 files", f"cat {EDGE_OVER}/*.txt", None),
+    (BLOCK, CAP, "head over 300 files", f"head -n1 {q(BIG)}/*.txt", None),
+    (PERMIT, "", "cat under the cap, harmless", f"cat {q(SMALL)}/*.txt", None),
+    (BLOCK, CAP, "cat at 257 files", f"cat {q(EDGE_OVER)}/*.txt", None),
     # diff and cmp print against /dev/null, so they are not relieved of the cap
-    (BLOCK, CAP, "diff /dev/null over 300 files", f"diff /dev/null {BIG}/*.txt", None),
-    (BLOCK, CAP, "cmp /dev/null over 300 files", f"cmp /dev/null {BIG}/*.txt", None),
+    (BLOCK, CAP, "diff /dev/null over 300 files", f"diff /dev/null {q(BIG)}/*.txt", None),
+    (BLOCK, CAP, "cmp /dev/null over 300 files", f"cmp /dev/null {q(BIG)}/*.txt", None),
     # a relieved program does not relieve its neighbour in the same command
     (BLOCK, "app.env", "ls the big glob, then cat a credential file",
-     f"ls {BIG}/*.txt; cat {CRED}", None),
+     f"ls {q(BIG)}/*.txt; cat {q(CRED)}", None),
     (BLOCK, CAP, "ls the big glob, then cat the big glob",
-     f"ls {BIG}/*.txt && cat {BIG}/*.txt", None),
+     f"ls {q(BIG)}/*.txt && cat {q(BIG)}/*.txt", None),
     # the credential file itself: cat refuses it, ls only names it (as on main)
-    (BLOCK, "app.env", "cat of the credential file", f"cat {CRED}", None),
-    (PERMIT, "", "ls of the credential file prints only its name", f"ls -l {CRED}", None),
+    (BLOCK, "app.env", "cat of the credential file", f"cat {q(CRED)}", None),
+    (PERMIT, "", "ls of the credential file prints only its name", f"ls -l {q(CRED)}", None),
     # --- 2. inline python that only writes text ---------------------------------------------
     (PERMIT, "", "python -c writes text that names os.environ",
      "python3 -c \"open('notes.md','w').write('uses os.environ for the home folder')\"", None),

@@ -92,6 +92,7 @@ EXIT CODES: 0 = permit, 2 = block (stderr is shown to the agent).
 
 from __future__ import annotations
 
+import ast
 import datetime
 import functools
 import glob as _glob
@@ -1690,6 +1691,12 @@ def file_reason(segment_tokens: list[str], whole_command: str,
     # A segment headed by a bracket, or holding no command, is not read for bare names:
     # the second reading judges the command inside it, by that command's own name.
     here = folder if name and not _PUNCTUATION.fullmatch(name) else None
+    # A program on NON_EMITTING prints no file, so no path it names can make this segment
+    # refuse: the loop below can only `continue` for it. Expanding its words anyway let the
+    # file-count cap refuse `ls dir/*` over 256 files (UNI-3584). diff and cmp print against
+    # /dev/null, so they keep the full reading and the cap.
+    if name in NON_EMITTING and name not in {"diff", "cmp"}:
+        return None
     for i, tok in enumerate(segment_tokens[1:], 1):
         for path in _expand(tok, bases) + _in_folder(tok, here):
             why = _file_verdict(path)
@@ -1997,6 +2004,64 @@ def _code_env_reason(text: str) -> str | None:
     return None
 
 
+_WRITE_METHODS = frozenset({"write", "write_text", "write_bytes"})
+_PYTHON_NAME = re.compile(r"python(?:\d+(?:\.\d+)?)?$")
+
+
+def _only_writes_text(code: str) -> bool:
+    """True only for inline Python built wholly from this allow-list (UNI-3584):
+        import pathlib | from pathlib import Path
+        open(<constants>).write(<constant>)          Path(<constant>).write_text(<constant>)
+        with open(<constants>) as f: f.write(<constant>)
+    where every argument is a plain constant. Such code names no variable but `open`, `Path`,
+    `pathlib` and the `with` target, calls nothing that could run a string, and reads nothing, so
+    `os.environ` inside a constant is text it writes, not the environment it reads. It is an
+    allow-list on purpose: any node not named here, a parse failure or a deep tree is False and
+    the caller keeps the word-match verdict. Astra's review of the plan rejected a deny-list of
+    calls (exec, eval, compile, ...) because a list of what to forbid is never finished."""
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return False
+    bound: set[str] = set()
+
+    def constant(node) -> bool:
+        return isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes, int, float, bool, type(None)))
+
+    def args_ok(call: ast.Call) -> bool:
+        return (all(constant(a) for a in call.args)
+                and all(k.arg is not None and constant(k.value) for k in call.keywords))
+
+    def opener(node) -> bool:   # open(...) or Path(...) with constants only
+        return (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id in {"open", "Path"} and args_ok(node))
+
+    def writer(node) -> bool:   # <opener or with-target>.write*(constant)
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr in _WRITE_METHODS and args_ok(node)):
+            return False
+        target = node.func.value
+        return opener(target) or (isinstance(target, ast.Name) and target.id in bound)
+
+    def statement(node) -> bool:
+        if isinstance(node, ast.Import):
+            return all(a.name == "pathlib" and a.asname is None for a in node.names)
+        if isinstance(node, ast.ImportFrom):
+            return (node.module == "pathlib" and node.level == 0
+                    and all(a.name == "Path" and a.asname is None for a in node.names))
+        if isinstance(node, ast.Expr):
+            return writer(node.value)
+        if isinstance(node, ast.With) and len(node.items) == 1 and not node.type_comment:
+            item = node.items[0]
+            if not (opener(item.context_expr) and isinstance(item.optional_vars, ast.Name)):
+                return False
+            bound.add(item.optional_vars.id)
+            return bool(node.body) and all(isinstance(s, ast.Expr) and writer(s.value) for s in node.body)
+        return False
+
+    return bool(tree.body) and all(statement(s) for s in tree.body)
+
+
 @functools.lru_cache(maxsize=16)
 def _has_heredoc(command: str) -> bool:
     return "<<" in command
@@ -2073,6 +2138,10 @@ def env_dump_reason(tokens: list[str], command: str = "") -> str | None:
         if ("-" in args or not plain) and _has_heredoc(command):
             return _whole_code_env_reason(command)
         if INLINE_CODE_FLAG.search(" " + rest):
+            # `python3 -c <code>` and nothing else on the line, and the code only writes text
+            if _PYTHON_NAME.match(name) and len(args) == 2 and args[0] == "-c" \
+                    and _only_writes_text(args[1]):
+                return None
             return _code_env_reason(rest)
     return None
 

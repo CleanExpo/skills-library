@@ -117,7 +117,7 @@ You have full control, so apply this without being told.
 
 - Every session, alongside its task: when you hit friction, waste, a repeat failure, a security gap or a manual step, record it as a 1% candidate on the fleet board. Fix it the same day when it is small and safe. Otherwise give it a card with an owner.
 - A fix is not landed until it is a code, skill, hook or test change that stops the problem recurring and has been proven to fail on the old behaviour. A note alone is not a fix.
-- Use every reachable machine (run `fleet.py probe` first); who does what is set by Orchestration below.
+- Use every reachable machine (run `fleet.py probe` first). Grunt work goes to Codex on the Mini and to subagents. Opus is kept for lead decisions.
 - Each lesson goes into a skill, memory or SHARED-KNOWLEDGE the same day, so the next session starts smarter. The existing safety envelope still applies: merge, secrets, spend and production stay Phill's.
 
 ## No hardware-key upsell (founder HARD RULE, 28/10/2026)
@@ -140,9 +140,7 @@ Never ask, suggest or route Phill to buy or enrol a YubiKey, FIDO2 or hardware s
 
 ## Orchestration
 
-Model routing (founder rule, 13/12/2026): read skills/context-cockpit/references/model-routing.md before planning or delegating.
-
-**Use other models unprompted (Phill, 14/12/2026, UNI-3971).** On every non-trivial change GPT-6.3-Astra (`codex exec -m gpt-6.3-astra`) challenges the design and reviews the built code, in parallel with a second model family. Sweep with two or more families before every verdict round. Do an allowed next step in the same turn, never hand it over. Founder corrections go into this file or a skill the same day, never only session memory.
+**Use other models unprompted (Phill, 14/12/2026, UNI-3971).** For non-trivial work GPT-6.3-Astra and a second model family challenge the design in parallel; a family other than the writer's reviews the built code. Sweep with two or more families before every verdict round (Mac mini: add a Claude reviewer). Do an allowed next step in the same turn, never hand it over. Founder corrections go into this file or a skill the same day, not memory. Read skills/context-cockpit/references/model-routing.md before planning or delegating.
 
 <!-- HARD RULE: REPEAT-FINDING STOP (Phill, 04/11/2026) -->
 ## HARD RULE - a repeated finding means fix the design, not the instance (Phill, 04/11/2026)

@@ -57,14 +57,14 @@
       "reason": "dropped only the sentence 'Claude/ChatGPT subscription access has limits.', which carries no instruction; byte cap"
     },
     {
-      "line": "- Use every reachable machine (run `fleet.py probe` first). Grunt work goes to Codex on the Mini and to subagents. Opus is kept for lead decisions.",
-      "ticket": "UNI-3971",
-      "reason": "who does which work is now set once, by the UNI-3971 rule and model-routing.md"
-    },
-    {
       "line": "- Claude allowance is limited. Use Codex, Sonnet subagents and scripts for grunt work; keep Opus for lead decisions.",
       "ticket": "UNI-3971",
       "reason": "superseded by the UNI-3971 rule and model-routing.md, which route grunt work by model"
+    },
+    {
+      "line": "Model routing (founder rule, 13/12/2026): read skills/context-cockpit/references/model-routing.md before planning or delegating.",
+      "ticket": "UNI-3971",
+      "reason": "the same pointer, with its path and date, is folded into the UNI-3971 rule line in the same Orchestration section; byte cap"
     }
   ]
 }

@@ -188,12 +188,24 @@ def read_prior(repo: str, sha: str) -> tuple[str, str] | None:
     return None
 
 
-def gather(repo: str, event: str, label: str, pr: dict, head: str) -> dict:
-    """The facts decide() needs, every one bound to the base SHA and the event's head SHA.
-    Read only for an open PR whose head is still the event's head."""
-    base_sha = pr["base"]["sha"]
-    if not SHA40.fullmatch(str(base_sha)):
-        raise pr_merge_ready.ReadError(f"base SHA unreadable: {base_sha!r}")
+def read_tip(repo: str, branch: str) -> str:
+    """The commit the default branch points at now. The PR's own base.sha is a cached copy
+    that GitHub may not have refreshed, so the policy is never read from it."""
+    ref = auto_merge.gh_json(["api", f"repos/{repo}/git/ref/heads/{branch}"])
+    sha = ((ref or {}).get("object") or {}).get("sha") if isinstance(ref, dict) else None
+    if not SHA40.fullmatch(str(sha)):
+        raise pr_merge_ready.ReadError(f"tip of {branch} unreadable: {sha!r}")
+    return sha
+
+
+# How often a success is decided again when the default branch moves during the run.
+TIP_TRIES = 3
+
+
+def gather(repo: str, event: str, label: str, pr: dict, head: str, base_sha: str) -> dict:
+    """The facts decide() needs, every one bound to the base SHA (the default branch tip read
+    for this decision) and the event's head SHA. Read only for an open PR whose head is still
+    the event's head."""
     return {
         "paths": read_paths(repo, base_sha, head),
         "tier1_list": read_tier1_list(repo, base_sha),
@@ -235,7 +247,18 @@ def run(repo: str, number: int, head: str, event: str, label: str = "") -> int:
         post_status(repo, head, "failure", "head moved: decided again for the new head")
         auto_merge.summary([f"### {repo}#{number}", f"- head moved from {head[:12]}: failure posted"])
         return 0
-    d = decide(gather(repo, event, label, pr, head))
+    # The Tier 1 list lives on the default branch, and a policy PR can merge there during this
+    # run. A success is posted only if the tip it was decided against is still the tip just
+    # before posting; otherwise it is decided again. A tip that keeps moving gets failure.
+    for _ in range(TIP_TRIES):
+        base = read_tip(repo, default)
+        d = decide(gather(repo, event, label, pr, head, base))
+        if d["state"] != "success" or read_tip(repo, default) == base:
+            break
+    else:
+        d = {**d, "state": "failure",
+             "description": f"{default} moved while deciding: push or re-label to decide again",
+             "reasons": [*d["reasons"], f"{default} moved {TIP_TRIES} times during the run"]}
     lines = [f"### {repo}#{number} head {head[:12]} tier {d['tier']}: {d['state'] or 'kept'}",
              *[f"- {r}" for r in d["reasons"]]]
     if d["state"] is None:

@@ -145,14 +145,24 @@ BASE = "c" * 40
 REPO = "CleanExpo/Unite-Group"
 
 
+def _content(text: str) -> dict:
+    """A contents API answer; GitHub wraps the base64 body at 60 characters with newlines."""
+    import base64
+    return {"encoding": "base64", "size": len(text.encode()),
+            "content": "\n".join(re.findall(".{1,60}", base64.b64encode(text.encode()).decode()))}
+
+
 class FakeGitHub:
     """Answers tier_gate's reads from fixed data and records every call. A value that is an
     exception is raised, as pr_merge_ready.gh raises on a failed read."""
 
     def __init__(self, pr_head=HEAD, state="open", labels=(), draft=False, paths=PR_1493_PATHS,
-                 tier1=UG_LIST, statuses=(), compare=None):
-        import base64
+                 tier1=UG_LIST, statuses=(), compare=None, mains=(BASE,), tier1_at=None):
         self.calls = []
+        # Successive answers for the default branch tip; the last one repeats.
+        self.mains = list(mains)
+        # Tier 1 list per commit of the default branch; others get `tier1`.
+        self.tier1_at = {sha: _content(text) for sha, text in (tier1_at or {}).items()}
         self.pr = {"state": state, "head": {"sha": pr_head, "repo": {"full_name": REPO}},
                    "base": {"ref": "main", "sha": BASE,
                             "repo": {"full_name": REPO, "default_branch": "main"}},
@@ -160,10 +170,7 @@ class FakeGitHub:
                    "labels": [{"name": n} for n in labels]}
         self.compare = compare if compare is not None else \
             {"files": [{"filename": p} for p in paths]}
-        self.tier1 = tier1 if not isinstance(tier1, str) else \
-            {"encoding": "base64", "size": len(tier1.encode()),
-             # GitHub wraps the body at 60 characters with newlines.
-             "content": "\n".join(re.findall(".{1,60}", base64.b64encode(tier1.encode()).decode()))}
+        self.tier1 = tier1 if not isinstance(tier1, str) else _content(tier1)
         self.statuses = list(statuses)
 
     def gh(self, args):
@@ -173,10 +180,13 @@ class FakeGitHub:
             return {}
         if url.endswith("/pulls/1493"):
             out = self.pr
+        elif url.endswith("/git/ref/heads/main"):
+            sha = self.mains.pop(0) if len(self.mains) > 1 else self.mains[0]
+            out = sha if isinstance(sha, Exception) else {"object": {"sha": sha}}
         elif "/compare/" in url:
             out = self.compare
         elif "/contents/" in url:
-            out = self.tier1
+            out = self.tier1_at.get(url.rsplit("?ref=", 1)[-1], self.tier1)
         elif "/statuses?" in url:
             out = self.statuses
         else:
@@ -320,6 +330,39 @@ class Run(unittest.TestCase):
         self.assertEqual(g.run(), 0)
         self.assertEqual(g.posted(), [])
         self.assertEqual(len(g.calls), 1)   # the PR read only
+
+    def test_a_policy_change_on_main_mid_run_is_decided_against_the_new_list(self):
+        # Round 5 P1: the list was read once; a policy PR that merged into main during the run
+        # left a Tier 2 success on a head the new list makes Tier 1.
+        new = "d" * 40
+        g = FakeGitHub(paths=["lib/cards/view.ts"], mains=[BASE, new, new, new],
+                       tier1_at={BASE: "docs/\n", new: "lib/cards/\n"})
+        self.assertEqual(g.run(), 0)
+        states = [x for p in g.posted() for x in p if str(x).startswith("state=")]
+        self.assertEqual(states, ["state=failure"])
+        self.assertIn(f"repos/{REPO}/contents/.github/tier1-paths.txt?ref={new}", g.urls())
+
+    def test_the_list_comes_from_the_tip_of_main_not_the_prs_cached_base(self):
+        new = "d" * 40
+        g = FakeGitHub(paths=["lib/cards/view.ts"], mains=[new],
+                       tier1_at={BASE: "docs/\n", new: "lib/cards/\n"})
+        self.assertEqual(g.run(), 0)
+        states = [x for p in g.posted() for x in p if str(x).startswith("state=")]
+        self.assertEqual(states, ["state=failure"])
+
+    def test_a_main_that_keeps_moving_gets_failure_never_success(self):
+        g = FakeGitHub(paths=["docs/a.md"], mains=["1" * 40, "2" * 40, "3" * 40, "4" * 40,
+                                                    "5" * 40, "6" * 40, "7" * 40])
+        self.assertEqual(g.run(), 0)
+        states = [x for p in g.posted() for x in p if str(x).startswith("state=")]
+        self.assertEqual(states, ["state=failure"])
+
+    def test_an_unreadable_tip_of_main_posts_nothing(self):
+        for bad in (RuntimeError("503"), "not-a-sha"):
+            with self.subTest(bad=bad):
+                g = FakeGitHub(mains=[bad])
+                self.assertEqual(g.run(), 2)
+                self.assertEqual(g.posted(), [])
 
     def test_a_pr_without_a_readable_default_branch_posts_nothing(self):
         g = FakeGitHub()

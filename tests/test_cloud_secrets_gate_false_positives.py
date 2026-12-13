@@ -90,6 +90,9 @@ CASES = [
      f"ls {BIG}/*.txt; cat {CRED}", None),
     (BLOCK, CAP, "ls the big glob, then cat the big glob",
      f"ls {BIG}/*.txt && cat {BIG}/*.txt", None),
+    # the credential file itself: cat refuses it, ls only names it (as on main)
+    (BLOCK, "app.env", "cat of the credential file", f"cat {CRED}", None),
+    (PERMIT, "", "ls of the credential file prints only its name", f"ls -l {CRED}", None),
     # --- 2. inline python that only writes text ---------------------------------------------
     (PERMIT, "", "python -c writes text that names os.environ",
      "python3 -c \"open('notes.md','w').write('uses os.environ for the home folder')\"", None),
@@ -114,6 +117,8 @@ CASES = [
      "python3 -c \"open('n','w').write('os.environ'\"", None),
     (BLOCK, ENVWORDS, "os.environ outside any string, next to a write",
      "python3 -c \"open('n','w').write('x'); os.environ\"", None),
+    (BLOCK, ENVWORDS, "a dump carried by bash -c",
+     "bash -c 'python3 -c \"print(os.environ)\"'", None),
     (BLOCK, ENVWORDS, "string built by concatenation",
      "python3 -c \"open('n','w').write('os.environ' + 'x')\"", None),
     (BLOCK, ENVWORDS, "aliased pathlib import",

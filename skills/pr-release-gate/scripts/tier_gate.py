@@ -219,6 +219,16 @@ def run(repo: str, number: int, head: str, event: str, label: str = "") -> int:
     if pr.get("state") != "open":
         auto_merge.summary([f"### {repo}#{number}", f"- PR is {pr.get('state')}: nothing to do"])
         return 0
+    # A status belongs to the commit, not the PR: a stacked PR into another branch shares its
+    # head SHA with the PR into the default branch, and its answer would replace that PR's.
+    # Only a PR into the default branch (the protected one) is judged; others get nothing.
+    default = ((pr.get("base") or {}).get("repo") or {}).get("default_branch")
+    if not isinstance(default, str) or not default:
+        raise pr_merge_ready.ReadError("the base repository's default branch is unreadable")
+    if pr["base"].get("ref") != default:
+        auto_merge.summary([f"### {repo}#{number}",
+                            f"- base {pr['base'].get('ref')} is not {default}: nothing posted"])
+        return 0
     if pr["head"]["sha"] != head:
         # The head moved after the event: the newer event's run decides for the newer head.
         # This old head still gets a failure, so it can never be merged on a stale success.

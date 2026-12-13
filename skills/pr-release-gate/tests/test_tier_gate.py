@@ -154,7 +154,9 @@ class FakeGitHub:
         import base64
         self.calls = []
         self.pr = {"state": state, "head": {"sha": pr_head, "repo": {"full_name": REPO}},
-                   "base": {"ref": "main", "sha": BASE}, "node_id": "PR_x", "draft": draft,
+                   "base": {"ref": "main", "sha": BASE,
+                            "repo": {"full_name": REPO, "default_branch": "main"}},
+                   "node_id": "PR_x", "draft": draft,
                    "labels": [{"name": n} for n in labels]}
         self.compare = compare if compare is not None else \
             {"files": [{"filename": p} for p in paths]}
@@ -308,6 +310,22 @@ class Run(unittest.TestCase):
         self.assertEqual(len(st), 1)
         self.assertIn(f"repos/{REPO}/statuses/{HEAD}", st[0])
         self.assertIn("state=failure", st[0])
+
+    def test_a_pr_into_another_branch_posts_nothing_on_the_shared_head(self):
+        # Final round P1: a status belongs to the commit, not the PR. A stacked PR into a
+        # feature branch shares its head SHA with the PR into main; its Tier 2 answer must not
+        # replace the main PR's Tier 1 failure. Only a PR into the default branch is judged.
+        g = FakeGitHub(paths=["docs/a.md"])
+        g.pr["base"]["ref"] = "feature/x"
+        self.assertEqual(g.run(), 0)
+        self.assertEqual(g.posted(), [])
+        self.assertEqual(len(g.calls), 1)   # the PR read only
+
+    def test_a_pr_without_a_readable_default_branch_posts_nothing(self):
+        g = FakeGitHub()
+        del g.pr["base"]["repo"]
+        self.assertEqual(g.run(), 2)
+        self.assertEqual(g.posted(), [])
 
     def test_closed_pr_reads_nothing_more_and_posts_nothing(self):
         for state in ("closed", "merged"):

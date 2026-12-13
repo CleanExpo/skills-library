@@ -93,6 +93,12 @@ step python3 "$DEST/hooks/unite-loop-breaker/install/install-unite-loop-breaker.
 # what puts them on a fresh machine. Never touches settings.json (proven 2026-09-24).
 step bash "$DEST/skills/adopt-gstack/install/install-gstack.sh"
 
+# Release copy (UNI-3944): the gate's files cut from origin/main into ~/.claude-release/<sha>,
+# checked and read-only, plus the launcher the pre-push hook and launchd jobs call. It runs
+# before the two installers below, which refuse without it. A conflicted ~/.claude no longer
+# changes the gate that runs; each bootstrap advances the copy to the fetched origin/main.
+step python3 "$DEST/skills/pr-release-gate/scripts/release_copy.py" install --repo "$DEST"
+
 # Exact-SHA PR release gate — tests plus independent second-agent review must
 # exist before any agent can push a branch or open/ready/merge a PR.
 step python3 "$DEST/skills/pr-release-gate/scripts/install_pr_release_gate.py"

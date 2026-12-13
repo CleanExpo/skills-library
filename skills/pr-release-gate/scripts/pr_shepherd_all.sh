@@ -34,7 +34,9 @@ unset GIT_ASKPASS
 STATE="$HOME/.local/state/pr-shepherd"
 export PYTHONPYCACHEPREFIX="${PYTHONPYCACHEPREFIX:-$STATE/pycache}"
 export BOT_RECEIPT_WORKTREES="${BOT_RECEIPT_WORKTREES:-$STATE/bot-receipt-worktrees}"
-SCRIPTS="${SHEPHERD_SCRIPTS:-$HOME/.claude/skills/pr-release-gate/scripts}"
+# The folder this script runs from, so a release copy (release_copy.py, UNI-3944) runs its own
+# siblings and never the live ~/.claude checkout's.
+SCRIPTS="${SHEPHERD_SCRIPTS:-$(cd "$(dirname "$0")" && pwd)}"
 PY="${SHEPHERD_PYTHON:-/usr/bin/python3}"
 SW() { "$PY" "$SCRIPTS/state_write.py" "$@"; }
 die() { echo "pr_shepherd_all.sh: $*" >&2; exit 1; }

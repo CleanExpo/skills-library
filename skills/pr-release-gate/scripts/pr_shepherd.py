@@ -54,7 +54,7 @@ import bot_receipt  # noqa: E402
 import pr_merge_ready  # noqa: E402
 import state_write  # noqa: E402
 
-GATE = Path.home() / ".claude/skills/pr-release-gate/scripts/pr_release_gate.py"
+GATE = Path(__file__).resolve().with_name("pr_release_gate.py")  # same copy as this file (UNI-3944)
 STATE = Path.home() / ".local/state/pr-shepherd"
 RECEIPT = "nexus/release-receipt"
 OK = {"SUCCESS", "NEUTRAL", "SKIPPED"}

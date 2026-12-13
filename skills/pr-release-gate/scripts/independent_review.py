@@ -1116,22 +1116,19 @@ def _evict_new_untracked(workdir: Path, before: set[str], out: Path) -> None:
     print(f"[lane] moved reviewer leftovers {new} -> {dest}", file=sys.stderr)
 
 
-# Bulk review runs on Sol, not on the account default.
+# Every Codex review runs on GPT-6.3 Astra (UNI-3954).
 #
-# `~/.codex/config.toml` sets model = "gpt-6-astra", which is the expensive top model and the
-# right default for interactive founder work. Every automated review inheriting it spends that
-# same quota, and the ChatGPT envelope is shared across every Codex surface on the account.
+# 13/12/2026, founder ruling (Phill: "make Astra the default for all Codex reviews"): Claude
+# builds, Astra reviews. This replaces the 23/09/2026 pin to gpt-6-sol, which was chosen to save
+# the ChatGPT allowance shared by every Codex surface on the account. That cost remains: Astra
+# reviews spend that allowance faster.
 #
-# OpenAI's 23/09/2026 announcement measures Sol at xhigh above Claude Opus 5 at max on
-# AutomationBench for ~9% of the cost per task, and within 1.1pp of Fable 5 on DeepSWE for ~80%
-# less. For reading a diff and naming a mechanism, that is the correct tier — and it leaves Astra
-# for the work only Astra can do.
-#
-# Override with CODEX_REVIEW_MODEL. Set it empty to fall back to the account default, which is
-# what you want if the model id is ever retired: an unknown id is refused at the API with
-# "model is not supported when using Codex with a ChatGPT account", which fails the lane rather
-# than silently downgrading it.
-CODEX_REVIEW_MODEL = os.environ.get("CODEX_REVIEW_MODEL", "gpt-6-sol")
+# Override with CODEX_REVIEW_MODEL, read at import. Set it to gpt-6-sol to move a round to Sol
+# when the allowance runs short (say so on the card). Set it empty to use the account default.
+# An id Codex does not accept is refused at the API with "model is not supported when using
+# Codex with a ChatGPT account", which fails the lane rather than silently downgrading it:
+# codex-cli 0.177.0 refuses gpt-6.3-astra, 0.177.3 accepts it (observed 13/12/2026).
+CODEX_REVIEW_MODEL = os.environ.get("CODEX_REVIEW_MODEL", "gpt-6.3-astra")
 
 
 def lane_codex(brief: str, workdir: Path, out: Path, base: str, head: str) -> tuple[bool, str]:

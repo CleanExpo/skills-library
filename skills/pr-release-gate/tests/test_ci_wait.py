@@ -64,7 +64,8 @@ class FakeGh:
     def kind(self, args):
         path = args[1] if len(args) > 1 else ""
         for key, frag in (("rate", "rate_limit"), ("checks", "/check-runs"), ("status", "/status"),
-                          ("workflows", "/actions/runs")):
+                          ("workflows", "/actions/runs"),
+                          ("founder", "/contents/.github/pr-release-gate-founder-steps")):
             if frag in path:
                 return key
         raise AssertionError("unexpected gh call: %r" % (args,))
@@ -73,6 +74,8 @@ class FakeGh:
         assert args[0] == "api", args
         k = self.kind(args)
         self.calls.append(k)
+        if k == "founder" and k not in self.queues:  # no founder-step declaration on this repository (the answer every repository but RestoreAssist gives)
+            return (1, "", "gh: Not Found (HTTP 404)")
         q = self.queues[k]
         return q.pop(0) if len(q) > 1 else q[0]
 
@@ -432,6 +435,127 @@ class OneOwner(unittest.TestCase):
     def test_check_rules_come_from_pr_merge_ready(self):
         self.assertIs(ci_wait.check_blockers, pr_merge_ready.check_blockers)
         self.assertIs(ci_wait.read_checks, pr_merge_ready.read_checks)
+
+
+# Board card ONEPCT-CIWAIT-MIGRATION-RED-HIDES-PENDING-20261123. The fixture is a real RestoreAssist pull
+# request head (PR 2831, 14/12/2026) read through pr_merge_ready.read_checks and trimmed to the fields the
+# judge reads. Its "Migration applied on production" check is red by design until the migration is applied.
+FIXTURE = pathlib.Path(__file__).resolve().parent / "fixtures" / "ra_migration_founder_step.json"
+DECLARED = "Migration merge gate / Migration applied on production"
+FOUNDER_PATH = "repos/owner/repo/contents/.github/pr-release-gate-founder-steps"
+
+
+def real_head():
+    data = json.loads(FIXTURE.read_text())
+    return data["check_runs"], data["statuses"], data["workflow_runs"]
+
+
+def only_the_designed_red():
+    """The same real head without its three unrelated startup_failure workflow runs: what a migration PR
+    looks like once everything else is green."""
+    runs, sts, wf = real_head()
+    return runs, sts, [w for w in wf if w["conclusion"] != "startup_failure"]
+
+
+def declaration(*lines):
+    import base64
+    body = base64.b64encode("\n".join(lines).encode()).decode()
+    return ok({"type": "file", "encoding": "base64", "content": body})
+
+
+def founder_fake(runs, sts, wf, founder=None, checks_queue=None):
+    q = dict(rate=[allowance()], checks=checks_queue or [checks(runs)], status=[statuses(sts)],
+             workflows=[workflows(wf)])
+    if founder is not None:
+        q["founder"] = [founder]
+    return FakeGh(**q)
+
+
+class FounderStepTests(unittest.TestCase):
+    MIGRATION = ("--require", "Migration applied on production")
+
+    def test_only_the_designed_red_left_is_founder_step_exit_4_never_green(self):
+        fake = founder_fake(*only_the_designed_red(), founder=declaration("# RA-8529", DECLARED))
+        code, out = go(fake, "--require", "Unit Tests")
+        self.assertEqual(code, 4, out)
+        self.assertTrue(out.startswith("CI_WAIT_FOUNDER_STEP"), out)
+        self.assertIn("check failure: Migration applied on production", out)
+        self.assertNotIn("GREEN", out)
+
+    def test_a_required_founder_step_is_named_not_unknown(self):
+        fake = founder_fake(*only_the_designed_red(), founder=declaration(DECLARED))
+        code, out = go(fake, *self.MIGRATION)
+        self.assertEqual(code, 4, out)
+
+    def test_other_checks_still_running_keep_the_wait_going_then_founder_step(self):
+        runs, sts, wf = only_the_designed_red()
+        running = [dict(r, status="in_progress", conclusion=None) if r["name"] == "Unit Tests" else r
+                   for r in runs]
+        fake = founder_fake(runs, sts, wf, founder=declaration(DECLARED),
+                            checks_queue=[checks(running), checks(runs)])
+        verdict, reasons = ci_wait.judge(running, sts, wf, ["Unit Tests"], frozenset({DECLARED}))
+        self.assertEqual(verdict, "PENDING", reasons)
+        code, out = go(fake, "--require", "Unit Tests")
+        self.assertEqual(code, 4, out)
+        self.assertEqual(len(fake.sleeps), 1, "it waited for the running check instead of stopping")
+        self.assertEqual(fake.calls.count("founder"), 1, "the declaration is read once per run")
+
+    def test_the_real_head_with_its_startup_failures_is_still_failed(self):
+        fake = founder_fake(*real_head(), founder=declaration(DECLARED))
+        code, out = go(fake, "--require", "Unit Tests")
+        self.assertEqual(code, 1, out)
+        self.assertIn("workflow run startup_failure: Migration additive-only check", out)
+        self.assertIn("founder step (also red): check failure: Migration applied on production", out)
+
+    def test_no_declaration_behaves_exactly_as_before(self):
+        fake = founder_fake(*only_the_designed_red())  # the fake answers HTTP 404
+        code, out = go(fake, "--require", "Unit Tests")
+        self.assertEqual(code, 1, out)
+        self.assertIn("check failure: Migration applied on production", out)
+
+    def test_a_same_named_check_in_another_workflow_is_not_covered(self):
+        fake = founder_fake(*only_the_designed_red(),
+                            founder=declaration("Some other workflow / Migration applied on production"))
+        code, _ = go(fake, "--require", "Unit Tests")
+        self.assertEqual(code, 1)
+
+    def test_a_cancelled_or_timed_out_declared_check_is_a_failure(self):
+        for conclusion in ("cancelled", "timed_out"):
+            with self.subTest(conclusion):
+                runs, sts, wf = only_the_designed_red()
+                runs = [dict(r, conclusion=conclusion) if r["name"] == "Migration applied on production" else r
+                        for r in runs]
+                wf = [dict(w, conclusion=conclusion) if w["name"] == "Migration merge gate" else w for w in wf]
+                code, _ = go(founder_fake(runs, sts, wf, founder=declaration(DECLARED)), "--require", "Unit Tests")
+                self.assertEqual(code, 1)
+
+    def test_a_declared_required_check_that_finished_skipped_is_unknown_not_green(self):
+        runs, sts, wf = only_the_designed_red()
+        runs = [dict(r, conclusion="skipped") if r["name"] == "Migration applied on production" else r
+                for r in runs]
+        wf = [dict(w, conclusion="success") if w["name"] == "Migration merge gate" else w for w in wf]
+        code, out = go(founder_fake(runs, sts, wf, founder=declaration(DECLARED)), *self.MIGRATION)
+        self.assertEqual(code, 3, out)
+        self.assertTrue(out.startswith("CI_WAIT_UNKNOWN"), out)
+
+    def test_an_unreadable_declaration_is_unknown_never_an_empty_list(self):
+        fake = founder_fake(*only_the_designed_red(), founder=(1, "", "gh: Server Error (HTTP 502)"))
+        code, out = go(fake, "--require", "Unit Tests")
+        self.assertEqual(code, 3, out)
+        self.assertIn("could not read the founder-step declaration", out)
+
+    def test_the_declaration_is_read_from_the_default_branch_not_the_head(self):
+        seen = []
+        fake = founder_fake(*only_the_designed_red(), founder=declaration(DECLARED))
+        inner = fake.run
+
+        def run(args):
+            if "/contents/" in args[1]:
+                seen.append(args[1])
+            return inner(args)
+        fake.run = run
+        go(fake, "--require", "Unit Tests")
+        self.assertEqual(seen, [FOUNDER_PATH], "no ?ref=: GitHub answers from the default branch")
 
 
 if __name__ == "__main__":

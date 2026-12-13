@@ -47,6 +47,31 @@ Never use `gh run watch` at its default pace, and never write a polling loop by 
 | `CI_WAIT_GREEN` | 0 |
 | `CI_WAIT_FAILED` | 1 |
 | `CI_WAIT_UNKNOWN` | 3 |
+| `CI_WAIT_FOUNDER_STEP` | 4 |
+
+## Founder steps (board card ONEPCT-CIWAIT-MIGRATION-RED-HIDES-PENDING-20261123)
+
+Some checks are red by design until Phill acts. RestoreAssist's "Migration applied on
+production" stays red until the migration is applied to production. Without a declaration
+that red is FAILED at once, so a waiter cannot tell whether the other checks are still running.
+
+- A repository declares such checks in `.github/pr-release-gate-founder-steps`. Write one
+  `Workflow name / Check name` per line, as GitHub shows it. `#` starts a comment.
+- The file is read once per run from the repository's default branch, never from the PR head,
+  so a pull request cannot declare its own red check. No file means none are declared. Any
+  other failed read is UNKNOWN, never an empty list.
+- Only a declared check that finished `failure` counts as a founder step, together with its
+  workflow run when nothing else in that run failed. A cancelled or timed-out run, a
+  same-named check in another workflow, and a workflow that failed at startup all stay failures.
+- Verdict order: any other failure is `CI_WAIT_FAILED` (the founder step is listed beside it).
+  A required check that is unproven is `CI_WAIT_UNKNOWN`. Anything still running is pending,
+  so the wait goes on. When only founder steps are left, the verdict is
+  `CI_WAIT_FOUNDER_STEP`, exit 4.
+- `CI_WAIT_FOUNDER_STEP` is never a pass. Report it as Phill's named step. Do not report it as
+  a CI failure, and do not call the head green.
+- `pr_merge_ready.py` uses the same rule (`pr_merge_ready.classify_checks`, the one owner). It
+  lists the step as a `founder step: ...` blocker, never ready. Its `--wait` stops once only
+  founder steps are left.
 
 The following are UNKNOWN, never a failed check and never green:
 

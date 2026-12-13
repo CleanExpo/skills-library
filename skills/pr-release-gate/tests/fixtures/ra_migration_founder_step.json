@@ -1,0 +1,372 @@
+{
+ "check_runs": [
+  {
+   "app": {
+    "slug": "github-actions"
+   },
+   "check_suite": {
+    "id": 130562083218
+   },
+   "conclusion": "success",
+   "name": "Unit Tests",
+   "status": "completed"
+  },
+  {
+   "app": {
+    "slug": "github-actions"
+   },
+   "check_suite": {
+    "id": 130562083218
+   },
+   "conclusion": "success",
+   "name": "Quality Checks",
+   "status": "completed"
+  },
+  {
+   "app": {
+    "slug": "github-actions"
+   },
+   "check_suite": {
+    "id": 130562083218
+   },
+   "conclusion": "success",
+   "name": "Unit Tests shard 2/4",
+   "status": "completed"
+  },
+  {
+   "app": {
+    "slug": "github-actions"
+   },
+   "check_suite": {
+    "id": 130562083218
+   },
+   "conclusion": "success",
+   "name": "Unit Tests shard 3/4",
+   "status": "completed"
+  },
+  {
+   "app": {
+    "slug": "github-actions"
+   },
+   "check_suite": {
+    "id": 130562083218
+   },
+   "conclusion": "success",
+   "name": "money-oracle",
+   "status": "completed"
+  },
+  {
+   "app": {
+    "slug": "github-actions"
+   },
+   "check_suite": {
+    "id": 130562083218
+   },
+   "conclusion": "success",
+   "name": "Unit Tests shard 1/4",
+   "status": "completed"
+  },
+  {
+   "app": {
+    "slug": "github-actions"
+   },
+   "check_suite": {
+    "id": 130562083218
+   },
+   "conclusion": "success",
+   "name": "Unit Tests shard 4/4",
+   "status": "completed"
+  },
+  {
+   "app": {
+    "slug": "github-actions"
+   },
+   "check_suite": {
+    "id": 130562360663
+   },
+   "conclusion": "failure",
+   "name": "Migration applied on production",
+   "status": "completed"
+  },
+  {
+   "app": {
+    "slug": "vercel"
+   },
+   "check_suite": {
+    "id": 130562045753
+   },
+   "conclusion": "success",
+   "name": "Vercel Preview Comments",
+   "status": "completed"
+  },
+  {
+   "app": {
+    "slug": "github-actions"
+   },
+   "check_suite": {
+    "id": 130562083386
+   },
+   "conclusion": "skipped",
+   "name": "Ready guard",
+   "status": "completed"
+  },
+  {
+   "app": {
+    "slug": "github-actions"
+   },
+   "check_suite": {
+    "id": 130562083662
+   },
+   "conclusion": "success",
+   "name": "deterministic-acceptance",
+   "status": "completed"
+  },
+  {
+   "app": {
+    "slug": "github-actions"
+   },
+   "check_suite": {
+    "id": 130562083597
+   },
+   "conclusion": "success",
+   "name": "Route Safety Scan",
+   "status": "completed"
+  },
+  {
+   "app": {
+    "slug": "github-actions"
+   },
+   "check_suite": {
+    "id": 130562083449
+   },
+   "conclusion": "success",
+   "name": "RLS InitPlan forward-guard (static)",
+   "status": "completed"
+  },
+  {
+   "app": {
+    "slug": "github-actions"
+   },
+   "check_suite": {
+    "id": 130562083671
+   },
+   "conclusion": "success",
+   "name": "Agentic Browsing audit",
+   "status": "completed"
+  },
+  {
+   "app": {
+    "slug": "github-actions"
+   },
+   "check_suite": {
+    "id": 130562083449
+   },
+   "conclusion": "success",
+   "name": "RLS tenant isolation harness",
+   "status": "completed"
+  },
+  {
+   "app": {
+    "slug": "github-actions"
+   },
+   "check_suite": {
+    "id": 130562083645
+   },
+   "conclusion": "success",
+   "name": "Sketch E2E (chromium)",
+   "status": "completed"
+  },
+  {
+   "app": {
+    "slug": "github-actions"
+   },
+   "check_suite": {
+    "id": 130562083477
+   },
+   "conclusion": "success",
+   "name": "Harness tests and dry-run (live pilot not requested)",
+   "status": "completed"
+  },
+  {
+   "app": {
+    "slug": "github-actions"
+   },
+   "check_suite": {
+    "id": 130562083679
+   },
+   "conclusion": "failure",
+   "name": "Migration applied on production",
+   "status": "completed"
+  },
+  {
+   "app": {
+    "slug": "github-actions"
+   },
+   "check_suite": {
+    "id": 130562083531
+   },
+   "conclusion": "success",
+   "name": "Build and publish digest-pinned image",
+   "status": "completed"
+  },
+  {
+   "app": {
+    "slug": "github-actions"
+   },
+   "check_suite": {
+    "id": 130562083654
+   },
+   "conclusion": "success",
+   "name": "Validate .claude/DESIGN.md",
+   "status": "completed"
+  },
+  {
+   "app": {
+    "slug": "github-actions"
+   },
+   "check_suite": {
+    "id": 130562083717
+   },
+   "conclusion": "success",
+   "name": "check-visuals",
+   "status": "completed"
+  }
+ ],
+ "source": "CleanExpo/RestoreAssist head c73d2cb8d1c1 read through pr_merge_ready.read_checks, trimmed",
+ "statuses": [
+  {
+   "context": "Vercel",
+   "state": "success"
+  }
+ ],
+ "workflow_runs": [
+  {
+   "check_suite_id": 130562361869,
+   "conclusion": "startup_failure",
+   "created_at": "2026-12-09T12:07:13Z",
+   "name": "Migration additive-only check",
+   "status": "completed",
+   "workflow_id": 436702009
+  },
+  {
+   "check_suite_id": 130562360663,
+   "conclusion": "failure",
+   "created_at": "2026-12-09T12:07:13Z",
+   "name": "Migration merge gate",
+   "status": "completed",
+   "workflow_id": 426407255
+  },
+  {
+   "check_suite_id": 130562083218,
+   "conclusion": "success",
+   "created_at": "2026-12-09T12:06:38Z",
+   "name": "PR Quality Gates",
+   "status": "completed",
+   "workflow_id": 254267762
+  },
+  {
+   "check_suite_id": 130562083531,
+   "conclusion": "success",
+   "created_at": "2026-12-09T12:06:38Z",
+   "name": "Build production image",
+   "status": "completed",
+   "workflow_id": 342139516
+  },
+  {
+   "check_suite_id": 130562083671,
+   "conclusion": "success",
+   "created_at": "2026-12-09T12:06:38Z",
+   "name": "Lighthouse Agentic Browsing",
+   "status": "completed",
+   "workflow_id": 282637689
+  },
+  {
+   "check_suite_id": 130562083645,
+   "conclusion": "success",
+   "created_at": "2026-12-09T12:06:38Z",
+   "name": "Sketch E2E",
+   "status": "completed",
+   "workflow_id": 296944075
+  },
+  {
+   "check_suite_id": 130562083654,
+   "conclusion": "success",
+   "created_at": "2026-12-09T12:06:38Z",
+   "name": "DESIGN.md lint",
+   "status": "completed",
+   "workflow_id": 274591904
+  },
+  {
+   "check_suite_id": 130562083662,
+   "conclusion": "success",
+   "created_at": "2026-12-09T12:06:38Z",
+   "name": "Paid pilot preflight",
+   "status": "completed",
+   "workflow_id": 342052669
+  },
+  {
+   "check_suite_id": 130562083386,
+   "conclusion": "skipped",
+   "created_at": "2026-12-09T12:06:38Z",
+   "name": "Ready guard",
+   "status": "completed",
+   "workflow_id": 440473376
+  },
+  {
+   "check_suite_id": 130562083717,
+   "conclusion": "success",
+   "created_at": "2026-12-09T12:06:38Z",
+   "name": "check-visuals",
+   "status": "completed",
+   "workflow_id": 404251274
+  },
+  {
+   "check_suite_id": 130562083679,
+   "conclusion": "failure",
+   "created_at": "2026-12-09T12:06:38Z",
+   "name": "Migration merge gate",
+   "status": "completed",
+   "workflow_id": 426407255
+  },
+  {
+   "check_suite_id": 130562083449,
+   "conclusion": "success",
+   "created_at": "2026-12-09T12:06:38Z",
+   "name": "RLS Tenant Isolation",
+   "status": "completed",
+   "workflow_id": 296091457
+  },
+  {
+   "check_suite_id": 130562083477,
+   "conclusion": "success",
+   "created_at": "2026-12-09T12:06:38Z",
+   "name": "Pilot harness self-test (PR only - no live swarm)",
+   "status": "completed",
+   "workflow_id": 344898326
+  },
+  {
+   "check_suite_id": 130562083597,
+   "conclusion": "success",
+   "created_at": "2026-12-09T12:06:38Z",
+   "name": "Route Safety Guard",
+   "status": "completed",
+   "workflow_id": 291759026
+  },
+  {
+   "check_suite_id": 130562078751,
+   "conclusion": "startup_failure",
+   "created_at": "2026-12-09T12:06:37Z",
+   "name": "Migration additive-only check",
+   "status": "completed",
+   "workflow_id": 436702009
+  },
+  {
+   "check_suite_id": 130562073749,
+   "conclusion": "startup_failure",
+   "created_at": "2026-12-09T12:06:36Z",
+   "name": "Nexus release receipt (CI)",
+   "status": "completed",
+   "workflow_id": 432234689
+  }
+ ]
+}

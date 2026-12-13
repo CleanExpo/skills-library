@@ -316,6 +316,8 @@ class FakeGitHub:
             return {"state": "success" if statuses else "pending", "total_count": count, "statuses": statuses}
         if "/actions/runs" in path:
             return {"total_count": 0, "workflow_runs": []}
+        if "/contents/.github/pr-release-gate-founder-steps" in path:  # no founder-step declaration on this repository (the answer every repository but RestoreAssist gives)
+            raise pr_merge_ready.ReadError("gh api repos/o/r/contents exit 1: gh: Not Found (HTTP 404)")
         raise AssertionError(f"unexpected gh call: {args}")
 
 
@@ -495,6 +497,87 @@ class Verdict(unittest.TestCase):
             with self.subTest(name):
                 state, head, why = run_verdict(github, publisher=publisher)
                 self.assertEqual((state, head, len(why)), ("unreadable", None, 1), why)
+
+
+FIXTURE = pathlib.Path(__file__).resolve().parent / "fixtures" / "ra_migration_founder_step.json"
+DECLARED = "Migration merge gate / Migration applied on production"
+
+
+def designed_red_head():
+    """A real RestoreAssist migration PR head (PR 2831), without its unrelated startup failures."""
+    import json
+    data = json.loads(FIXTURE.read_text())
+    return data["check_runs"], [w for w in data["workflow_runs"] if w["conclusion"] != "startup_failure"]
+
+
+class FounderGitHub(FakeGitHub):
+    """FakeGitHub answering with the real migration head and a founder-step declaration."""
+
+    def __init__(self, declared=(DECLARED,), **kw):
+        super().__init__(**kw)
+        self.declared = declared
+        self.runs, self.wf = designed_red_head()
+
+    def __call__(self, args):
+        import base64
+        path = args[1]
+        if "/check-runs" in path:
+            return {"total_count": len(self.runs), "check_runs": copy.deepcopy(self.runs)}
+        if "/actions/runs" in path:
+            return {"total_count": len(self.wf), "workflow_runs": copy.deepcopy(self.wf)}
+        if "/contents/.github/pr-release-gate-founder-steps" in path:
+            assert "?ref=" not in path, "the declaration is read from the default branch"
+            body = base64.b64encode("\n".join(self.declared).encode()).decode()
+            return {"type": "file", "encoding": "base64", "content": body}
+        return super().__call__(args)
+
+
+class FounderStepTests(unittest.TestCase):
+    def test_a_founder_step_is_a_named_blocker_never_ready(self):
+        runs, wf = designed_red_head()
+        p = dict(PR, founderSteps=frozenset({DECLARED}))
+        hard, pending = evaluate(p, runs, STATUSES, SHA, workflow_runs=wf)
+        self.assertEqual(hard, [])
+        self.assertTrue(pending)
+        self.assertTrue(all(b.startswith(pr_merge_ready.FOUNDER_STEP) for b in pending), pending)
+        self.assertIn("founder step: check failure: Migration applied on production", pending)
+
+    def test_without_a_declaration_it_is_a_failure_as_before(self):
+        runs, wf = designed_red_head()
+        hard, _ = evaluate(PR, runs, STATUSES, SHA, workflow_runs=wf)
+        self.assertIn("check failure: Migration applied on production", hard)
+
+    def test_wait_keeps_going_while_other_items_pend_and_stops_when_only_founder_steps_remain(self):
+        code, out, clock = run_main(FounderGitHub(polls=[OTHER_STATUSES, RECEIPTED]), wait=900)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(clock.sleeps, [30], "waited once for the receipt, then stopped: only the founder is left")
+        self.assertIn("PR_MERGE_NOT_READY", out)
+        self.assertIn("founder step: check failure: Migration applied on production", out)
+        self.assertNotIn("PR_MERGE_READY", out)
+
+    def test_read_founder_steps_parses_comments_and_blank_lines(self):
+        import base64
+        text = "# RA-8529\n\n" + DECLARED + "  # red until applied\n"
+        answer = {"type": "file", "encoding": "base64", "content": base64.b64encode(text.encode()).decode()}
+        seen = []
+
+        def call(args):
+            seen.append(args)
+            return answer
+        self.assertEqual(pr_merge_ready.read_founder_steps("o/r", call), frozenset({DECLARED}))
+        self.assertEqual(seen, [["api", "repos/o/r/contents/.github/pr-release-gate-founder-steps"]])
+
+    def test_read_founder_steps_404_is_none_anything_else_is_unreadable(self):
+        def missing(args):
+            raise pr_merge_ready.ReadError("gh api repos/o/r exit 1: gh: Not Found (HTTP 404)")
+
+        def broken(args):
+            raise pr_merge_ready.ReadError("gh api repos/o/r exit 1: gh: Server Error (HTTP 502)")
+        self.assertEqual(pr_merge_ready.read_founder_steps("o/r", missing), frozenset())
+        with self.assertRaises(pr_merge_ready.ReadError):
+            pr_merge_ready.read_founder_steps("o/r", broken)
+        with self.assertRaises(pr_merge_ready.ReadError):
+            pr_merge_ready.read_founder_steps("o/r", lambda args: [{"type": "dir"}])
 
 
 if __name__ == "__main__":

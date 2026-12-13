@@ -448,6 +448,8 @@ class ShepherdCase(HomeCase):
         from the gate publisher), threads (open review threads), merge_state, github_head (the
         head GitHub has by the time the rule reads), fail (reads that fail first; True = every read)."""
         url = args[1]
+        if "/contents/.github/pr-release-gate-founder-steps" in url:  # no founder-step declaration on this repository (the answer every repository but RestoreAssist gives)
+            raise self.rm.ReadError("gh api repos/x/contents exit 1: gh: Not Found (HTTP 404)")
         if url == "graphql":
             n = int(args[-1].split("=", 1)[1])
             row, o = self.rows[n], self.rule.setdefault(n, {})

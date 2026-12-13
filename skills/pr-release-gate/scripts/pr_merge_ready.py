@@ -35,6 +35,7 @@ rule's answer as one word. It must not rebuild "ready" from check summaries of i
 on 28/11/2026 the shepherd's own copy called two PRs with open threads merge-ready.
 """
 import argparse
+import base64
 import json
 import subprocess
 import sys
@@ -46,6 +47,8 @@ GREEN = {"success", "skipped", "neutral"}
 IGNORED_STATUSES = {"CodeRabbit"}  # founder, 16/11/2026: stop using CodeRabbit
 IGNORED_CHECK_APPS = {"cursor"}  # founder, 18/11/2026: Cursor GitHub app is not a lane we use; its checks never finish.
 DRAFT = "PR is a draft"
+FOUNDER_STEPS_FILE = ".github/pr-release-gate-founder-steps"
+FOUNDER_STEP = "founder step: "  # prefix of a pending item that waits on the founder, not on CI
 # The merge states GitHub gives a draft that has nothing else wrong (measured 28/11/2026:
 # BLOCKED; DIRTY when it conflicts with main). An allow-list: a state not named here is not ready.
 DRAFT_MERGE_STATES = {"BLOCKED", "DRAFT", "CLEAN"}
@@ -89,7 +92,35 @@ def fetch(repo, pr, publisher=None):
         raise ReadError(f"status list for {sha[:8]} is not a list: {json.dumps(listed)[:200]}")
     p["receiptStatuses"] = [s for s in listed if s.get("context") == RECEIPT_CONTEXT]
     p["publisherId"] = publisher_id() if publisher is None else publisher
+    p["founderSteps"] = read_founder_steps(repo)
     return (p, *read_checks(repo, sha))
+
+
+def read_founder_steps(repo, call=None):
+    """Read the check names a repository declares as founder steps, from its DEFAULT branch.
+
+    A founder step is a check that is red by design until the founder acts, e.g. RestoreAssist's
+    "Migration applied on production", red until the migration is applied to production. It is
+    never green while red; it is only named for what it is, so a waiter can keep waiting on the
+    other checks instead of stopping as failed (board card ONEPCT-CIWAIT-MIGRATION-RED-HIDES-
+    PENDING-20261123). The file is read from the default branch, never the PR head, so a pull
+    request cannot declare its own red check. No file (HTTP 404) means none; any other failed
+    or wrong-shape read raises ReadError: an unread declaration is not an empty one."""
+    call = call or gh
+    try:
+        answer = call(["api", f"repos/{repo}/contents/{FOUNDER_STEPS_FILE}"])
+    except ReadError as e:
+        if "(HTTP 404)" in str(e):
+            return frozenset()
+        raise
+    if not isinstance(answer, dict) or answer.get("type") != "file" or answer.get("encoding") != "base64":
+        raise ReadError(f"{FOUNDER_STEPS_FILE} on {repo} is not a readable file: {json.dumps(answer)[:200]}")
+    try:
+        text = base64.b64decode(answer.get("content") or "").decode("utf-8")
+    except (ValueError, UnicodeDecodeError) as e:
+        raise ReadError(f"{FOUNDER_STEPS_FILE} on {repo} did not decode: {e}")
+    names = (line.split("#", 1)[0].strip() for line in text.splitlines())
+    return frozenset(n for n in names if n)
 
 
 def read_checks(repo, sha, call=None):
@@ -154,7 +185,46 @@ def check_blockers(runs, statuses, workflow_runs):
     A workflow run that finished non-green blocks even when every check run under it is green:
     a workflow that fails at startup leaves no failed check run behind. It is superseded only
     by a later-triggered run of the same workflow on this head that finished green."""
-    hard, pending = [], []
+    hard, pending, _ = classify_checks(runs, statuses, workflow_runs)
+    return hard, pending
+
+
+def founder_check_runs(runs, workflow_runs, founder_steps):
+    """Return the check runs that are a declared founder step, finished red as designed.
+
+    A declaration line is "<workflow name> / <check name>", as GitHub shows it, so a same-named
+    check in another workflow is never covered. Only a `failure` counts: a cancelled, timed-out or
+    action_required run is not the designed red and stays a failure. A check run with no workflow
+    run on this head (not GitHub Actions) is never a founder step."""
+    if not founder_steps:
+        return []
+    by_suite = {w.get("check_suite_id"): w.get("name") for w in workflow_runs}
+    return [r for r in runs
+            if r.get("status") == "completed" and r.get("conclusion") == "failure"
+            and (r.get("check_suite") or {}).get("id") in by_suite
+            and f"{by_suite[(r.get('check_suite') or {}).get('id')]} / {r.get('name')}" in founder_steps]
+
+
+def classify_checks(runs, statuses, workflow_runs, founder_steps=frozenset()):
+    """Return (hard, pending, founder): check_blockers' rule, with declared founder steps named apart.
+
+    founder holds the non-green items that are a declared founder step (founder_check_runs): such a
+    check run, and its workflow run when that run finished `failure` and every non-green check run
+    in its suite is a founder step. A workflow run with no failed check run under it
+    (startup_failure) stays hard: nothing declared explains it. Running checks stay pending. A
+    founder item is never green; callers keep it blocking and only stop treating it as a failure
+    that ends the wait. With no declaration this is check_blockers exactly."""
+    hard, pending, founder = [], [], []
+    designed = founder_check_runs(runs, workflow_runs, frozenset(founder_steps))
+    designed_ids = {id(r) for r in designed}
+
+    def founder_suite(w):
+        if w.get("conclusion") != "failure":
+            return False
+        mine = [r for r in runs if (r.get("check_suite") or {}).get("id") == w.get("check_suite_id")
+                and r.get("status") == "completed" and r.get("conclusion") not in GREEN]
+        return bool(mine) and all(id(r) in designed_ids for r in mine)
+
     for w in workflow_runs:
         name = w.get("name") or f"workflow {w.get('workflow_id')}"
         if w.get("status") != "completed":
@@ -164,14 +234,18 @@ def check_blockers(runs, statuses, workflow_runs):
                 and o.get("created_at", "") > w.get("created_at", "")
                 and o.get("status") == "completed" and o.get("conclusion") in GREEN
                 for o in workflow_runs):
-            hard.append(f"workflow run {w.get('conclusion')}: {name}")
+            item = f"workflow run {w.get('conclusion')}: {name}"
+            (founder if designed and founder_suite(w) else hard).append(item)
     for r in runs:
         if (r.get("app") or {}).get("slug") in IGNORED_CHECK_APPS:
             continue
         if r["status"] != "completed":
             pending.append(f"check running: {r['name']}")
         elif r["conclusion"] not in GREEN and not superseded(r, runs):
-            hard.append(f"check {r['conclusion']}: {r['name']}")
+            if id(r) in designed_ids:
+                founder.append(f"check {r['conclusion']}: {r['name']}")
+            else:
+                hard.append(f"check {r['conclusion']}: {r['name']}")
     for s in statuses:
         if s["context"] in IGNORED_STATUSES:
             continue
@@ -179,7 +253,7 @@ def check_blockers(runs, statuses, workflow_runs):
             pending.append(f"status pending: {s['context']}")
         elif s["state"] != "success":
             hard.append(f"status {s['state']}: {s['context']}")
-    return hard, pending
+    return hard, pending, founder
 
 
 def codex_blockers(p, statuses):
@@ -235,9 +309,12 @@ def evaluate(p, runs, statuses, want_head=None, *, workflow_runs):
         pending.append(f"release receipt on head {sha[:8]} changed between reads "
                        f"(status list {in_list or 'none'}, combined {in_combined or 'none'}); reading again")
     others = [s for s in statuses if s["context"] != RECEIPT_CONTEXT]
-    check_hard, check_pending = check_blockers(runs, others, workflow_runs)
+    check_hard, check_pending, founder = classify_checks(runs, others, workflow_runs,
+                                                         p.get("founderSteps") or frozenset())
     hard += check_hard
     pending += check_pending
+    # Never ready while a founder step is red; pending, not hard, so a waiter keeps waiting on the rest.
+    pending += [FOUNDER_STEP + f for f in founder]
     codex_hard, codex_pending = codex_blockers(p, statuses)
     hard += codex_hard
     pending += codex_pending
@@ -303,7 +380,8 @@ def main():
         except UNREADABLE as e:  # judging the answer is inside the try: a wrong shape is unreadable
             print(f"PR_MERGE_UNREADABLE {a.repo}#{a.pr}: {type(e).__name__}: {e}")
             return 2
-        if hard or not pending or time.time() >= deadline:
+        # Only founder steps left: CI has nothing more to say, so waiting longer cannot change the answer.
+        if hard or all(b.startswith(FOUNDER_STEP) for b in pending) or time.time() >= deadline:
             break
         time.sleep(30)
     head = p["headRefOid"][:8]

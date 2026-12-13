@@ -15,6 +15,7 @@ Nothing is executed. The files hold no real credential: the live-looking value i
 import json
 import os
 import secrets
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -50,6 +51,7 @@ with open(CRED, "w") as fh:  # made at run time, never printed
     fh.write("API_" + "TOKEN=" + secrets.token_urlsafe(24) + "\n")
 
 BLOCK, PERMIT = 2, 0
+q = shlex.quote   # every path in a command is quoted: the review folder's name holds spaces
 CAP = "glob matches"          # the cap's own words
 ENVWORDS = "whole process environment"
 

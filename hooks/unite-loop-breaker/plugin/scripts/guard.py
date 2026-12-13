@@ -473,6 +473,18 @@ def mode_session_start(d, data):
                                 "additionalContext": "\n".join(lines)}})
 
 
+def _without_single_quoted(cmd):
+    """`cmd` with each '...' span emptied, because bash runs nothing inside single quotes.
+
+    The estate gate removes single-quoted text before it looks for a substitution, so a code span
+    in a commit message passes it (UNI-3584). Done only for the plain shape: no double quote, no
+    backslash and balanced single quotes. Any other shape is returned whole, so the check there
+    is the broader one it always was."""
+    if '"' in cmd or "\\" in cmd or cmd.count("'") % 2:
+        return cmd
+    return re.sub(r"'[^']*'", "''", cmd)
+
+
 def mode_pre_bash(d, data):
     ti = data.get("tool_input") or {}
     cmd = ti.get("command") or ""
@@ -482,7 +494,7 @@ def mode_pre_bash(d, data):
     session = data.get("session_id") or ""
 
     # Known-bad shape: shell substitution around git/gh. The estate gate rejects this.
-    if re.search(r"(\$\(|`)", cmd) and re.search(r"\b(git|gh)\b", cmd):
+    if re.search(r"(\$\(|`)", _without_single_quoted(cmd)) and re.search(r"\b(git|gh)\b", cmd):
         out({"hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",

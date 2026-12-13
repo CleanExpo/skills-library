@@ -1,0 +1,92 @@
+"""The loop-breaker denies shell substitution around git/gh, but not text a shell never runs (UNI-3584).
+
+`git commit -m 'fix the `x` helper'` was denied with "Shell substitution around a git/gh command is
+rejected by the estate release gate". The estate gate does not reject it: pr_release_gate removes
+single-quoted text before it looks for a substitution, because bash runs nothing inside single
+quotes. The loop-breaker's check was broader than the gate it predicts, so it refused a routine
+commit that the gate lets through.
+
+The fix tests the command with single-quoted spans removed, and only when the command holds no
+double quote and no backslash and its single quotes balance. Any other shape is judged on the whole
+text as before. The DENY rows are the controls: each must stay denied, by the substitution reason
+and not by some other rule.
+
+Every case runs guard.py as a process with HOME, USERPROFILE and CLAUDE_PLUGIN_DATA in a temporary
+folder, so no real ledger is read or written. UNITE_GUARD_PY selects another guard.py.
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "lib"))
+from hook_entry import home_env  # noqa: E402
+
+GUARD = Path(os.environ.get("UNITE_GUARD_PY") or HERE / "plugin" / "scripts" / "guard.py")
+REASON = "Shell substitution around a git/gh command"
+BT = chr(96)   # a backtick, kept out of this file's own command lines
+
+PERMIT = [
+    "git commit -m 'fix the " + BT + "x" + BT + " helper'",
+    "git commit -m 'use $(cmd) in the docs'",
+    "git status",
+]
+DENY = [
+    'git commit -m "$(date)"',
+    'git commit -m "' + BT + "date" + BT + '"',
+    "git log $(git rev-parse HEAD)",
+    "gh pr view " + BT + "echo 1" + BT,
+    "git commit -m 'x $(date)",                       # unbalanced single quote: judged whole
+    "git commit -m 'x' \"$(date)\"",                  # a double quote: judged whole
+    "git commit -m \"it's $(date)\"",                 # a single quote inside double quotes
+    "git commit -m 'ok' && git push $(echo origin)",  # real substitution beside quoted text
+    "git commit -m 'ok' && git push " + BT + "echo origin" + BT,
+    "git commit -m \\'a\\' $(date)",                  # a backslash: judged whole
+]
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name)
+        self.folder = self.home / ".claude" / "plugins" / "data" / "unite-loop-breaker-unite-group"
+        self.folder.mkdir(parents=True)
+
+    def pre_bash(self, command):
+        env = dict(os.environ, CLAUDE_PLUGIN_DATA=str(self.folder), **home_env(self.home))
+        return subprocess.run(
+            [sys.executable, "-B", str(GUARD), "pre-bash"], env=env, capture_output=True, text=True,
+            encoding="utf-8", timeout=60,
+            input=json.dumps({"session_id": "s", "cwd": "/work/repo", "tool_name": "Bash",
+                              "tool_input": {"command": command}})).stdout
+
+    def test_text_a_shell_never_runs_is_not_denied(self):
+        for command in PERMIT:
+            with self.subTest(command=command):
+                self.assertNotIn('"deny"', self.pre_bash(command))
+
+    def test_every_permitted_command_is_one_the_estate_gate_also_lets_through(self):
+        """The loop-breaker predicts the estate gate; it must never be the wider of the two."""
+        sys.path.insert(0, str(HERE.parents[1] / "skills" / "pr-release-gate" / "scripts"))
+        import pr_release_gate
+        for command in PERMIT:
+            with self.subTest(command=command):
+                self.assertFalse(pr_release_gate.substitution_near_git(command))
+
+    def test_a_substitution_that_runs_is_still_denied_for_the_substitution(self):
+        for command in DENY:
+            with self.subTest(command=command):
+                out = self.pre_bash(command)
+                self.assertIn('"deny"', out)
+                self.assertIn(REASON, out)
+
+
+if __name__ == "__main__":
+    unittest.main()

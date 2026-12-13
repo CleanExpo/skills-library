@@ -28,17 +28,15 @@ on:
         description: skills-library ref whose scripts decide
         type: string
         default: main
-      runs-on:
-        description: runner label (the caller's usual runner)
-        type: string
-        default: ubuntu-latest
 
 permissions:
   contents: read
 
 jobs:
   decide:
-    runs-on: ${{ inputs.runs-on }}
+    # Always GitHub's own runner, never one a caller names (UNI-3909, Phill 13/12/2026): a
+    # pull_request_target event from a public caller must not be able to reach our machines.
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read

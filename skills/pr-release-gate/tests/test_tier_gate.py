@@ -393,5 +393,20 @@ class Run(unittest.TestCase):
         gh.assert_not_called()
 
 
+class RunnerIsGitHubHosted(unittest.TestCase):
+    """UNI-3909, Phill 13/12/2026 "Yes, both": the reusable tier gate always runs on GitHub's own
+    runner. A caller chose the runner through a `runs-on` input on d63e4749, so a public caller's
+    pull_request_target event could put this job on one of our machines, and the fork-runner
+    guard (test_fork_runner_guard.py) refused the workflow."""
+
+    def test_the_decide_job_runs_on_ubuntu_latest_and_no_caller_can_change_it(self):
+        import yaml
+        wf = yaml.safe_load((ROOT.parents[1] / ".github/workflows/tier-gate-reusable.yml")
+                            .read_text(encoding="utf-8"))
+        call = (wf.get(True) or wf.get("on"))["workflow_call"]
+        self.assertNotIn("runs-on", call.get("inputs") or {})
+        self.assertEqual(wf["jobs"]["decide"]["runs-on"], "ubuntu-latest")
+
+
 if __name__ == "__main__":
     unittest.main()

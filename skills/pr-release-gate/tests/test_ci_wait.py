@@ -59,8 +59,11 @@ class FakeGh:
     request for any other id or page fails the test, so a reader that asks for the wrong run or the
     wrong page is caught instead of being handed a plausible answer."""
 
-    def __init__(self, notes_by=None, **queues):
+    def __init__(self, notes_by=None, files=None, **queues):
         self.queues = {k: list(v) for k, v in queues.items()}
+        # The declared workflow file on the default branch ("base") and at the head ("head").
+        self.files = dict(files or {})
+        self.file_reads = []
         self.notes_by = dict(notes_by or {})
         self.notes_read = []  # (check-run id, page) in request order
         self.calls = []
@@ -73,7 +76,8 @@ class FakeGh:
         for key, frag in (("annotations", "/annotations?"), ("rate", "rate_limit"), ("checks", "/check-runs"),
                           ("status", "/status"),
                           ("workflows", "/actions/runs"),
-                          ("founder", "/contents/.github/pr-release-gate-founder-steps")):
+                          ("founder", "/contents/.github/pr-release-gate-founder-steps"),
+                          ("workflowfile", "/contents/.github/workflows/")):
             if frag in path:
                 return key
         raise AssertionError("unexpected gh call: %r" % (args,))
@@ -84,6 +88,15 @@ class FakeGh:
         self.calls.append(k)
         if k == "founder" and k not in self.queues:  # no declaration: the answer almost every repository gives
             return (1, "", "gh: Not Found (HTTP 404)")
+        if k == "workflowfile":
+            m = re.fullmatch(r"repos/%s/contents/([^?]+)(\?ref=(.*))?" % REPO, args[1])
+            assert m and m.group(1) == WORKFLOW_FILE and len(args) == 2, "unexpected file read: %r" % (args,)
+            assert m.group(3) in (None, SHA), "the head copy is read at the exact head: %r" % (args,)
+            which = "head" if m.group(3) else "base"
+            if which not in self.files:
+                raise AssertionError("workflow file %s copy was not served: %r" % (which, args))
+            self.file_reads.append(which)
+            return self.files[which]
         if k == "annotations":
             m = re.fullmatch(r"repos/%s/check-runs/([0-9]+)/annotations\?per_page=100&page=([0-9]+)" % REPO, args[1])
             assert m and len(args) == 2, "unexpected annotations request: %r" % (args,)
@@ -473,6 +486,8 @@ MARKER = "Founder step: migration not applied on production"
 OLD_TITLE = "Migration not applied on production"
 MIGRATION = "Migration applied on production"
 DECLARED = ("Migration merge gate", MIGRATION, MARKER)
+WORKFLOW_FILE = ".github/workflows/migration-merge-gate.yml"
+BLOB = "b" * 40
 FOUNDER_PATH = "repos/owner/repo/contents/.github/pr-release-gate-founder-steps.json"
 
 
@@ -491,7 +506,13 @@ def only_the_designed_red():
 def marked(runs, titles=frozenset({MARKER})):
     """Copies of the runs with the annotation titles read_founder_markers attaches to the declared check,
     for tests that call judge or classify_checks directly, without the fake."""
-    return [dict(r, annotation_titles=titles) if r["name"] == MIGRATION else r for r in runs]
+    return [dict(r, annotation_titles=titles, workflow_pinned=True) if r["name"] == MIGRATION else r
+            for r in runs]
+
+
+def blob(sha=BLOB):
+    """The contents-API answer for the workflow file: GitHub names its blob in `sha`."""
+    return ok({"type": "file", "encoding": "base64", "path": WORKFLOW_FILE, "sha": sha, "content": ""})
 
 
 def notes(*titles):
@@ -512,7 +533,7 @@ def declaration(*steps):
     return ok({"type": "file", "encoding": "base64", "content": base64.b64encode(json.dumps(doc).encode()).decode()})
 
 
-def founder_fake(runs, sts, wf, founder=None, checks_queue=None, notes_queue=None, notes_by=None):
+def founder_fake(runs, sts, wf, founder=None, checks_queue=None, notes_queue=None, notes_by=None, files=None):
     """notes_queue gives each declared-name run (with an id) the same pages: page n is notes_queue[n-1].
     notes_by, when given, is served as it is: {(check-run id, page): answer}."""
     q = dict(rate=[allowance()], checks=checks_queue or [checks(runs)], status=[statuses(sts)],
@@ -523,7 +544,9 @@ def founder_fake(runs, sts, wf, founder=None, checks_queue=None, notes_queue=Non
         pages = notes_queue or [DESIGNED_NOTES]
         notes_by = {(r["id"], n): answer for r in runs if r["name"] == MIGRATION and "id" in r
                     for n, answer in enumerate(pages, 1)}
-    return FakeGh(notes_by=notes_by, **q)
+    if files is None:  # by default the PR leaves the declared workflow file as the default branch has it
+        files = {"base": blob(), "head": blob()}
+    return FakeGh(notes_by=notes_by, files=files, **q)
 
 
 class FounderStepTests(unittest.TestCase):
@@ -895,6 +918,45 @@ class PublicationErrorStrictReaderGuard(unittest.TestCase):
 def with_output(runs, **output):
     """Copies of the runs with the declared check's `output` (its annotation count) replaced."""
     return [dict(r, output=output) if r["name"] == MIGRATION else r for r in runs]
+
+
+class WorkflowPinGuards(unittest.TestCase):
+    """RA-9118. GitHub runs the head's copy of a workflow on pull_request, so the marker counts only
+    when the declared workflow file is the same blob on the default branch and at the head."""
+
+    def run_with(self, files):
+        fake = founder_fake(*only_the_designed_red(), founder=declaration(DECLARED), files=files)
+        return (*go(fake, "--require", "Unit Tests"), fake)
+
+    def test_an_unchanged_workflow_file_is_founder_step(self):  # positive control
+        code, out, fake = self.run_with({"base": blob(), "head": blob()})
+        self.assertEqual(code, 4, out)
+        self.assertEqual(sorted(set(fake.file_reads)), ["base", "head"])
+
+    def test_a_head_that_changes_the_workflow_file_is_failed(self):
+        code, out, fake = self.run_with({"base": blob(), "head": blob("c" * 40)})
+        self.assertEqual(code, 1, out)
+        self.assertTrue(out.startswith("CI_WAIT_FAILED"), out)
+        self.assertIn(f"check failure: {MIGRATION}", out)
+        self.assertNotIn("founder step", out)
+        self.assertNotIn("annotations", fake.calls, "a changed workflow's annotations prove nothing")
+
+    def test_a_workflow_file_missing_on_the_default_branch_is_failed(self):
+        code, out, _ = self.run_with({"base": (1, "", "gh: Not Found (HTTP 404)"), "head": blob()})
+        self.assertEqual(code, 1, out)
+        self.assertTrue(out.startswith("CI_WAIT_FAILED"), out)
+        self.assertNotIn("founder step", out)
+
+    def test_an_unreadable_workflow_file_is_unknown(self):
+        code, out, _ = self.run_with({"base": blob(), "head": (1, "", "gh: Bad Gateway (HTTP 502)")})
+        self.assertTrue(out.startswith("CI_WAIT_UNKNOWN"), out)
+        self.assertNotIn("CI_WAIT_FOUNDER_STEP", out)
+
+    def test_marker_titles_without_a_pinned_workflow_are_not_excused(self):
+        runs, sts, wf = only_the_designed_red()
+        runs = [dict(r, annotation_titles=frozenset({MARKER})) if r["name"] == MIGRATION else r for r in runs]
+        verdict, reasons = ci_wait.judge(runs, sts, wf, ["Unit Tests"], frozenset({DECLARED}))
+        self.assertEqual(verdict, "FAILED", reasons)
 
 
 class MarkerEvidenceGuards(unittest.TestCase):

@@ -78,12 +78,73 @@ class ProvisionEnvironment(unittest.TestCase):
         self.assertNotIn("NODE_ENV", env)
 
 
-# Calls that open a file in text mode unless the mode says "b", and the position of the mode
-# argument. The temporary-file forms are binary unless a text mode is given; open() and
-# fdopen() are text unless it says "b".
-TEXT_BY_DEFAULT = {"open": 1, "fdopen": 1}
-BINARY_BY_DEFAULT = {"NamedTemporaryFile": 0, "TemporaryFile": 0, "SpooledTemporaryFile": 1}
-NOT_FILES = ("os", "webbrowser", "tarfile", "zipfile", "gzip")
+# Every API that opens a text stream, by signature. Resolved per call, never guessed from a name:
+#   mode:     position of the `mode` argument (None: the call is always text)
+#   default:  "text" or "binary" when no mode is given
+#   text_if:  a constant mode is text when it contains none of these letters ("b"), or only when it
+#             contains this one ("t": the compressed-file openers are binary unless "t" is named)
+#   enc:      position of the `encoding` argument
+# A mode that is not a constant is ambiguous and counted as text: name the encoding or use a constant.
+# `encoding=None` and a missing encoding are the same thing: the locale's.
+SPECS = {
+    "open":                  dict(mode=1, default="text", enc=3),     # builtins and io
+    "path.open":             dict(mode=0, default="text", enc=2),     # a bound Path.open
+    "fdopen":                dict(mode=1, default="text", enc=3),
+    "NamedTemporaryFile":    dict(mode=0, default="binary", enc=2),
+    "TemporaryFile":         dict(mode=0, default="binary", enc=2),
+    "SpooledTemporaryFile":  dict(mode=1, default="binary", enc=3),
+    "gzip.open":             dict(mode=1, default="binary", enc=3, text_if="t"),
+    "bz2.open":              dict(mode=1, default="binary", enc=3, text_if="t"),
+    "lzma.open":             dict(mode=1, default="binary", enc=3, text_if="t"),
+    "TextIOWrapper":         dict(mode=None, default="text", enc=1),
+    "read_text":             dict(mode=None, default="text", enc=0),
+    "write_text":            dict(mode=None, default="text", enc=1),
+}
+NOT_TEXT_OPENERS = ("os", "webbrowser", "tarfile", "zipfile", "codecs", "Image")
+
+
+def spec_for(func: ast.expr):
+    """The SPECS row for a call's function, or None when the call opens no text stream."""
+    if isinstance(func, ast.Name):
+        return SPECS.get(func.id)
+    if not isinstance(func, ast.Attribute):
+        return None
+    receiver = ast.unparse(func.value)
+    if func.attr == "open":
+        if receiver in NOT_TEXT_OPENERS:
+            return None
+        if receiver in ("gzip", "bz2", "lzma"):
+            return SPECS[f"{receiver}.open"]
+        return SPECS["open"] if receiver in ("io", "builtins") else SPECS["path.open"]
+    return SPECS.get(func.attr)
+
+
+def names_encoding(node: ast.Call, spec: dict) -> bool:
+    for keyword in node.keywords:
+        if keyword.arg == "encoding":
+            return not (isinstance(keyword.value, ast.Constant) and keyword.value.value is None)
+    if len(node.args) > spec["enc"]:
+        arg = node.args[spec["enc"]]
+        return not (isinstance(arg, ast.Constant) and arg.value is None)
+    return False
+
+
+def is_text(node: ast.Call, spec: dict) -> bool:
+    index, mode = spec["mode"], None
+    if index is None:
+        return True
+    given = node.args[index] if len(node.args) > index else None
+    for keyword in node.keywords:
+        if keyword.arg == "mode":
+            given = keyword.value
+    if given is None:
+        return spec["default"] == "text"
+    if not (isinstance(given, ast.Constant) and isinstance(given.value, str)):
+        return True  # ambiguous: counted as text
+    mode = given.value
+    if "text_if" in spec:
+        return spec["text_if"] in mode
+    return "b" not in mode
 
 
 def text_io_without_encoding(path: Path) -> list[str]:
@@ -93,50 +154,34 @@ def text_io_without_encoding(path: Path) -> list[str]:
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
-        func = node.func
-        name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
-        receiver = ast.unparse(func.value) if isinstance(func, ast.Attribute) else ""
-        if name in ("read_text", "write_text"):
-            text_mode = True
-        elif name in TEXT_BY_DEFAULT or name in BINARY_BY_DEFAULT:
-            if name == "open" and receiver in NOT_FILES:
-                continue
-            index = TEXT_BY_DEFAULT.get(name, BINARY_BY_DEFAULT.get(name))
-            if name == "open" and receiver:  # path.open(mode): the receiver is the file
-                index = 0
-            mode = None
-            if len(node.args) > index and isinstance(node.args[index], ast.Constant):
-                mode = node.args[index].value
-            for keyword in node.keywords:
-                if keyword.arg == "mode" and isinstance(keyword.value, ast.Constant):
-                    mode = keyword.value.value
-            if name in BINARY_BY_DEFAULT:
-                text_mode = isinstance(mode, str) and "b" not in mode
-            else:
-                text_mode = not (isinstance(mode, str) and "b" in mode)
-        else:
-            continue
-        if text_mode and "encoding" not in {k.arg for k in node.keywords}:
+        spec = spec_for(node.func)
+        if spec and is_text(node, spec) and not names_encoding(node, spec):
             found.append(f"{path.name}:{node.lineno} {ast.unparse(node)[:80]}")
     return found
 
 
 class EncodingIsNamed(unittest.TestCase):
     def test_detector_sees_the_bare_forms(self):
-        """Positive control: the scan finds each bare form, and passes the named and binary ones."""
+        """Positive control: each bare form on a line below is found; the named and binary ones are not."""
+        lines = [
+            ("p.read_text()", True), ("p.write_text('x')", True), ("open('f')", True),
+            ("open('f', 'w')", True), ("p.open('a')", True), ("p.read_text(encoding='utf-8')", False),
+            ("open('f', 'rb')", False), ("os.open('f', 0)", False), ("p.read_text(errors='replace')", True),
+            ("os.fdopen(fd)", True), ("os.fdopen(fd, 'wb')", False), ("tempfile.NamedTemporaryFile('w')", True),
+            ("tempfile.NamedTemporaryFile()", False),
+            ("tempfile.NamedTemporaryFile(mode='w+', suffix='.sh')", True),
+            ("tempfile.NamedTemporaryFile('w', encoding='utf-8')", False),
+            ("open('f', encoding=None)", True), ("p.read_text(encoding='cp1252')", False),
+            ("open('f', 'r', -1, 'utf-8')", False), ("io.open('brief.md', 'r')", True),
+            ("io.open('input', 'rb')", False), ("gzip.open('f', 'rt')", True), ("gzip.open('f')", False),
+            ("io.TextIOWrapper(raw)", True), ("io.TextIOWrapper(raw, 'utf-8')", False),
+            ("tempfile.NamedTemporaryFile(mode=m)", True), ("p.write_text('x', 'utf-8')", False),
+        ]
         with tempfile.TemporaryDirectory() as tmp:
             sample = Path(tmp) / "sample.py"
-            sample.write_text(
-                "p.read_text()\np.write_text('x')\nopen('f')\nopen('f', 'w')\np.open('a')\n"
-                "p.read_text(encoding='utf-8')\nopen('f', 'rb')\nos.open('f', 0)\n"
-                "p.read_text(errors='replace')\n"
-                "os.fdopen(fd)\nos.fdopen(fd, 'wb')\ntempfile.NamedTemporaryFile('w')\n"
-                "tempfile.NamedTemporaryFile()\ntempfile.NamedTemporaryFile(mode='w+', suffix='.sh')\n"
-                "tempfile.NamedTemporaryFile('w', encoding='utf-8')\n", encoding="utf-8")
-            self.assertEqual([line.split(" ")[0] for line in text_io_without_encoding(sample)],
-                             ["sample.py:1", "sample.py:2", "sample.py:3", "sample.py:4",
-                              "sample.py:5", "sample.py:9", "sample.py:10", "sample.py:12",
-                              "sample.py:14"])
+            sample.write_text("\n".join(source for source, _ in lines) + "\n", encoding="utf-8")
+            found = [int(hit.split(" ")[0].split(":")[1]) for hit in text_io_without_encoding(sample)]
+        self.assertEqual(found, [n for n, (_, bare) in enumerate(lines, 1) if bare])
 
     def test_every_gate_script_names_its_text_encoding(self):
         scripts = sorted(SCRIPTS.glob("*.py")) + sorted((ROOT / "install").glob("*.py"))

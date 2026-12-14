@@ -2576,41 +2576,132 @@ def _stamp_report(out: Path, fields: dict) -> str | None:
     return None
 
 
-def run_static_precheck(workdir: Path, head: str, commands: list[str],
-                        skip: str | None) -> tuple[dict, str | None]:
-    """UNI-3540: the receipt's own lint and type-check, before any lane is spent.
+def _static_commands(root: Path, commands: list[str],
+                     skip: str | None) -> tuple[dict, list[str], str | None]:
+    """(stamp, commands to run, refusal) for the lint/type-check step. Runs nothing.
 
-    Returns (what to stamp into the report, refusal or None). The work is
-    pr_release_gate.static_precheck -- `issue`'s provision + run path -- imported here, not
-    copied. A worktree with no package.json and no --static-check proceeds, and says that
-    nothing was checked; one with a package.json that declares neither script refuses until
-    the caller names the commands or records a reason to skip."""
+    A worktree with no package.json and no --static-check proceeds, and says that nothing was
+    checked; one with a package.json that declares neither script refuses until the caller
+    names the commands or records a reason to skip."""
+    import pr_release_gate as gate  # here, not at the top: pr_release_gate is the larger module
     if skip is not None:
         print(f"[static precheck] skipped: {skip.strip()}", flush=True)
-        return {"skipped": skip.strip()}, None
-    import pr_release_gate as gate  # here, not at the top: pr_release_gate is the larger module
-    root = gate.provision_root(str(workdir))
+        return {"skipped": skip.strip()}, [], None
     try:
         found = list(commands) or gate.static_check_commands(root)
     except (ValueError, OSError) as exc:
-        return {}, str(exc)
+        return {}, [], str(exc)
     if found is None:
         note = (f"no package.json at {root} and no --static-check given, so no lint or "
                 "type-check was run before this review")
         print(f"[static precheck] not applicable: {note}", flush=True)
-        return {"not_applicable": note}, None
+        return {"not_applicable": note}, [], None
     if not found:
-        return {}, (f"{root / 'package.json'} declares no type-check, typecheck or lint script. "
-                    "Pass the commands you will give `issue --test`, e.g. --static-check "
-                    "'corepack pnpm@9.15.0 --dir apps/web run lint', or --skip-static-check "
-                    "\"<reason>\" (written into the report)")
-    print(f"[static precheck] {head[:12]}: {', '.join(found)} (no lane runs until these pass)",
+        return {}, [], (f"{root / 'package.json'} declares no type-check, typecheck or lint "
+                        "script. Pass the commands you will give `issue --test`, e.g. "
+                        "--static-check 'corepack pnpm@9.15.0 --dir apps/web run lint', or "
+                        "--skip-static-check \"<reason>\" (written into the report)")
+    return {"commands": found}, found, None
+
+
+def _test_command(root: Path, base: str, head: str,
+                  tests: dict) -> tuple[dict, str | None, str | None]:
+    """(stamp, command to run, refusal) for the test step. Runs nothing but git reads.
+
+    The command is the one `issue --affected-tests` records, built by `issue`'s own
+    pr_release_gate.affected_tests_command (affected_tests.py run, with its heavy-lock
+    handling), never a copy of it, so a review start and the receipt decide the same set."""
+    import pr_release_gate as gate
+    skip = tests.get("skip")
+    if skip is not None:
+        print(f"[test precheck] skipped: {skip.strip()}", flush=True)
+        return {"skipped": skip.strip()}, None, None
+    if not tests.get("heavy_lock"):
+        return {}, None, (
+            "no --heavy-lock given, so the tests this change can affect cannot run before "
+            "the review. Pass the same --heavy-lock (and --full-command, if any) you will give "
+            "`issue --affected-tests`, or --skip-tests \"<reason>\" (written into the report)")
+    ns = argparse.Namespace(heavy_lock=tests["heavy_lock"],
+                            full_command=tests.get("full_command"),
+                            lock_timeout=tests.get("lock_timeout", 14400.0))
+    try:
+        command = gate.affected_tests_command(ns, root, base, head)
+    except (ValueError, RuntimeError, OSError) as exc:
+        return {}, None, str(exc)
+    decided = getattr(ns, "_affected_plan", None) or {}
+    return {"command": command, "mode": decided.get("mode"), "reason": decided.get("reason"),
+            "files": decided.get("files") or []}, command, None
+
+
+def run_review_prechecks(workdir: Path, base: str, head: str, commands: list[str],
+                         skip: str | None, tests: dict | None) -> tuple[dict, dict, str | None]:
+    """UNI-3540 and UNI-4023: the receipt's own lint, type-check and affected tests, before
+    any lane is spent. Returns (static stamp, test stamp, refusal or None).
+
+    The run is pr_release_gate.static_precheck -- `issue`'s provision + run path -- imported
+    here, not copied, and called ONCE so the worktree is provisioned once: lint and type-check
+    first (cheap), then the affected-test command. `tests` None means no test step was asked
+    for (run_static_precheck); {"skip": reason} records a skip; otherwise it carries
+    heavy_lock, full_command and lock_timeout, the strings `issue` takes."""
+    import pr_release_gate as gate
+    root = gate.provision_root(str(workdir))
+    static, found, refusal = _static_commands(root, commands, skip)
+    if refusal:
+        return {}, {}, refusal
+    test_stamp: dict = {}
+    if tests is not None:
+        test_stamp, test_cmd, refusal = _test_command(root, base, head, tests)
+        if refusal:
+            return {}, {}, refusal
+        if test_cmd:
+            found = [*found, test_cmd]
+    if not found:
+        return static, test_stamp, None
+    print(f"[precheck] {head[:12]}: {', '.join(found)} (no lane runs until these pass)",
           flush=True)
     try:
         gate.static_precheck(root, head, found)
     except (ValueError, RuntimeError, OSError) as exc:
-        return {}, str(exc)
-    return {"commands": found, "head_sha": head}, None
+        return {}, {}, str(exc)
+    if "commands" in static:
+        static["head_sha"] = head
+    if "command" in test_stamp:
+        test_stamp["head_sha"] = head
+    return static, test_stamp, None
+
+
+def run_static_precheck(workdir: Path, head: str, commands: list[str],
+                        skip: str | None) -> tuple[dict, str | None]:
+    """The lint/type-check step alone: run_review_prechecks with no test step."""
+    static, _tests, refusal = run_review_prechecks(workdir, "", head, commands, skip, None)
+    return static, refusal
+
+
+def add_test_precheck_args(ap: argparse.ArgumentParser) -> None:
+    """The test-step options, shared by this runner and discovery_sweep.py."""
+    ap.add_argument("--heavy-lock", metavar="PATH",
+                    help="the repo's heavy-lock file, the string you will give `issue "
+                         "--heavy-lock`: the tests this change can affect run before any lane "
+                         "(affected_tests.py run; a full-suite fallback holds this lock)")
+    ap.add_argument("--full-command", metavar="CMD",
+                    help="the repository's full-suite command, as given to `issue "
+                         "--full-command`")
+    ap.add_argument("--lock-timeout", type=float, default=14400.0,
+                    help="seconds to wait for --heavy-lock before refusing")
+    ap.add_argument("--skip-tests", metavar="REASON",
+                    help="run no tests before the lanes; the reason is recorded in the report")
+
+
+def tests_spec(ap: argparse.ArgumentParser, args: argparse.Namespace) -> dict:
+    """Validate the test-step options; the `tests` argument of run_review_prechecks."""
+    if args.skip_tests is not None:
+        if not args.skip_tests.strip():
+            ap.error("--skip-tests needs a non-empty reason")
+        if args.heavy_lock or args.full_command:
+            ap.error("--skip-tests cannot be combined with --heavy-lock or --full-command")
+        return {"skip": args.skip_tests}
+    return {"heavy_lock": args.heavy_lock, "full_command": args.full_command,
+            "lock_timeout": args.lock_timeout}
 
 
 def main() -> int:
@@ -2651,6 +2742,7 @@ def main() -> int:
     ap.add_argument("--skip-static-check", metavar="REASON",
                     help="run no lint or type-check before the lanes; the reason is recorded "
                          "in the report")
+    add_test_precheck_args(ap)
     args = ap.parse_args()
 
     b2 = args.b2_evidence is not None
@@ -2695,6 +2787,7 @@ def main() -> int:
             ap.error("--skip-static-check needs a non-empty reason")
         if args.static_check:
             ap.error("--skip-static-check and --static-check cannot be combined")
+    tests = tests_spec(ap, args)
 
     problem = brief_problem(args.brief)
     if problem:
@@ -2796,17 +2889,20 @@ def main() -> int:
               "the reason is written into the report.")
         return 3
 
-    # UNI-3540: last of the refusals, because it is the only one that takes minutes; first
-    # before the lanes, because they take far longer and `issue` would refuse this head anyway.
-    precheck, refusal = run_static_precheck(workdir, args.head, args.static_check,
-                                            args.skip_static_check)
+    # UNI-3540 / UNI-4023: last of the refusals, because it is the only one that takes
+    # minutes; first before the lanes, because they take far longer and `issue` would refuse
+    # this head anyway. Lint, type-check AND the affected tests: on 14/12/2026 Unite-Group
+    # PR 1485 spent a Codex verdict round on a head whose own legal-parity test was red.
+    precheck, test_precheck, refusal = run_review_prechecks(
+        workdir, args.base, args.head, args.static_check, args.skip_static_check, tests)
     if refusal:
-        print("REFUSING TO START: the receipt's own lint/type-check does not pass on this "
-              "head, so no review lane was called.")
+        print("REFUSING TO START: the receipt's own lint, type-check or tests do not pass on "
+              "this head, so no review lane was called.")
         print(f"  {refusal}")
         print("Fix it, commit, and start the review on the new head.")
         return 3
     stamp["static_precheck"] = precheck
+    stamp["test_precheck"] = test_precheck
 
     selected = [(n, f) for n, f in LANES if not args.lane or n in args.lane]
     if b2:

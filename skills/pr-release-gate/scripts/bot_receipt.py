@@ -859,9 +859,12 @@ def _run_gate(repo, local, number, head, branch, title, base, kind) -> tuple[str
             # Each try gets its own folder, so a retry after a later fault starts clean and
             # the earlier try's findings stay for a person to read.
             sweep_dir = work / f"discovery-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}-{uuid.uuid4().hex[:6]}"
+            # The tests this change can affect run before any lane (UNI-4023), under the same
+            # heavy lock `issue --affected-tests` takes below.
             r = step("discovery", [sys.executable, str(DISCOVERY), "--brief", str(brief), "--base", base,
                                    "--head", head, "--repo", str(wt), "--out-dir", str(sweep_dir),
-                                   "--lane", REVIEW_LANE], wt, 4200)
+                                   "--lane", REVIEW_LANE, "--heavy-lock", str(heavy_lock(repo))],
+                     wt, 4200)
             if r.returncode:
                 return "failed", f"discovery sweep: {last_line(r)}"
             try:
@@ -883,7 +886,11 @@ def _run_gate(repo, local, number, head, branch, title, base, kind) -> tuple[str
                 "--skip-discovery", f"bot_receipt: allowlisted {kind} pin-only bump",
                 # Its `issue` binds only check-diff, never lint (UNI-3540).
                 "--skip-static-check",
+                f"bot_receipt: allowlisted {kind} pin-only bump; issue runs check-diff",
+                "--skip-tests",
                 f"bot_receipt: allowlisted {kind} pin-only bump; issue runs check-diff"]
+        if kind == GENERAL:
+            review_cmd += ["--heavy-lock", str(heavy_lock(repo))]
         report.unlink(missing_ok=True)
         r = step("review", review_cmd, wt, 5400 if kind == GENERAL else 3600)
         if r.returncode or not report.is_file():

@@ -89,7 +89,7 @@ class SweepWorktreeTests(unittest.TestCase):
     def _args(self):
         # lane_static_skip is read by newer sweeps; harmless to the older ones
         return Namespace(head=self.head, base=self.head, brief=str(self.root / "b.md"),
-                         timeout=7, lane_static_skip="test")
+                         timeout=7, lane_static_skip="test", lane_test_skip="test")
 
     def _jobs(self, n):
         return [{"id": f"lane{i}", "lane": "codex", "env": {}} for i in range(n)]
@@ -135,7 +135,7 @@ class SweepWorktreeTests(unittest.TestCase):
         brief.write_text("FAILURE-PATH INVENTORY: not applicable - test fixture")
         argv = ["--brief", str(brief), "--base", self.head, "--head", self.head,
                 "--repo", str(self.repo), "--out-dir", str(self.out_dir / "m"),
-                "--timeout", "7"]
+                "--timeout", "7", "--skip-tests", "test fixture: the test step has its own suite (test_review_tests_first)"]
         with patch.object(runner, "LANES", [("codex", None), ("cursor", None)]), \
                 patch.dict(os.environ, {"PR_GATE_DISCOVERY_DIR": str(self.root / "state")}), \
                 patch.object(sweep.subprocess, "run", remove_always_fails), \

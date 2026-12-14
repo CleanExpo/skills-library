@@ -340,6 +340,9 @@ class GeneralAttempt(shared.RealRepoCase):
         self.assertEqual(len(reviews), 1)
         self.assertNotIn("--skip-discovery", reviews[0], "the general lane takes no review shortcut")
         self.assertNotIn("--skip-static-check", reviews[0])
+        self.assertNotIn("--skip-tests", reviews[0])
+        self.assertIn("--heavy-lock", reviews[0], "the review runs the affected tests first")
+        self.assertIn("--heavy-lock", self.sweeps[0], "the sweep runs the affected tests first")
         self.assertEqual(reviews[0][reviews[0].index("--head") + 1], head)
         self.assertEqual([g[0] for g in gates], ["issue", "publish"])
         issue = gates[0]
@@ -357,6 +360,7 @@ class GeneralAttempt(shared.RealRepoCase):
         self.assertEqual(result, "published", why)
         self.assertIn("--skip-discovery", reviews[0])
         self.assertIn("--skip-static-check", reviews[0])
+        self.assertIn("--skip-tests", reviews[0])
         self.assertTrue(any("check-diff" in a for a in gates[0]))
         self.assertNotIn("--affected-tests", gates[0])
         self.assertEqual(self.sweeps, [], "the pin-only lane records its discovery skip instead")

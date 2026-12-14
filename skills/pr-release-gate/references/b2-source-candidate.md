@@ -203,6 +203,34 @@ item were settled by list order. The design rule is now:
 - The checklist is read as a whole: each of the eight ids exactly once, before
   any verdict is read.
 
+Discovery sweep 3 (codex, 14/12/2026, on f99c8f7e) found the same kinds one
+level further in. Each is now closed as a class:
+
+- Meaning of "empty" and "text". Only JSON whitespace is blank, in a stream line
+  and in a hook stream; any other character is decoded and refused unless it is
+  JSON. Text is visible text: at least one character that is not a separator, a
+  control or a format character (a zero-width space is not evidence).
+- Every required inventory and label is present and exact: init lists `skills`
+  and `slash_commands` (both empty); each usage iteration is one `message`; each
+  model entry is labelled `costBasis` `list` and `provider` `firstParty`, the
+  values real subscription runs carry; both usage views list the same models,
+  including the model of every assistant message. Elapsed times, costs and
+  utilisation are never negative.
+- Hooks: a hook id is used once per run; a hook's name is its event or
+  `<event>:<matcher>`; a non-empty answer must approve or give context.
+- Assistant records: each message is one contiguous run of records from one
+  request. A message id never comes back after another, and nothing follows a
+  record that ended its turn.
+- The report rules run for PASS and FAIL alike before the verdict is read:
+  schema 2, no `mutants` anywhere, a `reviewed_at` neither stale nor more than
+  five minutes ahead of this clock, well-formed blocking findings (the fields
+  `accept_verdict.py` requires), warnings only P2 or P3, and the checklist rules
+  (a FAIL may record a FAIL on a desk item).
+- The driver reads the captured stream as bytes, with no newline translation. It
+  refuses an absent or relative evidence path, and an absent output folder, with
+  a reason, not an exception. It publishes a copy of the reviewer's bytes, so
+  the runner stamping the published report never changes the private record.
+
 Controls: `tests/test_b2_review.py` replays the real stream from
 `tests/fixtures/b2_real_stream_20261214.jsonl` (hook records and everything the
 Stop hook caused removed; identifiers, usage and rate-limit numbers made
@@ -211,7 +239,7 @@ report (warnings, checklist evidence and reasons, attack-list answers) replaced
 with short synthetic text). It keeps the event order and types, the report keys,
 verdict, SHAs, coverage list and checklist ids and verdicts, and the code fence.
 It is admitted once the report is bare JSON. The same stream as recorded (fenced) is refused, and each
-rule above has a refusal test that failed on the head before it. 52 deliberate
+rule above has a refusal test that failed on the head before it. 76 deliberate
 weakenings of the driver each import cleanly and turn a named test red. A live run with this
 driver on a throwaway Codex-made commit admitted a real PASS; an earlier one
 admitted a real FAIL.

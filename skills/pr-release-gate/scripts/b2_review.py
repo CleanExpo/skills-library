@@ -12,7 +12,9 @@ import os
 from pathlib import Path
 import signal
 import subprocess
+import unicodedata
 import uuid
+from datetime import datetime, timedelta, timezone
 
 
 def _pairs(items):
@@ -52,10 +54,13 @@ def evidence_problem(evidence, base, head):
                     or not isinstance(item.get("argv"), list) or not item["argv"]
                     or not all(isinstance(v, str) and v for v in item["argv"])):
                 return "invalid deterministic evidence command/exit"
-            data = Path(item["output"]).read_bytes()
+            output = item["output"]
+            if not isinstance(output, str) or not os.path.isabs(output) or "\0" in output:
+                return "deterministic evidence output is not an absolute path"
+            data = Path(output).read_bytes()
             if not data or hashlib.sha256(data).hexdigest() != item.get("sha256"):
                 return "changed/empty deterministic evidence"
-    except (KeyError, TypeError, AttributeError, OSError):
+    except (KeyError, TypeError, AttributeError, OSError, ValueError):
         return "unreadable deterministic evidence"
     return None
 
@@ -80,16 +85,28 @@ def _is_str(value):
     return isinstance(value, str)
 
 
+# JSON's own whitespace. Anything else in a line or a hook stream is content and is
+# decoded (and refused if it is not JSON), never stripped away as "blank".
+_JSON_WHITESPACE = " \t\n\r"
+
+
+def _is_blank(value):
+    return value.strip(_JSON_WHITESPACE) == ""
+
+
 def _is_text(value):
-    return isinstance(value, str) and bool(value.strip())
+    """Text a reader can see: at least one character that is not a separator, a
+    control or a format character (zero-width space, joiners, marks of direction)."""
+    return isinstance(value, str) and any(unicodedata.category(c)[0] not in "ZC" for c in value)
 
 
 def _is_count(value):
     return type(value) is int and value >= 0
 
 
-def _is_number(value):
-    return type(value) in (int, float)
+def _is_amount(value):
+    """A non-negative finite number: elapsed time, cost, utilisation, thresholds."""
+    return type(value) in (int, float) and value >= 0
 
 
 def _is_bool(value):
@@ -143,13 +160,13 @@ def _schema(fields, required):
 
 
 _RATE_OK = _eq("allowed", "allowed_warning")
-_WINDOW = _schema({"status": _RATE_OK, "utilization": _is_number, "resetsAt": _is_count,
-                   "surpassedThreshold": _is_number}, {"status"})
+_WINDOW = _schema({"status": _RATE_OK, "utilization": _is_amount, "resetsAt": _is_count,
+                   "surpassedThreshold": _is_amount}, {"status"})
 _RATE_INFO = _schema({
-    "status": _RATE_OK, "resetsAt": _is_count, "rateLimitType": _is_str, "utilization": _is_number,
+    "status": _RATE_OK, "resetsAt": _is_count, "rateLimitType": _is_str, "utilization": _is_amount,
     "overageStatus": _is_str, "overageDisabledReason": _is_str,
     # Subscription only: a run that is spending paid extra usage is no verdict.
-    "isUsingOverage": _eq(False), "surpassedThreshold": _is_number,
+    "isUsingOverage": _eq(False), "surpassedThreshold": _is_amount,
     "unifiedWindows": lambda v: isinstance(v, dict) and all(_is_str(k) and _WINDOW(w) for k, w in v.items()),
     "overageEnabled": _is_bool}, {"status", "isUsingOverage"})
 
@@ -164,15 +181,22 @@ _MESSAGE_USAGE = _exact({**_TOKENS, "inference_geo": _is_str, "service_tier": _i
 _RESULT_USAGE = _exact({
     **_TOKENS, "inference_geo": _is_str, "service_tier": _is_str, "speed": _is_str,
     "fallback_credit": _is_none,
-    "iterations": _list_of(_exact({**_TOKENS, "type": _is_str})),
+    "iterations": lambda v: bool(v) and _list_of(_exact({**_TOKENS, "type": _eq("message")}))(v),
     "output_tokens_details": _exact({"thinking_tokens": _is_count}),
     "server_tool_use": _exact({"web_fetch_requests": _eq(0), "web_search_requests": _eq(0)})})
-_MODEL_USAGE = _map_of(_exact({
+_MODEL_ENTRY = _exact({
     "cacheCreationEphemeral1hInputTokens": _is_count, "cacheCreationEphemeral5mInputTokens": _is_count,
-    "cacheCreationInputTokens": _is_count, "cacheReadInputTokens": _is_count, "canonicalModel": _is_str,
-    "contextWindow": _is_count, "costBasis": _is_str, "costUSD": _is_number, "inputTokens": _is_count,
-    "maxOutputTokens": _is_count, "outputTokens": _is_count, "provider": _is_str,
-    "thinkingTokens": _is_count, "webSearchRequests": _eq(0)}))
+    "cacheCreationInputTokens": _is_count, "cacheReadInputTokens": _is_count, "canonicalModel": _is_text,
+    # The labels real subscription runs carry; any other basis or provider is no verdict.
+    "contextWindow": _is_count, "costBasis": _eq("list"), "costUSD": _is_amount, "inputTokens": _is_count,
+    "maxOutputTokens": _is_count, "outputTokens": _is_count, "provider": _eq("firstParty"),
+    "thinkingTokens": _is_count, "webSearchRequests": _eq(0)})
+
+
+def _MODEL_USAGE(value):
+    """Every key a model name. Never empty in an admitted run: admission requires the
+    answering model's own entry in both views (the agreement check after the schemas)."""
+    return isinstance(value, dict) and all(_is_text(k) and _MODEL_ENTRY(v) for k, v in value.items())
 _SUBAGENT_STATS = _exact({
     "by_type": lambda v: v == {} and isinstance(v, dict), "completed": _eq(0), "failed": _eq(0),
     "killed": _exact({"parent": _eq(0), "system": _eq(0), "user": _eq(0)}), "max_depth": _eq(0),
@@ -212,6 +236,13 @@ SAFE_PERMISSION_MODES = ("default", "auto", "plan")
 COMMANDLESS_HOOK_EVENTS = ("SessionStart", "UserPromptSubmit", "Stop")
 _HOOK = {**_ID, "type": _eq("system"), "hook_id": _is_text, "hook_name": _is_text,
          "hook_event": _eq(*COMMANDLESS_HOOK_EVENTS)}
+
+
+def _hook_name_problem(event):
+    """The CLI names a hook "<event>" or "<event>:<matcher>" (observed: "Stop",
+    "SessionStart:startup"). A name for another event is a contradiction."""
+    name, kind = event["hook_name"], event["hook_event"]
+    return None if name == kind or name.startswith(kind + ":") else "hook name contradicts its event"
 _HOOK_REQUIRED = {"type", "subtype", "session_id", "hook_id", "hook_name", "hook_event"}
 _HOOK_STREAMS = {"stdout": _is_str, "stderr": _is_str, "output": _is_str}
 
@@ -242,7 +273,7 @@ _MESSAGE = _schema({
     "stop_reason": lambda v: v is None or _eq("end_turn")(v),
     "stop_sequence": _is_none, "stop_details": _is_none, "container": _is_none,
     "context_management": _is_none, "diagnostics": _is_none, "input_transformations": _empty_list,
-    "model": _is_str, "usage": _MESSAGE_USAGE}, {"id", "type", "role", "content", "stop_reason"})
+    "model": _is_text, "usage": _MESSAGE_USAGE}, {"id", "type", "role", "content", "stop_reason", "model"})
 
 NATIVE_EVENTS = {
     ("system", "hook_started"): (
@@ -271,12 +302,13 @@ NATIVE_EVENTS = {
                                         "product_feedback_disabled", "sandbox_enabled",
                                         "served_by_anthropic", "ultrathink_available",
                                         "ultrathink_typed_raises")}},
-        {"type", "subtype", "session_id", "tools", "mcp_servers", "permissionMode", "apiKeySource"}),
+        {"type", "subtype", "session_id", "tools", "mcp_servers", "permissionMode", "apiKeySource",
+         "skills", "slash_commands"}),
     ("assistant", None): (
         {**_ID, "type": _eq("assistant"), "message": _MESSAGE, "parent_tool_use_id": _is_none,
-         "request_id": _is_str, "timestamp": _is_str, "thinking_display": lambda v: v is None or _is_str(v),
-         "thinking_duration_ms": _is_number},
-        {"type", "session_id", "message", "parent_tool_use_id"}),
+         "request_id": _is_text, "timestamp": _is_str, "thinking_display": lambda v: v is None or _is_str(v),
+         "thinking_duration_ms": _is_amount},
+        {"type", "session_id", "message", "parent_tool_use_id", "request_id"}),
     ("result", "success"): (
         {**_ID, "type": _eq("result"), "subtype": _eq("success"), "is_error": _eq(False),
          "result": _is_str, "permission_denials": _empty_list,
@@ -288,7 +320,7 @@ NATIVE_EVENTS = {
          "credential_expires_at": _is_str, "fast_mode_disabled_reason": _is_str, "fast_mode_state": _is_str,
          "duration_ms": _is_count, "duration_api_ms": _is_count, "first_content_frame_ms": _is_count,
          "time_to_request_ms": _is_count, "ttft_ms": _is_count, "ttft_stream_ms": _is_count,
-         "total_cost_usd": _is_number, "usage": _RESULT_USAGE, "modelUsage": _MODEL_USAGE,
+         "total_cost_usd": _is_amount, "usage": _RESULT_USAGE, "modelUsage": _MODEL_USAGE,
          "model_usage_since_last_result": _MODEL_USAGE, "subagent_stats": _SUBAGENT_STATS},
         # Every value that decides the outcome is required: absent is no verdict, never zero.
         {"type", "subtype", "session_id", "is_error", "result", "permission_denials", "stop_reason",
@@ -305,13 +337,68 @@ _LABEL = {("system", "init"): "native init (tools, MCP, permission mode, auth)",
 def _hook_output_problem(event):
     # Progress can carry output before the completion record. One reader for
     # both stages prevents a later empty success from hiding an earlier denial.
+    # Only JSON whitespace is silence; any other output is decoded and must be an
+    # answer: an approval or context for its own event, never an empty or
+    # metadata-only object.
     for field in ("stdout", "stderr", "output"):
         value = event[field]
-        if value.strip():
-            problem = _record_problem(_json(value), *_hook_answer(event["hook_event"]))
+        if not _is_blank(value):
+            answer = _json(value)
+            problem = _record_problem(answer, *_hook_answer(event["hook_event"]))
+            if problem is None and not ("continue" in answer or "decision" in answer
+                                        or "additionalContext" in answer.get("hookSpecificOutput", {})):
+                problem = "no approval or context"
             if problem:
                 return "hook output is not an explicit approval (permission, decision, continue): " + problem
     return None
+
+
+# A reviewer clock may run a little ahead of this machine's; a timestamp further in the
+# future would stay "fresh" past the 24-hour limit.
+REVIEWED_AT_FUTURE_TOLERANCE = timedelta(minutes=5)
+
+
+def _finding_problem(finding, severities):
+    import accept_verdict
+    if not isinstance(finding, dict) or finding.get("severity") not in severities:
+        return "finding severity is not one of " + "/".join(severities)
+    if not all(_is_text(finding.get(f)) for f in accept_verdict.REQUIRED_FINDING_FIELDS):
+        return "finding lacks " + "/".join(accept_verdict.REQUIRED_FINDING_FIELDS)
+    if not all(any(_is_text(finding.get(n)) for n in pair)
+               for pair in accept_verdict.REQUIRED_FINDING_ALTERNATIVES):
+        return "finding lacks a reproduction or a fix"
+    return None
+
+
+def _report_problem(report, legacy):
+    """Everything a B2 report must satisfy whatever its verdict."""
+    if report.get("schema") != 2 or type(report.get("schema")) is not int:
+        return "B2 requires a schema 2 report"
+    if "mutants" in report:
+        return "commandless mutation execution claim"
+    why = legacy._reviewed_at_problem(report.get("reviewed_at"))
+    if why:
+        return why
+    reviewed = datetime.fromisoformat(report["reviewed_at"].replace("Z", "+00:00"))
+    if reviewed - datetime.now(timezone.utc) > REVIEWED_AT_FUTURE_TOLERANCE:
+        return "reviewed_at is in the future"
+    blocking = report.get("blocking_findings")
+    if type(blocking) is not list:
+        return "blocking_findings missing"
+    if report["verdict"] == "FAIL" and not blocking:
+        return "FAIL without findings is no verdict"
+    for finding in blocking:
+        problem = _finding_problem(finding, ("P0", "P1"))
+        if problem:
+            return "blocking " + problem
+    warnings = report.get("warnings", [])
+    if type(warnings) is not list:
+        return "warnings is not a list"
+    for finding in warnings:
+        # A P0/P1 belongs in blocking_findings: as a warning it contradicts the verdict.
+        if not isinstance(finding, dict) or finding.get("severity") not in ("P2", "P3"):
+            return "a warning is not P2/P3"
+    return _checklist_problem(report, legacy)
 
 
 def _checklist_problem(report, legacy):
@@ -326,7 +413,10 @@ def _checklist_problem(report, legacy):
         return "checklist must answer every known id exactly once"
     for item in items:
         cid = item["id"]
-        allowed = ("PASS", "N/A") if cid in legacy.DESK_CHECKLIST_ITEMS else ("N/A",)
+        # A FAIL report may record a desk item it failed; nothing that needs execution
+        # can be anything but N/A for a reviewer that has no tools.
+        desk = ("PASS", "N/A", "FAIL") if report["verdict"] == "FAIL" else ("PASS", "N/A")
+        allowed = desk if cid in legacy.DESK_CHECKLIST_ITEMS else ("N/A",)
         if "mutants" in item or item.get("verdict") not in allowed or not _is_str(item.get("verdict")):
             return ("commandless mutation execution claim" if cid == "mutation-control"
                     else "commandless execution claim or inexact verdict: " + cid)
@@ -351,7 +441,7 @@ def admit(stream, exit_code, evidence, base, head, session, primary, changed):
         events = []
         # JSON Lines are framed on LF alone (a CR before it is JSON whitespace). str.splitlines
         # would also break on U+2028, U+2029 or U+0085 inside a JSON string, splitting a record.
-        for event in (_json(line) for line in stream.split("\n") if line.strip()):
+        for event in (_json(line) for line in stream.split("\n") if not _is_blank(line)):
             if not isinstance(event, dict) or event.get("session_id") != session:
                 return None, "native event session mismatch"
             key = (event.get("type"), event.get("subtype"))
@@ -370,15 +460,20 @@ def admit(stream, exit_code, evidence, base, head, session, primary, changed):
         # Every record is schema-checked above; below is order and agreement only.
         init, result, assistant = False, None, False
         current_id, current_text = None, None
-        pending = {}
+        current_request, current_ended, closed, models = None, False, set(), set()
+        pending, used = {}, set()
         for index, event in enumerate(events):
             kind, sub = event["type"], event.get("subtype")
             if sub in ("hook_started", "hook_progress", "hook_response"):
                 hook = event["hook_id"]
                 identity = (event["hook_event"], event["hook_name"])
+                problem = _hook_name_problem(event)
+                if problem:
+                    return None, problem
                 if sub == "hook_started":
-                    if hook in pending:
+                    if hook in used:
                         return None, "duplicate hook start"
+                    used.add(hook)
                     pending[hook] = identity
                     continue
                 if pending.get(hook) != identity:
@@ -396,10 +491,21 @@ def admit(stream, exit_code, evidence, base, head, session, primary, changed):
                 if not init or result:
                     return None, "assistant event unavailable or outside own init"
                 message = event["message"]
-                # Each new message starts empty: a later message with no text
-                # leaves nothing to compare, never an earlier message's text.
-                if message["id"] != current_id:
+                # One message is one contiguous run of records from one request. A
+                # message id never comes back after another, and nothing follows a
+                # record that ended its turn. Each new message starts empty: a later
+                # message with no text leaves nothing to compare.
+                if message["id"] == current_id:
+                    if event["request_id"] != current_request or current_ended:
+                        return None, "assistant message fragment from another request or after its end"
+                else:
+                    if message["id"] in closed:
+                        return None, "assistant message id reopened"
+                    closed.add(current_id)
                     current_id, current_text = message["id"], None
+                    current_request, current_ended = event["request_id"], False
+                current_ended = message["stop_reason"] == "end_turn"
+                models.add(message["model"])
                 for block in message["content"]:
                     if block["type"] == "text":
                         current_text = (current_text or "") + block["text"]
@@ -409,6 +515,10 @@ def admit(stream, exit_code, evidence, base, head, session, primary, changed):
                     return None, "missing/duplicate native completion or unfinished hook"
                 if current_text is None or event["result"] != current_text:
                     return None, "final reviewer text missing or differs from the result"
+                # Both usage views account for the same models, including every model that answered.
+                if (set(event["modelUsage"]) != set(event["model_usage_since_last_result"])
+                        or not models <= set(event["modelUsage"])):
+                    return None, "native completion usage does not account for the answering model"
                 result = event
         if result is None or pending:
             return None, "native completion/hook evidence missing"
@@ -425,20 +535,16 @@ def admit(stream, exit_code, evidence, base, head, session, primary, changed):
             return None, "B2 requires verdict mode"
         if report.get("verdict") not in ("PASS", "FAIL") or not _is_str(report.get("verdict")):
             return None, "invalid verdict"
-        if report["verdict"] == "FAIL":
-            if not report.get("blocking_findings"):
-                return None, "FAIL without findings is no verdict"
-        else:
+        # Checked for PASS and FAIL alike, before the verdict is read: a malformed FAIL
+        # would still spend one of the change's review rounds.
+        problem = _report_problem(report, legacy)
+        if problem:
+            return None, problem
+        if report["verdict"] == "PASS":
             if report.get("blocking_findings") != []:
                 return None, "PASS with missing/nonempty findings"
-            problem = _checklist_problem(report, legacy)
-            if problem:
-                return None, problem
             ok, why = legacy._check_schema2_pass(report)
             if not ok:
-                return None, why
-            why = legacy._reviewed_at_problem(report.get("reviewed_at"))
-            if why:
                 return None, why
         coverage = report.get("coverage", {})
         if (not isinstance(coverage, dict) or coverage.get("not_reviewed") != []
@@ -547,7 +653,10 @@ def run(brief, root, out, base, head, evidence_path, primary):
     if out.exists():
         return False, "B2 output already exists"
     run_dir = out.parent / (out.name + ".b2-" + uuid.uuid4().hex)
-    run_dir.mkdir(mode=0o700)
+    try:
+        run_dir.mkdir(mode=0o700)
+    except OSError as exc:
+        return False, "B2 output folder missing or unwritable: " + type(exc).__name__
     session = str(uuid.uuid4())
     env = {k: os.environ[k] for k in ("HOME", "USER", "LOGNAME", "PATH", "LANG", "LC_ALL", "TMPDIR") if k in os.environ}
     try:
@@ -574,19 +683,24 @@ def run(brief, root, out, base, head, evidence_path, primary):
         _identity(root, head)
         if (run_dir / "stderr.txt").read_bytes().strip():
             return False, "B2 stderr requires disposition: no verdict"
-        report, why = admit((run_dir / "events.jsonl").read_text(), proc.returncode, evidence,
+        # Bytes as the CLI wrote them: no newline translation, strict UTF-8.
+        report, why = admit((run_dir / "events.jsonl").read_bytes().decode("utf-8"), proc.returncode, evidence,
                             base, head, session, primary, changed)
         if report is None:
             return False, why
         # The driver writes only the actual reviewer-authored object, never edits a verdict.
-        # Serialised strictly, written and closed in the private run folder, then published
-        # with a hard link, which refuses an existing destination. A failed serialise, write
-        # or close leaves nothing at the output path, and nothing there is ever replaced.
+        # Serialised strictly and written twice in the private run folder: report.json is
+        # kept as the reviewer's own bytes; the second copy is published with a hard link,
+        # which refuses an existing destination, and its private name is then dropped, so
+        # the runner stamping the published file can never change the private record. A
+        # failed serialise, write or close leaves nothing at the output path, and nothing
+        # there is ever replaced.
         data = json.dumps(report, indent=2, allow_nan=False)
-        staged = run_dir / "report.json"
-        with staged.open("x") as target:
-            target.write(data)
-        os.link(staged, out)
+        for name in ("report.json", "publish.json"):
+            with (run_dir / name).open("x") as target:
+                target.write(data)
+        os.link(run_dir / "publish.json", out)
+        (run_dir / "publish.json").unlink()
         return True, why
     except (ValueError, TypeError, AttributeError, OSError, RecursionError, subprocess.TimeoutExpired) as exc:
         return False, "B2 no verdict: " + type(exc).__name__

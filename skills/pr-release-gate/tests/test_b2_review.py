@@ -27,8 +27,8 @@ _TOKENS = {"cache_creation": {"ephemeral_1h_input_tokens": 1000, "ephemeral_5m_i
            "input_tokens": 10, "output_tokens": 100}
 _MODEL = {"cacheCreationEphemeral1hInputTokens": 1000, "cacheCreationEphemeral5mInputTokens": 0,
           "cacheCreationInputTokens": 1000, "cacheReadInputTokens": 0, "canonicalModel": "synthetic-model",
-          "contextWindow": 200000, "costBasis": "subscription", "costUSD": 0.1, "inputTokens": 10,
-          "maxOutputTokens": 32000, "outputTokens": 100, "provider": "synthetic",
+          "contextWindow": 200000, "costBasis": "list", "costUSD": 0.1, "inputTokens": 10,
+          "maxOutputTokens": 32000, "outputTokens": 100, "provider": "firstParty",
           "thinkingTokens": 0, "webSearchRequests": 0}
 RESULT_TELEMETRY = {
     "queued_turn_count": 0, "safety_stops": 0,
@@ -69,12 +69,15 @@ class B2Controls(unittest.TestCase):
                                      for cid in sorted(legacy.CHECKLIST_IDS)]}
         self.events = [
             {"type": "system", "subtype": "init", "session_id": SESSION,
-             "tools": [], "mcp_servers": [], "permissionMode": "default", "apiKeySource": "none"},
-            {"type": "assistant", "session_id": SESSION, "parent_tool_use_id": None,
-             "message": {"id": "msg_prose", "type": "message", "role": "assistant", "stop_reason": "end_turn", "content": [
+             "tools": [], "mcp_servers": [], "permissionMode": "default", "apiKeySource": "none",
+             "skills": [], "slash_commands": []},
+            {"type": "assistant", "session_id": SESSION, "parent_tool_use_id": None, "request_id": "req_prose",
+             "message": {"id": "msg_prose", "type": "message", "role": "assistant", "model": "synthetic-model",
+                         "stop_reason": "end_turn", "content": [
                  {"type": "text", "text": "The quoted example says refused; this is prose."}]}},
-            {"type": "assistant", "session_id": SESSION, "parent_tool_use_id": None,
-             "message": {"id": "msg_final", "type": "message", "role": "assistant", "stop_reason": None, "content": [
+            {"type": "assistant", "session_id": SESSION, "parent_tool_use_id": None, "request_id": "req_final",
+             "message": {"id": "msg_final", "type": "message", "role": "assistant", "model": "synthetic-model",
+                         "stop_reason": None, "content": [
                  {"type": "text", "text": json.dumps(self.report)}]}},
             {"type": "result", "subtype": "success", "session_id": SESSION,
              "is_error": False, "permission_denials": [], "stop_reason": "end_turn",
@@ -681,10 +684,10 @@ class B2Controls(unittest.TestCase):
     def test_hook_identity_is_bound_from_start_to_response(self):
         events = self.session_hook(self.bare())
         for stage in (2, 3):
-            for field, value in (("hook_event", "Stop"), ("hook_name", "Other:synthetic")):
-                with self.subTest(stage=stage, field=field):
+            for change in ({"hook_event": "Stop", "hook_name": "Stop"}, {"hook_name": "SessionStart:other"}):
+                with self.subTest(stage=stage, change=change):
                     changed = copy.deepcopy(events)
-                    changed[stage][field] = value
+                    changed[stage].update(change)
                     self.refuse_real(changed, "matching start")
         for stage in (1, 2, 3):
             for field in ("hook_event", "hook_name"):
@@ -698,9 +701,12 @@ class B2Controls(unittest.TestCase):
         for answer in ({"hookSpecificOutput": {"hookEventName": "PermissionRequest"}},
                        {"hookSpecificOutput": {"hookEventName": "PermissionRequest",
                                                "decision": {"behavior": "allow"}}},
-                       {"hookSpecificOutput": {"hookEventName": "SessionStart", "permissionDecision": "allow"}},
-                       {"hookSpecificOutput": {"hookEventName": "SessionStart", "decision": {"behavior": "allow"}}},
-                       {"hookSpecificOutput": {"hookEventName": "Stop"}},
+                       # Each carries real context, so only the permission key or event name is wrong.
+                       {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "c",
+                                               "permissionDecision": "allow"}},
+                       {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "c",
+                                               "decision": {"behavior": "allow"}}},
+                       {"hookSpecificOutput": {"hookEventName": "Stop", "additionalContext": "c"}},
                        {"hookSpecificOutput": {"additionalContext": "no event name"}}):
             for stage in ("progress", "done"):
                 with self.subTest(answer=answer, stage=stage):
@@ -984,6 +990,288 @@ class B2Controls(unittest.TestCase):
                                            ("id", " blast-radius", "r")):
             with self.subTest(field=field, value=value, reason=reason_value):
                 self.refuse_real(self.set_real_report(self.bare(), padded(field, value, reason_value)))
+
+    # --- UNI-3950 discovery sweep 3: whole classes, one pass ---
+
+    def result_of(self, events):
+        return events[self.index_of(events, "result", "success")]
+
+    def test_init_must_list_empty_skill_and_command_inventories(self):
+        for field in ("skills", "slash_commands"):
+            with self.subTest(missing=field):
+                events = self.bare()
+                del events[self.index_of(events, "system", "init")][field]
+                self.refuse_real(events, "init")
+            with self.subTest(nonempty=field):
+                events = self.bare()
+                events[self.index_of(events, "system", "init")][field] = ["sample"]
+                self.refuse_real(events, "init")
+
+    def test_model_usage_accounts_for_the_answering_model(self):
+        for view in ("modelUsage", "model_usage_since_last_result"):
+            with self.subTest(empty=view):
+                events = self.bare()
+                self.result_of(events)[view] = {}
+                self.refuse_real(events, "completion")
+        events = self.bare()
+        result = self.result_of(events)
+        result["modelUsage"] = {"other-model": result["modelUsage"]["synthetic-model"]}
+        result["model_usage_since_last_result"] = dict(result["modelUsage"])
+        self.refuse_real(events, "answering model")
+        events = self.bare()
+        result = self.result_of(events)
+        result["modelUsage"]["other-model"] = result["modelUsage"]["synthetic-model"]
+        self.refuse_real(events, "answering model")
+        for field, value in (("costBasis", "overage"), ("costBasis", ""), ("provider", ""),
+                             ("provider", "bedrock"), ("canonicalModel", "")):
+            with self.subTest(field=field, value=value):
+                events = self.bare()
+                self.result_of(events)["modelUsage"]["synthetic-model"][field] = value
+                self.refuse_real(events, "completion")
+
+    def test_usage_iterations_are_one_completed_message(self):
+        for value in ("unknown", "tool_use", "refusal", ""):
+            with self.subTest(kind=value):
+                events = self.bare()
+                self.result_of(events)["usage"]["iterations"][0]["type"] = value
+                self.refuse_real(events, "completion")
+        events = self.bare()
+        self.result_of(events)["usage"]["iterations"] = []
+        self.refuse_real(events, "completion")
+
+    def test_amounts_are_never_negative(self):
+        changes = [
+            lambda ev: ev[self.index_of(ev, "assistant", last=True)].update(thinking_duration_ms=-10),
+            lambda ev: self.result_of(ev).update(total_cost_usd=-1),
+            lambda ev: self.result_of(ev)["modelUsage"]["synthetic-model"].update(costUSD=-1),
+            lambda ev: ev[self.index_of(ev, "rate_limit_event")]["rate_limit_info"].update(utilization=-1),
+        ]
+        for n, change in enumerate(changes):
+            with self.subTest(case=n):
+                events = self.bare()
+                change(events)
+                self.refuse_real(events)
+
+    def test_hook_streams_hold_silence_or_an_answer(self):
+        events = self.bare()
+        for stage in ("progress", "done"):
+            for field in ("stdout", "stderr", "output"):
+                for junk in ("\u001e", "\u000b", " ", "​"):
+                    with self.subTest(stage=stage, field=field, junk=hex(ord(junk))):
+                        stream = self.session_hook(events)
+                        stream[2 if stage == "progress" else 3][field] = junk
+                        self.refuse_real(stream)
+                for silence in ("", " \n\t\r "):
+                    with self.subTest(stage=stage, field=field, silence=repr(silence)):
+                        stream = self.session_hook(events)
+                        stream[2 if stage == "progress" else 3][field] = silence
+                        report, why, _ = self.admit_real(stream)
+                        self.assertIsNotNone(report, why)
+        for answer in ({}, {"reason": "test"}, {"suppressOutput": True},
+                       {"hookSpecificOutput": {"hookEventName": "SessionStart"}}):
+            for stage in ("progress", "done"):
+                with self.subTest(answer=answer, stage=stage):
+                    self.refuse_real(self.session_hook(events, stage_output=answer, stage=stage),
+                                     "no approval or context")
+        for answer in ({"continue": True}, {"decision": "approve"}):
+            with self.subTest(admitted=answer):
+                report, why, _ = self.admit_real(self.session_hook(events, stage_output=answer))
+                self.assertIsNotNone(report, why)
+
+    def test_a_hook_id_is_used_once_and_its_name_matches_its_event(self):
+        events = self.session_hook(self.bare())
+        again = copy.deepcopy(events[1:4])
+        for record in again:
+            record.update(hook_event="Stop", hook_name="Stop")
+        self.refuse_real(events[:4] + again + events[4:], "duplicate hook start")
+        for event, name in (("SessionStart", "PreToolUse:Read"), ("Stop", "PermissionRequest:Read"),
+                            ("Stop", "Stopper")):
+            with self.subTest(event=event, name=name):
+                self.refuse_real(self.session_hook(self.bare(), event, name), "contradicts its event")
+        for event, name in (("SessionStart", "SessionStart:startup"), ("Stop", "Stop")):
+            with self.subTest(admitted=name):
+                report, why, _ = self.admit_real(self.session_hook(self.bare(), event, name))
+                self.assertIsNotNone(report, why)
+
+    def test_one_message_is_one_contiguous_request(self):
+        def split(events, second_request=None, first_stop=None):
+            last = self.index_of(events, "assistant", last=True)
+            text = self.final_text_block(events)["text"]
+            second = copy.deepcopy(events[last])
+            self.final_text_block(events)["text"] = text[:10]
+            events[last]["message"]["stop_reason"] = first_stop
+            second["message"]["content"] = [{"type": "text", "text": text[10:]}]
+            if second_request:
+                second["request_id"] = second_request
+            events.insert(last + 1, second)
+            return events
+        report, why, _ = self.admit_real(split(self.bare()))
+        self.assertIsNotNone(report, why)
+        self.refuse_real(split(self.bare(), second_request="req_other"), "another request")
+        self.refuse_real(split(self.bare(), first_stop="end_turn"), "after its end")
+        # A message id that comes back after another message is refused, whatever it carries.
+        events = self.bare()
+        last = self.index_of(events, "assistant", last=True)
+        thinking = copy.deepcopy(events[self.index_of(events, "assistant")])
+        thinking["message"]["id"], thinking["request_id"] = "msg_synthetic_other", "req_synthetic_other"
+        prose = copy.deepcopy(events[last])
+        prose["message"]["content"] = [{"type": "text", "text": "Prose before the report."}]
+        events[last:last] = [prose, thinking]
+        self.refuse_real(events, "reopened")
+
+    def fail_report(self, change=None):
+        def make(report):
+            report["verdict"] = "FAIL"
+            report["blocking_findings"] = [{
+                "severity": "P1", "title": "Synthetic blocking finding", "file": "one.py",
+                "line": 1, "quoted_line": "x", "reproduction": "Synthetic reproduction.",
+                "suggested_fix": "Synthetic fix."}]
+            if change:
+                change(report)
+        return make
+
+    def test_a_fail_report_meets_the_same_report_rules(self):
+        report, why, _ = self.admit_real(self.set_real_report(self.bare(), self.fail_report()))
+        self.assertIsNotNone(report, why)
+        self.assertEqual(report["verdict"], "FAIL")
+        def drop_checklist(r):
+            del r["checklist"]
+        def duplicate_item(r):
+            r["checklist"].append(dict(r["checklist"][0]))
+        def mutants_on_item(r):
+            item = next(i for i in r["checklist"] if i["id"] == "mutation-control")
+            item.update(verdict="PASS", mutants=[{"file": "one.py"}])
+        def no_schema(r):
+            del r["schema"]
+        def no_time(r):
+            del r["reviewed_at"]
+        def bare_finding(r):
+            r["blocking_findings"] = [{}]
+        def p2_blocking(r):
+            r["blocking_findings"][0]["severity"] = "P2"
+        def no_fix(r):
+            del r["blocking_findings"][0]["suggested_fix"]
+        for change in (drop_checklist, duplicate_item, mutants_on_item, no_schema, no_time,
+                       bare_finding, p2_blocking, no_fix):
+            with self.subTest(change=change.__name__):
+                events = self.set_real_report(self.bare(), self.fail_report(change))
+                with patch.object(legacy, "_reviewed_at_problem",
+                                  side_effect=lambda v: "" if v else "missing"):
+                    report, why = b2.admit("\n".join(json.dumps(e) for e in events), 0,
+                                           {**self.evidence, "base_sha": self.REAL_BASE,
+                                            "head_sha": self.REAL_HEAD},
+                                           self.REAL_BASE, self.REAL_HEAD, events[0]["session_id"],
+                                           "codex", self.REAL_CHANGED)
+                self.assertIsNone(report, "B2 admitted a malformed FAIL")
+
+    def test_report_level_claims_and_warnings_cannot_contradict_a_pass(self):
+        def top_mutants(r):
+            r["mutants"] = [{"file": "one.py", "planted": "x", "test_command": "pytest",
+                             "exit_under_mutant": 1, "exit_restored": 0}]
+        self.refuse_real(self.set_real_report(self.bare(), top_mutants), "commandless mutation")
+        for severity in ("P0", "P1"):
+            def warn(r, severity=severity):
+                r["warnings"] = [{"severity": severity, "title": "Synthetic", "file": "one.py", "line": 1}]
+            with self.subTest(severity=severity):
+                self.refuse_real(self.set_real_report(self.bare(), warn), "warning")
+
+    def test_invisible_text_is_not_evidence(self):
+        for field in ("evidence", "reason"):
+            for invisible in ("​", "‍‎", " ", " "):
+                def change(r, field=field, invisible=invisible):
+                    item = next(i for i in r["checklist"] if i["id"] == "guard-falsification")
+                    item[field] = invisible
+                with self.subTest(field=field, text=[hex(ord(c)) for c in invisible]):
+                    self.refuse_real(self.set_real_report(self.bare(), change), "not text")
+
+    def test_future_review_time_is_refused(self):
+        from datetime import datetime, timedelta, timezone
+        now = datetime.now(timezone.utc)
+        for delta, admitted in ((timedelta(minutes=1), True), (timedelta(hours=1), False),
+                                (timedelta(days=30000), False)):
+            def change(r, delta=delta):
+                r["reviewed_at"] = (now + delta).isoformat()
+            with self.subTest(delta=delta):
+                report, why, _ = self.admit_real(self.set_real_report(self.bare(), change))
+                if admitted:
+                    self.assertIsNotNone(report, why)
+                else:
+                    self.assertIsNone(report)
+                    self.assertIn("future", why)
+
+    def test_padded_verdict_with_a_valid_reason_is_still_inexact(self):
+        for padded in (" N/A ", "N/A ", "​N/A"):
+            def change(r, padded=padded):
+                item = next(i for i in r["checklist"] if i["id"] == "blast-radius")
+                item.update(verdict=padded, reason="A valid synthetic reason.")
+            with self.subTest(verdict=padded):
+                self.refuse_real(self.set_real_report(self.bare(), change), "inexact verdict")
+        def exact(r):
+            item = next(i for i in r["checklist"] if i["id"] == "blast-radius")
+            item.update(verdict="N/A", reason="A valid synthetic reason.")
+        report, why, _ = self.admit_real(self.set_real_report(self.bare(), exact))
+        self.assertIsNotNone(report, why)
+
+    def test_evidence_paths_are_absolute_and_invalid_ones_are_reasons(self):
+        import os
+        relative = os.path.relpath(self.log)  # resolves from the cwd, so it is readable
+        for output in (relative, str(self.log) + "\0", 7):
+            with self.subTest(output=output):
+                evidence = copy.deepcopy(self.evidence)
+                evidence["tests"][0]["output"] = output
+                self.assertEqual(b2.evidence_problem(evidence, BASE, HEAD),
+                                 "deterministic evidence output is not an absolute path")
+        self.assertIsNone(b2.evidence_problem(self.evidence, BASE, HEAD))
+
+    def test_a_missing_output_folder_is_a_reason_not_a_crash(self):
+        with patch("shutil.which", return_value="synthetic-cli"):
+            ok, why = b2.run("brief", self.root, self.root / "absent" / "report.json", BASE, HEAD,
+                             self.root / "evidence.json", "codex")
+        self.assertFalse(ok)
+        self.assertIn("output folder", why)
+
+    def test_captured_bytes_are_read_as_written(self):
+        # A bare CR is not a record separator: the captured file is read without newline translation.
+        def drive(separator, name):
+            output = self.root / (name + ".json")
+            manifest = self.root / ("evidence-" + name + ".json")
+            manifest.write_text(json.dumps(self.evidence))
+            proc = Mock(pid=123, returncode=0)
+            def spawn(*args, **kwargs):
+                kwargs["stdout"].write(separator.join(json.dumps(e) for e in self.events).encode())
+                return proc
+            with patch("shutil.which", return_value="synthetic-cli"), \
+                 patch.object(b2, "prepare", return_value=(["one.py"], "prompt")), \
+                 patch.object(b2, "_identity"), \
+                 patch.object(b2.uuid, "uuid4", return_value=Mock(hex=name, __str__=Mock(return_value=SESSION))), \
+                 patch.object(b2.subprocess, "run", return_value=Mock(returncode=0, stdout='{"authMethod":"claude.ai"}')), \
+                 patch.object(b2.subprocess, "Popen", side_effect=spawn), \
+                 patch.object(b2, "cleanup", return_value=True):
+                return b2.run("brief", self.root, output, BASE, HEAD, manifest, "codex"), output
+        (ok, why), output = drive("\n", "lf")
+        self.assertTrue(ok, why)
+        (ok, why), output = drive("\r\n", "crlf")
+        self.assertTrue(ok, why)
+        (ok, why), output = drive("\r", "cr")
+        self.assertFalse(ok, "B2 admitted CR-separated records")
+        self.assertFalse(output.exists())
+        for junk in ("\u001e", "\u000b", " "):
+            with self.subTest(line=hex(ord(junk))):
+                events = self.bare()
+                stream = "\n".join(json.dumps(e) for e in events) + "\n" + junk
+                report, why, _ = self.admit_stream(stream, events[0]["session_id"])
+                self.assertIsNone(report)
+
+    def test_stamping_the_published_report_leaves_the_reviewer_copy_alone(self):
+        output = self.root / "stamped.json"
+        ok, why = self.run_with_report(output, self.report)
+        self.assertTrue(ok, why)
+        private = next(self.root.glob("stamped.json.b2-*/report.json"))
+        before = private.read_bytes()
+        self.assertFalse(output.samefile(private))
+        self.assertEqual(legacy._stamp_report(output, {"runner_field": 1}), None)
+        self.assertEqual(private.read_bytes(), before)
+        self.assertEqual(list(self.root.glob("stamped.json.b2-*/publish.json")), [])
 
     def test_lane_is_registered_subscription_only_and_explicit(self):
         row = lane_registry.lane("claude")

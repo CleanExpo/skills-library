@@ -43,12 +43,24 @@ class B2Controls(unittest.TestCase):
                                      for cid in sorted(legacy.CHECKLIST_IDS)]}
         self.events = [
             {"type": "system", "subtype": "init", "session_id": SESSION,
-             "tools": [], "mcp_servers": []},
+             "tools": [], "mcp_servers": [], "permissionMode": "default"},
             {"type": "assistant", "session_id": SESSION,
-             "message": {"stop_reason": "end_turn", "content": [
+             "message": {"id": "msg_prose", "role": "assistant", "stop_reason": "end_turn", "content": [
                  {"type": "text", "text": "The quoted example says refused; this is prose."}]}},
+            {"type": "assistant", "session_id": SESSION,
+             "message": {"id": "msg_final", "role": "assistant", "content": [
+                 {"type": "text", "text": json.dumps(self.report)}]}},
             {"type": "result", "subtype": "success", "session_id": SESSION,
-             "is_error": False, "permission_denials": [], "result": json.dumps(self.report)}]
+             "is_error": False, "permission_denials": [], "stop_reason": "end_turn",
+             "terminal_reason": "completed", "num_turns": 1, "result_index": 0,
+             "api_error_status": None, "result": json.dumps(self.report)}]
+
+    def set_report(self, report, events=None):
+        """The reviewer's final text and the result carry the same report, as in a real run."""
+        events = self.events if events is None else events
+        text = json.dumps(report)
+        events[-1]["result"] = text
+        events[-2]["message"]["content"] = [{"type": "text", "text": text}]
 
     def admit(self, events=None, evidence=None, primary="codex", exit_code=0):
         return b2.admit("\n".join(json.dumps(e) for e in (self.events if events is None else events)),
@@ -76,7 +88,7 @@ class B2Controls(unittest.TestCase):
                 item = next(e for e in report["checklist"] if e["id"] == "mutation-control")
                 item.update({"verdict": verdict, **extra})
                 events = copy.deepcopy(self.events)
-                events[-1]["result"] = json.dumps(report)
+                self.set_report(report, events)
                 self.reject("commandless mutation", events=events)
 
     def test_actual_refusal_never_yields_verdict(self):
@@ -96,12 +108,12 @@ class B2Controls(unittest.TestCase):
 
     def test_same_vendor(self):
         self.report["implementation_agent"] = "claude"
-        self.events[-1]["result"] = json.dumps(self.report)
+        self.set_report(self.report)
         self.reject("vendor", primary="claude")
 
     def test_wrong_report_sha(self):
         self.report["head_sha"] = "c" * 40
-        self.events[-1]["result"] = json.dumps(self.report)
+        self.set_report(self.report)
         self.reject("SHA")
 
     def test_missing_or_changed_test_output(self):
@@ -315,7 +327,7 @@ class B2Controls(unittest.TestCase):
 
     def test_missing_scope_or_checklist_refused(self):
         self.report["coverage"]["reviewed"] = []
-        self.events[-1]["result"] = json.dumps(self.report)
+        self.set_report(self.report)
         self.reject("coverage")
 
     def test_command_has_no_tools_and_no_personal_settings(self):
@@ -340,9 +352,10 @@ class B2Controls(unittest.TestCase):
     # tests/fixtures/b2_real_stream_20261214.jsonl is that run with every hook record
     # and everything the user Stop hook caused removed (its feedback message, its
     # notification and the second turn it forced). Every other event is kept in order
-    # with its exact type, subtype and fields; thinking text, the plugin log line and
-    # init fields admission does not read are redacted for a public repository. The
-    # result carries the reviewer's own first-turn text, which arrived in a fence.
+    # with its exact type, subtype and fields. Identifiers are replaced with synthetic
+    # ones consistently, usage and rate-limit numbers are representative, and thinking
+    # text, the plugin log line and init fields admission does not read are redacted
+    # for a public repository. The reviewer's first-turn text arrived in a fence.
     REAL = Path(__file__).resolve().parent / "fixtures" / "b2_real_stream_20261214.jsonl"
     REAL_BASE = "1e4874d59a9c00a93365258ac00fe4510482248b"
     REAL_HEAD = "f3c900b37ed8e9f36db4909bcc711c81dfbb86d2"
@@ -365,18 +378,43 @@ class B2Controls(unittest.TestCase):
                                    session, "codex", self.REAL_CHANGED)
         return report, why, fresh
 
-    def unfenced(self, events):
-        events = copy.deepcopy(events)
-        text = events[-2]["result"] if events[-1]["type"] != "result" else events[-1]["result"]
-        self.assertTrue(text.startswith(self.FENCE_OPEN) and text.endswith(self.FENCE_CLOSE))
-        bare = text[len(self.FENCE_OPEN):-len(self.FENCE_CLOSE)]
-        for event in events:
-            if event["type"] == "result":
-                event["result"] = bare
+    def index_of(self, events, kind, sub=None, last=False):
+        found = [i for i, e in enumerate(events) if e["type"] == kind and e.get("subtype") == sub]
+        return found[-1] if last else found[0]
+
+    def final_text_block(self, events):
+        index = max(i for i, e in enumerate(events) if e["type"] == "assistant"
+                    and any(b["type"] == "text" for b in e["message"]["content"]))
+        return next(b for b in events[index]["message"]["content"] if b["type"] == "text")
+
+    def bare(self, events=None):
+        """The same run had the reviewer obeyed the bare-JSON prompt: the final text
+        and the result both lose the exact fence they arrived in, nothing else."""
+        events = copy.deepcopy(self.real_events() if events is None else events)
+        result = events[self.index_of(events, "result", "success")]
+        block = self.final_text_block(events)
+        for holder, key in ((result, "result"), (block, "text")):
+            text = holder[key]
+            self.assertTrue(text.startswith(self.FENCE_OPEN) and text.endswith(self.FENCE_CLOSE))
+            holder[key] = text[len(self.FENCE_OPEN):-len(self.FENCE_CLOSE)]
         return events
 
+    def set_real_report(self, events, mutate):
+        result = events[self.index_of(events, "result", "success")]
+        report = json.loads(result["result"])
+        mutate(report)
+        result["result"] = self.final_text_block(events)["text"] = json.dumps(report)
+        return events
+
+    def refuse_real(self, events, reason=None):
+        report, why, _ = self.admit_real(events)
+        self.assertIsNone(report, "B2 admitted a forbidden replay")
+        if reason:
+            self.assertIn(reason, why)
+        return why
+
     def test_real_stream_without_personal_hooks_is_admitted(self):
-        events = self.unfenced(self.real_events())
+        events = self.bare()
         kinds = {(e["type"], e.get("subtype")) for e in events}
         for kind in [("system", "thinking_tokens"), ("system", "ui_log"),
                      ("system", "ui_invalidate"), ("rate_limit_event", None)]:
@@ -388,33 +426,53 @@ class B2Controls(unittest.TestCase):
         self.assertEqual(report["head_sha"], self.REAL_HEAD)
         fresh.assert_called_once()
 
-    def test_real_notification_event_is_informational_unless_it_reports_an_error(self):
-        events = self.unfenced(self.real_events())
-        note = {"type": "system", "subtype": "notification", "key": "turn-complete", "text": "done",
-                "priority": "low", "session_id": events[0]["session_id"], "uuid": "n1",
-                "written_at": "2026-12-14T08:05:45.176Z"}
-        report, why, _ = self.admit_real([*events[:3], note, *events[3:]])
-        self.assertIsNotNone(report, why)
-        note["key"] = "stop-hook-error"  # line 86 of the real stream
-        report, why, _ = self.admit_real([*events[:3], note, *events[3:]])
-        self.assertIsNone(report, "B2 admitted a notification that reports a hook error")
-        self.assertIn("error", why)
-
     def test_real_fenced_result_is_still_refused(self):
-        report, why, _ = self.admit_real(self.real_events())
-        self.assertIsNone(report, "B2 parsed a fenced report")
-        self.assertIn("unreadable", why)
+        self.refuse_real(self.real_events(), "unreadable")
+        # A bare result whose final assistant text is still fenced is not the reviewer's text.
+        events = self.bare()
+        self.final_text_block(events)["text"] = self.FENCE_OPEN + self.final_text_block(events)["text"] + self.FENCE_CLOSE
+        self.refuse_real(events, "final reviewer text")
 
     def test_prose_result_is_still_refused(self):
-        events = self.unfenced(self.real_events())
-        for event in events:
-            if event["type"] == "result":
-                event["result"] = "Here is the report again.\n\n" + event["result"]
-        report, why, _ = self.admit_real(events)
-        self.assertIsNone(report, "B2 parsed a report wrapped in prose")
+        events = self.bare()
+        result = events[self.index_of(events, "result", "success")]
+        result["result"] = self.final_text_block(events)["text"] = "Here is the report again.\n\n" + result["result"]
+        self.refuse_real(events, "unreadable")
+
+    def test_non_standard_json_constants_are_refused(self):
+        for constant in ("NaN", "Infinity", "-Infinity"):
+            with self.subTest(constant=constant):
+                events = self.bare()
+                result = events[self.index_of(events, "result", "success")]
+                text = result["result"][:-1].rstrip() + ', "measurement": ' + constant + "}"
+                result["result"] = self.final_text_block(events)["text"] = text
+                self.refuse_real(events, "unreadable")
+                events = self.bare()
+                line = json.dumps(events[1])[:-1] + ', "estimate": ' + constant + "}"
+                stream = "\n".join([json.dumps(events[0]), line, *map(json.dumps, events[2:])])
+                report, why = b2.admit(stream, 0, {**self.evidence, "base_sha": self.REAL_BASE,
+                                                   "head_sha": self.REAL_HEAD},
+                                       self.REAL_BASE, self.REAL_HEAD, events[0]["session_id"],
+                                       "codex", self.REAL_CHANGED)
+                self.assertIsNone(report, "B2 decoded a non-standard constant in an event")
+
+    def test_deep_nesting_is_a_refusal_not_a_crash(self):
+        events = self.bare()
+        result = events[self.index_of(events, "result", "success")]
+        text = result["result"][:-1].rstrip() + ', "detail": ' + "[" * 5000 + "]" * 5000 + "}"
+        result["result"] = self.final_text_block(events)["text"] = text
+        self.refuse_real(events, "unreadable")
+
+    def test_notifications_are_refused(self):
+        events = self.bare()
+        for key in ("stop-hook-error", "stop-hook-failed", "turn-complete", "", None):
+            with self.subTest(key=key):
+                note = {"type": "system", "subtype": "notification", "key": key, "text": "text",
+                        "priority": "low", "session_id": events[0]["session_id"], "uuid": "n1"}
+                self.refuse_real([*events[:3], note, *events[3:]], "unknown")
 
     def test_unknown_event_types_are_still_refused(self):
-        events = self.unfenced(self.real_events())
+        events = self.bare()
         session = events[0]["session_id"]
         for unknown in [{"type": "system", "subtype": "future_record", "session_id": session},
                         {"type": "system", "session_id": session},
@@ -422,43 +480,168 @@ class B2Controls(unittest.TestCase):
                         {"type": "user", "session_id": session,
                          "message": {"role": "user", "content": [{"type": "text", "text": "Stop hook feedback"}]}}]:
             with self.subTest(unknown=unknown):
-                report, why, _ = self.admit_real([*events[:2], unknown, *events[2:]])
-                self.assertIsNone(report, "B2 admitted an unknown event")
-                self.assertIn("unknown", why)
+                self.refuse_real([*events[:2], unknown, *events[2:]], "unknown")
 
-    def test_informational_event_with_an_extra_field_is_refused(self):
-        events = self.unfenced(self.real_events())
-        for index, event in enumerate(events):
-            if (event["type"], event.get("subtype")) in b2.INFORMATIONAL_EVENTS:
-                for extra in ({"decision": "block"}, {"tool_use": {"name": "Bash"}}):
-                    with self.subTest(index=index, extra=extra):
-                        changed = copy.deepcopy(events)
-                        changed[index].update(extra)
-                        report, why, _ = self.admit_real(changed)
-                        self.assertIsNone(report, "B2 admitted an informational event carrying " + str(extra))
-                        self.assertIn("unknown fields", why)
+    def test_informational_event_must_match_its_schema(self):
+        events = self.bare()
+        block = {"decision": "block"}
+        cases = {
+            ("system", "thinking_tokens"): [("decision", "block"), ("estimated_tokens", block),
+                                            ("estimated_tokens", -1), ("estimated_tokens", True),
+                                            ("estimated_tokens", 1.5), ("estimated_tokens", None)],
+            ("system", "ui_log"): [("tool_use", {"name": "Bash"}), ("text", block), ("plugin", None)],
+            ("system", "ui_invalidate"): [("decision", "block"), ("event", block), ("event", "ui.other"),
+                                          ("prompts_screened", "yes")],
+            ("rate_limit_event", None): [("rate_limit_info", block), ("rate_limit_info", {}),
+                                         ("rate_limit_info", None)],
+        }
+        for (kind, sub), changes in cases.items():
+            index = self.index_of(events, kind, sub)
+            for field, value in changes:
+                with self.subTest(kind=kind, sub=sub, field=field, value=value):
+                    changed = copy.deepcopy(events)
+                    changed[index][field] = value
+                    self.refuse_real(changed, "schema")
+            # A record holding only its identity is not one of these records.
+            with self.subTest(kind=kind, sub=sub, bare_identity=True):
+                changed = copy.deepcopy(events)
+                changed[index] = {k: v for k, v in changed[index].items()
+                                  if k in ("type", "subtype", "session_id")}
+                self.refuse_real(changed, "schema")
+
+    def test_rate_limit_must_be_allowed_and_unpaid(self):
+        events = self.bare()
+        index = self.index_of(events, "rate_limit_event")
+        changes = [("status", "rejected"), ("status", "unknown"), ("status", None),
+                   ("isUsingOverage", True), ("errorCode", "credits_required"),
+                   ("decision", {"decision": "block"}), ("utilization", float("nan")),
+                   ("utilization", "high")]
+        for field, value in changes:
+            with self.subTest(field=field, value=value):
+                changed = copy.deepcopy(events)
+                changed[index]["rate_limit_info"][field] = value
+                # NaN reaches the stream as a bare token, which the strict decoder refuses.
+                self.refuse_real(changed, "unreadable" if value != value else "schema")
+        for window_change in ({"status": "rejected"}, {"decision": "block"}, {"utilization": None}):
+            with self.subTest(window=window_change):
+                changed = copy.deepcopy(events)
+                changed[index]["rate_limit_info"]["unifiedWindows"]["seven_day"].update(window_change)
+                self.refuse_real(changed, "schema")
 
     def test_informational_event_from_another_session_is_refused(self):
-        events = self.unfenced(self.real_events())
-        index = next(i for i, e in enumerate(events) if e.get("subtype") == "thinking_tokens")
-        events[index]["session_id"] = "other-session"
-        report, why, _ = self.admit_real(events)
-        self.assertIsNone(report)
-        self.assertIn("session", why)
+        events = self.bare()
+        events[self.index_of(events, "system", "thinking_tokens")]["session_id"] = "other-session"
+        self.refuse_real(events, "session")
+
+    def test_result_must_record_one_completed_turn(self):
+        changes = [("terminal_reason", "hook_stopped"), ("terminal_reason", "stop_hook_prevented"),
+                   ("terminal_reason", "aborted_streaming"), ("terminal_reason", "api_error"),
+                   ("terminal_reason", "tool_deferred"), ("terminal_reason", None),
+                   ("stop_reason", "max_tokens"), ("stop_reason", "tool_use"), ("stop_reason", None),
+                   ("api_error_status", 429), ("result_index", 1), ("num_turns", 0),
+                   ("num_turns", 2), ("num_turns", True), ("num_turns", None)]
+        for field, value in changes:
+            with self.subTest(field=field, value=value):
+                events = self.bare()
+                events[self.index_of(events, "result", "success")][field] = value
+                self.refuse_real(events, "turn")
+
+    def test_final_assistant_text_must_be_the_result(self):
+        cases = {
+            "thinking only": lambda ev: ev.__delitem__(max(i for i, e in enumerate(ev) if e["type"] == "assistant")),
+            "missing text": lambda ev: self.final_text_block(ev).pop("text"),
+            "different text": lambda ev: self.final_text_block(ev).update(text="{}"),
+        }
+        for name, change in cases.items():
+            with self.subTest(case=name):
+                events = self.bare()
+                change(events)
+                self.refuse_real(events)
+
+    def test_assistant_envelope_is_checked(self):
+        last = lambda ev: max(i for i, e in enumerate(ev) if e["type"] == "assistant")
+        for name, change in {
+            "subtype": lambda ev: ev[last(ev)].update(subtype="future_record"),
+            "role": lambda ev: ev[last(ev)]["message"].update(role="unknown"),
+            "no message id": lambda ev: ev[last(ev)]["message"].pop("id"),
+        }.items():
+            with self.subTest(case=name):
+                events = self.bare()
+                change(events)
+                self.refuse_real(events, "assistant")
+
+    def test_init_permission_mode_must_bypass_nothing(self):
+        for mode in ("default", "auto", "plan"):
+            with self.subTest(mode=mode):
+                events = self.bare()
+                events[self.index_of(events, "system", "init")]["permissionMode"] = mode
+                report, why, _ = self.admit_real(events)
+                self.assertIsNotNone(report, why)
+        for mode in ("bypassPermissions", "acceptEdits", "dontAsk", "", None):
+            with self.subTest(mode=mode):
+                events = self.bare()
+                events[self.index_of(events, "system", "init")]["permissionMode"] = mode
+                self.refuse_real(events, "permission mode")
+        events = self.bare()
+        del events[self.index_of(events, "system", "init")]["permissionMode"]
+        self.refuse_real(events, "permission mode")
+
+    def test_commandless_reviewer_cannot_claim_any_execution(self):
+        for cid in ("clean-environment-suite", "guard-falsification", "mutation-control"):
+            with self.subTest(item=cid):
+                def claim(report, cid=cid):
+                    item = next(e for e in report["checklist"] if e["id"] == cid)
+                    item.update(verdict="PASS", evidence="I ran it personally")
+                # mutation-control PASS is refused first by the shared mutant-record rule.
+                self.refuse_real(self.set_real_report(self.bare(), claim),
+                                 None if cid == "mutation-control" else "commandless")
+        for field in ("evidence", "reason"):
+            for value in (None, [], {}, False, 0, "  "):
+                with self.subTest(field=field, value=value):
+                    def blank(report, field=field, value=value):
+                        item = next(e for e in report["checklist"] if e["verdict"] == "N/A")
+                        item[field] = value
+                    self.refuse_real(self.set_real_report(self.bare(), blank))
 
     def test_real_hook_outputs_are_still_refused(self):
         # Lines 14 and 83 of the real stream: plain-text SessionStart output and a
         # Stop hook "block". Either one, from any hook that does run, is no verdict.
-        events = self.unfenced(self.real_events())
+        events = self.bare()
         session = events[0]["session_id"]
         for stdout in ["TRD session gate: plain text, not JSON\n",
-                       json.dumps({"decision": "block", "reason": "Claim verifier (05)"})]:
+                       json.dumps({"decision": "block", "reason": "Claim verifier (05)"}),
+                       json.dumps({"decision": "future"})]:
             with self.subTest(stdout=stdout[:30]):
                 start = {"type": "system", "subtype": "hook_started", "hook_id": "h1", "session_id": session}
                 done = {"type": "system", "subtype": "hook_response", "hook_id": "h1", "session_id": session,
                         "outcome": "success", "exit_code": 0, "stdout": stdout, "stderr": "", "output": stdout}
-                report, why, _ = self.admit_real([start, done, *events])
-                self.assertIsNone(report, "B2 admitted a hook refusal or unreadable hook output")
+                self.refuse_real([start, done, *events])
+
+    def test_permission_request_decisions_are_read_at_both_stages(self):
+        events = self.bare()
+        session = events[0]["session_id"]
+        def hook(stage_output):
+            start = {"type": "system", "subtype": "hook_started", "hook_id": "h1", "session_id": session,
+                     "hook_event": "PermissionRequest"}
+            progress = {"type": "system", "subtype": "hook_progress", "hook_id": "h1", "session_id": session,
+                        "stdout": "", "stderr": "", "output": ""}
+            done = {"type": "system", "subtype": "hook_response", "hook_id": "h1", "session_id": session,
+                    "outcome": "success", "exit_code": 0, "stdout": "", "stderr": "", "output": ""}
+            return start, progress, done
+        allow = {"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}}}
+        start, progress, done = hook(None)
+        done["stdout"] = json.dumps(allow)
+        report, why, _ = self.admit_real([events[0], start, progress, done, *events[1:]])
+        self.assertIsNotNone(report, why)
+        for decision in ({"behavior": "deny"}, {"behavior": "ask"}, {}, "deny", None):
+            for stage in ("progress", "done"):
+                for field in ("stdout", "stderr", "output"):
+                    with self.subTest(decision=decision, stage=stage, field=field):
+                        start, progress, done = hook(None)
+                        payload = {"hookSpecificOutput": {"hookEventName": "PermissionRequest",
+                                                          "decision": decision}}
+                        (progress if stage == "progress" else done)[field] = json.dumps(payload)
+                        self.refuse_real([events[0], start, progress, done, *events[1:]], "permission")
 
     def test_lane_is_registered_subscription_only_and_explicit(self):
         row = lane_registry.lane("claude")

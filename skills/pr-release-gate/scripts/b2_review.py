@@ -24,8 +24,13 @@ def _pairs(items):
     return result
 
 
+def _constant(name):
+    raise ValueError("non-standard JSON constant " + name)
+
+
 def _json(text):
-    return json.loads(text, object_pairs_hook=_pairs)
+    # Strict JSON only: NaN, Infinity and -Infinity are refused, not decoded.
+    return json.loads(text, object_pairs_hook=_pairs, parse_constant=_constant)
 
 
 def evidence_problem(evidence, base, head):
@@ -47,35 +52,97 @@ def evidence_problem(evidence, base, head):
     return None
 
 
-# Content-free records the current CLI writes into the stream. Each is admitted by
-# its exact (type, subtype) and only when every field is one listed here, so a
-# record that gains a field (a decision, a tool, an error) stops being one of
-# these and is refused like any other unknown event. Observed in a real run on
-# Claude Code 2.1.x, 14/12/2026 (UNI-3950). Never widen this to "any system event".
+def _is_str(value):
+    return isinstance(value, str)
+
+
+def _is_count(value):
+    return type(value) is int and value >= 0
+
+
+def _is_number(value):
+    return type(value) in (int, float) and value == value and abs(value) != float("inf")
+
+
+def _is_bool(value):
+    return type(value) is bool
+
+
+_RATE_OK = ("allowed", "allowed_warning")
+_WINDOW = {"status": lambda v: v in _RATE_OK, "utilization": _is_number,
+           "resetsAt": _is_count, "surpassedThreshold": _is_number}
+
+
+def _windows_ok(value):
+    return isinstance(value, dict) and all(
+        _is_str(name) and _record_problem(window, _WINDOW, {"status"}) is None
+        for name, window in value.items())
+
+
+_RATE_INFO = {"status": lambda v: v in _RATE_OK, "resetsAt": _is_count, "rateLimitType": _is_str,
+              "utilization": _is_number, "overageStatus": _is_str, "overageDisabledReason": _is_str,
+              # Subscription only: a run that is spending paid extra usage is no verdict.
+              "isUsingOverage": lambda v: v is False, "surpassedThreshold": _is_number,
+              "unifiedWindows": _windows_ok, "overageEnabled": _is_bool}
+
+
+def _record_problem(record, fields, required):
+    """One schema check for every nested record: known fields, typed values, required present."""
+    if not isinstance(record, dict):
+        return "not an object"
+    unknown = set(record) - set(fields)
+    if unknown:
+        return "unknown fields " + ",".join(sorted(map(str, unknown)))
+    missing = set(required) - set(record)
+    if missing:
+        return "missing " + ",".join(sorted(missing))
+    for name, value in record.items():
+        if not fields[name](value):
+            return "bad value for " + name
+    return None
+
+
+_COMMON = {"type": _is_str, "subtype": _is_str, "session_id": _is_str, "uuid": _is_str,
+           "written_at": _is_str}
+
+# Content-free records the current CLI writes into the stream, admitted by exact
+# (type, subtype) and only when the whole record matches its schema: every field
+# known and typed, nested records checked to the bottom, required fields present.
+# Observed in real runs on Claude Code 2.1.346, 14/12/2026 (UNI-3950). A record
+# that gains a field, carries an object where a value belongs, reports a refused
+# or paid rate limit, or is any other type is refused as unknown. Notifications
+# are not here: the only one observed reported a hook error. Never widen this to
+# "any system event".
 INFORMATIONAL_EVENTS = {
-    ("system", "thinking_tokens"): {"type", "subtype", "session_id", "uuid", "written_at",
-                                    "estimated_tokens", "estimated_tokens_delta"},
-    ("system", "ui_log"): {"type", "subtype", "session_id", "uuid", "written_at", "plugin", "text"},
-    ("system", "ui_invalidate"): {"type", "subtype", "session_id", "uuid", "written_at",
-                                  "event", "prompts_screened"},
-    ("system", "notification"): {"type", "subtype", "session_id", "uuid", "written_at",
-                                 "key", "text", "priority"},
-    ("rate_limit_event", None): {"type", "session_id", "uuid", "written_at", "rate_limit_info"},
+    ("system", "thinking_tokens"): (
+        {**_COMMON, "estimated_tokens": _is_count, "estimated_tokens_delta": _is_count},
+        {"type", "subtype", "session_id", "uuid", "estimated_tokens", "estimated_tokens_delta"}),
+    ("system", "ui_log"): (
+        {**_COMMON, "plugin": _is_str, "text": _is_str},
+        {"type", "subtype", "session_id", "uuid", "plugin", "text"}),
+    ("system", "ui_invalidate"): (
+        {**_COMMON, "event": lambda v: v == "ui.render", "prompts_screened": _is_bool},
+        {"type", "subtype", "session_id", "uuid", "event", "prompts_screened"}),
+    ("rate_limit_event", None): (
+        {**{k: v for k, v in _COMMON.items() if k != "subtype"},
+         "rate_limit_info": lambda v: _record_problem(v, _RATE_INFO, {"status", "isUsingOverage"}) is None},
+        {"type", "session_id", "uuid", "rate_limit_info"}),
 }
 
 
 def _informational_problem(event):
     """None: not an informational record. "": an admitted one. Else the refusal."""
-    allowed = INFORMATIONAL_EVENTS.get((event.get("type"), event.get("subtype")))
-    if allowed is None:
+    spec = INFORMATIONAL_EVENTS.get((event.get("type"), event.get("subtype")))
+    if spec is None:
         return None
-    if not set(event) <= allowed:
-        return "informational event carries unknown fields"
-    key = event.get("key")
-    if key is not None and (not isinstance(key, str) or "error" in key.lower()):
-        # A notification that reports an error (e.g. "stop-hook-error") is not informational.
-        return "native notification reports an error"
-    return ""
+    problem = _record_problem(event, *spec)
+    return "" if problem is None else "informational event does not match its schema: " + problem
+
+
+# Modes observed on a real B2 run ("default" with project settings only, "auto"
+# under the account's own settings). Anything else, bypassPermissions above all,
+# or a missing mode, is no verdict.
+SAFE_PERMISSION_MODES = ("default", "auto", "plan")
 
 
 def _hook_output_problem(event):
@@ -87,10 +154,15 @@ def _hook_output_problem(event):
             return "hook output evidence missing"
         if value.strip():
             payload = _json(value)
-            if not isinstance(payload, dict) or payload.get("decision") == "block" or payload.get("continue") is False:
+            if (not isinstance(payload, dict) or payload.get("decision", "approve") != "approve"
+                    or payload.get("continue") is False):
                 return "hook refusal/unknown output"
             specific = payload.get("hookSpecificOutput", {})
-            if not isinstance(specific, dict) or specific.get("permissionDecision") in ("deny", "ask"):
+            if not isinstance(specific, dict) or specific.get("permissionDecision", "allow") != "allow":
+                return "hook permission refusal"
+            # PermissionRequest hooks answer with {"decision": {"behavior": ...}}.
+            if "decision" in specific and (not isinstance(specific["decision"], dict)
+                                           or specific["decision"].get("behavior") != "allow"):
                 return "hook permission refusal"
     return None
 
@@ -118,6 +190,7 @@ def admit(stream, exit_code, evidence, base, head, session, primary, changed):
         # Admitted informational records are set aside above; every rule below,
         # including "the result is the last event", reads only the remaining ones.
         init, result, assistant = False, None, False
+        final_id, final_text = None, None
         pending = set()
         for index, event in enumerate(events):
             if not isinstance(event, dict) or event.get("session_id") != session:
@@ -144,18 +217,31 @@ def admit(stream, exit_code, evidence, base, head, session, primary, changed):
             elif kind == "system" and sub == "init":
                 if init or assistant or event.get("tools") != [] or event.get("mcp_servers") != []:
                     return None, "native init tools/MCP evidence is not explicitly empty"
+                if event.get("permissionMode") not in SAFE_PERMISSION_MODES:
+                    return None, "native init permission mode missing or not a safe mode"
                 init = True
             elif kind == "assistant":
                 if not init or result or event.get("error") or event.get("aborted") or event.get("parent_tool_use_id"):
                     return None, "assistant event unavailable or outside own init"
+                if "subtype" in event:
+                    return None, "unknown assistant event subtype"
                 message = event.get("message", {})
                 if not isinstance(message, dict) or message.get("stop_reason") == "refusal" or message.get("refusal"):
                     return None, "model refusal"
+                if message.get("role") != "assistant" or not _is_str(message.get("id")) or not message["id"]:
+                    return None, "assistant message identity missing"
                 blocks = message.get("content")
                 if not isinstance(blocks, list) or not blocks:
                     return None, "missing assistant content"
                 if any(not isinstance(b, dict) or b.get("type") not in ("text", "thinking", "redacted_thinking") for b in blocks):
                     return None, "tool/refusal/unknown assistant content"
+                for block in blocks:
+                    if block["type"] == "text":
+                        if not _is_str(block.get("text")):
+                            return None, "assistant text missing"
+                        if final_id != message["id"]:
+                            final_id, final_text = message["id"], ""
+                        final_text += block["text"]
                 assistant = True
             elif kind == "result":
                 if result is not None or index != len(events) - 1 or not init or not assistant or pending:
@@ -166,6 +252,14 @@ def admit(stream, exit_code, evidence, base, head, session, primary, changed):
                     return None, "native denial list missing or nonempty"
                 if event.get("stop_reason") == "refusal" or event.get("errors") or event.get("deferred_tool_use"):
                     return None, "native refusal/error/deferred action"
+                # The one prompt was answered in one completed turn: nothing stopped,
+                # truncated, deferred or errored it, whatever text survived.
+                if (event.get("stop_reason") != "end_turn" or event.get("terminal_reason") != "completed"
+                        or event.get("api_error_status") is not None or event.get("result_index", 0) != 0
+                        or type(event.get("num_turns")) is not int or event["num_turns"] != 1):
+                    return None, "native turn did not complete normally"
+                if final_text is None or event.get("result") != final_text:
+                    return None, "final reviewer text missing or differs from the result"
                 result = event
             else:
                 return None, "refused or unknown native event"
@@ -194,11 +288,18 @@ def admit(stream, exit_code, evidence, base, head, session, primary, changed):
             if not ok:
                 return None, why
             # This run's verified tool inventory is empty. Never infer personal
-            # execution capability from a vendor name in the legacy validator.
+            # execution capability from a vendor name in the legacy validator:
+            # every item that needs execution is N/A, and no item carries mutants.
             for item in report["checklist"]:
-                if (str(item.get("id", "")).strip() == "mutation-control"
-                        and (item.get("verdict") != "N/A" or "mutants" in item)):
-                    return None, "commandless mutation execution claim"
+                cid = str(item.get("id", "")).strip()
+                if "mutants" in item or (cid not in legacy.DESK_CHECKLIST_ITEMS
+                                         and item.get("verdict") != "N/A"):
+                    return None, "commandless mutation execution claim" if cid == "mutation-control" \
+                        else "commandless execution claim: " + cid
+                if not _is_str(item.get("evidence")) or not item["evidence"].strip():
+                    return None, "checklist evidence is not text: " + cid
+                if item.get("verdict") == "N/A" and (not _is_str(item.get("reason")) or not item["reason"].strip()):
+                    return None, "checklist N/A reason is not text: " + cid
             why = legacy._reviewed_at_problem(report.get("reviewed_at"))
             if why:
                 return None, why
@@ -208,7 +309,7 @@ def admit(stream, exit_code, evidence, base, head, session, primary, changed):
                 or sorted(coverage["reviewed"]) != sorted(changed)):
             return None, "B2 coverage must include every changed file exactly once"
         return report, "complete exact-SHA B2 report"
-    except (ValueError, KeyError, TypeError, AttributeError):
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return None, "unreadable/unknown native event or report evidence"
 
 
@@ -344,5 +445,5 @@ def run(brief, root, out, base, head, evidence_path, primary):
         with out.open("x", encoding="utf-8") as target:
             json.dump(report, target, indent=2)
         return True, why
-    except (ValueError, TypeError, AttributeError, OSError, subprocess.TimeoutExpired) as exc:
+    except (ValueError, TypeError, AttributeError, OSError, RecursionError, subprocess.TimeoutExpired) as exc:
         return False, "B2 no verdict: " + type(exc).__name__

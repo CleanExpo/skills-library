@@ -126,23 +126,41 @@ What changed, each with one owner in `b2_review.py`:
   2.1.346 in a skills-library worktree showed 25 hook starts and 25 responses
   without the flag and none with it.
 - `INFORMATIONAL_EVENTS` admits exactly `system/thinking_tokens`,
-  `system/ui_log`, `system/ui_invalidate`, `system/notification` and
-  `rate_limit_event`, each only while every field is one listed for it, in the
-  same session. A notification whose key reports an error is refused. Any other
-  type or subtype is still "refused or unknown native event". Admitted records
-  are set aside before the existing rules run, so "the result is the last
-  event" reads the remaining events only (the CLI writes a `ui_invalidate`
-  after the result).
+  `system/ui_log`, `system/ui_invalidate` and `rate_limit_event`, in the
+  run's session, each only when the whole record matches its schema: every
+  field known and typed, required fields present, nested records checked to
+  the bottom. A rate limit must be `allowed` or `allowed_warning` in every
+  window and must not be using paid extra usage. Notifications are not on the
+  list: the only one observed reported a hook error. Any other type or subtype
+  is still "refused or unknown native event". Admitted records are set aside
+  before the existing rules run, so "the result is the last event" reads the
+  remaining events only (the CLI writes a `ui_invalidate` after the result).
 - The prompt tells the reviewer its final message is parsed with `json.loads`
-  alone. The parser is unchanged: a fenced or prose-wrapped report is still no
-  verdict. `--json-schema` was rejected because it adds a `StructuredOutput`
-  tool, which the empty-tool rule correctly refuses.
+  alone. The parser stays strict, and now also refuses `NaN` and `Infinity`;
+  deep nesting is no verdict rather than a crash. A fenced or prose-wrapped
+  report is still no verdict. `--json-schema` was rejected because it adds a
+  `StructuredOutput` tool, which the empty-tool rule correctly refuses.
+
+Discovery sweep round 1 (codex, 14/12/2026) found the existing admission rules
+read too little of the native record. The same change now also requires:
+
+- the result to record one completed turn: `stop_reason` `end_turn`,
+  `terminal_reason` `completed`, no API error status, `result_index` 0 and
+  `num_turns` exactly 1;
+- the final assistant message (role `assistant`, an id, no subtype) to carry
+  text, and that text to equal the result exactly;
+- init to report a permission mode that bypasses nothing (`default`, `auto`
+  or `plan`);
+- a hook's decision to be an explicit approval, including the
+  `PermissionRequest` form `{"decision": {"behavior": "allow"}}`, at progress
+  and completion alike;
+- every checklist item that needs execution to be N/A, with evidence and
+  reasons that are real text.
 
 Controls: `tests/test_b2_review.py` replays the real stream from
 `tests/fixtures/b2_real_stream_20261214.jsonl` (hook records and everything the
-Stop hook caused removed, free text redacted for a public repository) and
-admits it once the report is bare JSON; the same stream as recorded (fenced)
-is refused. Unknown types, extra fields, another session, an error
-notification, a hook `block`, plain-text hook output and a prose result are
-each refused. Nine deliberate weakenings of the driver each turned a named
-test red.
+Stop hook caused removed; identifiers, usage and rate-limit numbers made
+synthetic; free text redacted for a public repository) and admits it once the
+report is bare JSON. The same stream as recorded (fenced) is refused, and each
+rule above has a refusal test. 25 deliberate weakenings of the driver each
+turned a named test red, and every new test class failed on the previous head.

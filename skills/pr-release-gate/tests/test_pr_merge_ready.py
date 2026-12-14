@@ -706,7 +706,7 @@ class FounderStepSweepGuards(unittest.TestCase):
 
         class Counting:
             def __call__(self, args):
-                if "/contents/" in args[1]:
+                if "/contents/.github/pr-release-gate-founder-steps" in args[1]:  # the declaration only
                     reads.append(args[1])
                 return inner(args)
         run_main(Counting(), wait=900)

@@ -633,7 +633,7 @@ class FounderStepTests(unittest.TestCase):
         inner = fake.run
 
         def run(args):
-            if "/contents/" in args[1]:
+            if "/contents/.github/pr-release-gate-founder-steps" in args[1]:  # the declaration only
                 seen.append(args[1])
             return inner(args)
         fake.run = run
@@ -1229,9 +1229,10 @@ class AllowanceForMarkersGuard(unittest.TestCase):
     def test_marker_reads_are_budgeted_before_every_poll_including_the_first(self):  # item 10
         runs, sts, wf = only_the_designed_red()
         running = [dict(r, status="in_progress", conclusion=None) if r["name"] == "Unit Tests" else r for r in runs]
-        self.assertEqual(ci_wait.MARKER_PAGES * 2, 20)  # one declared step: up to 20 pages a poll
+        # One declared step: up to 20 annotation pages and 4 workflow-file reads (RA-9118) a poll.
+        self.assertEqual((ci_wait.PIN_READS + ci_wait.MARKER_PAGES) * 2, 24)
         # One short of the marker budget: no check is read at all, not even on the first poll.
-        for spare, want_code, want_reads in ((19, 3, 0), (20, 4, 2)):
+        for spare, want_code, want_reads in ((23, 3, 0), (24, 4, 2)):
             with self.subTest(spare=spare):
                 fake = founder_fake(runs, sts, wf, founder=declaration(DECLARED),
                                     checks_queue=[checks(running), checks(runs)])
@@ -1239,7 +1240,7 @@ class AllowanceForMarkersGuard(unittest.TestCase):
                 code, out = go(fake, "--require", "Unit Tests")
                 self.assertEqual(code, want_code, out)
                 self.assertEqual(fake.calls.count("checks"), want_reads, out)
-                if spare == 19:
+                if spare == 23:
                     self.assertIn("API allowance", out)
                     self.assertEqual(fake.calls.count("annotations"), 0, out)
 

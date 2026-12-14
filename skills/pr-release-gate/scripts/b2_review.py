@@ -221,7 +221,7 @@ def prepare(root, run_dir, evidence, base, head, brief, session):
     for name, data in files.items():
         (run_dir / name).write_bytes(data.encode("utf-8"))
         manifest["files"].append({"path": name, "sha256": hashlib.sha256(data.encode()).hexdigest()})
-    (run_dir / "inputs.json").write_text(json.dumps(manifest, indent=2))
+    (run_dir / "inputs.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     prompt = (brief + "\n\nB2 RUN FACTS OVERRIDE ANY OTHER IDENTITIES: " + json.dumps(facts)
               + "\nYou have no tools. Read every supplied file. Return ONE schema2 reviewer-report JSON object as final text. "
               "Do not write files or run commands. Assess the supplied deterministic results; do not claim you executed them. "
@@ -231,7 +231,7 @@ def prepare(root, run_dir, evidence, base, head, brief, session):
         prompt += "\n" + json.dumps({"file": name, "contents": data}) + "\n"
     if len(prompt.encode()) > 2_000_000:
         raise ValueError("complete input exceeds bounded context; no truncation allowed")
-    (run_dir / "prompt.txt").write_text(prompt)
+    (run_dir / "prompt.txt").write_text(prompt, encoding="utf-8")
     return changed, prompt
 
 
@@ -265,7 +265,7 @@ def run(brief, root, out, base, head, evidence_path, primary):
     session = str(uuid.uuid4())
     env = {k: os.environ[k] for k in ("HOME", "USER", "LOGNAME", "PATH", "LANG", "LC_ALL", "TMPDIR") if k in os.environ}
     try:
-        evidence = _json(Path(evidence_path).read_text())
+        evidence = _json(Path(evidence_path).read_text(encoding="utf-8"))
         changed, prompt = prepare(root, run_dir, evidence, base, head, brief, session)
         # No resolver, key, login or settings mutation. Refuse non-subscription auth.
         auth = subprocess.run([exe, "auth", "status"], env=env, capture_output=True, text=True, timeout=15)
@@ -282,18 +282,18 @@ def run(brief, root, out, base, head, evidence_path, primary):
             finally:
                 group_gone = cleanup(proc)
             (run_dir / "process.json").write_text(json.dumps({"exit_code": proc.returncode, "timeout": timeout,
-                                                              "group_gone_before_cleanup": group_gone}))
+                                                              "group_gone_before_cleanup": group_gone}), encoding="utf-8")
         if timeout or not group_gone:
             return False, "B2 process deadline/descendant cleanup: no verdict"
         _identity(root, head)
         if (run_dir / "stderr.txt").read_bytes().strip():
             return False, "B2 stderr requires disposition: no verdict"
-        report, why = admit((run_dir / "events.jsonl").read_text(), proc.returncode, evidence,
+        report, why = admit((run_dir / "events.jsonl").read_text(encoding="utf-8"), proc.returncode, evidence,
                             base, head, session, primary, changed)
         if report is None:
             return False, why
         # The driver writes only the actual reviewer-authored object, never edits a verdict.
-        with out.open("x") as target:
+        with out.open("x", encoding="utf-8") as target:
             json.dump(report, target, indent=2)
         return True, why
     except (ValueError, TypeError, AttributeError, OSError, subprocess.TimeoutExpired) as exc:

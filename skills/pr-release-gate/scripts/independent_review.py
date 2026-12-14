@@ -189,7 +189,7 @@ def resolve_secret_source(name: str) -> tuple[str | None, str | None]:
                               f"({read.detail}); not falling back to files")
             continue
         try:
-            for line in source.read_text().splitlines():
+            for line in source.read_text(encoding="utf-8").splitlines():
                 m = pattern.match(line.strip())
                 if m:
                     candidate = _clean_value(m.group(1))
@@ -448,7 +448,7 @@ def validate_report(path: Path, base: str, head: str, reviewer: str,
         # Travels with the report so a receipt can never claim more than the review
         # examined, and so a scoped pass is legible as scoped.
         d["diff_coverage"] = coverage
-        path.write_text(json.dumps(d, indent=2))
+        path.write_text(json.dumps(d, indent=2), encoding="utf-8")
     scope = f" scope={' '.join(coverage['scope_paths'])}" if (
         coverage and coverage.get("scope_paths")) else ""
     return True, (f"verdict={d['verdict']} "
@@ -917,7 +917,7 @@ def _provision(candidate: Path, copy: Path) -> CopyDeps:
         gate_problem = f"cannot load pr_release_gate.provision_steps: {type(exc).__name__}: {exc}"
     # The gate's own provision environment (minus git-redirecting variables), non-interactive.
     # pnpm: never hardlink from its store, whose files the candidate's node_modules may share.
-    env = dict(gate.clean_test_env() if gate else os.environ,
+    env = dict(gate.provision_env() if gate else os.environ,
                CI="1", npm_config_audit="false", npm_config_fund="false",
                npm_config_package_import_method="clone-or-copy")
     for project, lockfile in projects:
@@ -1332,7 +1332,7 @@ def _codex_tmp_preflight(workdir: Path, out: Path) -> str | None:
             made = tmp / f"preflight-{nonce}"
             tools_file = tmp / f"tools-{nonce}.txt"
             node_made = [p for p in tmp.iterdir() if p.name.startswith("node-")] if tmp.is_dir() else []
-            found = (_preflight_tool_names(tools_file.read_text(errors="replace"))
+            found = (_preflight_tool_names(tools_file.read_text(errors="replace", encoding="utf-8"))
                      if tools_file.is_file() else [])
             problems = []
             if not made.is_dir():
@@ -1550,7 +1550,7 @@ def _collect_minimax_report(proc, workdir: Path, out: Path, base: str, head: str
             d["reviewer_agent"] = reviewer
             if session and not str(d.get("reviewer_session_id", "")).strip():
                 d["reviewer_session_id"] = session
-            candidate.write_text(json.dumps(d, indent=2))
+            candidate.write_text(json.dumps(d, indent=2), encoding="utf-8")
         ok, why = validate_report(candidate, base, head, reviewer)
         if ok:
             if candidate != out:
@@ -1951,7 +1951,7 @@ def lane_openrouter(brief: str, workdir: Path, out: Path, base: str, head: str) 
                        f"cost={usage.get('cost')}): {(text or '')[:200]}")
     obj["reviewer_agent"] = f"openrouter/{model}"  # the runner, not the model, names the lane (RA-7876)
     _stamp_reviewed_at(obj)
-    out.write_text(json.dumps(obj, indent=2))
+    out.write_text(json.dumps(obj, indent=2), encoding="utf-8")
     print(f"[diff] {diff_note}", flush=True)
     return validate_report(out, base, head, obj["reviewer_agent"], coverage)
 
@@ -2025,7 +2025,7 @@ def lane_gemini(brief: str, workdir: Path, out: Path, base: str, head: str) -> t
         return False, f"no JSON object (finishReason={finish}): {(text or '')[:200]}"
     obj["reviewer_agent"] = f"gemini/{model}"  # the runner, not the model, names the lane (RA-7876)
     _stamp_reviewed_at(obj)
-    out.write_text(json.dumps(obj, indent=2))
+    out.write_text(json.dumps(obj, indent=2), encoding="utf-8")
     print(f"[diff] {diff_note}", flush=True)
     return validate_report(out, base, head, obj["reviewer_agent"], coverage)
 
@@ -2143,7 +2143,7 @@ def brief_problem(path) -> str | None:
     before it spawns any lane, and scripts/preflight.py before review is requested.
     None when the brief at `path` is usable, else the reason and the exact fix."""
     try:
-        text = Path(path).read_text()
+        text = Path(path).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         return f"review brief refused: cannot read {path}: {exc}"
     return _inventory_problem(text)
@@ -2447,7 +2447,7 @@ def _read_record(path: Path) -> dict | None:
     """A discovery record that names a lane report, else None (unreadable counts as none).
     lanes_with_report must be a non-empty list of lane names (UNI-3971)."""
     try:
-        rec = json.loads(path.read_text())
+        rec = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     if (isinstance(rec, dict) and rec.get("mode") == "discover"
@@ -2570,7 +2570,7 @@ def _stamp_report(out: Path, fields: dict) -> str | None:
         if not isinstance(d, dict):
             return "report is not a JSON object"
         d.update(fields)
-        out.write_text(json.dumps(d, indent=2))
+        out.write_text(json.dumps(d, indent=2), encoding="utf-8")
     except (OSError, ValueError) as exc:
         return f"{type(exc).__name__}: {exc}"
     return None
@@ -2700,10 +2700,10 @@ def main() -> int:
     if problem:
         print(problem)
         return 3
-    brief = Path(args.brief).read_text()
+    brief = Path(args.brief).read_text(encoding="utf-8")
     if args.mode == "discover":
         try:
-            brief = brief + "\n\n" + DISCOVERY_BRIEF.read_text()
+            brief = brief + "\n\n" + DISCOVERY_BRIEF.read_text(encoding="utf-8")
         except OSError as exc:
             print(f"discover mode refused: cannot read {DISCOVERY_BRIEF}: {exc}")
             return 3

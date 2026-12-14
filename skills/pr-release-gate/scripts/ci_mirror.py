@@ -360,7 +360,7 @@ def is_mac_mini(hostname: str | None = None) -> bool:
     if not volume_answers(STORAGE_UNIT):
         return False
     try:
-        return (STORAGE_UNIT / ".migration" / "VOLUME-UUID").read_text().strip() == MINI_VOLUME_UUID
+        return (STORAGE_UNIT / ".migration" / "VOLUME-UUID").read_text(encoding="utf-8").strip() == MINI_VOLUME_UUID
     except OSError:
         return False
 
@@ -2141,7 +2141,7 @@ def load_exemptions(root: Path) -> list[dict]:
         for path in (root / EXEMPT_FILE, GLOBAL_EXEMPT_DIR / f"{repo_slug(root)}.json"):
             if not path.is_file():
                 continue
-            for e in json.loads(path.read_text()).get(kind, []):
+            for e in json.loads(path.read_text(encoding="utf-8")).get(kind, []):
                 if not str(e.get("reason", "")).strip():
                     raise SystemExit(f"{path}: every {kind} entry needs a reason: {e}")
                 if kind == "unavailable" and e.get("host") is None:
@@ -2476,7 +2476,7 @@ def timeout_shim() -> Path | None:
     if gnu_timeout_on_path():
         return None
     d = Path(scratch_dir("ci-mirror-timeout-"))
-    (d / "timeout").write_text(TIMEOUT_SHIM)
+    (d / "timeout").write_text(TIMEOUT_SHIM, encoding="utf-8")
     (d / "timeout").chmod(0o755)
     return d
 
@@ -2510,7 +2510,7 @@ def _refusal_intact(exe: Path) -> bool:
     """The refusal file is ours: a regular file (not a link) holding exactly our bytes."""
     try:
         return (not exe.is_symlink() and exe.is_file()
-                and exe.read_text() == SUDO_REFUSAL and os.access(exe, os.X_OK))
+                and exe.read_text(encoding="utf-8") == SUDO_REFUSAL and os.access(exe, os.X_OK))
     except OSError:
         return False
 
@@ -2521,7 +2521,7 @@ def sudo_refusal_dir() -> Path:
     global _sudo_dir
     if _sudo_dir is None or not _refusal_intact(_sudo_dir / "sudo"):
         d = Path(scratch_dir("ci-mirror-sudo-"))
-        (d / "sudo").write_text(SUDO_REFUSAL)
+        (d / "sudo").write_text(SUDO_REFUSAL, encoding="utf-8")
         (d / "sudo").chmod(0o755)
         _sudo_dir = d
     return _sudo_dir
@@ -2852,7 +2852,7 @@ def account_seal(root: Path, ctx: "Ctx", environ: dict | None = None,
         opened.add(store)
         alternates = store / "objects" / "info" / "alternates"
         if alternates.is_file():  # a clone that borrows objects from another
-            for line in alternates.read_text().splitlines():
+            for line in alternates.read_text(encoding="utf-8").splitlines():
                 if line.strip() and not line.startswith("#"):
                     opened.add_found(store / "objects" / line.strip(), _object_store)
     for pattern in ("node_modules", ".venv*", "*/node_modules", "*/.venv*", "*/*/node_modules"):
@@ -3320,7 +3320,7 @@ def base_env(root: Path, ctx: Ctx, files: dict[str, Path]) -> dict:
 
 def read_kv_file(path: Path) -> dict[str, str]:
     """Parse GITHUB_ENV / GITHUB_OUTPUT, including KEY<<DELIM heredocs."""
-    out, lines = {}, path.read_text().splitlines() if path.exists() else []
+    out, lines = {}, path.read_text(encoding="utf-8").splitlines() if path.exists() else []
     i = 0
     while i < len(lines):
         line = lines[i]
@@ -3448,7 +3448,7 @@ def run_step(step: dict, job: dict, wf: dict, root: Path, ctx: Ctx, job_env: dic
         # GitHub's own wrapper for `shell: pwsh`: stop on error, exit with the last code
         script = ("$ErrorActionPreference = 'stop'\n" + script +
                   "\nif ((Test-Path -LiteralPath variable:\\LASTEXITCODE)) { exit $LASTEXITCODE }\n")
-    with tempfile.NamedTemporaryFile("w", suffix=".ps1" if pwsh else ".sh", delete=False) as fh:
+    with tempfile.NamedTemporaryFile("w", suffix=".ps1" if pwsh else ".sh", delete=False, encoding="utf-8") as fh:
         fh.write(script)
     if pwsh:
         cmd = ["pwsh", "-NoProfile", "-NonInteractive", "-Command", f". '{fh.name}'"]
@@ -3483,14 +3483,14 @@ def run_step(step: dict, job: dict, wf: dict, root: Path, ctx: Ctx, job_env: dic
     finally:
         os.unlink(fh.name)
     job_env.update(read_kv_file(files["GITHUB_ENV"]))
-    for extra in (files["GITHUB_PATH"].read_text().splitlines() if files["GITHUB_PATH"].exists() else []):
+    for extra in (files["GITHUB_PATH"].read_text(encoding="utf-8").splitlines() if files["GITHUB_PATH"].exists() else []):
         # one entry per LINE, as GitHub reads it: the Mini's scratch path has spaces (16/10/2026)
         if not extra.strip():
             continue
         job_env["PATH"] = f"{extra}{os.pathsep}{job_env['PATH']}"
     if step.get("id"):
         ctx.outputs[step["id"]] = read_kv_file(files["GITHUB_OUTPUT"])
-    files["GITHUB_OUTPUT"].write_text("")
+    files["GITHUB_OUTPUT"].write_text("", encoding="utf-8")
     tail = (proc.stdout + proc.stderr).strip().splitlines()[-25:]
     # stderr is appended after stdout, so a noisy stderr pushes the runner's own
     # count lines out of the tail. Pin them back in, stripped of colour codes.
@@ -3507,7 +3507,7 @@ def run_step(step: dict, job: dict, wf: dict, root: Path, ctx: Ctx, job_env: dic
     logs.mkdir(parents=True, exist_ok=True)
     slug = re.sub(r"[^A-Za-z0-9]+", "-", f"{wf.get('name', '')}-{step.get('name', '')}").strip("-")[:80]
     full = logs / f"{ctx.values['github.sha'][:12]}-{slug}.log"
-    full.write_text(proc.stdout + "\n--- stderr ---\n" + proc.stderr)
+    full.write_text(proc.stdout + "\n--- stderr ---\n" + proc.stderr, encoding="utf-8")
     # The host question is asked first and of every step, whatever its exit code and whatever
     # the workflow does with a failure (continue-on-error, `|| true`, an `if` around the
     # call). A step that could not use Docker here did not do on this machine what it does
@@ -3926,7 +3926,7 @@ def _run_job_body(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ct
     tmp = command_files_dir()
     files = {k: tmp / k for k in ("GITHUB_ENV", "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_STEP_SUMMARY")}
     for f in files.values():
-        f.write_text("")
+        f.write_text("", encoding="utf-8")
     browser_copy = None
     try:
         ctx.matrix = first_matrix(job, ctx)
@@ -4192,7 +4192,7 @@ def _read_proc_table() -> dict[int, ProcRow]:
             if not name.isdigit():
                 continue
             try:
-                text = Path("/proc", name, "stat").read_text()
+                text = Path("/proc", name, "stat").read_text(encoding="utf-8")
             except (FileNotFoundError, ProcessLookupError):
                 continue  # ended between the listing and the read: it is not running
             except OSError as exc:
@@ -4420,7 +4420,7 @@ def timeout_detail(limit_s: int, declared: bool, measured: float | None) -> str:
 
 def measured_duration(path: Path, key: str) -> float | None:
     try:
-        value = json.loads(path.read_text()).get(key)
+        value = json.loads(path.read_text(encoding="utf-8")).get(key)
     except (OSError, ValueError, AttributeError):
         return None
     return float(value) if isinstance(value, (int, float)) else None
@@ -4431,7 +4431,7 @@ def remember_duration(path: Path, key: str, secs: float) -> None:
     limit in force and is said on stderr; it never fails the mirror."""
     try:
         try:
-            data = json.loads(path.read_text())
+            data = json.loads(path.read_text(encoding="utf-8"))
             data = data if isinstance(data, dict) else {}
         except (OSError, ValueError):
             data = {}
@@ -4761,7 +4761,7 @@ def _holder_file(slot: int = 0) -> Path:
 def _take_free_slot(slots: int):
     """(slot, open locked handle) for the lowest free slot, or (None, None) when all are held."""
     for slot in range(slots):
-        handle = open(_slot_lock_file(slot), "w")
+        handle = open(_slot_lock_file(slot), "w", encoding="utf-8")
         if _try_lock(handle):
             return slot, handle
         handle.close()  # our own handle never held it, so closing releases nobody's lock
@@ -4778,11 +4778,11 @@ def _join_queue(repo: str):
     short lock so nobody can read it half-written or take it for a dead one."""
     queue = _queue_dir()
     queue.mkdir(parents=True, exist_ok=True)
-    with open(STATE / ".queue.lock", "a") as guard:
+    with open(STATE / ".queue.lock", "a", encoding="utf-8") as guard:
         _lock(guard)
         seq_file = STATE / ".queue.seq"
         try:
-            seq = int(seq_file.read_text().strip() or 0)
+            seq = int(seq_file.read_text(encoding="utf-8").strip() or 0)
         except (OSError, ValueError):
             seq = 0
         for p in queue.glob("*.json"):
@@ -4791,9 +4791,9 @@ def _join_queue(repo: str):
             except ValueError:
                 pass
         seq += 1
-        seq_file.write_text(f"{seq}\n")
+        seq_file.write_text(f"{seq}\n", encoding="utf-8")
         path = queue / f"{seq:012d}-{os.getpid()}.json"
-        ticket = open(path, "w")
+        ticket = open(path, "w", encoding="utf-8")
         _lock(ticket)
         ticket.write(json.dumps({"pid": os.getpid(), "repo": str(Path(repo).resolve()),
                                  "since": time.time()}))
@@ -4804,14 +4804,14 @@ def _join_queue(repo: str):
 def _queue_ahead(mine: Path) -> tuple[list[dict], int]:
     """(live tickets ahead of mine, live tickets in all), removing the tickets of the dead."""
     ahead, total, passed = [], 0, False
-    with open(STATE / ".queue.lock", "a") as guard:
+    with open(STATE / ".queue.lock", "a", encoding="utf-8") as guard:
         _lock(guard)
         for p in sorted(_queue_dir().glob("*.json")):
             if p == mine:
                 passed, total = True, total + 1
                 continue
             try:
-                with open(p) as other:
+                with open(p, encoding="utf-8") as other:
                     if not _try_lock_shared(other):
                         total += 1
                         if not passed:
@@ -4834,7 +4834,7 @@ def _live_holder(slot: int = 0) -> dict | None:
     # OSError neither branch below caught (see _win_pid_alive). _pid_alive keeps the old
     # answers -- a process we may not signal counts as alive, as PermissionError did.
     try:
-        holder = json.loads(_holder_file(slot).read_text())
+        holder = json.loads(_holder_file(slot).read_text(encoding="utf-8"))
         alive = _pid_alive(int(holder["pid"]))
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -4884,7 +4884,7 @@ def _record_holder(repo: str, slot: int = 0) -> None:
     target = _holder_file(slot)
     tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
     tmp.write_text(json.dumps({"pid": os.getpid(), "repo": str(Path(repo).resolve()),
-                               "started": time.time()}))
+                               "started": time.time()}), encoding="utf-8")
     os.replace(tmp, target)
 
 
@@ -4952,7 +4952,7 @@ def release_mirror_lock() -> None:
         return
     record = _holder_file(_held_slot or 0)
     try:
-        if json.loads(record.read_text()).get("pid") == os.getpid():
+        if json.loads(record.read_text(encoding="utf-8")).get("pid") == os.getpid():
             record.unlink(missing_ok=True)
     except (OSError, ValueError, AttributeError):
         pass
@@ -5007,7 +5007,7 @@ def _main(args) -> int:
             "schema": 1, "root": str(Path(args.repo).resolve()), "head_sha": "", "base_sha": "",
             "changed_files": 0, "verdict": "REFUSED-DISK",
             "results": [{"workflow": "-", "job": "-", "step": "-", "status": "REFUSED-DISK",
-                         "detail": problem, "seconds": 0}]}, indent=2) + "\n")
+                         "detail": problem, "seconds": 0}]}, indent=2) + "\n", encoding="utf-8")
         print(f"CI_MIRROR_REFUSED_DISK report={target}\n{problem}", file=sys.stderr)
         return 2
     acquire_mirror_lock(args.repo)  # held until main() releases it
@@ -5044,7 +5044,7 @@ def _main(args) -> int:
                   "results": [{"workflow": "-", "job": "-", "step": "-", "status": "CRASH",
                                "detail": traceback.format_exc(), "seconds": 0}]}
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps(report, indent=2) + "\n")
+        out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         print(f"\nCI_MIRROR_CRASH head={head or '?'} report={out}", file=sys.stderr)
         print(traceback.format_exc(), file=sys.stderr)
         return 1
@@ -5103,7 +5103,7 @@ def _mirror(args, root: Path, head: str, out: Path) -> int:
     for path in wf_files:
         if args.only and path.name not in args.only:
             continue
-        wf = yaml.safe_load(path.read_text()) or {}
+        wf = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         trig = pr_trigger(wf)
         if trig is None:
             # 26/10/2026, Unite-Group #1278: ci.yml (20 jobs, one of them the commit-message
@@ -5167,11 +5167,11 @@ def _mirror(args, root: Path, head: str, out: Path) -> int:
     # already run, and the release gate read that as "a GitHub PR check would fail on this
     # head" -- a mirror that passed, reported as a red PR.
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(report, indent=2) + "\n")
+    out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     if os.environ.get("ESTATE_TEST_LOG_DIR"):
         retained = Path(os.environ["ESTATE_TEST_LOG_DIR"]) / "mirrors"
         retained.mkdir(parents=True, exist_ok=True)
-        (retained / f"{head}-{os.getpid()}.json").write_text(json.dumps(report, indent=2) + "\n")
+        (retained / f"{head}-{os.getpid()}.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     for r in results:
         line = f"{r['status']:<12} {r['workflow']} :: {r['job']} :: {r['step']}"
         print(line + (f"  ({r['detail'].splitlines()[0]})" if r["detail"] and r["status"] not in ("FAIL", "PASS") else ""))

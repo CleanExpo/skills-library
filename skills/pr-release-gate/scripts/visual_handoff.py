@@ -249,8 +249,8 @@ def main():
     rep = {"base": o.base, "pass": ok, "issues": issues, "video": video,
            "ignoredRscAborts": ignored, "ignoredDevOverlayErrors": dev_ignored,
            "allowDevOverlayOrigins": sorted(dev_origins), "results": results}
-    json.dump(rep, open(os.path.join(o.out, "report.json"), "w"), indent=2)
-    with open(os.path.join(o.out, "REPORT.md"), "w") as f:
+    json.dump(rep, open(os.path.join(o.out, "report.json"), "w", encoding="utf-8"), indent=2)
+    with open(os.path.join(o.out, "REPORT.md"), "w", encoding="utf-8") as f:
         f.write(f"# Visual handoff: {'PASS' if ok else 'FAIL'}\nBase: {o.base}\n\n")
         for r in results:
             note = ignored_note(r)
@@ -260,7 +260,7 @@ def main():
         if dev_origins:
             f.write(f"Ignored dev overlay console errors (opted in: {', '.join(sorted(dev_origins))}): {dev_ignored}\n")
         f.write(f"\nVideo: {video}\n")
-    print(open(os.path.join(o.out, "REPORT.md")).read()); print("OUT:", o.out)
+    print(open(os.path.join(o.out, "REPORT.md"), encoding="utf-8").read()); print("OUT:", o.out)
     sys.exit(0 if ok else 1)
 
 if __name__ == "__main__":

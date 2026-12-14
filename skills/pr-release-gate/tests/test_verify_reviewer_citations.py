@@ -457,9 +457,12 @@ def t28_invented_path_prefix_does_not_resolve() -> None:
     assert run_cli(finding("not-a-real-tree/skills/pkg/scripts/app.py", "    def _canon(s):"),
                    diff) == 2, (
         "t28: a genuine line anchored under an invented path prefix")
-    # A SHORTENED path is still tolerated: that is a plausible abbreviation.
-    assert run_cli(finding("scripts/app.py", "    def _canon(s):"), diff) == 0, (
-        "t28: a legitimately shortened path stopped resolving")
+    # Paths are exact (UNI-3950, owner ruling 15/12/2026): a shortened path is another
+    # path too, and the full one still anchors.
+    assert run_cli(finding("scripts/app.py", "    def _canon(s):"), diff) == 2, (
+        "t28: a shortened path resolved to a different file")
+    assert run_cli(finding("skills/pkg/scripts/app.py", "    def _canon(s):"), diff) == 0, (
+        "t28: the exact path stopped resolving")
 
 
 def t29_unquoted_name_with_spaces_keeps_its_own_lines() -> None:
@@ -514,6 +517,24 @@ def t33_renamed_spaced_names_come_from_the_side_lines() -> None:
     assert run_cli(finding("new name.py", "value = 2"), diff) == 0, "t33: a genuine citation was rejected"
 
 
+def t34_stray_whitespace_names_another_file() -> None:
+    """UNI-3950-D7-01: `.strip()` on the finding's file merged ` one.py` into `one.py`."""
+    diff = ("diff --git a/ one.py b/ one.py\n--- a/ one.py\t\n+++ b/ one.py\t\n"
+            "@@ -1 +1 @@\n-a = 1\n+a = 3\n" + diff_for("one.py", ["b = 4"])
+            + "diff --git a/two.py  b/two.py \n--- a/two.py \t\n+++ b/two.py \t\n"
+              "@@ -1 +1 @@\n-c = 1\n+c = 5\n" + diff_for("two.py", ["d = 6"]))
+    for path, line, rc in ((" one.py", "b = 4", 2), ("one.py", "a = 3", 2), ("two.py ", "d = 6", 2),
+                           ("two.py", "c = 5", 2), (" one.py", "a = 3", 0), ("one.py", "b = 4", 0),
+                           ("two.py ", "c = 5", 0), ("two.py", "d = 6", 0)):
+        assert run_cli(finding(path, line), diff) == rc, f"t34: {path!r} quoting {line!r} gave the wrong answer"
+
+
+def t35_a_file_field_that_is_not_a_string_is_unanchored() -> None:
+    rc = run_cli({"blocking_findings": [{"severity": "P1", "file": ["x.py"], "quoted_line": "dangerous_call()"}]},
+                 diff_for("x.py", ["dangerous_call()"]))
+    assert rc == 2, "t35: a non-string file field anchored"
+
+
 TESTS = [
     t1_real_line_under_correct_file_is_accepted,
     t2_real_line_under_wrong_file_is_rejected,
@@ -548,6 +569,8 @@ TESTS = [
     t31_a_diff_that_is_not_utf8_is_refused,
     t32_header_only_spaced_name_is_indexed_exactly,
     t33_renamed_spaced_names_come_from_the_side_lines,
+    t34_stray_whitespace_names_another_file,
+    t35_a_file_field_that_is_not_a_string_is_unanchored,
 ]
 
 

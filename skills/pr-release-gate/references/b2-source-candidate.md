@@ -241,8 +241,8 @@ report (warnings, checklist evidence and reasons, attack-list answers) replaced
 with short synthetic text). It keeps the event order and types, the report keys,
 verdict, SHAs, coverage list and checklist ids and verdicts, and the code fence.
 It is admitted once the report is bare JSON. The same stream as recorded (fenced) is refused, and each
-rule above has a refusal test that failed on the head before it. 103 deliberate
-weakenings of the driver and the citation check each import cleanly and turn a named test red. A live run with this
+rule above has a refusal test that failed on the head before it. 118 deliberate
+weakenings of the driver, the citation check, the path owner and the recorder's path readers each import cleanly and turn a named test red. A live run with this
 driver on a throwaway Codex-made commit admitted a real PASS; an earlier one
 admitted a real FAIL.
 
@@ -333,3 +333,16 @@ verifier reads a header exactly (a same-path header has a fixed length, and the
 read strict UTF-8 and split on LF only, for B2 and the command line alike. A
 diff that is not UTF-8 is refused. The command line's output on the three real
 reports is unchanged.
+
+The sweep on cc5441ca found the same kind a third time (UNI-3950-D7-01): the
+citation checker trimmed the finding's `file`, so ` one.py` and `one.py` were one
+file, and the shared recorder's `changed_files` and coverage keys trimmed paths
+too. Phill approved the design change on 15/12/2026 ("Yes, fix it there"). Path
+identity now has one owner, `repo_paths.py`: a repository path is the exact string
+Git names, byte for byte, with no strip, normalisation, case folding or prefix
+handling, and any difference is another (unknown) path. The citation checker's
+`resolve`, the recorder's `changed_files` (now NUL-delimited) and
+`check_review_coverage`, and B2's coverage check all call it. The checker's
+allowances for an `a/`/`b/` prefix and a shortened path went with it. B2 also
+writes the patch with `--text --no-textconv`, so a candidate's `* -diff`
+attribute cannot turn it into a binary patch that no citation can anchor to.

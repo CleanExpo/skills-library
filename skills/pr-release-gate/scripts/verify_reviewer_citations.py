@@ -17,6 +17,19 @@ import unicodedata
 from pathlib import Path
 
 
+def _load_repo_paths():
+    """Path identity has one owner (repo_paths.py); load it beside this file."""
+    import importlib.util
+    path = Path(__file__).resolve().parent / "repo_paths.py"
+    spec = importlib.util.spec_from_file_location("repo_paths_for_" + __name__, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+repo_paths = _load_repo_paths()
+
+
 def _canon(s: str) -> str:
     """Canonical Unicode equivalence, and NOTHING else.
 
@@ -323,24 +336,18 @@ def anchors(quoted: str, lines: list[str]) -> bool:
 
 
 def resolve(path: str, files: dict[str, list[str]]) -> list[str] | None:
-    """Map a reviewer's file path onto a path in the diff, or None.
+    """The diff lines of exactly the file the reviewer named, or None.
 
-    Tolerates a leading `a/` or `b/` and a path the model SHORTENED to a unique suffix
-    of a real one. It does not tolerate the reverse. `stripped.endswith("/" + k)` used
-    to accept a reviewer path merely because a real path was a suffix of it, so
-    `not-a-real-tree/skills/.../verify_reviewer_citations.py` resolved to the real file
-    and a genuine line anchored under an invented path (review 2026-08-09, P1) — which
-    is the wrong-file false-accept this verifier exists to reject, arrived at from the
-    other end. Shortening a path is a plausible model abbreviation; lengthening one is
-    a claim about a tree that does not exist.
+    Exact, through repo_paths, the one owner of path identity. Every tolerance this
+    used to have merged distinct files: an invented prefix resolved to a real file
+    (review 2026-08-09), and trimming the name made ` one.py` and `one.py` one file
+    (review 15/12/2026, UNI-3950-D7-01). The `a/`/`b/` and shortened-suffix
+    allowances went with them: a reviewer names the path it was given.
     """
-    if path in files:
-        return files[path]
-    stripped = re.sub(r"^[ab]/", "", path)
-    if stripped in files:
-        return files[stripped]
-    matches = [v for k, v in files.items() if k.endswith("/" + stripped)]
-    return matches[0] if len(matches) == 1 else None
+    for key, lines in files.items():
+        if repo_paths.same_path(key, path):
+            return lines
+    return None
 
 
 # The field a blocking finding cites its diff line in. B2 states it to its reviewer
@@ -355,7 +362,10 @@ def unanchored(report: dict, diff_text: str) -> list[tuple]:
     findings = report.get("blocking_findings") or []
     unanchored = []
     for i, f in enumerate(findings, 1):
-        path = (f.get("file") or "").strip()
+        path = f.get("file")
+        if not isinstance(path, str):
+            unanchored.append((i, f.get("severity", "?"), repr(path), "file is not a path string"))
+            continue
         # Pass the RAW quote to anchors(); it decides which normalisation each check
         # gets. Normalising here once and reusing that value for both is what let a
         # collapsed line reach the exact-match hatch.
@@ -403,7 +413,7 @@ def main() -> int:
     failed = {i for i, *_ in missing}
     for i, f in enumerate(findings, 1):
         if i not in failed:
-            print(f"  ANCHORED   [{f.get('severity', '?')}] {(f.get('file') or '').strip()}: "
+            print(f"  ANCHORED   [{f.get('severity', '?')}] {f.get('file')}: "
                   f"{norm(f.get(QUOTED_FIELD) or '')[:70]}")
 
     if missing:

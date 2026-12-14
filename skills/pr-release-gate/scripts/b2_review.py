@@ -560,7 +560,7 @@ def admit(stream, exit_code, evidence, base, head, session, primary, changed, wo
         coverage = report.get("coverage", {})
         if (not isinstance(coverage, dict) or coverage.get("not_reviewed") != []
                 or not isinstance(coverage.get("reviewed"), list)
-                or sorted(coverage["reviewed"]) != sorted(changed)):
+                or not _same_paths(coverage["reviewed"], changed)):
             return None, "B2 coverage must include every changed file exactly once"
         return report, "complete exact-SHA B2 report"
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
@@ -589,6 +589,16 @@ def _git(root, *args):
     return proc.stdout
 
 
+def _same_paths(reviewed, changed):
+    """The coverage list names each changed path exactly once, compared by repo_paths."""
+    import verify_reviewer_citations
+    paths = verify_reviewer_citations.repo_paths
+    try:
+        return sorted(map(paths.path_key, reviewed)) == sorted(map(paths.path_key, changed))
+    except ValueError:
+        return False
+
+
 def _tree(root, revision):
     """Every entry of a revision by its literal path: (type, object id).
 
@@ -613,11 +623,17 @@ def prepare(root, run_dir, evidence, base, head, brief, session):
     problem = evidence_problem(evidence, base, head)
     if problem:
         raise ValueError(problem)
-    changed = _git(root, "diff", "--no-renames", "--name-only", "-z", base, head).decode().split("\0")[:-1]
+    import verify_reviewer_citations
+    changed = verify_reviewer_citations.repo_paths.nul_paths(
+        _git(root, "diff", "--no-renames", "--name-only", "-z", base, head))
     if not changed:
         raise ValueError("no changed files")
-    import verify_reviewer_citations
-    diff_text = _git(root, "diff", "--no-renames", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/",
+    # The candidate's own .gitattributes must not shape the patch: `* -diff` turned every
+    # file into a binary patch, so no blocking finding could ever anchor (review
+    # 15/12/2026). --text shows every file as text (a file that is not UTF-8 is refused
+    # below, as its source copy always was); no textconv, no external diff.
+    diff_text = _git(root, "diff", "--no-renames", "--no-ext-diff", "--text", "--no-textconv",
+                     "--src-prefix=a/", "--dst-prefix=b/",
                      "--binary", "--full-index", base, head).decode("utf-8")
     # The NUL-delimited list is the authority on which paths changed; the patch must
     # name exactly those, or a citation could anchor under the wrong file.

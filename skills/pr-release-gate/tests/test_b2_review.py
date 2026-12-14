@@ -206,7 +206,7 @@ class B2Controls(unittest.TestCase):
         def git(root, *args):
             if "--name-only" in args:
                 return b"one.py\0"
-            if args[0] == "diff":
+            if "diff" in args:
                 return b"diff --git a/one.py b/one.py\n--- a/one.py\n+++ b/one.py\n@@ -1 +1 @@\n-a\n+b\n"
             if args[0] == "ls-tree":
                 return b"100644 blob " + b"1" * 40 + b"\tone.py\0"
@@ -1698,6 +1698,67 @@ class B2Controls(unittest.TestCase):
         proc = subprocess.run([sys.executable, "-c", script, str(Path(b2.__file__).parent), str(run_dir)],
                               capture_output=True, text=True, env=env)
         self.assertEqual((proc.returncode, proc.stdout.strip()), (0, "None"), proc.stderr[-500:])
+
+    # --- One owner of path identity: repo_paths (UNI-3950-D7-01, owner ruling 15/12/2026) ---
+
+    def test_a_name_with_stray_whitespace_is_another_file(self):
+        # `.strip()` made ` one.py` and `one.py` one file: a FAIL naming one with a line
+        # of the other was published, and the right citation refused.
+        pair = self.candidate("ws-pair", {" one.py": b"a = 1\n", "one.py": b"b = 1\n"},
+                              {" one.py": b"a = 3\n", "one.py": b"b = 4\n"})
+        def cite(path, line):
+            def change(r):
+                r["blocking_findings"][0].update(file=path, quoted_line=line)
+            change.__name__ = "cite_" + repr(path).strip("'").replace(" ", "_") + "_" + line[0]
+            return change
+        for path, line in ((" one.py", "b = 4"), ("one.py", "a = 3")):
+            with self.subTest(path=path, line=line):
+                ok, why, out = self.recorded_run(cite(path, line), pair, (" one.py", "one.py"))
+                self.assertEqual(why, f"B2 report the shared recorder refuses: blocking finding #1 ({path}) "
+                                      "is unanchored: quoted_line is absent from that file's diff")
+                self.assertFalse(out.exists())
+        for path, line in ((" one.py", "a = 3"), ("one.py", "b = 4")):
+            with self.subTest(path=path, line=line):
+                ok, why, out = self.recorded_run(cite(path, line), pair, (" one.py", "one.py"))
+                self.assertTrue(ok, why)
+
+    def test_the_recorders_changed_set_names_each_path_exactly(self):
+        import accept_verdict
+        repo, base, head = self.candidate("exact-set", {"x.py": b"x\n"},
+                                          {" one.py": b"a\n", "one.py": b"b\n", "trail.py ": b"c\n",
+                                           "caf\u00e9.py": b"d\n", "has space.py": b"e\n"})
+        self.assertEqual(accept_verdict.gate.changed_files(repo, base, head),
+                         {" one.py", "one.py", "trail.py ", "caf\u00e9.py", "has space.py"})
+
+    def test_the_recorders_coverage_compares_paths_exactly(self):
+        import accept_verdict
+        gate = accept_verdict.gate
+        def coverage(reviewed, skipped=()):
+            return {"coverage": {"reviewed": list(reviewed),
+                                 "not_reviewed": [{"path": p, "reason": "synthetic"} for p in skipped]}}
+        self.assertEqual(gate.check_review_coverage(coverage(["has space.py"]), {"has space.py"}), [])
+        for review in (coverage([" one.py"]), coverage(["one.py "]), coverage(["x.py"], [" one.py"])):
+            with self.subTest(review=review):
+                with self.assertRaises(ValueError):
+                    gate.check_review_coverage(review, {"one.py", "x.py"} if review["coverage"]["not_reviewed"]
+                                               else {"one.py"})
+        with self.assertRaisesRegex(ValueError, "must be a string"):
+            gate.check_review_coverage(coverage([1]), {"1"})
+
+    def test_b2_coverage_compares_paths_exactly(self):
+        self.assertTrue(b2._same_paths(["b.py", "a.py"], ["a.py", "b.py"]))
+        for reviewed in (["a.py "], [" a.py"], ["A.py"], ["b/a.py"], [1], ["a.py", "a.py"]):
+            with self.subTest(reviewed=reviewed):
+                self.assertFalse(b2._same_paths(reviewed, ["a.py"]))
+
+    def test_candidate_attributes_cannot_make_the_patch_binary(self):
+        # A committed `* -diff` turned every file into a GIT binary patch, so no blocking
+        # finding could ever anchor and a real FAIL was "no verdict".
+        attrs = self.candidate("attrs", {".gitattributes": b"* -diff\n", "one.py": b"old = 1\n"},
+                               {"one.py": b"new = 2\n"})
+        ok, why, out = self.recorded_run(lambda r: None, attrs, ("one.py",))
+        self.assertTrue(ok, why)
+        self.assertEqual(json.loads(out.read_text())["verdict"], "FAIL")
 
     def test_the_prompt_states_the_recorders_checklist_and_citation_rules(self):
         import accept_verdict

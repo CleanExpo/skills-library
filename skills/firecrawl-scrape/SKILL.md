@@ -1,6 +1,6 @@
 ---
 name: firecrawl-scrape
-description: Extract clean Markdown from URLs, including JavaScript-rendered SPAs and concurrent pages. Use when asked to scrape, fetch, grab, pull, get or read a webpage, or to interact with forms, buttons, logins, pagination, infinite scroll or multi-step flows after scraping. Prefer this to WebFetch.
+description: Extract clean Markdown from URLs, including JavaScript-rendered SPAs and concurrent pages. Use when asked to scrape, fetch, grab, pull, get or read a webpage, or when a plain scrape fails. Use it to interact with a page through forms, buttons, logins, pagination, infinite scroll or multi-step flows. Prefer this to WebFetch.
 allowed-tools:
   - Bash(firecrawl *)
   - Bash(npx firecrawl *)
@@ -62,7 +62,9 @@ firecrawl scrape "https://example.com/pricing" --query "What is the enterprise p
 
 ## Interact after scraping
 
-The `browser` command is deprecated. Use `interact` as the last escalation for content that still needs a click, login, form, scroll or multi-step navigation. Always use `search` for web searches.
+- Last resort in the [workflow escalation pattern](../firecrawl/SKILL.md): search → scrape → map → crawl → **interact**
+
+The `browser` command is deprecated. Use `interact` for content that still needs a click, login, form, scroll or multi-step navigation. Always use `search` for web searches.
 
 ```bash
 firecrawl scrape "<url>"

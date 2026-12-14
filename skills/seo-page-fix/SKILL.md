@@ -1,6 +1,6 @@
 ---
 name: seo-page-fix
-description: On-Page SEO audit + concrete fix list for a single URL. Closes the data-rich, implementation-poor gap our DataForSEO suite leaves — produces an itemised "fix this, then this, then this" PDF a client can hand to a developer (or the swarm can execute autonomously on a Unite-Group-managed site). Use when the user says "page audit", "fix this page", "on-page SEO for {url}", or runs this as the first deliverable for any new client engagement.
+description: On-Page SEO audit + concrete fix list for a single URL. Closes the data-rich, implementation-poor gap our DataForSEO suite leaves — produces an itemised "fix this, then this, then this" PDF a client can hand to a developer (or the swarm can execute autonomously on a Unite-Group-managed site). Use when the user says "analyze this page", "check page SEO", "page audit", "fix this page", "on-page SEO for {url}", requests a single-URL review or needs the first audit for a new client engagement.
 ---
 
 # On-Page SEO Page-Fix
@@ -16,17 +16,19 @@ The Synthex flagship deliverable. Every other SEO skill in the stack is data-out
 
 ## What it does
 
-Given a single URL + the target query (the keyword the page should rank for):
+Start with a single URL. The target query is optional.
+- **URL only** — Run the page audit and issue the scored fix list. Mark keyword placement, density, variants and competitor comparisons as N/A. Exclude them from scoring. Use page-type minimums for length. Go straight from the signal audit to the fix list.
+- **URL and target query** — Also check the supplied keyword and compare the page with its top three competitors.
 
 1. **Crawl the URL** via DataForSEO On-Page (or fall back to direct fetch + parse).
 2. **Audit the 18 critical on-page signals** in priority order:
-   - Title tag (unique, 30-60 chars, aim for 50-60, primary keyword in first 30 chars, brand suffix)
+   - Title tag (unique, 50-60 characters required, primary keyword in first 30 chars, brand suffix)
    - H1 (single, matches title intent, contains primary keyword)
-   - Meta description (140-160 chars, aim for 150-160, compelling CTA, primary keyword, no duplication)
+   - Meta description (150-160 characters required, compelling CTA, primary keyword, no duplication)
    - URL slug (short, descriptive, no parameters, lowercase, hyphens, keyword-first, ≤ 5 segments)
    - Canonical tag (self-referential unless intentional)
    - Heading hierarchy (descriptive H2-H6, logical order, no skipped levels)
-   - Word count (≥ target competitors' median, capped at 2,000 unless query is long-form)
+   - Word count (meet page-type minimums and, with a query, the competitors' median capped at 2,000 unless the query is long-form)
    - Internal links (≥ 3, relevant, descriptive anchors, no orphans, NOT "click here")
    - Outbound authority links (reasonable count, ≥ 1 to .gov / .edu / a Wikipedia-tier authority)
    - Image alt text (every image, descriptive, keyword where natural)
@@ -38,7 +40,7 @@ Given a single URL + the target query (the keyword the page should rank for):
    - HTTPS + canonical https
    - Robots meta (index, follow unless intentional)
    - Hreflang (verify correct implementation for multi-locale sites)
-3. **Compare against the top 3 ranking pages** for the target query — surface gaps (their word count, their schema, their internal-link depth).
+3. **With a target query only**, compare against the top 3 ranking pages — surface gaps (their word count, their schema, their internal-link depth).
 4. **Emit a fix list:**
    - `~/2nd Brain/2nd Brain/Wiki/seo-page-fix-{slug}-{YYYY-MM-DD}.md`
    - One Linear issue per P0 / P1 fix
@@ -47,7 +49,7 @@ Given a single URL + the target query (the keyword the page should rank for):
 
 ## Detail behind the 18 signals
 
-- **Content quality** — Check [page-type minimums](../seo/references/quality-gates.md) alongside competitor length. Record Flesch Reading Ease and grade level, natural keyword density (1-3%) and semantic variants. Check author bio, credentials, first-hand experience, publication and update dates.
+- **Content quality** — Check [page-type minimums](../seo/references/quality-gates.md) and compare competitor length when a query is supplied. Record Flesch Reading Ease and grade level. With a target query, require natural keyword use at 1-3% density and check semantic variants. Check author bio, credentials, first-hand experience, publication and update dates.
 - **Images** — Flag files above 200 KB as warnings and above 500 KB as critical. Prefer WebP or AVIF to JPEG or PNG. Require width and height for layout stability and `loading="lazy"` below the fold.
 - **Core Web Vitals** — HTML alone only suggests risks. Check oversized heroes and render-blocking resources for LCP, heavy scripts missing async/defer for INP, missing dimensions and injected content for CLS. Distinguish these from measured results.
 - **Schema** — Never recommend HowTo (deprecated) or FAQ markup (restricted to government and health). Supply ready-to-use JSON-LD for eligible opportunities.
@@ -57,8 +59,8 @@ Given a single URL + the target query (the keyword the page should rank for):
 ```
 1. Fetch the URL via DataForSEO On-Page (caches the parsed DOM + headers).
 2. Parse the 18 signals into a structured audit JSON.
-3. Pull top-3 ranking pages for the target query (seo-rankings skill).
-4. Build the gap analysis: their median vs target.
+3. If a target query is supplied, pull its three top-ranking pages (seo-rankings skill).
+4. If step 3 ran, compare their median with the audited page.
 5. Sort fixes by impact × ease (P0 = high impact, low effort).
 6. Render Markdown audit + optional PDF.
 7. File Linear issues per P0/P1.

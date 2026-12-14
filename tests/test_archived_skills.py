@@ -17,8 +17,8 @@ the first nine skills retired:
      top-level folder, the bug that file's own comments record eleven times.
 
 The archived set is read from archive/skills/, so a later retirement is covered without editing
-this file. FLOOR keeps the first nine names, so an emptied or moved archive fails here instead
-of turning every other check vacuous. Every check also runs once against a planted defect in a
+this file. FLOOR keeps the first nine names and the six batch-one retirements, so an emptied
+or moved archive fails here. Every check also runs once against a planted defect in a
 temporary tree (the test_*_fires cases), so none of them can be green because it is blind.
 """
 import os
@@ -35,7 +35,8 @@ ROOT = Path(__file__).resolve().parents[1]
 # one of the forms it reports.
 FLOOR = tuple("curator-deployment-unknown decision-room-production linear-computer-use "
               "nextjs-image-seo notebooklm-overlay restoreassist-chrome-youtube "
-              "restoreassist-scheduled-tasks seo-compare seo-content-gap".split())
+              "restoreassist-scheduled-tasks seo-compare seo-content-gap "
+              "firecrawl-browser seo-page seo-report-pdf plaud-browse design-audit".split())
 TEXT = re.compile(r"\.(md|py|mjs|js|ts|json|jsonl|ya?ml|toml|sh|ps1|txt)$|(^|/)[^./]+$")
 
 
@@ -82,6 +83,10 @@ def mention_findings(root, names):
             continue
         read += 1
         forms = [path, quoted] + ([link] if rel == "skills/README.md" else [])
+        # Two pinned PDO skills warn against fallback, one across a line break.
+        # Mask only the quoted name in that warning. Keep line numbers and other calls.
+        if rel in {"skills/design-system/SKILL.md", "skills/ui-ux-pro-max/SKILL.md"}:
+            text = re.sub(r"(do not fall back to\s+the deprecated )`(design-audit)`\.", r"\1\2.", text)
         for no, line in enumerate(text.splitlines(), 1):
             for rx in forms:
                 for m in rx.finditer(line):
@@ -205,6 +210,19 @@ class PlantedDefects(unittest.TestCase):
         where = sorted({f.split(": ")[1].split(":")[0] for f in findings})
         self.assertEqual(where, ["scripts/test-manifest.txt", "skills/HOMES.json",
                                  "skills/README.md", "skills/caller/SKILL.md", "skills/index.md"])
+
+    def test_pinned_warning_does_not_hide_a_real_referral(self):
+        name = "design-" + "audit"
+        inline = "skills/design-system/SKILL.md"
+        wrapped = "skills/ui-ux-pro-max/SKILL.md"
+        warning = f"do not fall back to the deprecated `{name}`."
+        plant(self.root, {
+            inline: f"{warning} Run `{name}` now.",
+            wrapped: warning.replace("to the", "to\nthe") + f"\nUse `{name}`.",
+        })
+        findings, _ = mention_findings(self.root, {name})
+        self.assertEqual(sorted(findings), [f"{name}: {inline}:1 still names it",
+                                            f"{name}: {wrapped}:3 still names it"])
 
     def test_ignore_check_fires(self):
         plant(self.root, {".gitignore": "*\n", "archive/skills/old/SKILL.md": "x\n"})

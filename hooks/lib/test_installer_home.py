@@ -270,7 +270,9 @@ def half_homes(source: str) -> list[str]:
 
 class NoInstallerTestMovesHalfAHome(unittest.TestCase):
     def test_a_test_that_names_an_installer_moves_both_names_in_every_place(self):
-        names = {Path(p).name for p in moved()} | {Path(p).stem for p in moved()}
+        # Every installer, NOT_YET included: NOT_YET defers an installer's own move to the home rule,
+        # never a test's duty to move both names (UNI-3975: two such tests set HOME alone, unseen).
+        names = {Path(p).name for p in installers()} | {Path(p).stem for p in installers()}
         tests = [f for f in tracked() if is_test(f) and f != "hooks/lib/test_installer_home.py"]
         self.assertGreater(len(tests), 100)
         half = {}

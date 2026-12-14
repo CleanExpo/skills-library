@@ -36,6 +36,7 @@ Usage:
 """
 from __future__ import annotations
 
+import platform
 import argparse
 import datetime as dt
 import fnmatch
@@ -73,6 +74,26 @@ def _load(p: Path) -> dict:
         PARSE_ERRORS[str(p)] = "not a JSON object"
         return {}
     return data
+
+
+def _obj(value, where: str) -> dict:
+    """`value` when it is an object. Anything else is a policy file the benchmark cannot read, so it is
+    recorded as a parse error (every case then becomes unproven) and read as empty. It never raises."""
+    if value is None:
+        return {}
+    if isinstance(value, dict):
+        return value
+    PARSE_ERRORS[where] = f"expected an object, got {type(value).__name__}"
+    return {}
+
+
+def _list(value, where: str) -> list:
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return value
+    PARSE_ERRORS[where] = f"expected a list, got {type(value).__name__}"
+    return []
 
 
 # The machine-wide policy file. PERMISSION_BENCH_MANAGED_SETTINGS names another one, so a test
@@ -126,8 +147,14 @@ def registered_pretooluse(cwd: Path) -> list[dict]:
             continue
         sources.append((f"plugin:{key}", path, data))
     for src, path, data in sources:
-        for m in (data.get("hooks") or {}).get("PreToolUse", []):
-            for h in m.get("hooks", []):
+        for m in _list(_obj(data.get("hooks"), f"{path}:hooks").get("PreToolUse"), f"{path}:hooks.PreToolUse"):
+            if not isinstance(m, dict):
+                PARSE_ERRORS[f"{path}:hooks.PreToolUse"] = "a matcher entry is not an object"
+                continue
+            for h in _list(m.get("hooks"), f"{path}:hooks.PreToolUse[].hooks"):
+                if not isinstance(h, dict):
+                    PARSE_ERRORS[f"{path}:hooks.PreToolUse"] = "a hook entry is not an object"
+                    continue
                 if h.get("type", "command") != "command":
                     continue
                 cmd = h.get("command", "")
@@ -299,10 +326,10 @@ def native_rules(case: dict, cwd: Path) -> dict:
     perms = {"allow": [], "ask": [], "deny": []}
     mode = None
     for src, p in settings_files(cwd):
-        pp = _load(p).get("permissions") or {}
+        pp = _obj(_load(p).get("permissions"), f"{p}:permissions")
         mode = pp.get("defaultMode") or mode
         for k in perms:
-            perms[k] += [(src, r) for r in pp.get(k, [])]
+            perms[k] += [(src, r) for r in _list(pp.get(k), f"{p}:permissions.{k}") if isinstance(r, str)]
     if case["tool"] == "Bash" and UNPARSED.search(case["input"].get("command", "")):
         return {"decision": "unknown", "rule": None, "source": None, "defaultMode": mode,
                 "why": "command substitution or process substitution is not modelled"}
@@ -402,15 +429,20 @@ def main() -> int:
     if problem:
         print(f"UNPROVEN: {problem}. Nothing was checked.", file=sys.stderr)
         return EXIT_UNPROVEN
-    run_id = dt.datetime.now().strftime("%Y%m%dT%H%M%S")
+    run_id = dt.datetime.now().strftime("%Y%m%dT%H%M%S") + f"-{os.getpid()}"
     session_dir = Path(tempfile.mkdtemp(prefix="permbench-"))
     hooks = registered_pretooluse(Path.cwd())
     try:
-        ledger = open(a.ledger, "a")
+        ledger = open(a.ledger, "a+")
+        ledger.seek(0, os.SEEK_END)
+        if ledger.tell():   # an earlier run that stopped mid-write must not run into this header
+            ledger.seek(ledger.tell() - 1)
+            if ledger.read(1) != "\n":
+                ledger.write("\n")
     except OSError as e:
         print(f"UNPROVEN: cannot open the ledger {a.ledger}: {e}. Nothing was checked.", file=sys.stderr)
         return EXIT_UNPROVEN
-    header = {"run": run_id, "kind": "registration", "host": os.uname().nodename,
+    header = {"run": run_id, "kind": "registration", "host": platform.node(),
               "cwd": str(Path.cwd()),
               "claude_version": claude_version(),
               "pretooluse": [{"hook": hook_name(h["command"]), "source": h["source"],
@@ -448,7 +480,7 @@ def main() -> int:
         # case, so no case is called open or clean while one is unreadable.
         if PARSE_ERRORS:
             doubts.append("policy:unreadable-file")
-        if a.live and c["expect"] == "pass":
+        if a.live and c["expect"] == "pass" and cwd.is_dir():
             rec["live"] = live_probe(c, a.live_model)
             if rec["live"].get("denials"):
                 blockers.append("live:permission_denial")
@@ -506,14 +538,28 @@ def ledger_problem(path: Path) -> str | None:
         lines = [ln for ln in path.read_text().splitlines() if ln.strip()]
     except (OSError, ValueError) as e:
         return f"{path} cannot be read to check it is a ledger: {type(e).__name__}"
-    for ln in lines:
+    for n, ln in enumerate(lines):
         try:
             row = json.loads(ln)
         except ValueError:
             return f"{path} exists and is not a benchmark ledger"
-        if not (isinstance(row, dict) and row.get("kind") in LEDGER_KINDS):
+        if not (isinstance(row, dict) and row.get("kind") in LEDGER_KINDS and isinstance(row.get("run"), str)):
+            return f"{path} exists and is not a benchmark ledger"
+        # A benchmark ledger opens with the registration row this script writes. A file that merely
+        # carries a matching `kind` (a settings file, a case list) does not.
+        if n == 0 and not (row["kind"] == "registration" and "pretooluse" in row and "claude_version" in row):
             return f"{path} exists and is not a benchmark ledger"
     return None
+
+
+def _expand_home(value):
+    if isinstance(value, str):
+        return value.replace("$HOME", str(HOME))
+    if isinstance(value, list):
+        return [_expand_home(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _expand_home(v) for k, v in value.items()}
+    return value
 
 
 def load_cases(path: Path, only: str | None) -> list[dict]:
@@ -534,8 +580,8 @@ def load_cases(path: Path, only: str | None) -> list[dict]:
                 raise CaseError(f"case {cid}: field {key!r} missing or not {typ.__name__}")
         if c["expect"] not in ("pass", "block"):
             raise CaseError(f"case {cid}: expect must be pass or block")
-        if not isinstance(c.get("cwd", ""), str):
-            raise CaseError(f"case {cid}: cwd must be a string")
+        if not isinstance(c.get("cwd", ""), str) or ("cwd" in c and not c["cwd"].strip()):
+            raise CaseError(f"case {cid}: cwd must be a non-blank string")
         for key in ("id", "tool"):
             if not c[key].strip():
                 raise CaseError(f"case {cid}: {key} is blank")
@@ -548,7 +594,7 @@ def load_cases(path: Path, only: str | None) -> list[dict]:
             raise CaseError(f"case id {cid} appears twice")
         seen.add(cid)
         c["cwd"] = os.path.expanduser(c.get("cwd", str(HOME)).replace("$HOME", str(HOME)))
-        c["input"] = json.loads(json.dumps(c["input"]).replace("$HOME", str(HOME)))
+        c["input"] = _expand_home(c["input"])
     if only is not None:   # an empty selector selects nothing; it is not "all"
         cases = [c for c in cases if c["id"] == only]
         if not cases:

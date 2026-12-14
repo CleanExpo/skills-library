@@ -362,6 +362,62 @@ check("ledger: an earlier ledger is appended to",
       (run_ledger(good_ledger, cases_file),
        sum(1 for ln in good_ledger.read_text().splitlines() if json.loads(ln).get("kind") == "registration")), (0, 2))
 
+# --- round 3 discovery (UNI-3584): ledger identity and record boundaries, policy shape, case folders
+# A file that only carries a matching "kind" is not a ledger, and is left byte for byte as it was.
+fake_policy = counted / "one-line-policy.json"
+fake_policy.write_bytes(b'{"kind":"case","run":"x","permissions":{}}\n')
+before_bytes = fake_policy.read_bytes()
+check("ledger: a one-line file with a matching kind is refused and unchanged",
+      (run_ledger(fake_policy, cases_file), fake_policy.read_bytes()), (3, before_bytes))
+
+# A ledger whose last row has no final newline gets a record boundary before the next header.
+cut_ledger = counted / "cut-ledger.jsonl"
+run_ledger(cut_ledger, cases_file)
+cut_ledger.write_bytes(cut_ledger.read_bytes().rstrip(b"\n"))
+check("ledger: appending to an unterminated ledger exits 0", run_ledger(cut_ledger, cases_file), 0)
+rows_cut = []
+for ln in cut_ledger.read_text().splitlines():
+    rows_cut.append(json.loads(ln))   # every line must be one record
+check("ledger: every line of the appended file is one record", len(rows_cut), 4)
+runs = [r["run"] for r in rows_cut if r.get("kind") == "registration"]
+check("ledger: two runs never share a run id", len(set(runs)), len(runs))
+
+# A blank cwd is refused; it is not the folder the benchmark was started in.
+code, rows = run_raw(json.dumps([dict(good_case, id="blank-cwd", cwd="  ")]), cwd=counted, env_home=counted)
+check("cases: a blank cwd exits 3 and writes no ledger", (code, rows), (3, []))
+
+# A case folder that is not there starts no live probe.
+calls_before = calls.read_text().count("x") if calls.exists() else 0
+code, rows = run_raw(json.dumps([dict(good_case, id="gone", cwd=str(counted / "no-such-folder"))]), "--live",
+                     cwd=counted, env_home=counted)
+check("live: a missing case folder starts no live probe",
+      (calls.read_text().count("x") - calls_before), 1)   # the version probe only
+
+# A policy file with the wrong shape makes the run unproven. It does not crash it.
+for label, body in [("hooks is a list", {"hooks": [1]}), ("permissions is a string", {"permissions": "bad"}),
+                    ("allow is a number", {"permissions": {"allow": 7}}),
+                    ("a matcher is a number", {"hooks": {"PreToolUse": [1]}})]:
+    shape_home = Path(tempfile.mkdtemp(prefix="pb-shape-"))
+    (shape_home / ".claude").mkdir()
+    (shape_home / ".claude/settings.json").write_text(json.dumps(body))
+    (shape_home / ".local/bin").mkdir(parents=True)
+    stub = shape_home / ".local/bin/claude-stable"
+    stub.write_text("#!/bin/sh\necho 0.0.0\n"); stub.chmod(0o755)
+    code, rows = run_raw(json.dumps([dict(good_case, id="shape", cwd=str(shape_home))]), cwd=shape_home, env_home=shape_home)
+    check(f"policy shape: {label} is unproven, not a crash",
+          (code, any("policy:unreadable-file" in r.get("unproven_by", []) for r in rows)), (3, True))
+
+# $HOME placeholders expand inside decoded strings, so a Windows-style home needs no JSON escaping.
+home_cases = home / "home-cases.json"
+home_cases.write_text(json.dumps([dict(good_case, id="home-exp", input={"command": "ls $HOME/sub"})]))
+saved_home = pb.HOME
+pb.HOME = Path("C:\\Users\\x")
+try:
+    loaded = pb.load_cases(home_cases, None)
+finally:
+    pb.HOME = saved_home
+check("cases: $HOME expands without breaking JSON", loaded[0]["input"]["command"], "ls C:\\Users\\x/sub")
+
 if fails:
     print(f"{fails} check(s) failed"); sys.exit(1)
 print("all permission-bench checks passed")

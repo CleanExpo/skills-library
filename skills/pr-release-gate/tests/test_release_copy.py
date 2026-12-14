@@ -199,7 +199,6 @@ class CallersUseTheCopy(unittest.TestCase):
         self.assertIn(f'"{installer.LAUNCHER}" run {GATE_REL} verify', text)
         self.assertNotIn(str(installer.GATE), text)
 
-    @unittest.skipUnless(importlib.util.find_spec("fcntl"), "pr_shepherd.py needs fcntl (POSIX)")
     def test_shepherd_resolves_the_gate_beside_itself(self):
         shepherd = load("pr_shepherd_t", SKILL / "scripts" / "pr_shepherd.py")
         self.assertEqual(shepherd.GATE, SKILL / "scripts" / "pr_release_gate.py")

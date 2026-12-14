@@ -35,6 +35,8 @@ SCRIPTS = ROOT / "scripts"
 WRAPPER = SCRIPTS / "pr_shepherd_all.sh"
 sys.path.insert(0, str(ROOT.parents[1] / "hooks" / "lib"))
 import file_mode  # noqa: E402  what a chmod reads back as on this OS
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import gate_layout  # noqa: E402  copies scripts with hooks/lib beside them
 
 
 def load(name):
@@ -888,8 +890,7 @@ FAKE_SHEPHERD_OK = "import sys\nprint('main ok')\nsys.exit(0)\n"
 class WrapperTest(HomeCase):
     def setUp(self):
         super().setUp()
-        self.scripts = self.home / "scripts"
-        shutil.copytree(SCRIPTS, self.scripts, ignore=shutil.ignore_patterns("__pycache__", "*.bak*"))
+        self.scripts = gate_layout.copy_gate_scripts(self.home)
 
     def run_wrapper(self, repos="CleanExpo/A:/nowhere CleanExpo/B:/nowhere", extra=None):
         self.tmp = self.home / "tmp"

@@ -26,5 +26,8 @@ def effective(mode: int, directory: bool = False) -> int:
 
 
 def of(path) -> int:
-    """The permission bits of `path` as os.stat reports them."""
-    return stat.S_IMODE(os.stat(path).st_mode)
+    """The rwx permission bits of `path` as os.stat reports them (`& 0o777`, as the checks
+    this replaced did: a setgid bit inherited from a parent folder is not a privacy fault).
+    Limit: on Windows a file named .exe, .bat, .cmd or .com reads back as 0o777, so
+    effective() holds for other regular files only."""
+    return os.stat(path).st_mode & 0o777

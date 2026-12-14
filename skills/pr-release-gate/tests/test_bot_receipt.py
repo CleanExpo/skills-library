@@ -217,6 +217,11 @@ class RealRepoCase(unittest.TestCase):
     """A bare origin and a clone in a temp folder, with the lane's state folder patched."""
 
     def setUp(self):
+        # A host that cannot resolve, so no test can reach the real board on the Mini through
+        # board_outbox (Windows starts the real System32 ssh.exe ahead of any fake on PATH).
+        env = mock.patch.dict(os.environ, {"BOARD_SSH_HOST": "board-test.invalid"})
+        env.start()
+        self.addCleanup(env.stop)
         self.tmp = tempfile.TemporaryDirectory()
         t = Path(self.tmp.name)
         self.origin, self.local = t / "origin.git", t / "local"
@@ -333,15 +338,15 @@ class FailedIsNotFinal(RealRepoCase):
     def other_run_stores(self, row):
         """Another run finishes between this run's first read of the stored row and the
         moment it takes the lock, leaving `row` behind."""
-        real = bot.fcntl.flock
+        real = bot.file_lock.try_lock
         seen = []
 
-        def flock(handle, operation):
-            if operation & bot.fcntl.LOCK_EX and not seen:
-                seen.append(operation)
+        def try_lock(handle):
+            if not seen:
+                seen.append(handle)
                 (bot.STATE / "attempts.json").write_text(json.dumps({"o/r#7": row}))
-            return real(handle, operation)
-        return mock.patch.object(bot.fcntl, "flock", flock)
+            return real(handle)
+        return mock.patch.object(bot.file_lock, "try_lock", try_lock)
 
     def test_a_verdict_stored_while_this_run_was_starting_is_not_run_again(self):
         head = self.branch("dependabot/a", wf(NEW))

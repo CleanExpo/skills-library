@@ -75,7 +75,10 @@ class Case(unittest.TestCase):
     def setUp(self):
         self.home = Path(tempfile.mkdtemp(prefix="outbox-home-"))
         self.addCleanup(shutil.rmtree, self.home, True)
-        env = mock.patch.dict(os.environ, {"HOME": str(self.home)})
+        # A host that cannot resolve: if a fake ssh is ever bypassed (Windows starts the real
+        # System32 ssh.exe ahead of PATH), no test can reach the real board on the Mini.
+        env = mock.patch.dict(os.environ, {"HOME": str(self.home),
+                                           "BOARD_SSH_HOST": "board-test.invalid"})
         env.start()
         self.addCleanup(env.stop)
         self.ob = load_outbox()
@@ -173,6 +176,8 @@ class SshAnswers(Case):
         self.assertIn("keep review", err.getvalue())
 
 
+@unittest.skipIf(os.name == "nt", "the fake ssh is a /bin/sh script that Windows cannot start; "
+                 "NOT run on Windows (covered on macOS CI)")
 class RealCardScript(Case):
     """A fake `ssh` on PATH runs the remote command locally, as sshd would, against a temp board."""
 

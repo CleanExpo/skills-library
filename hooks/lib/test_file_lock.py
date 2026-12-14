@@ -70,12 +70,13 @@ class FileLockTest(unittest.TestCase):
             file_lock.unlock(f)
 
     def test_unlock_lets_the_next_holder_in(self):
-        with open(self.path, "a+") as f:
+        # The handle stays open, so only unlock() (not closing the file) can release it.
+        with open(self.path, "a+") as f, open(self.path, "a+") as other:
             self.assertTrue(file_lock.try_lock(f))
+            self.assertFalse(file_lock.try_lock(other))
             file_lock.unlock(f)
-        p = self._holder()  # asserts the child could take it
-        p.stdin.close()
-        p.wait(timeout=30)
+            self.assertTrue(file_lock.try_lock(other))
+            file_lock.unlock(other)
 
     def test_a_locked_file_stays_readable_and_keeps_its_position(self):
         p = self._holder()

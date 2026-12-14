@@ -140,6 +140,10 @@ def t4_idempotent() -> None:
         assert before == after, "t4: re-run rewrote an already-guarded file"
 
 
+class NotRun(Exception):
+    """A test that could not run here. main() reports it SKIPPED and the suite exits 1."""
+
+
 def _windows_safe_bash() -> str | None:
     """The bash t5 runs. On Windows a system-only PATH finds C:\\Windows\\System32\\bash.exe,
     the WSL bash, which runs inside Linux and cannot see the Windows temp folder, so the fake
@@ -168,7 +172,9 @@ def t5_guard_actually_suppresses_invocation() -> None:
     also suppressed the file case would be a silent regression, not a fix.
     """
     bash = _windows_safe_bash()
-    assert bash, "t5: no usable bash — cannot test shell semantics, refusing to pass"
+    if not bash:
+        # Not run, so reported SKIPPED; the suite still exits 1, so it never reads as a pass.
+        raise NotRun("no usable bash on this machine, so shell semantics were not tested")
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -852,6 +858,9 @@ def main() -> int:
         try:
             t()
             print(f"PASS  {t.__name__}")
+        except NotRun as e:
+            print(f"SKIP  {t.__name__}: {e}")
+            skipped.append(t.__name__)
         except AssertionError as e:
             print(f"FAIL  {t.__name__}: {e}")
             failures.append(t.__name__)

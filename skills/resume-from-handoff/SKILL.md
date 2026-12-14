@@ -196,9 +196,26 @@ Stop conditions (do NOT resume — surface and ask):
 Only after Phase 3 reports MATCH or MINOR DRIFT (and you have stated your plan):
 
 1. Skip everything in the handoff's **Do not redo** list.
-2. Follow the **Start here** steps, adjusted for any minor drift noted in Phase 3.
-3. Run the handoff's **First command to run** (or the corrected equivalent).
-4. Respect the repo's normal gates — e.g. run `/judge` before building anything new that
+2. **Route the work before building anything itself** (founder, 14/12/2026, UNI-3982:
+   "I dont know why I need to contiually point this out ... start using OpenAI GPT6-3
+   Astra"). Read `skills/context-cockpit/references/model-routing.md` and the handoff's
+   **Model routing** section; when the handoff has none, write the table yourself from that
+   file and say so in your first report. Then launch every task routed to Codex, with its
+   brief in a file, from the task's worktree:
+
+   ```bash
+   codex exec -m gpt-6.3-astra -c model_reasoning_effort=high -s workspace-write -C <worktree> -o <out.md> - < <brief.md>   # build
+   codex exec -m gpt-6.3-astra -c model_reasoning_effort=high -s read-only -C <worktree> -o <out.md> - < <brief.md>         # review of Claude-written code
+   ```
+
+   Take the model and effort from `model-routing.md`, not from this example, and use
+   `gpt-6-sol` with `medium` where it routes routine work. Codex runs on the ChatGPT
+   subscription login, never an API key. While Codex builds, Claude orchestrates: it writes
+   the briefs, reviews what comes back, runs the tests and fault checks itself, and commits.
+   A task kept for Claude is named in the first report with its one-line reason.
+3. Follow the **Start here** steps, adjusted for any minor drift noted in Phase 3.
+4. Run the handoff's **First command to run** (or the corrected equivalent).
+5. Respect the repo's normal gates — e.g. run `/judge` before building anything new that
    was not already approved in the handoff; honour `CLAUDE.md` / `AGENTS.md` boundaries.
 
 Keep the user informed: state what you are resuming, what you are skipping, and why.
@@ -217,3 +234,5 @@ End with a short status:
 
 - Before relaying a linked session's note, call `get_session` and compare `lastActivityAt` with the clock; an archived session never picks up finished background runs. If `isArchived` is true, check its worktree for unpublished work with read-only git and tell the founder.
 - MacBook: sessions started from one parent session in the Claude desktop app share a notes folder at `~/Library/Application Support/Claude/side-session-notes/<parent session id>/`. When a side session's note says "the notes folder", list it before relaying anything; `find` with a small depth under the home folder does not reach it, `mdfind -name <file>` does. It exists on the MacBook only, so a board card that points there must carry the full path and say so, or hold the findings itself.
+- Astra's workspace-write sandbox cannot write the git index of a worktree: that index lives in the main checkout's `.git/worktrees/<name>/`, outside the sandboxed folder, so `git add` and `git commit` fail inside `codex exec` (evidence-engine resume, 14/12/2026, five commits Astra built). Do not widen the sandbox. Astra edits the files; Claude commits after its own test and fault runs pass on the result.
+- Put every Codex brief in a file and pass it on stdin (`- < brief.md`). The release-gate hook refuses a heredoc whose text contains git words (commit, push, merge), so a brief typed inline as a heredoc is blocked before Codex starts (lessons K-B1).

@@ -335,3 +335,4 @@ run  skills/repo-captain/tests/test_repo_captain.py
 run  skills/slop-sweep/tests/test_slop_sweep.py
 run  skills/proving-ground/tests/test_lab.py
 run  skills/resume-from-handoff/tests/test_handoff_claim.py
+run  skills/resume-from-handoff/tests/test_model_routing_carried.py

@@ -98,7 +98,25 @@ Phase 0 log path in §5/§6:
 7. Deferred + open questions (two separate lists, each with Owner / Blocking / Why)
 8. Pick up here (`Start here` steps, `Do not redo`, and an explicit `First command to run`)
 9. Risk notes (unverified assumptions, failed commands, stale context, secrets/env gaps)
-10. Handoff quality check
+10. Model routing (required; see below)
+11. Handoff quality check (a handoff with no Model routing section is INCOMPLETE)
+
+**Model routing (founder, 14/12/2026, UNI-3982).** A resumed session reads the handoff, not
+the conversation, so a routing rule that is not written here is lost and the next session
+does everything itself. Phill had to repeat "start using OpenAI GPT6-3 Astra" after a resume.
+Read `skills/context-cockpit/references/model-routing.md`, then write one row for
+each remaining task in §7 and §8:
+
+| Task | Model | Effort | Reason (one line) |
+|---|---|---|---|
+| <task> | Codex `gpt-6.3-astra` | high | hard implementation, or review of Claude-written code |
+| <task> | Claude `claude-opus-5-5` (this role) | n/a | orchestrate, brief, verify, commit, report |
+
+Hard implementation and review of Claude-written code go to Codex `gpt-6.3-astra`, effort
+`high`; routine implementation to `gpt-6-sol`, effort `medium`; Claude orchestrates and
+verifies, and builds releasable code only while that file's interim rule says so. Take the
+model ids from that file, never from memory. No remaining task: write `No remaining tasks`.
+A handoff with no Model routing section is INCOMPLETE, whatever its other sections say.
 
 **Release evidence carries a `valid until` time.** The release gate refuses a review or
 receipt older than 24 h (`MAX_AGE` in `skills/pr-release-gate/scripts/pr_release_gate.py`,

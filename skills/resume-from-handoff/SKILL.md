@@ -133,6 +133,7 @@ Parse the handoff and extract:
 - Deferred + open questions
 - Pick up here (start-here steps, do-not-redo list, first command to run)
 - Risk notes
+- Model routing (task, model, effort, reason, start; absent in handoffs written before 14/12/2026)
 
 If the input is not a recognisable handoff, say so and stop.
 
@@ -183,6 +184,11 @@ Produce this before doing any work:
 - **Still-valid pickup instructions:** which "start here" steps still apply
 - **Now-invalid / changed steps:** steps the drift has obsoleted, with why
 - **Blockers:** anything that prevents a clean resume
+- **Model routing:** the table Phase 4 will act on (task, model, effort, one-line reason,
+  start). Read `~/.claude/skills/context-cockpit/references/model-routing.md` (the Library
+  copy, from any repo) and check the handoff's Model routing section against it; where they
+  differ, that file wins, including its interim rule while the Claude verdict lane is held.
+  When the handoff has no such section, write the table yourself from that file and say so.
 
 Stop conditions (do NOT resume — surface and ask):
 
@@ -198,21 +204,22 @@ Only after Phase 3 reports MATCH or MINOR DRIFT (and you have stated your plan):
 1. Skip everything in the handoff's **Do not redo** list.
 2. **Route the work before building anything itself** (founder, 14/12/2026, UNI-3982:
    "I dont know why I need to contiually point this out ... start using OpenAI GPT6-3
-   Astra"). Read `skills/context-cockpit/references/model-routing.md` and the handoff's
-   **Model routing** section; when the handoff has none, write the table yourself from that
-   file and say so in your first report. Then launch every task routed to Codex, with its
-   brief in a file, from the task's worktree:
+   Astra"). Act on the Model routing table stated in the Phase 3 report. Launch each task
+   routed to Codex whose `Start` is `now`, with its brief in a file, from the task's worktree;
+   launch an `after <step>` task as soon as that step's output exists, and leave a
+   `deferred: <blocker>` task alone until the blocker clears:
 
    ```bash
    codex exec -m gpt-6.3-astra -c model_reasoning_effort=high -s workspace-write -C <worktree> -o <out.md> - < <brief.md>   # build
    codex exec -m gpt-6.3-astra -c model_reasoning_effort=high -s read-only -C <worktree> -o <out.md> - < <brief.md>         # review of Claude-written code
    ```
 
-   Take the model and effort from `model-routing.md`, not from this example, and use
-   `gpt-6-sol` with `medium` where it routes routine work. Codex runs on the ChatGPT
-   subscription login, never an API key. While Codex builds, Claude orchestrates: it writes
-   the briefs, reviews what comes back, runs the tests and fault checks itself, and commits.
-   A task kept for Claude is named in the first report with its one-line reason.
+   Take each command's model and effort from the routing table, not from this example (the
+   example shows `model-routing.md`'s hard-implementation values; routine work runs on
+   `gpt-6-sol` with `medium`). Codex runs on the ChatGPT subscription login, never an API key.
+   While Codex builds, Claude orchestrates: it writes the briefs, reviews what comes back,
+   runs the tests and fault checks itself, and commits. A task kept for Claude carries its
+   one-line reason in the Phase 3 table.
 3. Follow the **Start here** steps, adjusted for any minor drift noted in Phase 3.
 4. Run the handoff's **First command to run** (or the corrected equivalent).
 5. Respect the repo's normal gates — e.g. run `/judge` before building anything new that

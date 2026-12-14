@@ -104,18 +104,21 @@ Phase 0 log path in §5/§6:
 **Model routing (founder, 14/12/2026, UNI-3982).** A resumed session reads the handoff, not
 the conversation, so a routing rule that is not written here is lost and the next session
 does everything itself. Phill had to repeat "start using OpenAI GPT6-3 Astra" after a resume.
-Read `skills/context-cockpit/references/model-routing.md`, then write one row for
-each remaining task in §7 and §8:
+Read `~/.claude/skills/context-cockpit/references/model-routing.md` (the Library copy, from
+any repo), then write one row for each remaining task in §7 and §8:
 
-| Task | Model | Effort | Reason (one line) |
-|---|---|---|---|
-| <task> | Codex `gpt-6.3-astra` | high | hard implementation, or review of Claude-written code |
-| <task> | Claude `claude-opus-5-5` (this role) | n/a | orchestrate, brief, verify, commit, report |
+| Task | Model | Effort | Reason (one line) | Start |
+|---|---|---|---|---|
+| <task> | Codex `gpt-6.3-astra` | high | hard implementation, or review of Claude-written code | now |
+| <task> | Codex `gpt-6-sol` | medium | routine implementation: boilerplate, simple tests, renames | after <step> |
+| <task> | Claude `claude-opus-5-5` (this role) | n/a | orchestrate, brief, verify, commit, report; build only under that file's interim rule | now |
 
-Hard implementation and review of Claude-written code go to Codex `gpt-6.3-astra`, effort
-`high`; routine implementation to `gpt-6-sol`, effort `medium`; Claude orchestrates and
-verifies, and builds releasable code only while that file's interim rule says so. Take the
-model ids from that file, never from memory. No remaining task: write `No remaining tasks`.
+Take every model id and effort from that file, never from memory; the rows above show its
+13/12/2026 values. While its interim rule holds (the Claude verdict lane is held), Claude builds
+releasable code and Astra reviews it, so route those rows that way. `Start` is `now`, `after
+<step>` for a task waiting on an earlier step's output, or `deferred: <blocker>` for a §7 item
+that must not start until a decision or another owner clears it. No remaining task: write
+`No remaining tasks`.
 A handoff with no Model routing section is INCOMPLETE, whatever its other sections say.
 
 **Release evidence carries a `valid until` time.** The release gate refuses a review or

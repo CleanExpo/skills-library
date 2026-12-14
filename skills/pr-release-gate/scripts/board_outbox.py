@@ -38,7 +38,6 @@ CLI (used by pr_shepherd_all.sh):
 from __future__ import annotations
 
 import argparse
-import fcntl
 import json
 import os
 import time
@@ -48,6 +47,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import state_write  # noqa: E402  the one checked writer of state files
+# The one cross-platform lock (hooks/lib/file_lock.py). Importing fcntl here made this
+# module, and the shepherd that imports it, fail to load at all on Windows.
+sys.path.append(str(Path(__file__).resolve().parents[3] / "hooks" / "lib"))
+import file_lock  # noqa: E402
 
 BOARD = "/Volumes/Mini Mini 2T Storage/ops/jobs.json"
 SSH_TIMEOUT = 60
@@ -133,11 +136,11 @@ class _Locked:
     def __enter__(self):
         state_dir().mkdir(parents=True, exist_ok=True)
         self.f = open(state_dir() / "board-outbox.lock", "w", encoding="utf-8")
-        fcntl.flock(self.f, fcntl.LOCK_EX)
+        file_lock.lock(self.f)
         return self
 
     def __exit__(self, *exc):
-        fcntl.flock(self.f, fcntl.LOCK_UN)
+        file_lock.unlock(self.f)
         self.f.close()
 
 

@@ -33,8 +33,9 @@ is being taken.
 Exit codes: 0 done, 2 refused (fresh claim held by another / not the holder),
 3 cannot proceed safely (malformed or unsafe claim, no identity, lock unavailable, bad input).
 
-Limits: claims need macOS or Linux (fcntl locking and hard links); run the resume from a Mac
-or Linux machine. Cross-machine exclusion needs a shared filesystem with atomic hard links and
+Limits: claims run on macOS, Linux and Windows (the shared hooks/lib/file_lock.py: flock, or
+msvcrt on Windows; publishing needs hard links, which NTFS has). Windows has no O_NOFOLLOW: a
+link swapped in between the lstat check and the open is not caught there. Cross-machine exclusion needs a shared filesystem with atomic hard links and
 working flock; independently synced copies of a folder cannot guarantee it. Machines sharing
 handoffs must keep their clocks in sync (NTP): a claim written by a clock more than five
 minutes ahead of this machine is refused (exit 3). A session paused longer than the expiry
@@ -55,22 +56,23 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 
-try:
-    import fcntl
-except ImportError:  # no locking available: every command refuses rather than guess
-    fcntl = None
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                             "..", "..", "..", "hooks", "lib"))
+import file_lock  # noqa: E402  the one cross-platform lock (flock on POSIX, msvcrt on Windows)
+
+# Windows has no O_NOFOLLOW. There every path is also checked by lstat before it is opened
+# (_refuse_link, _temp_dir). A link swapped in between that check and the open is not caught
+# on Windows: the documented Windows limit (making a link there needs admin or Developer Mode).
+O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 
 TTL_SECONDS = 2 * 60 * 60
 TTL_MIN, TTL_MAX = 60, 7 * 24 * 60 * 60  # a claim lasts at least a minute, at most a week
 SKEW_SECONDS = 300  # tolerated clock difference between machines sharing a handoff folder
 LOCK_WAIT_SECONDS = 10.0
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
-LOCK_CONTENTION = {errno.EWOULDBLOCK, errno.EAGAIN}  # flock(2) "held by another" (macOS, Linux)
 UNKNOWN_HOST = "unknown-host"
 TEMP_DIR_NAME = ".handoff-claim-tmp"  # where temps are written; nothing here is ever collected
 FIELDS = ("session_id", "hostname", "acquired_at", "expires_at")
-PLATFORM_MESSAGE = ("claims need macOS or Linux (fcntl locking and hard links); "
-                    "run the resume from a Mac or Linux machine; refusing")
 
 
 class ClaimError(Exception):
@@ -122,28 +124,38 @@ def _checked_ttl(ttl):
 
 
 def _open_lock(lock_path):
-    if fcntl is None:
-        raise ClaimError(3, PLATFORM_MESSAGE)
     _refuse_link(lock_path)
     try:
-        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | O_NOFOLLOW, 0o600)
     except OSError as exc:
         raise ClaimError(3, f"cannot open lock {lock_path}: {exc}")
     deadline = time.monotonic() + LOCK_WAIT_SECONDS
     while True:
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return fd
+            # False: another holder has it (flock EWOULDBLOCK, msvcrt EACCES). Any other
+            # error is raised: waiting cannot help, so it is refused at once.
+            if file_lock.try_lock(fd):
+                return fd
         except OSError as exc:
-            if exc.errno not in LOCK_CONTENTION:  # not contention: waiting cannot help
-                os.close(fd)
-                name = errno.errorcode.get(exc.errno, str(exc.errno))
-                raise ClaimError(3, f"locking is not supported on this filesystem for {lock_path} "
-                                    f"({name}: {exc.strerror}); refusing")
-            if time.monotonic() >= deadline:
-                os.close(fd)
-                raise ClaimError(3, f"lock {lock_path} busy for {LOCK_WAIT_SECONDS:.0f}s; refusing")
-            time.sleep(0.01)
+            os.close(fd)
+            name = errno.errorcode.get(exc.errno, str(exc.errno))
+            raise ClaimError(3, f"locking is not supported on this filesystem for {lock_path} "
+                                f"({name}: {exc.strerror}); refusing")
+        if time.monotonic() >= deadline:
+            os.close(fd)
+            raise ClaimError(3, f"lock {lock_path} busy for {LOCK_WAIT_SECONDS:.0f}s; refusing")
+        time.sleep(0.01)
+
+
+def _close_lock(fd):
+    """Unlock, then close. Closing alone frees a flock at once, but Windows frees a closed
+    handle's locks only when the system gets to it, so the next claimant could wait."""
+    try:
+        file_lock.unlock(fd)
+    except OSError:
+        pass  # the close below still releases it
+    finally:
+        os.close(fd)
 
 
 def _base_time(claim):
@@ -261,7 +273,7 @@ def _write_temp(sidecar, rec):
     tmp = os.path.join(_temp_dir(sidecar),
                        _handoff_name(sidecar) + "." + secrets.token_hex(8) + ".tmp")
     try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | O_NOFOLLOW, 0o600)
     except OSError as exc:
         raise ClaimError(3, f"cannot write a claim beside {sidecar}: {exc}")
     try:
@@ -384,7 +396,7 @@ def acquire(handoff, session, hostname=None, now=None, ttl=TTL_SECONDS):
         _replace_atomic(sidecar, rec)
         return "TOOK_OVER", rec
     finally:
-        os.close(lock_fd)  # closing the descriptor drops the flock
+        _close_lock(lock_fd)
 
 
 def release(handoff, session, now=None):
@@ -406,7 +418,7 @@ def release(handoff, session, now=None):
             raise ClaimError(3, f"cannot remove {sidecar}: {exc}")
         return "RELEASED", claim
     finally:
-        os.close(lock_fd)
+        _close_lock(lock_fd)
 
 
 def status(handoff):
@@ -420,7 +432,7 @@ def status(handoff):
     try:
         return _read_claim(sidecar)
     finally:
-        os.close(lock_fd)
+        _close_lock(lock_fd)
 
 
 def main(argv=None, *, now=None):

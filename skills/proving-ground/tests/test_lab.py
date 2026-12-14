@@ -22,6 +22,8 @@ from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(ROOT)), "hooks", "lib"))
+import file_mode  # noqa: E402  what a chmod reads back as on this OS
 
 from pglab import calibrate, gates, jevplan, pack, proof, selftest, sim  # noqa: E402
 from pglab import world as wm  # noqa: E402
@@ -1462,7 +1464,9 @@ class AnUnusableInputStopsWithItsReasonNotATraceback(unittest.TestCase):
         sh.save(target, {})
         os.chmod(target, 0o600)
         sh.save(target, {"a": 1})
-        self.assertEqual(os.stat(target).st_mode & 0o777, 0o600)
+        # On Windows a chmod keeps only the read-only flag, so 0600 and a fresh file both
+        # read 0666 there: this check has teeth on macOS and Linux only.
+        self.assertEqual(file_mode.of(target), file_mode.effective(0o600))
 
     def test_a_refused_save_target_is_found_before_anything_is_written(self):
         """cycle and jev-plan once wrote a cycle folder or every card, then found the file they

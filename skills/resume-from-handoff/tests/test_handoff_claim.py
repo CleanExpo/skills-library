@@ -19,7 +19,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import types
 import unittest
 import unittest.mock as mock
 from datetime import datetime, timedelta, timezone
@@ -27,6 +26,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SCRIPT = HERE.parent / "scripts" / "handoff_claim.py"
+sys.path.insert(0, str(SCRIPT.resolve().parents[3] / "hooks" / "lib"))
+import file_mode  # noqa: E402  what a chmod or mkdir mode reads back as on this OS
 RACE_ROUNDS = 60
 TMP_DIR = ".handoff-claim-tmp"  # UNI-3942: the one folder whose files the tool owns
 T0 = datetime(2026, 12, 13, 1, 0, 0, tzinfo=timezone.utc)
@@ -252,9 +253,11 @@ class HandoffClaim(unittest.TestCase):
 
 
 HOLDER_SCRIPT = (
-    "import fcntl, os, sys\n"
+    "import os, sys\n"
+    f"sys.path.insert(0, {str(Path(SCRIPT).resolve().parents[3] / 'hooks' / 'lib')!r})\n"
+    "import file_lock\n"
     "fd = os.open(sys.argv[1], os.O_CREAT | os.O_RDWR, 0o600)\n"
-    "fcntl.flock(fd, fcntl.LOCK_EX)\n"
+    "file_lock.lock(fd)\n"
     "print('held', flush=True)\n"
     "sys.stdin.readline()\n"
 )
@@ -570,13 +573,14 @@ class HandoffClaimFollowUps(unittest.TestCase):
         self.assertEqual(self.sidecar.read_bytes(), renewed)
 
     # F. platform
-    def test_uni3942_missing_fcntl_names_the_supported_platforms(self):
-        with mock.patch.object(hc, "fcntl", None):
-            with self.assertRaises(hc.ClaimError) as ctx:
-                hc.acquire(self.h, "A", now=T0)
-        self.assertEqual(ctx.exception.code, 3)
-        self.assertIn("macOS or Linux", ctx.exception.message)
-        self.assertFalse(self.sidecar.exists())
+    def test_claims_take_the_shared_cross_platform_lock(self):
+        """The one lock owner (hooks/lib/file_lock.py) is the lock the claim takes, on every OS."""
+        calls = []
+        real = hc.file_lock.try_lock
+        with mock.patch.object(hc.file_lock, "try_lock", lambda fd: calls.append(fd) or real(fd)):
+            outcome, _ = hc.acquire(self.h, "A", now=T0)
+        self.assertEqual(outcome, "CLAIMED")
+        self.assertEqual(len(calls), 1)
 
 
 def _crash_at_link(handoff, when):
@@ -779,18 +783,22 @@ class HandoffClaimRound2(unittest.TestCase):
         self.assertEqual((self.sidecar.read_bytes(), self.listing()), before)
 
     # 4. lock error classification
-    def fake_fcntl(self, err):
+    def fake_lock(self, err):
+        """A stand-in for file_lock.try_lock. err None: always held by another (returns
+        False). Otherwise every call raises err, as the helper does for a non-contention error."""
         calls = []
 
-        def flock(fd, op):
-            calls.append(op)
+        def try_lock(fd):
+            calls.append(fd)
+            if err is None:
+                return False
             raise err
 
-        return types.SimpleNamespace(LOCK_EX=hc.fcntl.LOCK_EX, LOCK_NB=hc.fcntl.LOCK_NB, flock=flock), calls
+        return try_lock, calls
 
     def test_uni3942_contended_lock_is_busy_after_the_deadline(self):
-        fake, calls = self.fake_fcntl(OSError(errno.EWOULDBLOCK, "would block"))
-        with mock.patch.object(hc, "fcntl", fake), mock.patch.object(hc, "LOCK_WAIT_SECONDS", 0.2):
+        fake, calls = self.fake_lock(None)
+        with mock.patch.object(hc.file_lock, "try_lock", fake), mock.patch.object(hc, "LOCK_WAIT_SECONDS", 0.2):
             with self.assertRaises(hc.ClaimError) as ctx:
                 hc.acquire(self.h, "A", hostname="mini", now=T0)
         self.assertEqual(ctx.exception.code, 3)
@@ -799,12 +807,14 @@ class HandoffClaimRound2(unittest.TestCase):
         self.assertFalse(self.sidecar.exists())
 
     def test_uni3942_unsupported_locking_fails_at_once_naming_the_errno(self):
-        # EACCES is a fcntl-lock contention code, not flock's: it must not be retried either.
+        # Every error try_lock raises is a non-contention error (it returns False for contention),
+        # so none is retried. Which errno means contention on each OS is file_lock's own test.
         for num in sorted({errno.EOPNOTSUPP, errno.ENOTSUP, errno.ENOLCK, errno.EACCES}):
             with self.subTest(errno=errno.errorcode[num]):
-                fake, calls = self.fake_fcntl(OSError(num, os.strerror(num)))
+                fake, calls = self.fake_lock(OSError(num, os.strerror(num)))
                 started = time.monotonic()
-                with mock.patch.object(hc, "fcntl", fake), mock.patch.object(hc, "LOCK_WAIT_SECONDS", 2.0):
+                with mock.patch.object(hc.file_lock, "try_lock", fake), \
+                        mock.patch.object(hc, "LOCK_WAIT_SECONDS", 2.0):
                     with self.assertRaises(hc.ClaimError) as ctx:
                         hc.acquire(self.h, "A", hostname="mini", now=T0)
                 self.assertLess(time.monotonic() - started, 1.0)
@@ -924,7 +934,8 @@ class HandoffClaimRound2(unittest.TestCase):
         hc.acquire(self.h, "A", hostname="mini", now=T0)
         reserved = self.dir / TMP_DIR
         self.assertTrue(reserved.is_dir() and not reserved.is_symlink())
-        self.assertEqual(reserved.stat().st_mode & 0o777, 0o700)
+        # Teeth on macOS and Linux only: Windows reports every writable folder as 0o777.
+        self.assertEqual(file_mode.of(reserved), file_mode.effective(0o700, directory=True))
         self.assertEqual(sorted(p.name for p in reserved.iterdir()), [])
 
 if __name__ == "__main__":

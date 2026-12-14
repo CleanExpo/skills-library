@@ -500,6 +500,10 @@ def _plain_words(cmd):
             cur[2].append(cmd[i + 1:j])
             i = cur[1] = j + 1
             continue
+        # Text outside single quotes that the shell runs (a substitution, a backtick span, a process
+        # substitution) is not a word this reader can blank: the whole text is judged instead.
+        if ch == "`" or (ch in "$<>" and cmd[i + 1:i + 2] == "("):
+            return None
         if ch in " \t\r<>":
             close()
         elif ch in "&|;\n()":

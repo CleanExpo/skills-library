@@ -45,6 +45,16 @@ PERMIT = [
     "git commit -m 'a $(b)' && git status",
 ]
 DENY = [
+    # a substitution glued to the message word (round 3 sweep): the shell runs it, so it is judged whole
+    "git commit -m 'x'$(id)",
+    "git commit -m $(id)",
+    "git commit -m x$(id)",
+    "git commit -m ''$(id)",
+    "git commit -am 'x'$(id)",
+    "git tag -m 'a'$(id) v1",
+    "git commit -m 'a'$(id) -m 'b'",
+    "git commit -m 'x'" + BT + "id" + BT,
+    "git commit -m " + BT + "id" + BT,
     'git commit -m "$(date)"',
     'git commit -m "' + BT + "date" + BT + '"',
     "git log $(git rev-parse HEAD)",

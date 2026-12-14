@@ -110,7 +110,11 @@ class VerdictNeedsDiscoveryTests(_RepoCase):
     def run_main(self, *extra) -> tuple[int, str]:
         def lane(brief, workdir, out, base, head):
             self.briefs.append(brief)
-            out.write_text(json.dumps(self.good_review()))
+            report = self.good_review()
+            if getattr(self, "lane_verdict", "PASS") == "FAIL":
+                report.update(verdict="FAIL", blocking_findings=[
+                    {"id": "F1", "severity": "P1", "title": "stub defect", "file": "one.py"}])
+            out.write_text(json.dumps(report))
             return True, "stub report"
 
         argv = ["independent_review.py", "--brief", str(self.brief), "--repo", str(self.repo),
@@ -300,6 +304,86 @@ class VerdictNeedsDiscoveryTests(_RepoCase):
         self.assertEqual(code, 2)
         self.assertEqual(self.briefs, [])
 
+    # UNI-3971 stage 3 (14/12/2026). On UNI-3942 one sweep of a1933bbc backed verdict rounds
+    # on 45473bf0 (FAIL), 15ada706 (FAIL) and 67e78550 (PASS) by ancestry: a sweep that a
+    # FAIL had already proved incomplete kept clearing new rounds. A FAIL now writes its head
+    # to a ledger, and a record whose head is that head, or an ancestor of it, no longer
+    # counts in either match loop. A sweep made after the FAIL, on the fix, counts again.
+    def _ledger(self) -> list[dict]:
+        path = self.state / runner.FAILED_HEADS_LEDGER
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+    def test_control_a_pass_writes_no_ledger_entry_and_the_record_still_counts(self):
+        record = runner.write_discovery_record(self.repo, self.base, self.head,
+                                               {"lanes_with_report": ["codex"]})
+        code, text = self.run_main()
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self._ledger(), [])
+        self.assertEqual(runner.find_discovery_record(self.repo, self.base, self.head), record)
+
+    def test_a_fail_rejects_the_record_for_the_failed_head(self):
+        runner.write_discovery_record(self.repo, self.base, self.head,
+                                      {"lanes_with_report": ["codex"]})
+        self.lane_verdict = "FAIL"
+        code, text = self.run_main()
+        self.assertEqual(code, 0, text)  # a FAIL is a report, not a crash
+        self.assertEqual([e["head_sha"] for e in self._ledger()], [self.head])
+        self.assertIsNone(runner.find_discovery_record(self.repo, self.base, self.head))
+        self.briefs.clear()
+        self.out.unlink()  # the runner refuses to start over a leftover report
+        code, text = self.run_main()
+        self.assertEqual(code, 3, text)
+        self.assertEqual(self.briefs, [], "a lane ran on a sweep a FAIL had disproved")
+        self.assertIn("FAIL", text)
+        self.assertIn(self.head, text)
+
+    def test_a_fail_rejects_a_record_swept_on_an_ancestor_of_the_failed_head(self):
+        runner.write_discovery_record(self.repo, self.base, self.head,
+                                      {"lanes_with_report": ["codex"]})
+        (self.repo / "one.py").write_text("x = 3\n")
+        self._git("commit", "-qam", "fix after sweep")
+        failed = self._git("rev-parse", "HEAD")
+        self.head = failed
+        self.lane_verdict = "FAIL"
+        code, text = self.run_main()  # the ancestor's record let this round start
+        self.assertEqual(code, 0, text)
+        (self.repo / "one.py").write_text("x = 4\n")
+        self._git("commit", "-qam", "second fix")
+        self.head = self._git("rev-parse", "HEAD")
+        self.assertIsNone(runner.find_discovery_record(self.repo, self.base, self.head),
+                          "a sweep older than the FAIL still cleared the next round")
+        fresh = runner.write_discovery_record(self.repo, self.base, self.head,
+                                              {"lanes_with_report": ["codex"]})
+        self.assertEqual(runner.find_discovery_record(self.repo, self.base, self.head), fresh)
+
+    def test_a_fail_also_rejects_a_patch_identical_rebased_record(self):
+        old_base, old_head = self.base, self.head
+        self._sweep_then_rebase()
+        runner.record_failed_head(self.repo, old_base, old_head)
+        self.assertIsNone(runner.find_discovery_record(self.repo, self.base, self.head),
+                          "the patch-identical loop accepted a sweep a FAIL had disproved")
+
+    def test_an_unreadable_ledger_refuses_instead_of_reading_as_empty(self):
+        runner.write_discovery_record(self.repo, self.base, self.head,
+                                      {"lanes_with_report": ["codex"]})
+        (self.state / runner.FAILED_HEADS_LEDGER).write_text("{not json\n")
+        code, text = self.run_main()
+        self.assertEqual(code, 3, text)
+        self.assertEqual(self.briefs, [], "a lane ran over a ledger nobody could read")
+        self.assertIn("ledger", text.lower())
+
+    def test_a_failed_ledger_write_fails_the_round(self):
+        runner.write_discovery_record(self.repo, self.base, self.head,
+                                      {"lanes_with_report": ["codex"]})
+        self.lane_verdict = "FAIL"
+        with patch.object(runner.state_write, "append_atomic",
+                          side_effect=OSError("disk full")):
+            code, text = self.run_main()
+        self.assertNotEqual(code, 0, text)
+        self.assertIn("ledger", text.lower())
+
     def test_discover_mode_needs_no_record_appends_the_brief_and_is_refused_as_evidence(self):
         code, text = self.run_main("--mode", "discover")
         self.assertEqual(code, 0, text)
@@ -311,6 +395,55 @@ class VerdictNeedsDiscoveryTests(_RepoCase):
         with self.assertRaises(ValueError) as caught:
             gate.load_review(self.out, "claude", self.base, self.head, self.repo)
         self.assertIn("never release evidence", str(caught.exception))
+
+
+
+class DiscoveryRecordsAreImmutableTests(_RepoCase):
+    """UNI-3971 stage 3. A record was named <merge-base>__<branch>.json and written with
+    write_text, so a second sweep of the same branch replaced the first (a codex-only top-up
+    erased the lanes an earlier sweep had) and a crash mid-write left a half record."""
+
+    def test_a_second_sweep_never_overwrites_the_first_record(self):
+        first = runner.write_discovery_record(self.repo, self.base, self.head,
+                                              {"lanes_with_report": ["codex"]})
+        before = first.read_bytes()
+        second = runner.write_discovery_record(self.repo, self.base, self.head,
+                                               {"lanes_with_report": ["codex"]})
+        self.assertNotEqual(first, second)
+        self.assertEqual(first.read_bytes(), before)
+        ids = {json.loads(p.read_text())["sweep_id"] for p in (first, second)}
+        self.assertEqual(len(ids), 2)
+
+    def test_a_top_up_sweep_keeps_both_lanes(self):
+        first = runner.write_discovery_record(self.repo, self.base, self.head,
+                                              {"lanes_with_report": ["codex"]})
+        top_up = runner.write_discovery_record(self.repo, self.base, self.head,
+                                               {"lanes_with_report": ["openrouter:kimi"]})
+        rec = json.loads(top_up.read_text())
+        self.assertEqual(rec["lanes_with_report"], ["codex", "openrouter:kimi"])
+        self.assertEqual(rec["merged_from"], [json.loads(first.read_text())["sweep_id"]])
+
+    def test_a_sweep_of_another_head_is_not_merged(self):
+        runner.write_discovery_record(self.repo, self.base, self.base,
+                                      {"lanes_with_report": ["codex"]})
+        rec = json.loads(runner.write_discovery_record(
+            self.repo, self.base, self.head, {"lanes_with_report": ["openrouter:kimi"]}).read_text())
+        self.assertEqual(rec["lanes_with_report"], ["openrouter:kimi"])
+        self.assertEqual(rec.get("merged_from", []), [])
+
+    def test_the_record_is_written_atomically_and_privately(self):
+        calls = []
+        real = runner.state_write.write_atomic
+
+        def spy(path, data, *a, **k):
+            calls.append(Path(path))
+            return real(path, data, *a, **k)
+
+        with patch.object(runner.state_write, "write_atomic", side_effect=spy):
+            path = runner.write_discovery_record(self.repo, self.base, self.head,
+                                                 {"lanes_with_report": ["codex"]})
+        self.assertEqual(calls, [path])
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
 
 class DiscoveryExistenceChecksStayLocalTests(unittest.TestCase):
@@ -354,7 +487,7 @@ class DiscoveryExistenceChecksStayLocalTests(unittest.TestCase):
                               text=True).stdout.strip()
 
     def _record(self, merge_base: str, branch: str, head_sha: str) -> Path:
-        path = runner.discovery_record_path(merge_base, branch)
+        path = runner.discovery_record_path(merge_base, branch, "fixture")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"mode": "discover", "lanes_with_report": ["codex"],
                                     "merge_base": merge_base, "branch": branch,

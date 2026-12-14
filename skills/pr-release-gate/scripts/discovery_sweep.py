@@ -17,7 +17,8 @@ worktree would collide), with a hard time limit, writing <out-dir>/<job>.json. O
 runs once per model in lane_registry usage_policy.allowed_models. Then:
 
   <out-dir>/discovery-findings.json   every finding, tagged with its lane, grouped
-  ~/.local/state/pr-release-gate/discovery/<merge-base>__<branch>.json   the record
+  ~/.local/state/pr-release-gate/discovery/<merge-base>__<branch>__<sweep-id>.json
+                                      the record: a new file per sweep, never rewritten
                                       (PR_GATE_DISCOVERY_DIR overrides the folder)
 
 An unavailable lane is reported, not fatal. Exit 0 when at least one lane produced a

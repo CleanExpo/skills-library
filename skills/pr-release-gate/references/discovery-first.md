@@ -30,9 +30,12 @@ surfaced the next instance of the same defect class. The default is now:
    grouped by class, P2s in `other_findings`. Output:
    - `<dir>/<lane>.json` per lane, and `<dir>/discovery-findings.json`: every finding tagged
      with its lane, grouped by same class or same file with overlapping title.
-   - a record at `~/.local/state/pr-release-gate/discovery/<merge-base>__<branch>.json`
+   - a record at `~/.local/state/pr-release-gate/discovery/<merge-base>__<branch>__<sweep-id>.json`
      (`PR_GATE_DISCOVERY_DIR` overrides the folder), written only when at least one lane
-     produced a report.
+     produced a report. Each sweep writes a new file, atomically; no record is ever
+     rewritten (UNI-3971). A top-up sweep of the same head carries the earlier sweeps'
+     lanes into its own record and names them in `merged_from`, so a one-lane top-up adds
+     a lane and never erases one.
 
    An unavailable lane is reported with its reason, not fatal. Zero reports exits 2 and
    writes no record.
@@ -57,6 +60,16 @@ surfaced the next instance of the same defect class. The default is now:
 
 A finding the verdict round still turns up is a missed class: fix every instance of that
 class, not only the one quoted.
+
+**A FAIL retires the sweep behind it (UNI-3971 stage 3, 14/12/2026).** A verdict FAIL
+appends its head to `failed-heads.jsonl` in the discovery folder before the runner returns;
+if that write fails, the round does not count (exit 2, report renamed `.unledgered`). From
+then on a record whose head is that failed head, or an ancestor of it, does not count in
+either match loop, and the refusal names the failed head. Sweep the fixed head before the
+next verdict round. Why: on UNI-3942 one sweep of a1933bbc backed rounds on 45473bf0 (FAIL),
+15ada706 (FAIL) and 67e78550 by ancestry, so a sweep a FAIL had already shown to be
+incomplete kept clearing new rounds. An unreadable ledger refuses the round (exit 3); it is
+never read as empty. A failed head this clone does not hold is skipped, never fetched.
 
 ## Static precheck: lint and type-check before any lane (UNI-3540)
 

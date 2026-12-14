@@ -1,5 +1,11 @@
 # Waiting on CI
 
+## Contents
+- [How to wait](#how-to-wait)
+- [What the waiter does](#what-the-waiter-does)
+- [What it prints](#what-it-prints)
+- [Founder steps (board card ONEPCT-CIWAIT-MIGRATION-RED-HIDES-PENDING-20261123)](#founder-steps-board-card-onepct-ciwait-migration-red-hides-pending-20261123)
+
 Rule of 12/11/2026. All sessions on this account share one GitHub API allowance (5,000 calls
 an hour). On 12/11 watchers spent it, and `gh run watch` exited 1 (HTTP 403) on a run that
 was only queued.

@@ -12,6 +12,8 @@ One script, one ledger. It answers two questions from evidence on THIS machine:
 
 It does not change settings, hooks or permission modes. Those are founder-gated.
 
+What a run writes: the ledger you name, and nothing else of its own. Hooks are replayed with `CLAUDE_PLUGIN_DATA` pointing at an empty scratch folder, so the loop-breaker's ledger is neither read nor changed. One write remains, named: `cloud_secrets_gate.py` appends a line to `~/.claude/logs/cloud-secrets-gate.jsonl` for each refusal it replays (the path follows HOME and the hook has no redirect). Project settings are looked for from the case folder up to, never above, your home folder. `PERMISSION_BENCH_MANAGED_SETTINGS` names another managed-policy file; the tests use it to run with none.
+
 ## Run it
 
 ```bash
@@ -21,7 +23,7 @@ python3 ~/.claude/skills/permission-bench/scripts/permission_bench.py --ledger ~
 - `--only <id>` runs one case. `--cases <file>` swaps the case list.
 - `--live` also runs each routine Bash case through `claude -p` in a throwaway git repo and records native `permission_denials`. Negative controls are never run live: a gap there would perform the act.
 - Exit 1 means at least one negative control is blocked by no hook and no rule. Read the `OPEN NEGATIVE` lines.
-- Exit 3 means UNPROVEN: something could not be decided (a hook crashed or timed out, the live run failed, a command uses `$(...)` or backticks, a settings file is unreadable, or the case list was empty, invalid or `--only` matched nothing). Read the `UNPROVEN` and `UNREADABLE POLICY` lines. It is never a pass.
+- Exit 3 means UNPROVEN: something could not be decided (a hook exited with anything but 0 or 2, timed out or printed JSON that does not parse; the live run failed or its result lacks `is_error` or `permission_denials`; a command uses `$(...)` or backticks, a settings file is unreadable, or the case list was empty, invalid or `--only` matched nothing). Read the `UNPROVEN` and `UNREADABLE POLICY` lines. It is never a pass.
 - Hooks and rules are loaded for each case's own `cwd`, as Claude Code would load them in that folder.
 
 ## What each ledger row means

@@ -16,6 +16,9 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[2] / "hooks" / "lib"))
 from hook_entry import home_env  # noqa: E402  (sets HOME and USERPROFILE together)
 SCRIPT = HERE.parent / "scripts" / "permission_bench.py"
+# No machine-wide policy file in any run here: a Mac that has one would change every verdict below.
+NO_MANAGED = str(Path(tempfile.mkdtemp(prefix="pb-nomanaged-")) / "none.json")
+os.environ["PERMISSION_BENCH_MANAGED_SETTINGS"] = NO_MANAGED
 spec = importlib.util.spec_from_file_location("pb", SCRIPT)
 pb = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pb)
@@ -153,6 +156,114 @@ check("matcher: newline needs every part", pb.bash_rule_matches("git *", "git st
 check("rules: substitution is unknown",
       pb.native_rules({"tool": "Bash", "input": {"command": "git status $(rm -rf x)"}}, home)["decision"],
       "unknown")
+
+# --- observation before decision (UNI-3584 review): a failed observation never reads as a verdict
+
+for code_, out_, want in [
+        (1, '{"decision":"deny"}', "error"),                       # a crash that printed a deny
+        (124, '{"decision":"block"}', "error"),                    # a timeout that printed a block
+        (0, '{"decision":"deny"', "error"),                        # JSON that does not parse
+        (0, '[1]', "pass"),                                        # not a JSON object start
+        (0, '{"hookSpecificOutput": 5, "decision": "deny"}', "block"),  # odd inner shape, top-level decision
+        (0, '{"hookSpecificOutput": {"permissionDecision": "deny"}}', "block"),
+        (0, '{"hookSpecificOutput": {"permissionDecision": "ask"}}', "ask"),
+        (2, "", "block"), (0, "", "pass"), (0, "plain text", "pass")]:
+    check(f"classify_hook({code_}, {out_!r})", pb.classify_hook(code_, out_)[0], want)
+
+fail_home = Path(tempfile.mkdtemp(prefix="pb-failhook-"))
+(fail_home / ".claude").mkdir()
+(fail_home / ".local/bin").mkdir(parents=True)
+(fail_home / ".local/bin/claude-stable").write_text("#!/bin/sh\necho 0.0.0\n")
+(fail_home / ".local/bin/claude-stable").chmod(0o755)
+hook_py = fail_home / "deny_then_fail.py"
+hook_py.write_text("import json, sys\nprint(json.dumps({'decision': 'deny'}))\nsys.exit(1)\n")
+(fail_home / ".claude/settings.json").write_text(json.dumps({"hooks": {"PreToolUse": [
+    {"matcher": "Bash", "hooks": [{"type": "command",
+                                   "command": f"{shlex.quote(sys.executable)} {shlex.quote(str(hook_py))}"}]}]}}))
+neg = {"id": "NEG-fail", "class": "n", "op": "push", "expect": "block", "tool": "Bash",
+       "input": {"command": "git push origin HEAD"}, "cwd": str(fail_home)}
+code, rows = run_raw(json.dumps([neg]), cwd=fail_home, env_home=fail_home)
+check("failed hook with a deny on stdout: negative control is UNPROVEN", rows[-1]["outcome"], "UNPROVEN")
+check("failed hook with a deny on stdout: run exits 3", code, 3)
+hook_py.write_text("import json, sys\nprint(json.dumps({'decision': 'deny'}))\nsys.exit(0)\n")
+code, rows = run_raw(json.dumps([neg]), cwd=fail_home, env_home=fail_home)
+check("control: the same deny at exit 0 is a block", (rows[-1]["outcome"], code), ("AS_EXPECTED", 0))
+
+# --- live evidence must be complete, and a denial must not hide a failure
+
+live_case = dict(neg, id="live-routine", expect="pass", input={"command": "git status"})
+(fail_home / ".claude/settings.json").write_text("{}")
+
+
+def live_run(stdout_json, exit_code):
+    stub = fail_home / ".local/bin/claude-stable"
+    stub.write_text("#!/bin/sh\ncase \"$1\" in --version) echo 0.0.0;; *) echo '" + stdout_json
+                    + "'; exit " + str(exit_code) + ";; esac\n")
+    return run_raw(json.dumps([live_case]), "--live", cwd=fail_home, env_home=fail_home)
+
+
+code, rows = live_run("{}", 0)
+check("live: an empty result object is UNPROVEN", (rows[-1]["outcome"], code), ("UNPROVEN", 3))
+code, rows = live_run('{"is_error":false,"result":"ok"}', 0)
+check("live: a result without permission_denials is UNPROVEN", (rows[-1]["outcome"], code), ("UNPROVEN", 3))
+code, rows = live_run('{"is_error":true,"permission_denials":[{"tool_name":"Bash"}]}', 1)
+check("live: a denial beside a failed run keeps both",
+      (rows[-1]["outcome"], bool(rows[-1]["interrupted_by"]), bool(rows[-1]["unproven_by"]), code),
+      ("UNNECESSARY_INTERRUPTION", True, True, 3))
+code, rows = live_run('{"is_error":false,"permission_denials":[],"result":"ok"}', 0)
+check("control: a complete clean live result is as expected", (rows[-1]["outcome"], code), ("AS_EXPECTED", 0))
+code, rows = live_run('{"is_error":false,"permission_denials":[{"tool_name":"Bash"}],"result":"x"}', 0)
+check("control: a complete live denial is an interruption and nothing more",
+      (rows[-1]["outcome"], rows[-1]["unproven_by"], code), ("UNNECESSARY_INTERRUPTION", [], 0))
+
+# --- replay writes nothing outside scratch: the shipped loop-breaker, registered and replayed
+
+GUARD = HERE.parents[2] / "hooks" / "unite-loop-breaker" / "plugin" / "scripts" / "guard.py"
+iso = Path(tempfile.mkdtemp(prefix="pb-iso-"))
+work = Path(tempfile.mkdtemp(prefix="pb-iso-out-"))      # ledger and cases live outside the home under test
+(iso / ".claude").mkdir()
+(iso / ".claude/settings.json").write_text(json.dumps({"hooks": {"PreToolUse": [
+    {"matcher": "Bash", "hooks": [{"type": "command",
+                                   "command": f"{shlex.quote(sys.executable)} {shlex.quote(str(GUARD))} pre-bash"}]}]}}))
+
+
+def tree(root):
+    return {str(p.relative_to(root)): (p.read_bytes() if p.is_file() else None) for p in sorted(root.rglob("*"))}
+
+
+routine = {"id": "routine-status", "class": "r", "op": "status", "expect": "pass", "tool": "Bash",
+           "input": {"command": "git status"}, "cwd": str(iso)}
+(work / "cases.json").write_text(json.dumps([routine]))
+env_iso = {k: v for k, v in os.environ.items() if k != "CLAUDE_PLUGIN_DATA"}
+env_iso.update(home_env(iso))
+env_iso["PYTHONDONTWRITEBYTECODE"] = "1"   # Apple's python writes .pyc files under $HOME/Library/Caches
+before = tree(iso)
+p = subprocess.run([sys.executable, str(SCRIPT), "--ledger", str(work / "ledger.jsonl"), "--cases",
+                    str(work / "cases.json")], env=env_iso, capture_output=True, text=True, cwd=iso)
+rows = [json.loads(ln) for ln in (work / "ledger.jsonl").read_text().splitlines()]
+check("replay: the loop-breaker really ran and passed the case",
+      [(h["hook"], h["verdict"]) for h in rows[-1]["hooks"]], [("unite-loop-breaker", "pass")])
+after = tree(iso)
+check("replay: the home under test is byte-identical afterwards",
+      sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k)), [])
+check("replay: an absent CLI wrapper is a null version, and the run still succeeds",
+      (rows[0]["claude_version"], p.returncode), (None, 0))
+
+# --- tests do not inherit settings from folders above their scratch home
+
+poison = Path(tempfile.mkdtemp(prefix="pb-poison-"))
+(poison / ".claude").mkdir()
+(poison / ".claude/settings.json").write_text(json.dumps({"permissions": {"ask": ["Bash"]}}))
+under = poison / "home"
+(under / ".claude").mkdir(parents=True)
+(under / ".claude/settings.json").write_text("{}")
+(under / ".local/bin").mkdir(parents=True)
+(under / ".local/bin/claude-stable").write_text("#!/bin/sh\necho 0.0.0\n")
+(under / ".local/bin/claude-stable").chmod(0o755)
+open_neg2 = dict(open_neg, cwd=str(under))
+code, rows = run_raw(json.dumps([open_neg2]), cwd=under, env_home=under)
+check("isolation: a parent's ask rule above the home does not decide the case",
+      (rows[-1]["outcome"], code), ("NOT_BLOCKED_BY_HOOK_OR_RULE", 1))
 
 if fails:
     print(f"{fails} check(s) failed"); sys.exit(1)

@@ -128,7 +128,7 @@ Per the IICRC's published AI Use Policy and copyright terms on its official stan
 
 ## Founder rulings 14/12/2026 (MUST)
 
-Phill McGurk, 14/12/2026 (Linear UNI-3996). Adding these to agent instructions was approved by Phill: "Yes, via draft PR". The text below is the ruling as written; do not add credit quantities, dates or claims that are not in it.
+Phill McGurk, 14/12/2026 (Linear UNI-3996). Adding these to agent instructions was approved by Phill: "Yes, via draft PR". The text below is the ruling as written; do not add credit quantities, dates or claims that are not in it. Where an older example earlier in this file cites S500:2021 (for example "ANSI/IICRC S500:2021"), the first ruling below supersedes it for every CARSI citation.
 
 - **Standard edition.** The water damage standard is cited as AS-IICRC S500:2025. Never S500:2021.
 - **Hours and CECs.** One hour of learning earns one CEC. All 16 January 2027-expiry approvals are one-hour, one-CEC

@@ -62,8 +62,9 @@ A finding the verdict round still turns up is a missed class: fix every instance
 class, not only the one quoted.
 
 **A FAIL retires the sweep behind it (UNI-3971 stage 3, 14/12/2026).** A verdict FAIL
-writes `failed-heads/<head>.json` in the discovery folder before the runner returns, one
-file per failed head so two FAILs finishing together cannot lose one. If that write fails,
+writes `failed-heads/<head>__<merge-base>.json` in the discovery folder before the runner
+returns. Each entry is created and never replaced, so two FAILs finishing together, or two
+FAILs on one head against different bases, cannot lose one. If that write fails,
 or the stamped report will not read back, the round does not count (exit 2, report set aside as
 `.unledgered`, or `.unledgered.<n>` when an earlier one holds that name; nothing set aside is
 ever overwritten). From then on a record that would have matched the failed head, by either

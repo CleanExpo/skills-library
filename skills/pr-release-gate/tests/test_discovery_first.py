@@ -370,7 +370,7 @@ class VerdictNeedsDiscoveryTests(_RepoCase):
                                       {"lanes_with_report": ["codex"]})
         folder = self.state / runner.FAILED_HEADS_DIR
         folder.mkdir(parents=True)
-        (folder / f"{self.head}.json").write_text("{not json\n")
+        (folder / f"{self.head}__{self.base}.json").write_text("{not json\n")
         code, text = self.run_main()
         self.assertEqual(code, 3, text)
         self.assertEqual(self.briefs, [], "a lane ran over a ledger nobody could read")
@@ -434,12 +434,12 @@ class VerdictNeedsDiscoveryTests(_RepoCase):
                     {**good, "merge_base": None}, {**good, "head_sha": "f" * 40}):
             with self.subTest(entry=bad):
                 folder.mkdir(parents=True, exist_ok=True)
-                entry = folder / f"{self.head}.json"
+                entry = folder / f"{self.head}__{self.base}.json"
                 entry.write_text(json.dumps(bad))
                 with self.assertRaises(ValueError):
                     runner.failed_heads()
                 entry.unlink()
-        (folder / f"{self.head}.json").write_text(json.dumps(good))
+        (folder / f"{self.head}__{self.base}.json").write_text(json.dumps(good))
         self.assertEqual(runner.failed_heads(), [good])  # control
 
     # Verdict round on f98e574b, P1: a second failed round replaced the report the first
@@ -519,6 +519,27 @@ class VerdictNeedsDiscoveryTests(_RepoCase):
         runner.write_discovery_record(self.repo, self.base, self.head,
                                       {"lanes_with_report": ["codex"]})
         self.assertEqual(runner.find_discovery_record(self.repo, self.base, self.head), old)
+
+    # Second sweep on f1aef458, P1 (kind lost-update, third time): a FAIL on the same head
+    # against another base replaced the first entry. Entries are now created, never replaced.
+    def test_a_second_fail_on_the_same_head_keeps_the_first_failed_range(self):
+        record = self._sweep_then_rebase(fix_after=True)
+        moved = self.base
+        runner.record_failed_head(self.repo, moved, self.head)
+        self.assertIsNone(runner.find_discovery_record(self.repo, moved, self.head))
+        rebased_patch = self._git("rev-parse", "HEAD^")
+        runner.record_failed_head(self.repo, rebased_patch, self.head)
+        self.assertEqual(sorted(e["merge_base"] for e in runner.failed_heads()),
+                         sorted([moved, rebased_patch]))
+        self.assertIsNone(runner.find_discovery_record(self.repo, moved, self.head),
+                          f"the second FAIL revived {record}")
+
+    def test_a_hidden_file_that_is_not_a_temp_file_still_refuses(self):
+        folder = self.state / runner.FAILED_HEADS_DIR
+        folder.mkdir(parents=True)
+        (folder / f".{self.head}__{self.base}.json").write_text("{}")
+        with self.assertRaises(ValueError):
+            runner.failed_heads()
 
     def test_a_failed_ledger_write_fails_the_round(self):
         runner.write_discovery_record(self.repo, self.base, self.head,

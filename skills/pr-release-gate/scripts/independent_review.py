@@ -2265,13 +2265,21 @@ _SHA = re.compile(r"[0-9a-f]{40}")
 
 
 def record_failed_head(workdir: Path, base: str, head: str) -> Path:
-    """Record a verdict FAIL on `head`. Raises OSError when it cannot."""
+    """Record a verdict FAIL on `head` against its merge base. Raises OSError when it cannot.
+
+    One file per (head, merge base), created and never replaced: a FAIL on the same head
+    against another base once replaced the first entry, dropping the range that retired a
+    sweep (UNI-3971). An entry already there records the same fact, so it is kept as is."""
     folder = discovery_dir() / FAILED_HEADS_DIR
     folder.mkdir(parents=True, exist_ok=True)
-    entry = {"head_sha": head, "base_sha": base, "merge_base": merge_base_of(workdir, base, head),
+    mb = merge_base_of(workdir, base, head)
+    entry = {"head_sha": head, "base_sha": base, "merge_base": mb,
              "failed_at": datetime.now(timezone.utc).isoformat()}
-    path = folder / f"{head}.json"
-    state_write.write_atomic(path, json.dumps(entry, indent=2).encode("utf-8"))
+    path = folder / f"{head}__{mb}.json"
+    try:
+        _create_new(path, json.dumps(entry, indent=2).encode("utf-8"))
+    except FileExistsError:
+        pass
     return path
 
 
@@ -2284,12 +2292,12 @@ def failed_heads() -> list[dict]:
         return []
     out: list[dict] = []
     for path in sorted(folder.iterdir()):
-        if path.name.startswith("."):
-            continue  # state_write's own in-flight temp file
+        if path.name.startswith(".") and path.name.endswith((".tmp", ".part")):
+            continue  # an in-flight temp file of state_write or _create_new
         entry = json.loads(path.read_text(encoding="utf-8"))
         if not (isinstance(entry, dict) and path.suffix == ".json"
                 and isinstance(entry.get("head_sha"), str) and _SHA.fullmatch(entry["head_sha"])
-                and entry["head_sha"] == path.stem
+                and path.name == f"{entry['head_sha']}__{entry.get('merge_base')}.json"
                 and isinstance(entry.get("merge_base"), str) and _SHA.fullmatch(entry["merge_base"])):
             raise ValueError(f"failed-head entry {path} is not a valid FAIL record")
         out.append({"head_sha": entry["head_sha"], "merge_base": entry["merge_base"]})
@@ -2335,9 +2343,10 @@ def _swept_into(workdir: Path, rec: dict, failed_mb: str, failed_head: str,
     if merges.stdout.strip():
         return False  # never a patch-identity match, so not this rule's to disprove
     swept = _patch_ids(workdir, f"{old_mb}..{old_head}")
-    if failed_head not in patch_cache:
-        patch_cache[failed_head] = _patch_ids(workdir, f"{failed_mb}..{failed_head}")
-    failed_ids = patch_cache[failed_head]
+    failed_range = f"{failed_mb}..{failed_head}"  # one head can fail against several bases
+    if failed_range not in patch_cache:
+        patch_cache[failed_range] = _patch_ids(workdir, failed_range)
+    failed_ids = patch_cache[failed_range]
     if swept is None or failed_ids is None:
         return None
     if not swept:

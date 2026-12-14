@@ -151,7 +151,7 @@ def fetch(repo, pr, publisher=None):
     # Losing the declaration between polls only turns the founder step back into a failure.
     p["founderSteps"] = read_founder_steps(repo)
     runs, statuses, wf = read_checks(repo, sha)
-    read_founder_markers(repo, runs, wf, p["founderSteps"])
+    read_founder_markers(repo, runs, wf, p["founderSteps"], sha=sha)
     return p, runs, statuses, wf
 
 
@@ -312,6 +312,10 @@ def read_checks(repo, sha, call=None):
 
 
 MARKER_PAGES = 10  # at most 1000 annotations are read for one candidate
+PIN_READS = 2  # the candidate's workflow file, once on the default branch and once at the head
+# A workflow a repository holds: GitHub reads them only from .github/workflows itself, no subfolder.
+WORKFLOW_FILE = re.compile(r"\.github/workflows/[A-Za-z0-9_][A-Za-z0-9_.-]*\.ya?ml")
+BLOB_SHA = re.compile(r"[0-9a-f]{40}")
 
 
 def founder_candidates(runs, workflow_runs, founder_steps):
@@ -345,26 +349,78 @@ def founder_candidates(runs, workflow_runs, founder_steps):
     return out
 
 
-def read_founder_markers(repo, runs, workflow_runs, founder_steps, call=None):
-    """Read each founder candidate's annotation titles (founder_candidates; nothing else is read).
+def read_founder_markers(repo, runs, workflow_runs, founder_steps, call=None, *, sha):
+    """Read each founder candidate's workflow pin, then its annotation titles (founder_candidates;
+    nothing else is read). `sha` is the exact head the runs were read for.
 
-    A candidate's annotations are read in full, page by page, up to the count GitHub reports for
-    the run (output.annotations_count). The titles go on the run as `annotation_titles`. A read
-    that fails, or is short, or has no count or id to read by, is recorded on the run as
+    The pin first (RA-9118): on pull_request GitHub runs the HEAD's copy of a workflow file, so a
+    pull request could edit the declared workflow to write the marker itself. The candidate's
+    workflow file (its workflow run's `path`) is read on the default branch and at the head; only
+    the same blob on both sides sets `workflow_pinned`. A different blob, a file missing on either
+    side, or a path that is not a file in .github/workflows sets `workflow_changed` (the reason)
+    and the annotations are not read: that run's marker proves nothing, so it is a plain failure.
+
+    Then the annotations, read in full, page by page, up to the count GitHub reports for the run
+    (output.annotations_count). The titles go on the run as `annotation_titles`. A read that
+    fails, or is short, or has no count, id or path to read by, is recorded on the run as
     `marker_unread` (the reason) instead of raised: an unread marker is not an absent one and not
     a present one, but it says nothing about the head's other checks, so a proven failure
     elsewhere still decides the verdict (classify_checks)."""
     call = call or gh
     for r in runs:
         if isinstance(r, dict):
-            r.pop("annotation_titles", None)
-            r.pop("marker_unread", None)
+            for key in ("annotation_titles", "marker_unread", "workflow_pinned", "workflow_changed"):
+                r.pop(key, None)
+    owners = suite_owners(workflow_runs)
     for r, _ in founder_candidates(runs, workflow_runs, founder_steps):
         try:
+            changed = workflow_file_change(repo, owners[r["check_suite"]["id"]], sha, call)
+            if changed:
+                r["workflow_changed"] = changed
+                continue
+            r["workflow_pinned"] = True
             r["annotation_titles"] = _annotation_titles(repo, r, call)
         except UNREADABLE as e:
             r["marker_unread"] = f"{type(e).__name__}: {e}"
     return runs
+
+
+def workflow_file_change(repo, workflow_run, sha, call):
+    """None when the workflow file this run came from is the same blob on the default branch and
+    at `sha`; otherwise the reason it is not (it is then never a founder step). A read that fails
+    or answers in the wrong shape raises ReadError: unread is not unchanged."""
+    path = workflow_run.get("path")
+    if not isinstance(path, str):
+        raise ReadError(f"workflow run {workflow_run.get('id')} names no workflow file path")
+    if not isinstance(sha, str) or not BLOB_SHA.fullmatch(sha):
+        raise ReadError("no exact head SHA to read the workflow file at")
+    if not WORKFLOW_FILE.fullmatch(path):
+        return f"its workflow {path!r} is not a file in .github/workflows, so it cannot be compared"
+    base = _file_blob(repo, path, None, call)
+    if base is None:
+        return f"{path} is not on the default branch"
+    head = _file_blob(repo, path, sha, call)
+    if head is None:
+        return f"{path} is not on this head"
+    if base != head:
+        return f"this head changes {path}, the workflow that wrote the marker"
+    return None
+
+
+def _file_blob(repo, path, ref, call):
+    """The blob SHA of one file, on the default branch (ref None) or at `ref`; None when GitHub
+    answers 404. Errors name the path, never the answer, which is repository content."""
+    where = f"{path} on {repo} at {ref or 'the default branch'}"
+    try:
+        answer = call(["api", f"repos/{repo}/contents/{path}" + (f"?ref={ref}" if ref else "")])
+    except ReadError as e:
+        if e.status == 404:
+            return None
+        raise
+    if (not isinstance(answer, dict) or answer.get("type") != "file"
+            or not isinstance(answer.get("sha"), str) or not BLOB_SHA.fullmatch(answer["sha"])):
+        raise ReadError(f"{where} is not a file answer with a blob SHA")
+    return answer["sha"]
 
 
 def _annotation_titles(repo, r, call):
@@ -482,11 +538,14 @@ def founder_check_runs(runs, workflow_runs, founder_steps):
       - a step declares that exact (workflow name, check name), and the run carries that step's
         marker among its annotation titles (read_founder_markers). The name says which check
         ran; only the marker says it is red for the designed reason;
+      - its workflow file is the same blob on the default branch and at the head
+        (`workflow_pinned`, read_founder_markers): a head that edits the workflow could write
+        the marker itself (RA-9118);
       - no later green run superseded it.
     A run with no titles attached (never read) carries no marker, so it is never excused.
     Eligibility is founder_candidates, the one owner; this adds only the marker."""
     return [r for r, markers in founder_candidates(runs, workflow_runs, founder_steps)
-            if markers & (r.get("annotation_titles") or frozenset())]
+            if r.get("workflow_pinned") is True and markers & (r.get("annotation_titles") or frozenset())]
 
 
 def classify_checks(runs, statuses, workflow_runs, founder_steps=frozenset()):
@@ -555,6 +614,8 @@ def classify_checks(runs, statuses, workflow_runs, founder_steps=frozenset()):
             elif id(r) in unread_ids:
                 unread.append(f"check {r['conclusion']}: {r['name']} (suite {r['check_suite']['id']}; "
                               f"founder-step marker unread: {r['marker_unread']})")
+            elif r.get("workflow_changed"):
+                hard.append(f"check {r['conclusion']}: {r['name']} (not excused: {r['workflow_changed']})")
             else:
                 hard.append(f"check {r['conclusion']}: {r['name']}")
     for s in statuses:

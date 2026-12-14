@@ -64,6 +64,7 @@ class FakeGh:
         # The declared workflow file on the default branch ("base") and at the head ("head").
         self.files = dict(files or {})
         self.file_reads = []
+        self.workflow_url = WORKFLOW_FILE  # the file's path as it appears in the request (URL-encoded)
         self.notes_by = dict(notes_by or {})
         self.notes_read = []  # (check-run id, page) in request order
         self.calls = []
@@ -90,7 +91,7 @@ class FakeGh:
             return (1, "", "gh: Not Found (HTTP 404)")
         if k == "workflowfile":
             m = re.fullmatch(r"repos/%s/contents/([^?]+)(\?ref=(.*))?" % REPO, args[1])
-            assert m and m.group(1) == WORKFLOW_FILE and len(args) == 2, "unexpected file read: %r" % (args,)
+            assert m and m.group(1) == self.workflow_url and len(args) == 2, "unexpected file read: %r" % (args,)
             assert m.group(3) in (None, SHA), "the head copy is read at the exact head: %r" % (args,)
             which = "head" if m.group(3) else "base"
             if which not in self.files:
@@ -941,16 +942,51 @@ class WorkflowPinGuards(unittest.TestCase):
         self.assertNotIn("founder step", out)
         self.assertNotIn("annotations", fake.calls, "a changed workflow's annotations prove nothing")
 
-    def test_a_workflow_file_missing_on_the_default_branch_is_failed(self):
-        code, out, _ = self.run_with({"base": (1, "", "gh: Not Found (HTTP 404)"), "head": blob()})
-        self.assertEqual(code, 1, out)
-        self.assertTrue(out.startswith("CI_WAIT_FAILED"), out)
-        self.assertNotIn("founder step", out)
+    def test_a_workflow_file_missing_on_either_side_is_failed(self):
+        for side, reason in (("base", "is not on the default branch"), ("head", "is not on this head")):
+            with self.subTest(missing=side):
+                files = {"base": blob(), "head": blob()}
+                files[side] = (1, "", "gh: Not Found (HTTP 404)")
+                code, out, fake = self.run_with(files)
+                self.assertEqual(code, 1, out)
+                self.assertTrue(out.startswith("CI_WAIT_FAILED"), out)
+                self.assertIn(reason, out)
+                self.assertNotIn("founder step", out)
+                self.assertNotIn("annotations", fake.calls)
 
     def test_an_unreadable_workflow_file_is_unknown(self):
-        code, out, _ = self.run_with({"base": blob(), "head": (1, "", "gh: Bad Gateway (HTTP 502)")})
-        self.assertTrue(out.startswith("CI_WAIT_UNKNOWN"), out)
-        self.assertNotIn("CI_WAIT_FOUNDER_STEP", out)
+        bad = (1, "", "gh: Bad Gateway (HTTP 502)")
+        cases = {"base read fails": {"base": bad, "head": blob()},
+                 "head read fails": {"base": blob(), "head": bad},
+                 "not a file": {"base": ok({"type": "dir", "sha": BLOB}), "head": blob()},
+                 "malformed blob sha": {"base": blob(), "head": blob("C" * 40)}}
+        for label, files in cases.items():
+            with self.subTest(label):
+                code, out, fake = self.run_with(files)
+                self.assertEqual(code, 3, out)
+                self.assertTrue(out.startswith("CI_WAIT_UNKNOWN"), out)
+                self.assertIn("founder-step marker unread", out)
+                self.assertNotIn("annotations", fake.calls)
+
+    def test_an_empty_workflow_path_is_unknown(self):
+        runs, sts, wf = only_the_designed_red()
+        wf = [dict(w, path="") if w.get("name") == "Migration merge gate" else w for w in wf]
+        fake = founder_fake(runs, sts, wf, founder=declaration(DECLARED))
+        code, out = go(fake, "--require", "Unit Tests")
+        self.assertEqual(code, 3, out)
+        self.assertEqual(fake.file_reads, [])
+
+    def test_any_yaml_file_directly_in_the_workflows_folder_is_compared(self):
+        for name, url in (("Build App.yml", "Build%20App.yml"), ("-build.yaml", "-build.yaml")):
+            with self.subTest(name=name):
+                runs, sts, wf = only_the_designed_red()
+                wf = [dict(w, path=".github/workflows/" + name) if w.get("name") == "Migration merge gate" else w
+                      for w in wf]
+                fake = founder_fake(runs, sts, wf, founder=declaration(DECLARED))
+                fake.workflow_url = ".github/workflows/" + url
+                code, out = go(fake, "--require", "Unit Tests")
+                self.assertEqual(code, 4, out)
+                self.assertEqual(sorted(set(fake.file_reads)), ["base", "head"])
 
     def test_marker_titles_without_a_pinned_workflow_are_not_excused(self):
         runs, sts, wf = only_the_designed_red()

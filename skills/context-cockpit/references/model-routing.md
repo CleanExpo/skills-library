@@ -6,7 +6,7 @@ checked by `tests/test_context_entrypoint.py`). Ticket: UNI-3945.
 
 Only these models exist on our plans (checked 13/12/2026; recheck before naming a new one):
 Claude `claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`
-(effort low / medium / high / xhigh / max). Codex `gpt-6.3-astra` (on the PC since 14/12/2026,
+(effort low / medium / high / xhigh / max). Codex `gpt-6.3-astra` (confirmed on the PC 15/12/2026,
 codex-cli 0.177.4), `gpt-6-sol`, `gpt-6-luna` and the older ids in `~/.codex/models_cache.json`
 (effort low to ultra; luna to max). All run on subscription logins only.
 

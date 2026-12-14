@@ -121,11 +121,18 @@ hooks/autonomy_gate_hook.py
 # skills/<name>/ to archive/skills/<name>/ so its history stays and nothing loads it: Claude
 # Code and the skill shelf read ~/.claude/skills/ only. Three lines, because the deny-all `*`
 # excludes archive/ and archive/skills/ before any negation inside them is read; anything
-# else under archive/ stays ignored. tests/test_archived_skills.py fails if these go.
+# else under archive/ stays ignored. tests/test_archived_skills.py fails if the archived files
+# stop being kept.
 !archive/
 !archive/skills/
 !archive/skills/**
+# The skill-local exclusions below (RA-6870) are written for skills/** only. Without this copy,
+# retiring a folder would make its .env, venv and output committable. The test checks both roots.
+archive/skills/**/.env
+archive/skills/**/.venv/
 archive/skills/**/__pycache__/
+archive/skills/**/output/
+archive/skills/**/*.pyc
 skills/deprecated/
 skills/in-progress/
 # CARSI conveyor: on this MacBook only until its own PR lands (UNI-3615). It was committed on

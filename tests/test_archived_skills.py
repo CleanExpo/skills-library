@@ -44,7 +44,7 @@ def archived(root):
     base = root / "archive" / "skills"
     if not base.is_dir():
         return set()
-    return {d.name for d in base.iterdir() if d.is_dir() and any(d.rglob("SKILL.md"))}
+    return {d.name for d in base.iterdir() if d.is_dir() and any(p.is_file() for p in d.rglob("SKILL.md"))}
 
 
 def floor_findings(root, floor=FLOOR):
@@ -89,6 +89,16 @@ def mention_findings(root, names):
     return findings, read
 
 
+def ignored(root, paths):
+    """(ignored paths, error). NUL-framed both ways: a newline-framed --stdin on Windows sends
+    `path\\r`, which misses any rule written for that exact file (review finding, 14/12/2026)."""
+    out = subprocess.run(["git", "-C", str(root), "check-ignore", "--no-index", "-z", "--stdin"],
+                         input="".join(p + "\0" for p in paths).encode("utf-8"), capture_output=True)
+    if out.returncode not in (0, 1):
+        return set(), out.stderr.decode("utf-8", "replace").strip()
+    return {p for p in out.stdout.decode("utf-8", "replace").split("\0") if p}, None
+
+
 def ignore_findings(root):
     """(findings, files checked). Every file under archive/skills/ must be one git keeps."""
     base = root / "archive" / "skills"
@@ -96,12 +106,26 @@ def ignore_findings(root):
              and "__pycache__" not in p.parts] if base.is_dir() else []
     if not files:
         return [], 0
-    out = subprocess.run(["git", "-C", str(root), "check-ignore", "--no-index", "--stdin"],
-                         input="\n".join(files) + "\n", capture_output=True, text=True)
-    if out.returncode not in (0, 1):
-        return [f"git check-ignore failed: {out.stderr.strip()}"], len(files)
+    hit, err = ignored(root, files)
+    if err:
+        return [f"git check-ignore failed: {err}"], len(files)
     return [f"{p}: ignored by .gitignore, so it would exist on one machine only"
-            for p in out.stdout.splitlines() if p], len(files)
+            for p in sorted(hit)], len(files)
+
+
+# Machine-local files a skill folder can hold. .gitignore keeps them out of skills/**
+# (RA-6870); a retired folder must keep them out too, or the git mv that retires a skill is
+# the step that commits its .env (review P1, 14/12/2026). One list, checked under both roots.
+LOCAL_ONLY = (".env", ".venv/x", "output/x", "__pycache__/x.pyc", "x.pyc")
+
+
+def local_findings(root):
+    paths = [f"{top}/zz-probe/{rel}" for top in ("skills", "archive/skills") for rel in LOCAL_ONLY]
+    hit, err = ignored(root, paths)
+    if err:
+        return [f"git check-ignore failed: {err}"]
+    return [f"{p}: not ignored, so a machine-local file here would be committed"
+            for p in paths if p not in hit]
 
 
 class RealTree(unittest.TestCase):
@@ -128,6 +152,9 @@ class RealTree(unittest.TestCase):
         findings, checked = ignore_findings(ROOT)
         self.assertGreaterEqual(checked, len(FLOOR), "too few archived files were checked")
         self.assertNone(findings)
+
+    def test_skill_local_files_stay_ignored(self):
+        self.assertNone(local_findings(ROOT))
 
 
 def plant(root, files):

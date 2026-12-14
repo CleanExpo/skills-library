@@ -241,8 +241,8 @@ report (warnings, checklist evidence and reasons, attack-list answers) replaced
 with short synthetic text). It keeps the event order and types, the report keys,
 verdict, SHAs, coverage list and checklist ids and verdicts, and the code fence.
 It is admitted once the report is bare JSON. The same stream as recorded (fenced) is refused, and each
-rule above has a refusal test that failed on the head before it. 91 deliberate
-weakenings of the driver each import cleanly and turn a named test red. A live run with this
+rule above has a refusal test that failed on the head before it. 103 deliberate
+weakenings of the driver and the citation check each import cleanly and turn a named test red. A live run with this
 driver on a throwaway Codex-made commit admitted a real PASS; an earlier one
 admitted a real FAIL.
 
@@ -310,3 +310,26 @@ reversal above. B2 now has no copy:
 
 Replaying the real FAIL's own events through `run()` publishes it with the
 bed535f0 driver and refuses it now.
+
+The discovery sweep on 05a8bc23 then found two kinds of defect, both in code
+older than this change, that let the candidate's own files get a wrong verdict
+admitted:
+
+- Paths read as text. A changed file named `:spec.py` was handed to
+  `git ls-tree` as a pathspec, matched nothing, and went to review with no
+  source copy and still passed. An unquoted header such as
+  `diff --git a/new copy.py b/new copy.py` was split on spaces, so that
+  file's added line was filed under `copy.py`.
+- Lines split at more than LF. `str.splitlines` (and text-mode reading, for a
+  lone CR) broke a removed line at U+2028, U+0085, VT, CR and others, so its
+  tail counted as an added line.
+
+Each kind now has one owner. B2 finds files with `_tree()` (NUL-delimited
+`ls-tree -r --full-tree`, exact path, content by object id) and refuses a
+changed path that is not a file or has no copy at either revision; the
+NUL-delimited changed list must equal the paths `diff.patch` names. The
+verifier reads a header exactly (a same-path header has a fixed length, and the
+`---`/`+++` lines name each side in full), and `read_exact()` and `lf_lines()`
+read strict UTF-8 and split on LF only, for B2 and the command line alike. A
+diff that is not UTF-8 is refused. The command line's output on the three real
+reports is unchanged.

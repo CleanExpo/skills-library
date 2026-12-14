@@ -589,6 +589,20 @@ def _git(root, *args):
     return proc.stdout
 
 
+def _tree(root, revision):
+    """Every entry of a revision by its literal path: (type, object id).
+
+    The one way B2 finds a file. NUL-delimited and never a pathspec: a name such as
+    `:spec.py` read as pathspec magic matched nothing, so the file went to review with
+    no source copy and still got a PASS (review 15/12/2026, P1)."""
+    entries = {}
+    for entry in _git(root, "ls-tree", "-r", "-z", "--full-tree", revision).split(b"\0")[:-1]:
+        meta, path = entry.split(b"\t", 1)
+        _, kind, oid = meta.decode().split(" ")
+        entries[path.decode("utf-8")] = (kind, oid)
+    return entries
+
+
 def _identity(root, head):
     if _git(root, "rev-parse", "HEAD").decode().strip() != head or _git(root, "status", "--porcelain"):
         raise ValueError("candidate HEAD drift or dirty worktree")
@@ -602,16 +616,32 @@ def prepare(root, run_dir, evidence, base, head, brief, session):
     changed = _git(root, "diff", "--no-renames", "--name-only", "-z", base, head).decode().split("\0")[:-1]
     if not changed:
         raise ValueError("no changed files")
-    files = {"diff.patch": _git(root, "diff", "--no-renames", "--binary", "--full-index", base, head).decode("utf-8")}
+    import verify_reviewer_citations
+    diff_text = _git(root, "diff", "--no-renames", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/",
+                     "--binary", "--full-index", base, head).decode("utf-8")
+    # The NUL-delimited list is the authority on which paths changed; the patch must
+    # name exactly those, or a citation could anchor under the wrong file.
+    if set(verify_reviewer_citations.diff_index(diff_text)) != set(changed):
+        raise ValueError("diff.patch names different paths from the changed list")
+    files = {"diff.patch": diff_text}
     source_map = []
+    trees = [(label, revision, _tree(root, revision)) for label, revision in (("base", base), ("head", head))]
     for index, path in enumerate(changed):
         # Both complete revisions, including deleted files. No working-tree
         # symlink is followed. Unreadable/non-text inputs refuse, never truncate.
-        for label, revision in (("base", base), ("head", head)):
-            if _git(root, "ls-tree", "-z", revision, "--", path):
-                name = f"source-{index}-{label}.txt"
-                files[name] = _git(root, "show", f"{revision}:{path}").decode("utf-8")
-                source_map.append({"file": name, "path": path, "revision": revision})
+        found = False
+        for label, revision, tree in trees:
+            if path not in tree:
+                continue
+            kind, oid = tree[path]
+            if kind != "blob":
+                raise ValueError(f"changed path is not a file at {label}")
+            name = f"source-{index}-{label}.txt"
+            files[name] = _git(root, "cat-file", "blob", oid).decode("utf-8")
+            source_map.append({"file": name, "path": path, "revision": revision})
+            found = True
+        if not found:
+            raise ValueError("changed path has no source copy at either revision")
     for index, item in enumerate(evidence["tests"]):
         captured = Path(item["output"]).read_bytes()
         if hashlib.sha256(captured).hexdigest() != item["sha256"]:
@@ -627,7 +657,6 @@ def prepare(root, run_dir, evidence, base, head, brief, session):
     # reviewer is told them here, so a real finding is never refused for a field it
     # was not asked for.
     import accept_verdict
-    import verify_reviewer_citations
     finding_rule = ("Every finding needs non-empty " + ", ".join(accept_verdict.REQUIRED_FINDING_FIELDS)
                     + "; " + "; ".join("and at least one of " + " or ".join(pair)
                                        for pair in accept_verdict.REQUIRED_FINDING_ALTERNATIVES) + ". "
@@ -683,8 +712,8 @@ def recorder_problem(run_dir, root, head):
                                     head, str(root))
     if problems:
         return problems[0]
-    report = json.loads((run_dir / "report.json").read_text())
-    missing = verify_reviewer_citations.unanchored(report, (run_dir / "diff.patch").read_text())
+    report = json.loads(verify_reviewer_citations.read_exact(run_dir / "report.json"))
+    missing = verify_reviewer_citations.unanchored(report, verify_reviewer_citations.read_exact(run_dir / "diff.patch"))
     if missing:
         index, _, path, why = missing[0]
         return f"blocking finding #{index} ({path}) is unanchored: {why}"
@@ -709,7 +738,7 @@ def run(brief, root, out, base, head, evidence_path, primary):
     workdir = None
     env = {k: os.environ[k] for k in ("HOME", "USER", "LOGNAME", "PATH", "LANG", "LC_ALL", "TMPDIR") if k in os.environ}
     try:
-        evidence = _json(Path(evidence_path).read_text())
+        evidence = _json(Path(evidence_path).read_bytes().decode("utf-8"))
         changed, prompt = prepare(root, run_dir, evidence, base, head, brief, session)
         # No resolver, key, login or settings mutation. Refuse non-subscription auth.
         auth = subprocess.run([exe, "auth", "status"], env=env, capture_output=True, text=True, timeout=15)

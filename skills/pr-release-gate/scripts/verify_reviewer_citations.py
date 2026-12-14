@@ -14,6 +14,7 @@ import json
 import re
 import sys
 import unicodedata
+from pathlib import Path
 
 
 def _canon(s: str) -> str:
@@ -96,6 +97,35 @@ def _unquote(tok: str) -> str:
     return tok
 
 
+def read_exact(path) -> str:
+    """A diff or report file as git wrote it: strict UTF-8, no newline translation.
+
+    The one reader B2 and this command share. Text mode turned a lone CR inside a
+    line into a line break, and a locale encoding misread UTF-8 (review 15/12/2026).
+    A file that is not UTF-8 raises; it is never guessed at.
+    """
+    return Path(path).read_bytes().decode("utf-8")
+
+
+def lf_lines(text: str) -> list[str]:
+    """Git records end at LF and nowhere else. str.splitlines also breaks at CR, VT,
+    FF, U+0085, U+2028 and others, which made the tail of a REMOVED line look like a
+    new added line (review 15/12/2026, P1)."""
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines
+
+
+def _side_path(raw: str) -> str | None:
+    """The path on a `--- ` or `+++ ` line, or None for /dev/null. Git ends the name
+    with a tab when it holds a space; the whole rest of the line is the name."""
+    raw = raw[:-1] if raw.endswith("\t") else raw
+    if raw == "/dev/null":
+        return None
+    return re.sub(r"^[ab]/", "", _unquote(raw))
+
+
 def _header_paths(line: str) -> list[str]:
     """Extract the paths named by any `diff ...` header, quoted or not.
 
@@ -111,10 +141,22 @@ def _header_paths(line: str) -> list[str]:
         return [_unquote(raw)] if raw else []
     if not line.startswith("diff --git "):
         return []
+    rest = line[len("diff --git "):]
+    if '"' not in rest:
+        # Git leaves a path with spaces unquoted, so splitting on whitespace named the
+        # wrong file: `a/new copy.py b/new copy.py` became `copy.py` (review 15/12/2026,
+        # P1). Without a rename both sides are the same path, which fixes its length.
+        half = (len(rest) - 5) // 2
+        name = rest[2:2 + half]
+        if half > 0 and rest == f"a/{name} b/{name}":
+            return [name, name]
+        toks = rest.split(" ")
+        # Anything else with a space is ambiguous; the ---/+++ lines name it exactly.
+        return [re.sub(r"^[ab]/", "", t) for t in toks] if len(toks) == 2 else []
     # Tokenise the remainder into quoted or bare paths.
-    toks = re.findall(r'"(?:[^"\\]|\\.)*"|\S+', line[len("diff --git "):])
+    toks = re.findall(r'"(?:[^"\\]|\\.)*"|\S+', rest)
     paths = [re.sub(r"^[ab]/", "", _unquote(t)) for t in toks]
-    return paths if len(paths) >= 2 else []
+    return paths if len(paths) == 2 else []
 
 
 def diff_index(diff_text: str) -> dict[str, list[str]]:
@@ -136,7 +178,7 @@ def diff_index(diff_text: str) -> dict[str, list[str]]:
     files: dict[str, list[str]] = {}
     current: list[str] | None = None
     markers = 0  # marker columns in the current hunk; 0 == not inside a hunk
-    for line in diff_text.splitlines():
+    for line in lf_lines(diff_text):
         if line.startswith("diff "):
             paths = _header_paths(line)
             if paths:
@@ -149,6 +191,14 @@ def diff_index(diff_text: str) -> dict[str, list[str]]:
                 # false-ACCEPT direction for a rejection tool.
                 current = None
             markers = 0
+            continue
+        if not markers and line.startswith(("--- ", "+++ ")):
+            # Header block only (before the first hunk): the exact path of each side.
+            path = _side_path(line[4:])
+            if path is not None:
+                files.setdefault(path, [])
+                if line.startswith("+++ "):
+                    current = files[path]  # the post-image path
             continue
         if current is None:
             continue
@@ -338,7 +388,11 @@ def unanchored(report: dict, diff_text: str) -> list[tuple]:
 
 def main() -> int:
     report = json.load(open(sys.argv[1], encoding="utf-8"))
-    diff_text = open(sys.argv[2], encoding="utf-8", errors="replace").read()
+    try:
+        diff_text = read_exact(sys.argv[2])
+    except UnicodeDecodeError:
+        print("REJECTED: the diff is not UTF-8, so no citation can be checked against it.")
+        return 2
 
     findings = report.get("blocking_findings") or []
     if not findings:

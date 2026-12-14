@@ -203,7 +203,15 @@ class B2Controls(unittest.TestCase):
             return original(path)
         run_dir = self.root / "capture"
         run_dir.mkdir()
-        with patch.object(b2, "_identity"), patch.object(b2, "_git", return_value=b"one.py\0"), \
+        def git(root, *args):
+            if "--name-only" in args:
+                return b"one.py\0"
+            if args[0] == "diff":
+                return b"diff --git a/one.py b/one.py\n--- a/one.py\n+++ b/one.py\n@@ -1 +1 @@\n-a\n+b\n"
+            if args[0] == "ls-tree":
+                return b"100644 blob " + b"1" * 40 + b"\tone.py\0"
+            return b"b\n"
+        with patch.object(b2, "_identity"), patch.object(b2, "_git", side_effect=git), \
              patch.object(b2.subprocess, "run", return_value=Mock(returncode=1)), \
              patch.object(Path, "read_bytes", reading):
             with self.assertRaisesRegex(ValueError, "captured.*evidence"):
@@ -1470,19 +1478,44 @@ class B2Controls(unittest.TestCase):
 
     # --- One owner: B2 publishes only what the shared recorder accepts (UNI-3950) ---
 
-    def recorded_run(self, change):
+    def candidate(self, name, base_files, head_files):
+        """A real two-commit candidate repository; head_files maps a path to its new
+        bytes, or None to delete it."""
+        repo = self.root / name
+        repo.mkdir()
+        def git(*args):
+            return subprocess.run(["git", "-C", str(repo), *args], check=True,
+                                  capture_output=True, text=True).stdout.strip()
+        git("init", "-q")
+        git("config", "user.email", "test@example.invalid")
+        git("config", "user.name", "B2 fixture")
+        for files in (base_files, head_files):
+            for path, data in files.items():
+                if data is None:
+                    (repo / path).unlink()
+                else:
+                    (repo / path).write_bytes(data)
+            git("add", "-A", "--", ":(top)")
+            git("commit", "-qm", "revision")
+            if files is base_files:
+                base = git("rev-parse", "HEAD")
+        return repo, base, git("rev-parse", "HEAD")
+
+    def recorded_run(self, change, candidate=None, reviewed=("deleted.py", "one.py")):
         """Drive run() end to end on a real candidate: real prepare(), real recorder and
         citation checks; only the CLI process and its login probe are stand-ins."""
-        if not hasattr(self, "recorded_candidate"):
-            self.recorded_candidate = self.fixture()
-        repo, base, head = self.recorded_candidate
+        if candidate is None:
+            if not hasattr(self, "recorded_candidate"):
+                self.recorded_candidate = self.fixture()
+            candidate = self.recorded_candidate
+        repo, base, head = candidate
         evidence = copy.deepcopy(self.evidence)
         evidence.update(base_sha=base, head_sha=head)
-        manifest = self.root / ("evidence-" + change.__name__ + ".json")
+        manifest = self.root / ("evidence-" + repo.name + "-" + change.__name__ + ".json")
         manifest.write_text(json.dumps(evidence))
         report = copy.deepcopy(self.report)
         report.update(base_sha=base, head_sha=head, verdict="FAIL",
-                      coverage={"reviewed": ["deleted.py", "one.py"], "not_reviewed": []},
+                      coverage={"reviewed": list(reviewed), "not_reviewed": []},
                       blocking_findings=[{
                           "severity": "P1", "title": "Synthetic blocking finding", "file": "one.py",
                           "line": 1, "quoted_line": "new = 2", "reproduction": "Synthetic reproduction.",
@@ -1490,7 +1523,7 @@ class B2Controls(unittest.TestCase):
         change(report)
         events = copy.deepcopy(self.events)
         self.set_report(report, events)
-        out = self.root / ("out-" + change.__name__ + ".json")
+        out = self.root / ("out-" + repo.name + "-" + change.__name__ + ".json")
         proc = Mock(pid=123, returncode=0)
         real_popen = subprocess.Popen
         def spawn(*args, **kwargs):
@@ -1549,6 +1582,122 @@ class B2Controls(unittest.TestCase):
                 ok, why, out = self.recorded_run(change)
                 self.assertFalse(ok, "B2 published a report the shared recorder refuses")
                 self.assertFalse(out.exists())
+
+    # --- Exact paths and exact lines (UNI-3950 sweep, 15/12/2026) ---
+
+    def test_a_colon_prefixed_file_goes_to_review_with_both_revisions(self):
+        # `:spec.py` given to ls-tree as a pathspec matched nothing: no source copy,
+        # and the review still passed.
+        lines = b"context_at_start = 1\nother = 2\n" + b"# same\n" * 9
+        repo, base, head = self.candidate("colon", {":spec.py": lines + b"changed_part = 1\n"},
+                                          {":spec.py": lines + b"changed_part = 2\n"})
+        evidence = copy.deepcopy(self.evidence)
+        evidence.update(base_sha=base, head_sha=head)
+        capture = self.root / "colon-capture"
+        capture.mkdir()
+        changed, prompt = b2.prepare(repo, capture, evidence, base, head, "brief", SESSION)
+        self.assertEqual(changed, [":spec.py"])
+        sources = {(s["path"], s["revision"]): (capture / s["file"]).read_bytes()
+                   for s in json.loads((capture / "inputs.json").read_text())["facts"]["sources"]}
+        self.assertEqual(sources, {(":spec.py", base): lines + b"changed_part = 1\n",
+                                   (":spec.py", head): lines + b"changed_part = 2\n"})
+        self.assertIn("context_at_start = 1", prompt)
+
+    def test_a_name_with_spaces_keeps_its_own_lines(self):
+        # Git writes `diff --git a/new copy.py b/new copy.py` unquoted; splitting it on
+        # spaces put new copy.py's added line under copy.py.
+        spaced = self.candidate("spaced", {"copy.py": b"value = 1\n", "new copy.py": b"value = 1\n"},
+                                {"copy.py": b"value = 4\n", "new copy.py": b"value = 2\n"})
+        def wrong_file(r):
+            r["blocking_findings"][0].update(file="copy.py", quoted_line="value = 2")
+        def right_file(r):
+            r["blocking_findings"][0].update(file="new copy.py", quoted_line="value = 2")
+        ok, why, out = self.recorded_run(wrong_file, spaced, ("copy.py", "new copy.py"))
+        self.assertEqual(why, "B2 report the shared recorder refuses: blocking finding #1 (copy.py) "
+                              "is unanchored: quoted_line is absent from that file's diff")
+        self.assertFalse(out.exists())
+        ok, why, out = self.recorded_run(right_file, spaced, ("copy.py", "new copy.py"))
+        self.assertTrue(ok, why)
+
+    def test_only_lf_ends_a_diff_line(self):
+        # A removed line holding one of these characters was split there, and its tail
+        # `+value = 2` was counted as an added line.
+        def cites_value_2(r):
+            r["blocking_findings"][0].update(file="one.py", quoted_line="value = 2")
+        for sep in ("\u2028", "\u0085", "\x0b", "\r", "\x0c", "\x1c", "\u2029"):
+            with self.subTest(sep=repr(sep)):
+                repo = self.candidate(f"sep-{ord(sep):x}", {"one.py": ("old" + sep + "+value = 2\n").encode()},
+                                      {"one.py": b"value = 4\n"})
+                ok, why, out = self.recorded_run(cites_value_2, repo, ("one.py",))
+                self.assertEqual(why, "B2 report the shared recorder refuses: blocking finding #1 "
+                                      "(one.py) is unanchored: quoted_line is absent from that file's diff")
+                self.assertFalse(out.exists())
+        # Control: a line that really was added still anchors.
+        added = self.candidate("sep-control", {"one.py": b"value = 4\n"}, {"one.py": b"value = 4\nvalue = 2\n"})
+        ok, why, out = self.recorded_run(cites_value_2, added, ("one.py",))
+        self.assertTrue(ok, why)
+
+    def prepare_in(self, candidate, name):
+        repo, base, head = candidate
+        evidence = copy.deepcopy(self.evidence)
+        evidence.update(base_sha=base, head_sha=head)
+        capture = self.root / name
+        capture.mkdir()
+        return b2.prepare(repo, capture, evidence, base, head, "brief", SESSION)
+
+    def test_an_empty_file_with_spaces_is_named_exactly(self):
+        # No ---/+++ lines here: only the header names the file, so it must be read
+        # exactly or the patch and the changed list disagree.
+        changed, _ = self.prepare_in(self.candidate("empty-spaced", {"one.py": b"a\n"},
+                                                    {"one.py": b"b\n", "empty name.txt": b""}), "empty-capture")
+        self.assertEqual(sorted(changed), ["empty name.txt", "one.py"])
+
+    def test_the_patch_must_name_exactly_the_changed_paths(self):
+        import verify_reviewer_citations
+        with patch.object(verify_reviewer_citations, "diff_index", return_value={"other.py": []}):
+            with self.assertRaisesRegex(ValueError, "diff.patch names different paths"):
+                self.prepare_in(self.fixture(), "mismatch-capture")
+
+    def test_a_changed_path_with_no_source_copy_is_refused(self):
+        with patch.object(b2, "_tree", return_value={}):
+            with self.assertRaisesRegex(ValueError, "no source copy"):
+                self.prepare_in(self.fixture(), "nosource-capture")
+
+    def test_a_changed_submodule_is_refused(self):
+        repo = self.root / "gitlink"
+        repo.mkdir()
+        def git(*args):
+            return subprocess.run(["git", "-C", str(repo), *args], check=True,
+                                  capture_output=True, text=True).stdout.strip()
+        git("init", "-q")
+        git("config", "user.email", "test@example.invalid")
+        git("config", "user.name", "B2 fixture")
+        (repo / "one.py").write_text("a\n")
+        git("add", "one.py")
+        git("commit", "-qm", "base")
+        base = git("rev-parse", "HEAD")
+        (repo / "sub").mkdir()
+        git("update-index", "--add", "--cacheinfo", "160000," + "1" * 40 + ",sub")
+        git("commit", "-qm", "head")
+        with self.assertRaisesRegex(ValueError, "changed path is not a file at head"):
+            self.prepare_in((repo, base, git("rev-parse", "HEAD")), "gitlink-capture")
+
+    def test_the_report_is_read_as_utf8_whatever_the_locale(self):
+        # Text mode decoded report.json with the locale's encoding (review 15/12/2026).
+        run_dir = self.root / "locale-run"
+        run_dir.mkdir()
+        report = {"blocking_findings": [{"severity": "P1", "file": "one.py", "quoted_line": "caf\u00e9 = 1"}]}
+        (run_dir / "report.json").write_bytes(json.dumps(report, ensure_ascii=False).encode("utf-8"))
+        (run_dir / "diff.patch").write_bytes("diff --git a/one.py b/one.py\n--- a/one.py\n+++ b/one.py\n"
+                                             "@@ -1 +1 @@\n-x\n+caf\u00e9 = 1\n".encode("utf-8"))
+        script = ("import sys; from unittest.mock import patch; sys.path.insert(0, sys.argv[1]); "
+                  "import b2_review, accept_verdict; from pathlib import Path\n"
+                  "with patch.object(accept_verdict, 'check', return_value=[]):\n"
+                  "    print(b2_review.recorder_problem(Path(sys.argv[2]), Path('.'), 'h'))")
+        env = {**os.environ, "LC_ALL": "C", "LANG": "C", "PYTHONCOERCECLOCALE": "0", "PYTHONUTF8": "0"}
+        proc = subprocess.run([sys.executable, "-c", script, str(Path(b2.__file__).parent), str(run_dir)],
+                              capture_output=True, text=True, env=env)
+        self.assertEqual((proc.returncode, proc.stdout.strip()), (0, "None"), proc.stderr[-500:])
 
     def test_the_prompt_states_the_recorders_checklist_and_citation_rules(self):
         import accept_verdict

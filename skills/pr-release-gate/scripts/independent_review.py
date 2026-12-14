@@ -41,6 +41,7 @@ with the per-lane reason printed so the blocker is named rather than guessed.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -64,6 +65,7 @@ from pathlib import Path, PureWindowsPath
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lane_registry  # noqa: E402 - path must be set before this import
 import stdin_bytes  # noqa: E402 - the one owner of feeding a child's stdin (bytes)
+import state_write  # noqa: E402 - the one owner of atomic state writes
 
 HOME = Path.home()
 
@@ -1181,8 +1183,7 @@ def lane_codex(brief: str, workdir: Path, out: Path, base: str, head: str) -> tu
                     # The runner, not the model, records what the copy had (UNI-3518).
                     problem = _stamp_report(out, {"review_copy_deps": deps.record()})
                     if problem:
-                        if out.exists():   # never left at --out for the next lane to judge
-                            out.replace(out.with_name(out.name + ".unstamped"))
+                        set_aside(out, ".unstamped")  # never left at --out for the next lane
                         return False, f"report could not be marked with its dependencies: {problem}"
                     return True, why
                 if candidate != out:
@@ -2183,21 +2184,186 @@ def current_branch(workdir: Path) -> str:
     return ref or "detached"
 
 
-def discovery_record_path(merge_base: str, branch: str) -> Path:
+SLUG_MAX = 80  # keeps <merge-base>__<slug>__<sweep-id>.json and its temp name under 255 bytes
+
+
+def discovery_record_path(merge_base: str, branch: str, sweep_id: str) -> Path:
     slug = re.sub(r"[^A-Za-z0-9._-]+", "_", branch).strip("_") or "detached"
-    return discovery_dir() / f"{merge_base}__{slug}.json"
+    if len(slug) > SLUG_MAX:  # a long branch name once made the atomic temp name too long
+        slug = f"{slug[:SLUG_MAX - 9]}-{hashlib.sha256(branch.encode()).hexdigest()[:8]}"
+    return discovery_dir() / f"{merge_base}__{slug}__{sweep_id}.json"
+
+
+def _lane_list(value) -> list[str] | None:
+    """`value` as a list of lane names, or None when it is not one (UNI-3971): a record's
+    lanes decide whether it counts, so anything but non-empty strings makes it unreadable."""
+    if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
+        return None
+    out: list[str] = []
+    for lane in value:
+        if lane not in out:
+            out.append(lane)
+    return out
+
+
+def _create_new(path: Path, data: bytes) -> None:
+    """Write `data` to `path` only if no file is there, atomically. A hard link refuses an
+    existing name, so two writers that pick one path cannot both succeed (UNI-3971)."""
+    tmp = path.with_name(f".rec-{uuid.uuid4().hex[:12]}.part")
+    state_write.write_atomic(tmp, data)
+    try:
+        os.link(tmp, path)  # FileExistsError when another writer got there first
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def write_discovery_record(workdir: Path, base: str, head: str, payload: dict) -> Path:
+    """Record one sweep under its own id; an existing record is never rewritten (UNI-3971).
+
+    Records were once named <merge-base>__<branch>.json and written in place, so a top-up
+    sweep of one lane replaced the record of an earlier sweep that had more lanes, and a
+    crash mid-write left half a record. Now each sweep gets a new file, created atomically
+    and never over another one. Lanes that earlier sweeps of the SAME head reported are
+    carried into the new record (merged_from names those sweeps), so a top-up adds lanes and
+    never loses one."""
+    new_lanes = _lane_list(payload.get("lanes_with_report", []))
+    if new_lanes is None:
+        raise ValueError(f"lanes_with_report must be a list of lane names, got "
+                         f"{payload.get('lanes_with_report')!r}")
     mb = merge_base_of(workdir, base, head)
     branch = current_branch(workdir)
+    earlier: list[str] = []
+    merged_from: list[str] = []
+    folder = discovery_dir()
+    if new_lanes and folder.is_dir():  # a sweep with no report is not recorded as a top-up
+        for path in sorted(folder.glob(f"{mb}__*.json")):
+            rec = _read_record(path)
+            if rec and rec.get("merge_base") == mb and rec.get("head_sha") == head:
+                merged_from.append(str(rec.get("sweep_id") or path.stem))
+                earlier += [lane for lane in rec["lanes_with_report"] if lane not in earlier]
+    sweep_id = f"{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}-{uuid.uuid4().hex[:12]}"
     record = {"schema": 1, "mode": "discover", "merge_base": mb, "branch": branch,
               "base_sha": base, "head_sha": head,
-              "created_at": datetime.now(timezone.utc).isoformat(), **payload}
-    path = discovery_record_path(mb, branch)
+              "created_at": datetime.now(timezone.utc).isoformat(), **payload,
+              "lanes_with_report": new_lanes, "sweep_id": sweep_id}
+    if merged_from:  # earlier sweeps' lanes first, then this sweep's new ones
+        record["lanes_with_report"] = earlier + [l for l in new_lanes if l not in earlier]
+        record["merged_from"] = merged_from
+    path = discovery_record_path(mb, branch, sweep_id)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(record, indent=2))
+    _create_new(path, json.dumps(record, indent=2).encode("utf-8"))
     return path
+
+
+# UNI-3971 stage 3. On UNI-3942 one sweep of a1933bbc backed verdict rounds on 45473bf0
+# (FAIL), 15ada706 (FAIL) and 67e78550 (PASS) by ancestry, so a sweep a FAIL had already
+# shown to be incomplete kept clearing new rounds. Every verdict FAIL writes one file here,
+# named by its head; a record that would have matched the failed head no longer counts.
+# One file per head, never a shared file: two FAILs finishing together cannot lose one.
+FAILED_HEADS_DIR = "failed-heads"
+_SHA = re.compile(r"[0-9a-f]{40}")
+
+
+def record_failed_head(workdir: Path, base: str, head: str) -> Path:
+    """Record a verdict FAIL on `head` against its merge base. Raises OSError when it cannot.
+
+    One file per (head, merge base), created and never replaced: a FAIL on the same head
+    against another base once replaced the first entry, dropping the range that retired a
+    sweep (UNI-3971). An entry already there records the same fact, so it is kept as is."""
+    folder = discovery_dir() / FAILED_HEADS_DIR
+    folder.mkdir(parents=True, exist_ok=True)
+    mb = merge_base_of(workdir, base, head)
+    entry = {"head_sha": head, "base_sha": base, "merge_base": mb,
+             "failed_at": datetime.now(timezone.utc).isoformat()}
+    path = folder / f"{head}__{mb}.json"
+    try:
+        _create_new(path, json.dumps(entry, indent=2).encode("utf-8"))
+    except FileExistsError:
+        pass
+    return path
+
+
+def failed_heads() -> list[dict]:
+    """Every recorded FAIL as {head_sha, merge_base}. Any entry that cannot be read, or is not
+    exactly that shape, raises (OSError / ValueError): never skipped, never read as empty,
+    because a missing entry would let a disproved sweep count again."""
+    folder = discovery_dir() / FAILED_HEADS_DIR
+    if not folder.exists():
+        return []
+    out: list[dict] = []
+    for path in sorted(folder.iterdir()):
+        if path.name.startswith(".") and path.name.endswith((".tmp", ".part")):
+            continue  # an in-flight temp file of state_write or _create_new
+        entry = json.loads(path.read_text(encoding="utf-8"))
+        if not (isinstance(entry, dict) and path.suffix == ".json"
+                and isinstance(entry.get("head_sha"), str) and _SHA.fullmatch(entry["head_sha"])
+                and path.name == f"{entry['head_sha']}__{entry.get('merge_base')}.json"
+                and isinstance(entry.get("merge_base"), str) and _SHA.fullmatch(entry["merge_base"])):
+            raise ValueError(f"failed-head entry {path} is not a valid FAIL record")
+        out.append({"head_sha": entry["head_sha"], "merge_base": entry["merge_base"]})
+    return out
+
+
+def _disproved_by(workdir: Path, rec: dict, failed: list[dict], held: dict[str, bool],
+                  patch_cache: dict) -> str | None:
+    """The failed head that disproves `rec`'s sweep, else None. It is disproved when it would
+    have matched the failed head by either rule find_discovery_match uses: its head is the
+    failed head or an ancestor of it, or every commit it swept is patch-identical in the
+    failed change (a FAIL after a rebase). Any doubt (a VCS error) counts as disproved. A
+    failed head this clone does not hold is skipped, never fetched (UNI-3751): it belongs to
+    another repository or another clone. Called only for a record that already matched."""
+    swept = rec.get("head_sha")
+    for entry in failed:
+        failed_head, failed_mb = entry["head_sha"], entry["merge_base"]
+        if not _holds_commit(workdir, failed_head, held):
+            continue
+        if _holds_commit(workdir, swept, held):
+            if _is_ancestor(workdir, swept, failed_head) is not False:  # True, or no answer
+                return failed_head
+        if _swept_into(workdir, rec, failed_mb, failed_head, held, patch_cache) is not False:
+            return failed_head  # True, or no answer
+    return None
+
+
+def _swept_into(workdir: Path, rec: dict, failed_mb: str, failed_head: str,
+                held: dict[str, bool], patch_cache: dict) -> bool | None:
+    """Whether every commit `rec` swept is patch-identical in failed_mb..failed_head (the
+    rule _patch_identical_proof matches by), or None when that cannot be shown either way: a
+    commit not held here (never fetched, UNI-3751) or a git error. Only ever asked about a
+    record that already matched this change, so its swept commits are normally here."""
+    old_mb, old_head = rec.get("merge_base"), rec.get("head_sha")
+    for sha in (old_mb, old_head, failed_mb):
+        if not (isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha)
+                and _holds_commit(workdir, sha, held)):
+            return None
+    merges = subprocess.run(["git", "-C", str(workdir), "rev-list", "--merges",
+                             f"{old_mb}..{old_head}"], capture_output=True, text=True)
+    if merges.returncode != 0:
+        return None
+    if merges.stdout.strip():
+        return False  # never a patch-identity match, so not this rule's to disprove
+    swept = _patch_ids(workdir, f"{old_mb}..{old_head}")
+    failed_range = f"{failed_mb}..{failed_head}"  # one head can fail against several bases
+    if failed_range not in patch_cache:
+        patch_cache[failed_range] = _patch_ids(workdir, failed_range)
+    failed_ids = patch_cache[failed_range]
+    if swept is None or failed_ids is None:
+        return None
+    if not swept:
+        return False
+    remaining = Counter(failed_ids)
+    for patch_id in swept:
+        if remaining[patch_id] <= 0:
+            return False
+        remaining[patch_id] -= 1
+    return True
+
+
+def _is_ancestor(workdir: Path, older: str, newer: str) -> bool | None:
+    """True or False as the VCS answers, None when it cannot answer (exit not 0 or 1)."""
+    p = subprocess.run(["git", "-C", str(workdir), "merge-base", "--is-ancestor", older, newer],
+                       capture_output=True, text=True)
+    return {0: True, 1: False}.get(p.returncode)
 
 
 def find_discovery_record(workdir: Path, base: str, head: str) -> Path | None:
@@ -2206,7 +2372,8 @@ def find_discovery_record(workdir: Path, base: str, head: str) -> Path | None:
     return match[0] if match else None
 
 
-def find_discovery_match(workdir: Path, base: str, head: str) -> tuple[Path, dict] | None:
+def find_discovery_match(workdir: Path, base: str, head: str,
+                         disproved: list | None = None) -> tuple[Path, dict] | None:
     """`(record, proof)` for this change, or None; proof is {} for an ancestry match. A record must name at least one
     lane report; a record with no report is not a sweep that happened.
 
@@ -2227,38 +2394,66 @@ def find_discovery_match(workdir: Path, base: str, head: str) -> tuple[Path, dic
        "Does not hold" is never answered by fetching (see _holds_commit): a sweep of a
        commit that is only on the remote counts once somebody has fetched it.
 
-    The second answer carries its proof: the verdict report names how the record was matched."""
+    The second answer carries its proof: the verdict report names how the record was matched.
+
+    In both loops a record a verdict FAIL has disproved (UNI-3971 stage 3: it would have
+    matched the failed head by either rule; see _disproved_by) does not count. Each such
+    record is appended to `disproved` as (record, failed head) so the refusal can say why.
+    An unreadable ledger raises: the caller refuses rather than treating it as empty."""
     mb = merge_base_of(workdir, base, head)
     folder = discovery_dir()
     if not folder.is_dir():
         return None
+    failed = failed_heads()
     held: dict[str, bool] = {}  # each sha a record names is asked about once per walk
+    patch_cache: dict = {}  # each failed head's patch-ids, read once per walk
+
+    def usable(path: Path, rec: dict) -> bool:
+        failed_head = _disproved_by(workdir, rec, failed, held, patch_cache) if failed else None
+        if failed_head and disproved is not None:
+            disproved.append((path, failed_head))
+        return failed_head is None
+
+    def best(found: list[tuple[Path, dict, dict]]) -> tuple[Path, dict] | None:
+        # The widest, then newest, record: a top-up carries every earlier lane, so the
+        # report never cites a record that is missing lanes a later sweep added (UNI-3971).
+        if not found:
+            return None
+        path, _rec, proof = max(found, key=lambda f: (len(f[1]["lanes_with_report"]),
+                                                      str(f[1].get("created_at", "")), str(f[0])))
+        return path, proof
+
+    found: list[tuple[Path, dict, dict]] = []
     for path in sorted(folder.glob(f"{mb}__*.json")):
         rec = _read_record(path)
         if (rec and rec.get("merge_base") == mb
-                and _head_is_in_history(workdir, rec.get("head_sha"), head, held)):
-            return path, {}  # the report keeps its old shape for an ancestry match
+                and _head_is_in_history(workdir, rec.get("head_sha"), head, held)
+                and usable(path, rec)):
+            found.append((path, rec, {}))  # the report keeps its old shape for an ancestry match
     current: list[str] | None = None  # this change's patch-ids: read once, only if a record needs them
     for path in sorted(folder.glob("*.json")):
         rec = _read_record(path)
         if not rec or rec.get("merge_base") == mb:
-            continue  # same merge-base is the first loop's answer; a miss there stays a miss
+            continue  # same merge-base is the first loop's answer
         if current is None:
-            current = _patch_ids(workdir, f"{mb}..{head}") or []  # git failing = nothing to match
+            current = _patch_ids(workdir, f"{mb}..{head}") or []  # failing = nothing to match
         proof = _patch_identical_proof(workdir, rec, mb, head, current, held)
-        if proof:
-            return path, proof
-    return None
+        if proof and usable(path, rec):
+            found.append((path, rec, proof))
+    return best(found)
 
 
 def _read_record(path: Path) -> dict | None:
-    """A discovery record that names a lane report, else None (unreadable counts as none)."""
+    """A discovery record that names a lane report, else None (unreadable counts as none).
+    lanes_with_report must be a non-empty list of lane names (UNI-3971)."""
     try:
         rec = json.loads(path.read_text())
     except (OSError, ValueError):
         return None
-    if (isinstance(rec, dict) and rec.get("mode") == "discover" and rec.get("lanes_with_report")
+    if (isinstance(rec, dict) and rec.get("mode") == "discover"
+            and _lane_list(rec.get("lanes_with_report"))
             and isinstance(rec.get("merge_base"), str) and isinstance(rec.get("head_sha"), str)):
+        rec["lanes_with_report"] = _lane_list(rec["lanes_with_report"])
         return rec
     return None
 
@@ -2334,6 +2529,38 @@ def _head_is_in_history(workdir: Path, swept_head, head: str, held: dict[str, bo
     p = subprocess.run(["git", "-C", str(workdir), "merge-base", "--is-ancestor", swept_head, head],
                        capture_output=True, text=True)
     return p.returncode == 0
+
+
+def set_aside(out: Path, suffix: str) -> Path | None:
+    """Move a report that must not count from `out` to `<out><suffix>`, or `<out><suffix>.<n>`
+    when that name is taken. Never overwrites: a second failed round once replaced the report
+    the first one set aside (UNI-3971). Prints and returns where it went; None if no report."""
+    if not out.exists():
+        return None
+    dest, n = out.with_name(out.name + suffix), 1
+    while True:
+        try:
+            os.link(out, dest)  # refuses an existing name, so nothing earlier is lost
+            break
+        except FileExistsError:
+            n += 1
+            dest = out.with_name(f"{out.name}{suffix}.{n}")
+    out.unlink()
+    print(f"[report] set aside as {dest}")
+    return dest
+
+
+_UNREADABLE = object()  # the report did not read back as a JSON object
+
+
+def _report_verdict(out: Path):
+    """The accepted report's verdict (None when it names none), or _UNREADABLE when the
+    report cannot be read back as a JSON object (UNI-3971: never mistaken for no FAIL)."""
+    try:
+        d = json.loads(out.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return _UNREADABLE
+    return d.get("verdict") if isinstance(d, dict) else _UNREADABLE
 
 
 def _stamp_report(out: Path, fields: dict) -> str | None:
@@ -2542,10 +2769,20 @@ def main() -> int:
     elif args.skip_discovery is not None:
         stamp = {"mode": "verdict", "discovery": {"skipped": args.skip_discovery.strip()}}
     else:
-        match = find_discovery_match(workdir, args.base, args.head)
+        disproved: list = []
+        try:
+            match = find_discovery_match(workdir, args.base, args.head, disproved)
+        except (OSError, ValueError) as exc:
+            print("REFUSING TO START A VERDICT ROUND: the failed-heads ledger "
+                  f"{discovery_dir() / FAILED_HEADS_DIR} cannot be read ({exc}). Without it "
+                  "a sweep a FAIL has disproved would count again. Repair or restore it.")
+            return 3
         record = match[0] if match else None
         stamp = {"mode": "verdict",
                  "discovery": {"record": str(record), **(match[1] if match else {})}}
+        for path, failed_head in disproved if record is None else ():
+            print(f"Not counted: discovery record {path} swept a head at or before "
+                  f"{failed_head}, where a verdict round FAILED. Sweep the fixed head again.")
     if args.mode == "verdict" and args.skip_discovery is None and record is None:
         mb = merge_base_of(workdir, args.base, args.head)
         print("REFUSING TO START A VERDICT ROUND: no discovery sweep is recorded for this "
@@ -2594,13 +2831,32 @@ def main() -> int:
             # would read as verdict evidence.
             problem = _stamp_report(out, stamp)
             if problem:
-                if out.exists():
-                    out.replace(out.with_name(out.name + ".unstamped"))
+                set_aside(out, ".unstamped")
                 print(f"[lane] {name} report could not be marked {stamp}: {problem}")
                 return 2
         if ok:
             print(f"[lane] {name} PRODUCED A REPORT: {why}")
             print(f"[report] {out}")
+            verdict = _report_verdict(out) if args.mode == "verdict" else None
+            if verdict is _UNREADABLE:
+                # The FAIL ledger cannot be skipped by a report that will not read back.
+                print(f"[ledger] the stamped report {out} could not be read back, so a "
+                      "FAIL cannot be ruled out. This round does not count; run it again.")
+                set_aside(out, ".unledgered")
+                return 2
+            if verdict == "FAIL":
+                # UNI-3971 stage 3: written before returning, and a failed write fails the
+                # round, so a FAIL can never leave the sweep it disproved still counting.
+                try:
+                    ledger = record_failed_head(workdir, args.base, args.head)
+                except OSError as exc:
+                    print(f"[ledger] the FAIL on {args.head} could not be written to the "
+                          f"failed-heads ledger ({exc}). This round does not count; fix the "
+                          "ledger folder and run it again.")
+                    set_aside(out, ".unledgered")
+                    return 2
+                print(f"[ledger] FAIL on {args.head} recorded in {ledger}; the sweep behind "
+                      "this round no longer counts. Sweep the fixed head before the next round.")
             return 0
         if str(why).startswith(MUTANT_REFUSAL):
             print(f"[lane] {name} wrote a report the gate would refuse: {why}")

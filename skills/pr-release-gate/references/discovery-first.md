@@ -1,5 +1,12 @@
 # Discovery-first review
 
+## Contents
+- [The method](#the-method)
+- [Static precheck: lint and type-check before any lane (UNI-3540)](#static-precheck-lint-and-type-check-before-any-lane-uni-3540)
+- [Discover reports are never release evidence](#discover-reports-are-never-release-evidence)
+
+## The method
+
 Founder direction, 20/11/2026. Reviews used to run as a serial loop: build, a reviewer finds
 one to three defects, fix, re-review. On RA-8468 that took 8+ rounds, because each round
 surfaced the next instance of the same defect class. The default is now:
@@ -30,9 +37,12 @@ surfaced the next instance of the same defect class. The default is now:
    grouped by class, P2s in `other_findings`. Output:
    - `<dir>/<lane>.json` per lane, and `<dir>/discovery-findings.json`: every finding tagged
      with its lane, grouped by same class or same file with overlapping title.
-   - a record at `~/.local/state/pr-release-gate/discovery/<merge-base>__<branch>.json`
+   - a record at `~/.local/state/pr-release-gate/discovery/<merge-base>__<branch>__<sweep-id>.json`
      (`PR_GATE_DISCOVERY_DIR` overrides the folder), written only when at least one lane
-     produced a report.
+     produced a report. Each sweep writes a new file, atomically; no record is ever
+     rewritten (UNI-3971). A top-up sweep of the same head carries the earlier sweeps'
+     lanes into its own record and names them in `merged_from`, so a one-lane top-up adds
+     a lane and never erases one.
 
    An unavailable lane is reported with its reason, not fatal. Zero reports exits 2 and
    writes no record.
@@ -57,6 +67,29 @@ surfaced the next instance of the same defect class. The default is now:
 
 A finding the verdict round still turns up is a missed class: fix every instance of that
 class, not only the one quoted.
+
+**A FAIL retires the sweep behind it (UNI-3971 stage 3, 14/12/2026).** A verdict FAIL
+writes `failed-heads/<head>__<merge-base>.json` in the discovery folder before the runner
+returns. Each entry is created and never replaced, so two FAILs finishing together, or two
+FAILs on one head against different bases, cannot lose one. If that write fails,
+or the stamped report will not read back, the round does not count (exit 2, report set aside as
+`.unledgered`, or `.unledgered.<n>` when an earlier one holds that name; nothing set aside is
+ever overwritten). From then on a record that would have matched the failed head, by either
+rule above (its head is the failed head or an ancestor of it, or every commit it swept is
+patch-identical in the failed change), does not count, and the refusal names the failed
+head. Sweep the fixed head before the next verdict round. A question git cannot answer,
+or a commit this clone lacks on the failed side, counts as disproved. Why: on UNI-3942 one sweep of a1933bbc backed rounds on 45473bf0
+(FAIL), 15ada706 (FAIL) and 67e78550 by ancestry, so a sweep a FAIL had already shown to be
+incomplete kept clearing new rounds. An unreadable or malformed failed-head file refuses
+the round (exit 3); it is never skipped or read as empty.
+
+Named limit: a failed head this clone does not hold is skipped, never fetched (UNI-3751),
+so a FAIL recorded in another clone does not retire a sweep here until that commit is
+fetched.
+
+When several records match, by ancestry or after a rebase alike, the one with the most
+lanes (then the newest) is cited, so the
+report never points at a record a later top-up sweep widened.
 
 ## Static precheck: lint and type-check before any lane (UNI-3540)
 

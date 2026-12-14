@@ -77,7 +77,7 @@ def _slug(job_id: str) -> str:
 def _launch(cmd: list[str], env: dict, cwd: Path, timeout: float, log: Path) -> tuple[int | None, str]:
     """Run one lane with a hard time limit. Returns (exit code or None on timeout, tail).
     The child gets its own process group so a timeout kills the codex/cursor grandchild too."""
-    with open(log, "w") as fh:
+    with open(log, "w", encoding="utf-8") as fh:
         proc = subprocess.Popen(cmd, cwd=str(cwd), env=env, stdout=fh, stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL, text=True, start_new_session=True)
         try:
@@ -339,7 +339,7 @@ def main(argv: list[str] | None = None) -> int:
 
     merged = merge(results, args.base, args.head)
     findings_path = out_dir / FINDINGS_NAME
-    findings_path.write_text(json.dumps(merged, indent=2))
+    findings_path.write_text(json.dumps(merged, indent=2), encoding="utf-8")
     print(summary(merged))
     print(f"[findings] {findings_path}")
 

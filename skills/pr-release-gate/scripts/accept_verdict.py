@@ -61,7 +61,7 @@ def check(report_path: str, log_path: str, expected_head: str, repo: str) -> lis
 
     # 1. Readable and syntactically whole. Catches truncation and partial writes.
     try:
-        raw = open(report_path).read()
+        raw = open(report_path, encoding="utf-8").read()
     except OSError as e:
         return [f"report unreadable: {e}"]
     if not raw.strip():
@@ -158,7 +158,7 @@ def check(report_path: str, log_path: str, expected_head: str, repo: str) -> lis
     FILTER_LINE = re.compile(
         r"^ERROR: This content was flagged for possible cybersecurity risk", re.M)
     try:
-        log = open(log_path, errors="replace").read()
+        log = open(log_path, errors="replace", encoding="utf-8").read()
         hits = len(FILTER_LINE.findall(log))
         if hits:
             problems.append(f"vendor content filter fired {hits}x — aborted, not concluded")
@@ -178,7 +178,7 @@ def main() -> int:
         for p in problems:
             print(f"  - {p}")
         return 1
-    d = json.load(open(report))
+    d = json.load(open(report, encoding="utf-8"))
     print(f"ACTIONABLE VERDICT: {d['verdict']} bound to {d['head_sha']}")
     for f in d.get("blocking_findings") or []:
         print(f"  [{f['severity']}] {f['title']}")

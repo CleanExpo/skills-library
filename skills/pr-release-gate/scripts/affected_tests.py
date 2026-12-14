@@ -155,7 +155,7 @@ def runner_of(root: Path) -> str | None:
 
 def manifest_runs(root: Path) -> list[str]:
     runs = []
-    for raw in (root / "scripts" / "test-manifest.txt").read_text().splitlines():
+    for raw in (root / "scripts" / "test-manifest.txt").read_text(encoding="utf-8").splitlines():
         parts = raw.split("#", 1)[0].split()
         if len(parts) == 2 and parts[0] == "run":
             runs.append(parts[1])

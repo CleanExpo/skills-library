@@ -554,7 +554,7 @@ def _sh(s: str) -> str:
 def node_bin(root: Path) -> Path | None:
     """The newest installed nvm Node whose major matches package.json engines.node."""
     try:
-        spec = str(json.loads((root / "package.json").read_text()).get("engines", {}).get("node", ""))
+        spec = str(json.loads((root / "package.json").read_text(encoding="utf-8")).get("engines", {}).get("node", ""))
     except (OSError, ValueError, AttributeError):
         return None
     m = re.search(r"\d+", spec)
@@ -568,7 +568,7 @@ def node_bin(root: Path) -> Path | None:
 def load_attempts() -> dict:
     f = STATE / "attempts.json"
     try:
-        return json.loads(f.read_text()) if f.is_file() else {}
+        return json.loads(f.read_text(encoding="utf-8")) if f.is_file() else {}
     except ValueError:
         return {}
 
@@ -595,7 +595,7 @@ def save_attempt(key: str, head: str, result: str, reason: str, card_pending: di
         attempts[key]["attempts"] = attempts_made
     if version is not NO_VERSION:  # a cap row always has the key; None means git could not say
         attempts[key]["lane_version"] = version
-    (STATE / "attempts.json").write_text(json.dumps(attempts, indent=1))
+    (STATE / "attempts.json").write_text(json.dumps(attempts, indent=1), encoding="utf-8")
 
 
 def failed_attempts(prior: dict | None, head: str) -> int:
@@ -695,7 +695,7 @@ def attempt(repo: str, local: str, number: int, head: str, branch: str, title: s
                                                repo, number, card["status"], card["text"],
                                                version=prior.get("lane_version", NO_VERSION))
         return "done-before", done
-    lock = open(STATE / "lock", "w")
+    lock = open(STATE / "lock", "w", encoding="utf-8")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
@@ -784,7 +784,7 @@ def issue_limit_s(wt: Path) -> int:
     allowed 100 minutes (UNI-3677). A queue wait for the mirror lock still counts inside it."""
     import ci_mirror  # needs PyYAML, as `issue` itself does; not needed to import this module
     import yaml
-    texts = [p.read_text() for p in (wt / ".github/workflows").glob("*.y*ml")]
+    texts = [p.read_text(encoding="utf-8") for p in (wt / ".github/workflows").glob("*.y*ml")]
     texts += [git(wt, "show", f"origin/main:{name}") for name in
               git(wt, "ls-tree", "--name-only", "origin/main", ".github/workflows/").splitlines()
               if name.endswith((".yml", ".yaml"))]
@@ -812,7 +812,7 @@ def _run_gate(repo, local, number, head, branch, title, base, kind) -> tuple[str
     if run(["git", "-C", local, "rev-parse", "--verify", "--quiet", f"refs/heads/{local_branch}"]).returncode == 0:
         # Never reset or delete a branch this run did not make: it may carry unmerged commits.
         return "failed", f"branch {local_branch} already exists; left for a person"
-    log = open(work / "lane.log", "a")
+    log = open(work / "lane.log", "a", encoding="utf-8")
     created = False
 
     def step(name, cmd, cwd, timeout):
@@ -845,7 +845,7 @@ def _run_gate(repo, local, number, head, branch, title, base, kind) -> tuple[str
             except RuntimeError:
                 tier1_list = None  # tier_classify then fails safe to Tier 1
             tier, tier_reasons = tier_for(paths, tier1_list)
-            brief.write_text(general_brief(repo, number, title, base, head, tier, tier_reasons, paths))
+            brief.write_text(general_brief(repo, number, title, base, head, tier, tier_reasons, paths), encoding="utf-8")
             # The gate's own brief check, called, never copied: a brief it refuses would
             # stop the sweep with exit 3 and no review (sweep of bc15c607).
             import independent_review
@@ -876,7 +876,7 @@ def _run_gate(repo, local, number, head, branch, title, base, kind) -> tuple[str
                                         f"blocking: {label}; every finding is in "
                                         f"{sweep_dir / 'discovery-findings.json'}")
         else:
-            brief.write_text(build_brief(repo, number, title, base, head, kind, facts(local, kind, diff_files(local, base, head))))
+            brief.write_text(build_brief(repo, number, title, base, head, kind, facts(local, kind, diff_files(local, base, head))), encoding="utf-8")
             review_cmd += [
                 # A classify()-allowlisted pin-only bot bump has no defect classes
                 # to sweep for; the skip is recorded in the report.

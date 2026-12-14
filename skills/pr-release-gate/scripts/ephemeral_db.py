@@ -174,7 +174,7 @@ def run_db_step(argv, cwd, env, docker, cid, port, proc_run):
 
 def _record(path, data):
     if path:
-        with open(path, "w") as f:
+        with open(path, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
 
 

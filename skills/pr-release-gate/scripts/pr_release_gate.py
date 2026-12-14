@@ -2214,7 +2214,7 @@ def pre_push_branches(path: str | Path) -> list[str]:
     skipped; refs outside refs/heads/* are not branches. A line that is not four fields
     (two hex shas, a refs/ destination) is unreadable and refuses, never "nothing to check"."""
     names = []
-    for line in Path(path).read_text().splitlines():
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
         parts = line.split()
@@ -2234,7 +2234,7 @@ def pre_push_refs(path: str | Path, remote: str) -> list[str] | None:
     not four fields."""
     if not pushes_to_origin(Path.cwd(), [remote]):
         return None
-    fields = [line.split() for line in Path(path).read_text().splitlines() if line.strip()]
+    fields = [line.split() for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
     return [parts[2] for parts in fields if set(parts[1]) != {"0"}]
 
 
@@ -2242,7 +2242,7 @@ def pre_push_commits(path: str | Path) -> list[str]:
     """The commit-ish of every ref git's pre-push hook says will be published (deletions
     skipped). Same line grammar as pre_push_branches; an unreadable line refuses."""
     shas = []
-    for line in Path(path).read_text().splitlines():
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
         parts = line.split()
@@ -2694,6 +2694,18 @@ def clean_test_env() -> dict:
     url.*.insteadOf) into every git child, so they are stripped with the redirect list."""
     return {k: v for k, v in os.environ.items()
             if k not in GIT_REDIRECT_VARS and not k.startswith("GIT_CONFIG_")}
+
+
+# Variables that change WHAT an install installs. CI's install step carries none of them, so a
+# shell that exports one (NODE_ENV=production made `npm ci` skip every devDependency on the PC,
+# 14/12/2026, UNI-4000) would provision an environment the checks then fail against. Only the
+# install is cleaned: --test commands keep the ambient environment, as before.
+INSTALL_ENV_DROP = ("NODE_ENV",)
+
+
+def provision_env() -> dict:
+    """clean_test_env() minus the variables in INSTALL_ENV_DROP: the environment for provisioning."""
+    return {k: v for k, v in clean_test_env().items() if k not in INSTALL_ENV_DROP}
 
 
 def default_sigint() -> None:
@@ -3174,7 +3186,7 @@ def provision(root: Path) -> None:
     steps = provision_steps(root)
     for cwd, command in steps:
         print(f"PR release gate: provisioning `{command}` in {cwd}", flush=True)
-        result = subprocess.run(command, cwd=cwd, shell=True, env=clean_test_env(),
+        result = subprocess.run(command, cwd=cwd, shell=True, env=provision_env(),
                                 **sigint_kwargs())
         if result.returncode:
             raise ValueError(f"provisioning failed ({result.returncode}): `{command}` in {cwd}")
@@ -3565,7 +3577,7 @@ def advisory_mirror_failures(root: Path, data: dict) -> list[list[str]]:
             raise ValueError(f"{wf} on the base branch is not marked advisory")
         # The job itself must exist on the base branch with the same check names, so a PR
         # cannot move a blocking job into a marked workflow or rename one to escape the policy.
-        base_wf, head_wf = yaml.safe_load(base_text), yaml.safe_load((root / path).read_text())
+        base_wf, head_wf = yaml.safe_load(base_text), yaml.safe_load((root / path).read_text(encoding="utf-8"))
         base_names = job_check_names(base_wf if isinstance(base_wf, dict) else {}, job_id)
         head_names = job_check_names(head_wf if isinstance(head_wf, dict) else {}, job_id)
         if base_names != head_names:
@@ -3879,7 +3891,7 @@ def check_mirror_result(mirror: dict, head: str) -> None:
         raise ValueError("receipt has no ci-mirror PASS (every GitHub PR check run locally); re-issue it")
     if hashlib.sha256(path.read_bytes()).hexdigest() != mirror.get("report_sha256"):
         raise ValueError("ci-mirror report changed after the receipt was issued")
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8"))
     if data.get("head_sha") == head and data.get("verdict") == "FAIL" and mirror.get("verdict") == ADVISORY_PASS:
         # GitHub's policy, the base branch's marker and the workflow's jobs were judged at issue
         # time under ADVISORY_RULE. Here the report is judged again by the same owner, and the
@@ -4086,7 +4098,7 @@ def start_full_suite(root: Path, repo: str, branch: str, head: str, base: str, r
     for name in to_start:
         _dispatch_workflow(repo, name, branch, root)
         memory.mkdir(parents=True, exist_ok=True)
-        marks[name].write_text(datetime.now(timezone.utc).isoformat() + "\n")
+        marks[name].write_text(datetime.now(timezone.utc).isoformat() + "\n", encoding="utf-8")
         print(f"PR release gate: started {name} on {branch} ({head[:12]}) so GitHub runs the "
               "declared full suite on this head", flush=True)
     deadline = _clock() + max(0.0, wait)
@@ -4494,7 +4506,7 @@ def issue_after_preflight(args: argparse.Namespace, found: dict) -> int:
                                  "timeout": float(getattr(args, "lock_timeout", 14400.0))}
     receipt["signature"] = sign(receipt)
     target = receipt_path(root)
-    target.write_text(json.dumps(receipt, indent=2) + "\n")
+    target.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     target.chmod(0o600)
     # No receipt without a ledger line: a receipt that is pushable but absent from the
     # history is the silent gap the ledger exists to close (RA-7876). So ANY failure after
@@ -4665,7 +4677,7 @@ def verify_receipt(root: Path | None = None, rerun_tests: bool = True,
     target = receipt_path(root)
     if not target.exists():
         raise ValueError("missing exact-SHA PR release receipt")
-    receipt = json.loads(target.read_text())
+    receipt = json.loads(target.read_text(encoding="utf-8"))
     signature = receipt.pop("signature", "")
     if not signature or not hmac.compare_digest(signature, sign(receipt)):
         raise ValueError("receipt signature is missing or invalid")
@@ -4720,7 +4732,7 @@ def announce_pass(head: str, receipt: dict) -> None:
 
 def log_human_override(command: str) -> None:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
-    with (STATE_DIR / "overrides.jsonl").open("a") as handle:
+    with (STATE_DIR / "overrides.jsonl").open("a", encoding="utf-8") as handle:
         handle.write(json.dumps({
             "at": datetime.now(timezone.utc).isoformat(), "cwd": os.getcwd(),
             "command_sha256": hashlib.sha256(command.encode()).hexdigest(),
@@ -5532,7 +5544,7 @@ def write_receipt(root: Path, receipt: dict) -> Path:
     receipt["signature"] = sign(receipt)
     target = receipt_path(root)
     temp = target.with_name(target.name + ".tmp")
-    temp.write_text(json.dumps(receipt, indent=2) + "\n")
+    temp.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     temp.chmod(0o600)
     os.replace(temp, target)
     return target
@@ -5680,7 +5692,7 @@ def take_main_refuse_receipted(root: Path, head: str) -> None:
     if not path.exists():
         return
     try:
-        named = json.loads(path.read_text())["head_sha"]
+        named = json.loads(path.read_text(encoding="utf-8"))["head_sha"]
         if not isinstance(named, str) or not SHA40.fullmatch(named):
             raise ValueError(f"its head_sha names no commit: {named!r:.60}")
     except (OSError, ValueError, KeyError, TypeError) as exc:

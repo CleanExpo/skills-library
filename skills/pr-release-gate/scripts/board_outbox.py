@@ -132,7 +132,7 @@ class _Locked:
 
     def __enter__(self):
         state_dir().mkdir(parents=True, exist_ok=True)
-        self.f = open(state_dir() / "board-outbox.lock", "w")
+        self.f = open(state_dir() / "board-outbox.lock", "w", encoding="utf-8")
         fcntl.flock(self.f, fcntl.LOCK_EX)
         return self
 
@@ -212,7 +212,7 @@ def _set_aside(p: Path) -> dict:
 def _read() -> dict:
     p = outbox_path()
     try:
-        data = json.loads(p.read_text()) if p.is_file() else {}
+        data = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
     except ValueError:
         # A corrupt outbox is kept aside, never silently emptied.
         return _set_aside(p)

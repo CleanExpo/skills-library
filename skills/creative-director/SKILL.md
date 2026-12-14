@@ -45,7 +45,7 @@ If zero gaps remain, **skip the grill**, state assumptions in one line, and buil
 | Deliverable | Stack (in order) |
 |---|---|
 | Slide deck / pitch | `design-board` + `pptx` (+ `artlist-mcp` imagery, spend-gated) |
-| Web page / prototype / UI | `ui-ux-pro-max` + `ui-component-builder` + `design-system` |
+| Web page / prototype / UI | `design-system` + `ui-component-builder` |
 | Report / proposal / doc | `docx` (or `pdf` for fixed layout) + brand tokens |
 | Poster / static visual | `design-canvas-html` |
 | Campaign imagery / video | `artlist-mcp` (stills/short) or `video-director` (rendered video) — spend gate applies |

@@ -63,7 +63,7 @@ def tracked(root):
 
 
 def mention_findings(root, names):
-    """(findings, files read). A tracked text file outside archive/ that still names a retired
+    """(findings, files read). A tracked, non-historical text file that still names a retired
     skill: as a path (skills/<n>, ~/.claude/skills/<n>), as a quoted or backticked name, or,
     in skills/README.md, as the catalogue link (<n>/SKILL.md)."""
     if not names:
@@ -74,7 +74,7 @@ def mention_findings(root, names):
     link = re.compile(rf"\]\((?:\./)?({alt})/")
     findings, read = [], 0
     for rel in tracked(root):
-        if rel.startswith("archive/") or not TEXT.search(rel):
+        if rel.startswith(("archive/", "docs/session-handoffs/")) or not TEXT.search(rel):
             continue
         try:
             text = (root / rel).read_text(encoding="utf-8")
@@ -192,6 +192,7 @@ class PlantedDefects(unittest.TestCase):
     def test_mention_check_fires_and_spares_near_misses(self):
         plant(self.root, {
             "archive/skills/old/SKILL.md": "skills/old is me\n",
+            "docs/session-handoffs/history.md": "skills/old/SKILL.md was moved",
             "skills/HOMES.json": '{"homes": {"old": "library"}}\n',
             "skills/README.md": "- [old](old/SKILL.md) - gone\n",
             "skills/index.md": "| retired thing | `old` |\n",

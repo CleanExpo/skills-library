@@ -9,11 +9,10 @@ The Synthex flagship deliverable. Every other SEO skill in the stack is data-out
 
 ## When to invoke
 
-- "audit this page" with a URL
+- "audit this page", "analyse this page" or "check page SEO" with a URL
 - "fix the SEO on {url}"
 - "on-page audit for {brand}"
 - First deliverable after a new client kickoff (`client-portal-provision` complete)
-- Test target for Prompt #14: **CCW `/carpet-cleaning-melbourne`** while Toby's on holiday — zero-disruption ship window
 
 ## What it does
 
@@ -21,30 +20,37 @@ Given a single URL + the target query (the keyword the page should rank for):
 
 1. **Crawl the URL** via DataForSEO On-Page (or fall back to direct fetch + parse).
 2. **Audit the 18 critical on-page signals** in priority order:
-   - Title tag (length 30-60 chars, primary keyword in first 30 chars, brand suffix)
+   - Title tag (unique, 30-60 chars, aim for 50-60, primary keyword in first 30 chars, brand suffix)
    - H1 (single, matches title intent, contains primary keyword)
-   - Meta description (140-160 chars, CTA, primary keyword, no duplication)
-   - URL slug (lowercase, hyphens, keyword-first, ≤ 5 segments)
+   - Meta description (140-160 chars, aim for 150-160, compelling CTA, primary keyword, no duplication)
+   - URL slug (short, descriptive, no parameters, lowercase, hyphens, keyword-first, ≤ 5 segments)
    - Canonical tag (self-referential unless intentional)
-   - Heading hierarchy (H2/H3 logical, no skipped levels)
+   - Heading hierarchy (descriptive H2-H6, logical order, no skipped levels)
    - Word count (≥ target competitors' median, capped at 2,000 unless query is long-form)
-   - Internal links (≥ 3, descriptive anchors, NOT "click here")
-   - Outbound authority links (≥ 1 to .gov / .edu / a Wikipedia-tier authority)
-   - Image alt text (every <img>, descriptive)
-   - Schema markup (LocalBusiness / Service / FAQPage as appropriate)
-   - Open Graph tags (og:title, og:description, og:image)
-   - Twitter Card (summary_large_image)
+   - Internal links (≥ 3, relevant, descriptive anchors, no orphans, NOT "click here")
+   - Outbound authority links (reasonable count, ≥ 1 to .gov / .edu / a Wikipedia-tier authority)
+   - Image alt text (every image, descriptive, keyword where natural)
+   - Schema markup (detect all types, prefer JSON-LD, validate required properties and flag gaps such as LocalBusiness or Service)
+   - Open Graph tags (og:title, og:description, og:image, og:url)
+   - Twitter Card (twitter:card set to summary_large_image, twitter:title, twitter:description)
    - LCP / CLS / INP (Web Vitals — flag if poor)
    - Mobile viewport meta + responsive breakpoints
    - HTTPS + canonical https
    - Robots meta (index, follow unless intentional)
-   - Hreflang (only if multi-locale)
+   - Hreflang (verify correct implementation for multi-locale sites)
 3. **Compare against the top 3 ranking pages** for the target query — surface gaps (their word count, their schema, their internal-link depth).
 4. **Emit a fix list:**
    - `~/2nd Brain/2nd Brain/Wiki/seo-page-fix-{slug}-{YYYY-MM-DD}.md`
    - One Linear issue per P0 / P1 fix
    - PDF (Gun Metal + Candy Red brand tokens) if `--pdf` requested
    - Optional: `.harness/seo-page-fixes/{slug}.diff` — actual file diff the swarm can apply
+
+## Detail behind the 18 signals
+
+- **Content quality** — Check [page-type minimums](../seo/references/quality-gates.md) alongside competitor length. Record Flesch Reading Ease and grade level, natural keyword density (1-3%) and semantic variants. Check author bio, credentials, first-hand experience, publication and update dates.
+- **Images** — Flag files above 200 KB as warnings and above 500 KB as critical. Prefer WebP or AVIF to JPEG or PNG. Require width and height for layout stability and `loading="lazy"` below the fold.
+- **Core Web Vitals** — HTML alone only suggests risks. Check oversized heroes and render-blocking resources for LCP, heavy scripts missing async/defer for INP, missing dimensions and injected content for CLS. Distinguish these from measured results.
+- **Schema** — Never recommend HowTo (deprecated) or FAQ markup (restricted to government and health). Supply ready-to-use JSON-LD for eligible opportunities.
 
 ## Steps
 
@@ -70,9 +76,18 @@ Given a single URL + the target query (the keyword the page should rank for):
 
 ## Output
 
-End with explicit recommendation per `[[always-recommend]]`. Example:
+Start the report with a page score card. Use a ten-cell bar for each dimension.
 
-> ✅ Audit complete for **CCW /carpet-cleaning-melbourne** — 4 P0 fixes (title tag truncated, missing FAQPage schema, no internal link to /quote, LCP 4.2s), 7 P1 fixes. Estimated 6-12 position lift in 30 days. PR draft at `seo-page-fixes/carpet-cleaning-melbourne.diff` ready to ship. Next move: I open the PR against `cleanexpo/ccw-crm` and tag Toby for review when he's back 26 May — zero-disruption window.
+```text
+Overall Score: XX/100
+On-Page SEO:     XX/100  ████████░░
+Content Quality: XX/100  ██████████
+Technical:       XX/100  ███████░░░
+Schema:          XX/100  █████░░░░░
+Images:          XX/100  ████████░░
+```
+
+Group **Issues Found** by severity (Critical → High → Medium → Low). Follow with **Recommendations** in fix order, each with its expected impact, then **Schema Suggestions** with the snippets. End with one explicit recommendation per `[[always-recommend]]`.
 
 ## Related
 
@@ -80,3 +95,5 @@ End with explicit recommendation per `[[always-recommend]]`. Example:
 - Companion: `[[seo-gbp-posting]]` (Prompt #7 — recurring posting plan)
 - Underlying: existing `seo` skill pack (DataForSEO On-Page, SERP, Backlinks)
 - Source: `[[research-22-claude-seo-prompts-2026-05-14]]` Prompt #14 (highest-leverage prompt of the 22)
+
+Merged from seo-page (15/12/2026) — page targets, content, image and Web Vitals checks, schema limits and scored report.

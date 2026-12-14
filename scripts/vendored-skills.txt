@@ -36,7 +36,7 @@
 
 upstream pi-dev-ops https://github.com/CleanExpo/Pi-Dev-Ops 3fd68952a5616d53c8efaae67ec11de181da0eb1
 
-# ---- vendored: 119 skills, 168 files, 0.8 MB ------------------------------------
+# ---- vendored: 115 skills, 172 files, 0.8 MB ------------------------------------
 vendor skills/afk-agent skills/afk-agent
 vendor skills/agent-expert skills/agent-expert
 vendor skills/agent-workflow skills/agent-workflow
@@ -67,7 +67,6 @@ vendor skills/daily-6-pager skills/daily-6-pager
 vendor skills/define-spec skills/define-spec
 vendor skills/deployment skills/deployment
 vendor skills/design-approve skills/design-approve
-vendor skills/design-audit skills/design-audit
 vendor skills/design-board skills/design-board
 vendor skills/design-canvas-html skills/design-canvas-html
 vendor skills/design-family-coherence skills/design-family-coherence
@@ -120,11 +119,9 @@ vendor skills/remotion-editing skills/remotion-editing
 vendor skills/remotion-integrations skills/remotion-integrations
 vendor skills/remotion-marketing-strategist skills/remotion-marketing-strategist
 vendor skills/remotion-motion-language skills/remotion-motion-language
-vendor skills/remotion-production skills/remotion-production
 vendor skills/remotion-professionalism skills/remotion-professionalism
 vendor skills/remotion-render-pipeline skills/remotion-render-pipeline
 vendor skills/remotion-screen-storyteller skills/remotion-screen-storyteller
-vendor skills/remotion-script skills/remotion-script
 vendor skills/review-command skills/review-command
 vendor skills/sandcastle-runner skills/sandcastle-runner
 vendor skills/scheduled-tasks skills/scheduled-tasks
@@ -148,7 +145,6 @@ vendor skills/terminal-orchestrator skills/terminal-orchestrator
 vendor skills/tier-evaluator skills/tier-evaluator
 vendor skills/tier-orchestrator skills/tier-orchestrator
 vendor skills/ui-component-builder skills/ui-component-builder
-vendor skills/ui-ux-pro-max skills/ui-ux-pro-max
 vendor skills/unite-group-ci-recovery skills/unite-group-ci-recovery
 vendor skills/vercel-env-puller skills/vercel-env-puller
 vendor skills/verify-test skills/verify-test

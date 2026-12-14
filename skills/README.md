@@ -1,6 +1,6 @@
 ---
 type: skill-catalog
-updated: 2026-12-03
+updated: 2026-12-15
 ---
 
 # Skills Catalog — Full Inventory
@@ -36,12 +36,11 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [seo-content](seo-content/SKILL.md) — Content topical authority and gap analysis powered by the DataForSEO Labs API.
 - [seo-competitors](seo-competitors/SKILL.md) — Identify true SEO competitors and quantify the gap, powered by the DataForSEO Labs API.
 - [seo-technical](seo-technical/SKILL.md) — Technical SEO site audit via the DataForSEO On-Page API.
-- [seo-page-fix](seo-page-fix/SKILL.md) — On-Page SEO audit + concrete fix list for a single URL.
+- [seo-page-fix](seo-page-fix/SKILL.md) — Score a single page and prioritise actionable SEO fixes, including ready-to-use schema.
 - [seo-gbp-audit](seo-gbp-audit/SKILL.md) — Audits a business's Google Business Profile (GBP) for the single most-impactful local SEO lever — primary category fit.
 - [seo-gbp-posting](seo-gbp-posting/SKILL.md) — Generates an 8-week Google Business Profile posting calendar — 2 GBP posts per week, varied across Offers / Events /…
-- [seo-report](seo-report/SKILL.md) — Generate a markdown SEO report deliverable from a saved DataForSEO-powered audit.
-- [seo-report-pdf](seo-report-pdf/SKILL.md) — Generate a professional, client-ready PDF SEO report from a saved DataForSEO-powered audit.
-- [geo-optimization](geo-optimization/SKILL.md) — Generative + Answer Engine Optimization (GEO/AEO) standard for AI search visibility — the 2026 successor to SEO.
+- [seo-report](seo-report/SKILL.md) — Turn a saved DataForSEO audit into a Markdown or printable PDF report.
+- [geo-optimization](geo-optimization/SKILL.md) — Audit AI search visibility, score GEO readiness and optimise pages for citations in answer engines.
 - [ai-website](ai-website/SKILL.md) — Entry-point orchestrator for the AI-Websites product line: a normal-looking local-business site with an AI agent, lead capture, follow-up, and CRM under the hood. Owns the pipeline sequence (intake → generate → embed → capture/CRM/drip → deploy → provision); dispatches each stage, runs what is live (generate), reports Phase-2/5-gated stages honestly.
 - [ai-website-generate](ai-website-generate/SKILL.md) — Generate stage (dispatched by ai-website): one Google Business Profile location → deterministic, on-brand, schema.org-marked site section whose copy passed the estate validators (Aid Rule, ACL §18, brand voice). Calls the Synthex generator via the `generate_site_from_gbp` MCP tool or the `/api/ai-websites/generate` route; never deploys.
 - [eeat](eeat/SKILL.md) — E-E-A-T specialist — a first-class UPSTREAM consult lens that scores content for Google's Experience, Expertise…
@@ -49,10 +48,8 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [pi-seo-remediation](pi-seo-remediation/SKILL.md) — Remediation advisor for Pi-SEO findings that cannot be auto-fixed.
 - [pi-seo-health-monitor](pi-seo-health-monitor/SKILL.md) — Portfolio health trend analyst for Pi-SEO.
 - [seo-competitor-pages](seo-competitor-pages/SKILL.md) — Generate SEO-optimized competitor comparison and alternatives pages.
-- [seo-geo](seo-geo/SKILL.md) — Optimize content for AI Overviews (formerly SGE), ChatGPT web search, Perplexity, and other AI-powered search experiences.
 - [seo-hreflang](seo-hreflang/SKILL.md) — Hreflang and international SEO audit, validation, and generation.
 - [seo-images](seo-images/SKILL.md) — Image optimization analysis for SEO and performance.
-- [seo-page](seo-page/SKILL.md) — Deep single-page SEO analysis covering on-page elements, content quality, technical meta tags, schema, images, and performance.
 - [seo-plan](seo-plan/SKILL.md) — Strategic SEO planning for new or existing websites.
 - [seo-programmatic](seo-programmatic/SKILL.md) — Programmatic SEO planning and analysis for pages generated at scale from data sources.
 - [seo-schema](seo-schema/SKILL.md) — Detect, validate, and generate Schema.org structured data.
@@ -78,34 +75,30 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [remotion-brand-codify](remotion-brand-codify/SKILL.md) — Converts a BrandResearch dossier into THREE artifacts — (1) typed BrandConfig TypeScript at…
 - [remotion-designer](remotion-designer/SKILL.md) — Visual-design specialist for Remotion compositions.
 - [remotion-direction](remotion-direction/SKILL.md) — Use when a Remotion video needs creative direction: hook, visual sequence, scene purpose, motion restraint, and CTA…
-- [remotion-script](remotion-script/SKILL.md) — Use when a Remotion marketing video needs a timed script, scene narration, on-screen text, CTA, and voice pacing that…
-- [remotion-screen-storyteller](remotion-screen-storyteller/SKILL.md) — Writes the on-screen script for a video — scene-by-scene voiceover, on-screen text, b-roll callouts, and CTA.
+- [remotion-screen-storyteller](remotion-screen-storyteller/SKILL.md) — Write a timed storyboard with single-voice narration, screen text, b-roll and one CTA.
 - [remotion-composition-builder](remotion-composition-builder/SKILL.md) — Authors or extends a Remotion composition (.tsx) wired to BrandConfig + Storyboard + layout spec + motion.
 - [remotion-motion-language](remotion-motion-language/SKILL.md) — Designs a brand-specific motion vocabulary — easing curves, default scene durations, signature entry/exit, transition…
 - [remotion-editing](remotion-editing/SKILL.md) — Use when a Remotion video has timing, sync, transition, caption, pacing, or audio-fit risk and needs editing discipline…
-- [remotion-production](remotion-production/SKILL.md) — Use when a Remotion video job needs production gates, render evidence, output discipline, and pass/fail validation…
 - [remotion-professionalism](remotion-professionalism/SKILL.md) — Use when a Remotion video needs a professional marketing QA pass for brand fit, readability, pacing, typography…
 - [remotion-marketing-strategist](remotion-marketing-strategist/SKILL.md) — Tunes a video's format and message for the target channel — LinkedIn, YouTube, Instagram Reel, internal training.
 - [remotion-integrations](remotion-integrations/SKILL.md) — Use when /remotion-video needs existing Synthex ElevenLabs, brand-config, Remotion, output storage, Claude, or Hermes…
-- [remotion-render-pipeline](remotion-render-pipeline/SKILL.md) — Final step. Synthesises ElevenLabs voiceover for each scene, runs `npx tsx render/render.ts` to produce an MP4…
+- [remotion-render-pipeline](remotion-render-pipeline/SKILL.md) — Prepare production packets, render MP4s and check audio, timing, approval and delivery evidence.
 
 ## Design & UI
-- [impeccable](impeccable/SKILL.md) — Frontend design skill (pbakaus/impeccable v3.9.1): 23 `/impeccable` sub-commands (init, craft, shape, audit, critique, polish, bolder, quieter, animate, live…), 46 deterministic anti-pattern detector rules, live browser variant iteration. Third-party; provenance in SKILL.md. Supersedes design-audit's 24-rule detector.
+- [impeccable](impeccable/SKILL.md) — Frontend design skill (pbakaus/impeccable v3.9.1): 23 `/impeccable` sub-commands (init, craft, shape, audit, critique, polish, bolder, quieter, animate, live…), 46 deterministic anti-pattern detector rules, live browser variant iteration. Third-party; provenance in SKILL.md. Includes the Nexus component audit rubric.
 - [creative-director](creative-director/SKILL.md) — Use when someone asks to build, design, make, create, or generate any deliverable from a short prompt — a deck, web page, report, poster, campaign, brand look, prototype — especially when underspecified. Grills the gaps, routes to specialists, runs a polish gate.
 - [image-reference-research](image-reference-research/SKILL.md) — Build a rights-aware industry image REFERENCE library (research only — never republish) to design ORIGINAL images from. Query-expanded discovery via Exa/Firecrawl/Apify.
 - [swiftui-liquid-glass](swiftui-liquid-glass/SKILL.md) — iOS 26+ Liquid Glass in SwiftUI: build, convert and review glass surfaces. Third-party (FloWritesCode/fwc-swiftui-skills @ c2454e69, MIT), reviewed 17/09/2026: Markdown only, no scripts.
 - [swiftui-iphone-duo](swiftui-iphone-duo/SKILL.md) — Adaptive SwiftUI layouts for any window size and the foldable iPhone Duo (hinge, outer display). Same source and review as above.
 - [mobbin-ui-patterns](mobbin-ui-patterns/SKILL.md) — Production UI patterns before invented ones: pulls 2–3 Mobbin comparables for the screen's job, emits a cited ui-reference brief, grows the vault library. Founder directive 2026-07-13: fires before ANY UI build.
-- [design-system](design-system/SKILL.md) — Design stack orchestrator for Pi-CEO. Routes UI work to the correct specialist skill (design-intelligence…
+- [design-system](design-system/SKILL.md) — Route UI work from design brief and component variants through audit and visual regression checks.
 - [design-intelligence](design-intelligence/SKILL.md) — Master design context skill. Reads/writes DESIGN.md, references 66 brand archetypes from getdesign.md…
 - [design-board](design-board/SKILL.md) — Five-persona deliberation skill for brand design — 15+ years of typography, layout, colour, motion, and 3D expertise.
-- [design-audit](design-audit/SKILL.md) — Design quality auditor. Detects 24 anti-patterns in UI code (impeccable patterns), critiques visual hierarchy and UX…
 - [design-iterate](design-iterate/SKILL.md) — Iteration loop driver for brand design. Calls design-board to generate N variants, renders each at three breakpoints…
 - [design-approve](design-approve/SKILL.md) — Labelling + cache step. Once the user approves a variant in design-iterate, this skill writes the canonical brand spec…
 - [design-canvas-html](design-canvas-html/SKILL.md) — Generates a self-contained `{slug}.html` preview file that demonstrates a brand's full design system (palette + WCAG…
 - [design-family-coherence](design-family-coherence/SKILL.md) — Cross-brand audit. Given a colour family (`restoration | safety | industrial | consumer | training`), reads every…
 - [ui-component-builder](ui-component-builder/SKILL.md) — Senior-level UI implementation skill. Generates multi-variant React/Tailwind components grounded in DESIGN.md, applies…
-- [ui-ux-pro-max](ui-ux-pro-max/SKILL.md) — Full-stack design workflow skill. Orchestrates all four design layers (intelligence, build, audit, visual-qa)…
 - [visual-qa](visual-qa/SKILL.md) — Playwright-powered visual testing skill.
 - [frontend-slides](frontend-slides/SKILL.md) — Create stunning, animation-rich HTML presentations from scratch or by converting PowerPoint files.
 - [scientific-luxury](scientific-luxury/SKILL.md) — Design system enforcement for Scientific Luxury tier UI.
@@ -115,8 +108,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 
 ## Plaud (recordings — read `plaud-shared` first)
 - [plaud-shared](plaud-shared/SKILL.md) — First read before any Plaud operation. Auth flow, error handling, output conventions, token refresh.
-- [plaud-browse](plaud-browse/SKILL.md) — Browse, list, or paginate through Plaud recordings.
-- [plaud-find](plaud-find/SKILL.md) — Find a specific Plaud recording by name keyword, date range, or topic.
+- [plaud-find](plaud-find/SKILL.md) — Browse recent recordings, paginate the library or find a meeting by keyword, date or topic.
 - [plaud-read](plaud-read/SKILL.md) — Read the transcript, AI summary, notes, or download audio for a specific Plaud recording.
 - [plaud-digest](plaud-digest/SKILL.md) — Summarize multiple Plaud recordings into a digest.
 - [plaud-followup](plaud-followup/SKILL.md) — Turn a Plaud recording into a follow-up email, thank-you note, action-item list, SOAP note, or meeting brief.
@@ -356,11 +348,10 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [apify-research-connector](apify-research-connector/SKILL.md) — Use Apify as a credential-gated data adapter for web/social/SERP/marketplace/competitor research with compliance and provenance controls — the paid Apify route card (explicit-cost gate) reached by `image-reference-research` and other research skills.
 - [firecrawl](firecrawl/SKILL.md) — Web scraping, search, crawling, and page interaction via the Firecrawl CLI.
 - [firecrawl-agent](firecrawl-agent/SKILL.md) — AI-powered autonomous data extraction that navigates complex sites and returns structured JSON.
-- [firecrawl-browser](firecrawl-browser/SKILL.md) — DEPRECATED — use scrape + interact instead.
 - [firecrawl-crawl](firecrawl-crawl/SKILL.md) — Bulk extract content from an entire website or site section.
 - [firecrawl-download](firecrawl-download/SKILL.md) — Download an entire website as local files — markdown, screenshots, or multiple formats per page.
 - [firecrawl-map](firecrawl-map/SKILL.md) — Discover and list all URLs on a website, with optional search filtering.
-- [firecrawl-scrape](firecrawl-scrape/SKILL.md) — Extract clean markdown from any URL, including JavaScript-rendered SPAs.
+- [firecrawl-scrape](firecrawl-scrape/SKILL.md) — Extract Markdown from URLs and interact with pages that require clicks, forms or pagination.
 - [firecrawl-search](firecrawl-search/SKILL.md) — Web search with full page content extraction.
 - [agent-browser](agent-browser/SKILL.md) — Browser automation CLI for AI agents.
 - [graphify](graphify/SKILL.md) — Use for any question about a codebase, its architecture, file relationships, or project content — especially when graphify-out/ exists, where the question should be tr…

@@ -23,7 +23,7 @@ Without this skill, each repo reinvents the implementation and drifts from the s
 **Always invoke when:**
 
 - Adding a new public page to any portfolio site → check it has Tier-1 schema, FAQ block, front-loaded answer
-- Auditing a site's GEO readiness → run the checklist in §7
+- Auditing a site's GEO readiness → run §7 and score the page in §12 (also for SGE or LLM optimisation requests)
 - Building or extending Synthex's client-audit module → §6 is the spec
 - Reviewing a PR that touches a public-facing route, contact/intake form, or product page
 - Writing or auditing informational/content pages that need to be *cited* by AI answer engines → §11 (AEO)
@@ -48,7 +48,7 @@ Without this skill, each repo reinvents the implementation and drifts from the s
 
 1. Direct, declarative answer in the **first 150–200 words** of any informational page.
 2. H2-based section structure — AI extracts in ≈800-token chunks around H2 boundaries.
-3. FAQ block on every meaningful page. Answers ≤50 words, plain language, schema-marked as `FAQPage`.
+3. FAQ block on every meaningful page. Answers ≤50 words, plain language. Keep commercial FAQs visible without FAQ markup.
 4. Original media (photos, diagrams, screenshots) — pure AI-generated header images are a May 2026 Core Update penalty signal.
 5. Demonstrate Information Gain — what does this page add that doesn't exist elsewhere? If the answer is "nothing", the May 2026 update demotes it.
 
@@ -80,7 +80,7 @@ Without this skill, each repo reinvents the implementation and drifts from the s
 
 | Type | When |
 |---|---|
-| `FAQPage` | Every page with an FAQ block (every page should have one) |
+| `FAQPage` | Eligible non-commercial pages with visible Q&A |
 | `Service` | Every service-detail page |
 | `Article` + `Person` (author) | Every blog post — `datePublished`, `author`, `hasCredential` |
 | `BreadcrumbList` | Every page deeper than root |
@@ -226,7 +226,7 @@ Run this checklist when auditing a site or before opening a "GEO migration" PR.
 - [ ] `/llms.txt` at root, ≥40 lines, includes `# H1` + Business Identity + Services + WebMCP capability list
 - [ ] Organization schema in site root layout (server-rendered JSON-LD, includes `sameAs`)
 - [ ] AggregateRating on every Product / LocalBusiness (3x AI-citation lift)
-- [ ] FAQPage schema on every page with an FAQ block (every page should have one)
+- [ ] Visible FAQ block, with FAQPage schema only where eligible under §3
 - [ ] Every public form has WebMCP `toolname` + `tooldescription` annotations
 - [ ] At least one imperative WebMCP tool registered via `navigator.modelContext`
 - [ ] First 200 words of every informational page contains the direct answer to the page's primary question
@@ -260,7 +260,7 @@ Most of the portfolio. The pattern:
 1. **llms.txt** → `public/llms.txt` (static) or `app/llms.txt/route.ts` (dynamic).
 2. **Org / Site schema** → JSON-LD `<script>` in `app/layout.tsx` head.
 3. **Page-level schema** → JSON-LD in each `app/*/page.tsx` (server component).
-4. **FAQ blocks** → reusable `<FAQ>` server component that emits both visible Q&A AND FAQPage JSON-LD.
+4. **FAQ blocks** → reusable `<FAQ>` server component that renders visible Q&A and adds FAQPage JSON-LD only where eligible.
 5. **WebMCP** → annotate form components; one global `WebMCPRegistrar` client component for imperative tools.
 6. **Lighthouse Agentic** → `.github/workflows/lighthouse-agentic.yml` against Vercel preview URL.
 
@@ -274,7 +274,7 @@ Most of the portfolio. The pattern:
 
 1. **llms.txt** → SEO app or Cloudflare Worker (Liquid workaround is brittle).
 2. **Product schema** → use Shopify's built-in JSON-LD + extend with AggregateRating from a reviews app (Yotpo, Loox, Judge.me).
-3. **FAQPage** → Liquid section embedded on PDPs with both visible + JSON-LD output.
+3. **FAQ** → Liquid section with visible Q&A on commercial product pages.
 4. **WebMCP** → annotate the cart + product form Liquid templates.
 
 ## §10 — Synthex client-audit module spec (Phase 3 target)
@@ -323,6 +323,38 @@ Answer engines resolve you to a Knowledge-Graph entity before deciding to cite. 
 
 The AEO KPI is **citation presence, not rank**. Run the target query set through each engine on a schedule; record whether and where you're cited and which competitors are cited alongside. Track share-of-voice over time. The Synthex audit module (§10) should sample this per client.
 
+## §12 — Page-level GEO analysis
+
+Rate each area out of 100 and apply the weights below. Use §11 for the lead answer. Assess the surrounding passage separately.
+
+| Area | Weight | Evidence to check |
+|---|---:|---|
+| Citability | 25% | Define the topic in the first 60 words. Give the answer within the first 40-60 words of a section, then build a self-contained 134-167 word passage. Flag vague opinions, buried conclusions and claims without attributable facts or unique data. |
+| Structural readability | 20% | Logical H1 → H2 → H3 hierarchy, question headings, 2-4 sentence paragraphs, lists for steps or groups, data tables and clear Q&A. Flag dense text that hides answers. |
+| Multi-modal content | 15% | Relevant images alongside text, embedded or linked video, infographics, charts, interactive calculators or tools and structured data describing the media. |
+| Authority & brand signals | 20% | Named byline, author bio with credentials and Wikipedia or LinkedIn links, Person markup, visible publication and update dates, primary sources, attributed expert quotes, organisation credentials and affiliations. Check §11.3 and community mentions. Penalise anonymous, undated or unsourced material and absent brand signals. |
+| Technical accessibility | 20% | Compare initial HTML with the rendered page for JavaScript-only content. Check crawler access, guidance and licensing below. |
+
+### Access and licensing
+
+- Record effective `robots.txt` access for GPTBot, OAI-SearchBot, ChatGPT-User, ClaudeBot, PerplexityBot, CCBot, anthropic-ai, Bytespider and cohere-ai. For visibility recommend allowing GPTBot, OAI-SearchBot, ClaudeBot and PerplexityBot. Respect site policy on optional blocking of CCBot and other training crawlers.
+- Check §4 and §7. Highlight key pages under `## Main sections` as `- [Page title](url): Description`. Include contact and authority details and optionally a `## Key facts` list. Check RSL 1.0 (Really Simple Licensing) implementation and whether the machine-readable terms suit the owner.
+
+### Deliverable
+
+Write `GEO-ANALYSIS.md` in this order.
+
+1. **GEO Readiness Score: XX/100** with weighted evidence.
+2. **Platform breakdown** — score Google AI Overviews, ChatGPT and Perplexity separately. Apply §11.4, checking passage quality for Google, Wikipedia and Reddit presence for ChatGPT and community validation there for Perplexity. For Bing Copilot check authoritative Bing-indexed sources and IndexNow.
+3. **AI Crawler Access Status** — allowed or blocked per crawler.
+4. **llms.txt Status** — present or missing, with recommendations.
+5. **Brand Mention Analysis** — Wikipedia, Reddit, YouTube and LinkedIn.
+6. **Passage-Level Citability** — identify qualifying blocks.
+7. **Server-Side Rendering Check** — identify JavaScript dependencies.
+8. **Top 5 Highest-Impact Changes** — distinguish quick edits (definitions, answer blocks, headings, sources, dates, author markup, crawler rules), medium work (site guidance, bios, rendering, community presence, comparison tables, FAQs) and larger investments (original surveys or research, Wikipedia presence for the brand and key people, a YouTube channel with mentions, cross-platform `sameAs` links, unique tools or calculators).
+9. **Schema Recommendations** for AI discovery.
+10. **Content Reformatting Suggestions** naming specific passages to rewrite.
+
 ## References (May 2026 source report)
 
 1. Onely — "How to Rank in Google AI Overviews"
@@ -348,3 +380,5 @@ When this skill changes something that already exists in a way a person would ju
 design, a model or prompt, a cost line), the change ships only after it beats the current version. Call the
 Skill tool with "gauntlet-loop" and follow its Prove mode. Mechanical fixes that a hard check proves (a
 broken link repaired, a failing test made to pass) do not need it.
+
+Merged from seo-geo (15/12/2026) — weighted page scoring, crawler and RSL checks, commercial FAQ limits and GEO-ANALYSIS.md.

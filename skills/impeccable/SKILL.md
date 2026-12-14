@@ -169,6 +169,48 @@ Valid `<command>` is any command from the table above. Report the script's resul
 
 `/impeccable hooks <on|off|status|ignore-rule|ignore-file|ignore-value|reset>` manages the design detector hook for this project. The hook auto-runs the detector after direct UI file edits and surfaces findings as system reminders. Full flow is in [reference/hooks.md](reference/hooks.md); load it when the user invokes `/impeccable hooks` with any argument.
 
+## Nexus component reviews
+
+After `ui-component-builder` and before release, read the project's `DESIGN.md` and use its tokens as the benchmark. Route `/audit`, `/critique`, `/polish`, `/bolder`, `/quieter` and `/distill` to the corresponding commands above. Audit and critique report only. Preserve functionality during refinement.
+
+- **Critique** hierarchy, clarity, emotional response, density and consistency with the project.
+- **Polish** spacing on the token scale, line height, tracking, weight, hover and focus states and micro-interactions.
+- **Bolder** increases contrast, clarifies type hierarchy and adds one deliberate moment of delight. **Quieter** simplifies colour and reduces secondary weight to restore a focal point. **Distill** removes anything unnecessary to the user's task.
+
+### Web audit supplement
+
+Run `npx impeccable detect src/` and check all five groups manually alongside the general rules. Record performance, accessibility, responsive layout, token and animation findings.
+
+- **Layout** — Use a background fill for selected tabs and navigation. Flag coloured edge accents, three equal hero cards, fully centred template heroes, percentage calculations in flex layouts that need Grid, and spacing outside the project scale.
+- **Colour** — Flag generic purple/neon gradients, invisible dark shadows or black overlays on dark surfaces, decorative status colours and untinted greys. Check neutrals against the brand hue in OKLCH even on existing work. Convert hex with oklch.com or CSS colour functions.
+- **Type** — Check heading order, the 75ch ceiling, uniform weights, missing tabular numerals in metrics or tables, and monospace prose. Describe the brand in three concrete words before judging fonts. For Pi-CEO, authoritative, precise and technical favour Geist over rounded Poppins. Avoid reflex choices of Inter for technology, serif for seriousness or rounded faces for friendliness. Match x-heights, avoid same-category pairs at equal size and require at least a 300 weight step from body to heading (400 to 700).
+- **Motion** — Check easing and reduced motion against Motion above. Flag animated top, left, width or height. Use transforms and Framer Motion `useMotionValue` for spring-driven cursor effects instead of React `useState`.
+- **States** — Require visible keyboard focus, mobile targets at least 44×44 px, `aria-label` on icon buttons, an empty state for collections and a skeleton or spinner during data loads.
+
+**Copy check.** Replace generic “Click here” with the action. Name what failed and how to recover, which field is invalid and why, what is loading and what succeeded. Empty states name the missing content and how to add it. Confirmations name the action, object and irreversible consequence.
+
+### Component score card
+
+Keep the command's Audit Health Score out of 20 for the release decision. Include the following component summary separately, applying these bands to each dimension.
+
+```text
+AUDIT FINDINGS — [component name]
+Critical (must fix before ship) — [issue] at [file:line]
+Warning (should fix) — [issue] at [file:line]
+Passed — [checks that passed]
+Score: X/10
+```
+
+| Dimension | 1–3 Fail | 4–6 Marginal | 7–9 Pass | 10 Ship |
+|---|---|---|---|---|
+| DESIGN.md | Widespread violations | Minor deviations | Correct tokens | Extends the system |
+| States | Missing 2+ | Missing one | Complete | Edge cases too |
+| Accessibility | Missing labels, focus or targets | One gap | WCAG AA | WCAG AAA |
+| Anti-patterns | 5+ | 2–4 | 0–1 | Zero with active prevention |
+| Typography | No hierarchy | Weak | Clear | Every level earns its role |
+
 ## Provenance
 
-Source: https://github.com/pbakaus/impeccable (commit f2049c2b76383b444bf30cd6184f7d49a6c580d1, v3.9.1), installed 2026-07-14. Upstream Claude Code emission copied verbatim (SKILL.md + reference/ + scripts/ + companion subagent `~/.claude/agents/impeccable-manual-edit-applier.md`).
+Source: https://github.com/pbakaus/impeccable (commit f2049c2b76383b444bf30cd6184f7d49a6c580d1, v3.9.1), installed 2026-07-14. Original Claude Code emission copied verbatim at installation (SKILL.md + reference/ + scripts/ + companion subagent `~/.claude/agents/impeccable-manual-edit-applier.md`).
+
+Merged from design-audit (15/12/2026) — Nexus review checks, UX copy, font tests and the separate ten-point component rubric.

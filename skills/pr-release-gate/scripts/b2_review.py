@@ -414,10 +414,11 @@ def _checklist_problem(report, legacy):
         return "checklist must answer every known id exactly once"
     for item in items:
         cid = item["id"]
-        # A FAIL report may record a desk item it failed; nothing that needs execution
-        # can be anything but N/A for a reviewer that has no tools.
-        desk = ("PASS", "N/A", "FAIL") if report["verdict"] == "FAIL" else ("PASS", "N/A")
-        allowed = desk if cid in legacy.DESK_CHECKLIST_ITEMS else ("N/A",)
+        # The recorder's vocabulary (one owner) for desk items; nothing that needs
+        # execution can be anything but N/A for a reviewer that has no tools.
+        import accept_verdict
+        allowed = (accept_verdict.gate.CHECKLIST_VERDICTS if cid in legacy.DESK_CHECKLIST_ITEMS
+                   else ("N/A",))
         if "mutants" in item or item.get("verdict") not in allowed or not _is_str(item.get("verdict")):
             return ("commandless mutation execution claim" if cid == "mutation-control"
                     else "commandless execution claim or inexact verdict: " + cid)
@@ -626,9 +627,16 @@ def prepare(root, run_dir, evidence, base, head, brief, session):
     # reviewer is told them here, so a real finding is never refused for a field it
     # was not asked for.
     import accept_verdict
+    import verify_reviewer_citations
     finding_rule = ("Every finding needs non-empty " + ", ".join(accept_verdict.REQUIRED_FINDING_FIELDS)
                     + "; " + "; ".join("and at least one of " + " or ".join(pair)
-                                       for pair in accept_verdict.REQUIRED_FINDING_ALTERNATIVES) + ". ")
+                                       for pair in accept_verdict.REQUIRED_FINDING_ALTERNATIVES) + ". "
+                    + "Every checklist verdict is one of "
+                    + ", ".join(sorted(accept_verdict.gate.CHECKLIST_VERDICTS))
+                    + "; a defect is a blocking finding, never a checklist verdict. "
+                    + "Every blocking finding carries " + verify_reviewer_citations.QUOTED_FIELD
+                    + ": one whole line of that file copied from diff.patch, without its leading "
+                    "+ or - marker. ")
     for name, data in files.items():
         (run_dir / name).write_bytes(data.encode("utf-8"))
         manifest["files"].append({"path": name, "sha256": hashlib.sha256(data.encode()).hexdigest()})
@@ -664,6 +672,23 @@ def cleanup(proc):
             pass  # Child exited after the probe. Still reap it below.
     proc.communicate(timeout=5)
     return group_gone
+
+
+def recorder_problem(run_dir, root, head):
+    """The first reason the shared recorder or the citation check refuses the private
+    report.json, or None. Both are the owners of their rules; B2 only calls them."""
+    import accept_verdict
+    import verify_reviewer_citations
+    problems = accept_verdict.check(str(run_dir / "report.json"), str(run_dir / "events.jsonl"),
+                                    head, str(root))
+    if problems:
+        return problems[0]
+    report = json.loads((run_dir / "report.json").read_text())
+    missing = verify_reviewer_citations.unanchored(report, (run_dir / "diff.patch").read_text())
+    if missing:
+        index, _, path, why = missing[0]
+        return f"blocking finding #{index} ({path}) is unanchored: {why}"
+    return None
 
 
 def run(brief, root, out, base, head, evidence_path, primary):
@@ -732,9 +757,15 @@ def run(brief, root, out, base, head, evidence_path, primary):
         # failed serialise, write or close leaves nothing at the output path, and nothing
         # there is ever replaced.
         data = json.dumps(report, indent=2, allow_nan=False)
-        for name in ("report.json", "publish.json"):
-            with (run_dir / name).open("x") as target:
-                target.write(data)
+        with (run_dir / "report.json").open("x") as target:
+            target.write(data)
+        # Nothing is published that the shared recorder would refuse: its own checks
+        # (accept_verdict) and the citation check, called, never copied.
+        problem = recorder_problem(run_dir, root, head)
+        if problem:
+            return False, "B2 report the shared recorder refuses: " + problem
+        with (run_dir / "publish.json").open("x") as target:
+            target.write(data)
         os.link(run_dir / "publish.json", out)
         # The link is the commit point: from here the report is published, and the lane
         # must say so, so the runner stamps and records it. Dropping the private second

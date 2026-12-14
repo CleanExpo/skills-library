@@ -243,6 +243,7 @@ class B2Controls(unittest.TestCase):
              patch.object(b2, "prepare", return_value=(["one.py"], "prompt")), \
              patch.object(b2, "_identity"), patch.object(b2.uuid, "uuid4", return_value=Mock(hex="fixture", __str__=Mock(return_value=SESSION))), \
              patch.object(b2.subprocess, "run", return_value=Mock(returncode=0, stdout='{"authMethod":"claude.ai"}')), \
+             patch.object(b2, "recorder_problem", return_value=None), \
              patch.object(b2.subprocess, "Popen", side_effect=spawn), \
              patch.object(b2.os, "killpg", side_effect=ProcessLookupError):
             ok, why = b2.run("brief", self.root, output, BASE, HEAD, manifest, "codex")
@@ -374,11 +375,12 @@ class B2Controls(unittest.TestCase):
         self.assertIn("--strict-mcp-config", argv)
         self.assertIn("--include-hook-events", argv)
         self.assertNotIn("Bash", argv)
-        # Only the candidate's project settings load: the account's user and local
-        # settings (and their hooks and plugins) never reach the reviewer (UNI-3950).
+        # Only the project source loads, and run() starts the CLI in an empty folder, so
+        # there is no project: neither the account's user and local settings (with their
+        # hooks and plugins) nor the candidate's own reach the reviewer (UNI-3950).
         self.assertEqual(argv.count("--setting-sources"), 1)
         self.assertEqual(argv[argv.index("--setting-sources") + 1], "project")
-        # Candidate hooks are not switched off, and nothing bypasses permissions.
+        # Hook events stay captured (no flag switches hooks off), and nothing bypasses permissions.
         for forbidden in ["--restricted", "--dangerously-skip-permissions", "--bare", "--safe-mode",
                           "--json-schema"]:
             self.assertNotIn(forbidden, argv)
@@ -908,6 +910,7 @@ class B2Controls(unittest.TestCase):
              patch.object(b2, "prepare", return_value=(["one.py"], "prompt")), \
              patch.object(b2, "_identity"), \
              patch.object(b2.subprocess, "run", return_value=Mock(returncode=0, stdout='{"authMethod":"claude.ai"}')), \
+             patch.object(b2, "recorder_problem", return_value=None), \
              patch.object(b2.subprocess, "Popen", side_effect=spawn), \
              patch.object(b2, "admit", admit), \
              patch.object(b2, "cleanup", return_value=True):
@@ -1159,8 +1162,10 @@ class B2Controls(unittest.TestCase):
             r["blocking_findings"][0]["severity"] = "P2"
         def no_fix(r):
             del r["blocking_findings"][0]["suggested_fix"]
+        def desk_item_failed(r):
+            next(i for i in r["checklist"] if i["id"] == "plan-conformance")["verdict"] = "FAIL"
         for change in (drop_checklist, duplicate_item, mutants_on_item, no_schema, no_time,
-                       bare_finding, p2_blocking, no_fix):
+                       bare_finding, p2_blocking, no_fix, desk_item_failed):
             with self.subTest(change=change.__name__):
                 events = self.set_real_report(self.bare(), self.fail_report(change))
                 with patch.object(legacy, "_reviewed_at_problem",
@@ -1253,6 +1258,7 @@ class B2Controls(unittest.TestCase):
                  patch.object(b2, "_identity"), \
                  patch.object(b2.uuid, "uuid4", return_value=Mock(hex=name, __str__=Mock(return_value=SESSION))), \
                  patch.object(b2.subprocess, "run", return_value=Mock(returncode=0, stdout='{"authMethod":"claude.ai"}')), \
+                 patch.object(b2, "recorder_problem", return_value=None), \
                  patch.object(b2.subprocess, "Popen", side_effect=spawn), \
                  patch.object(b2, "cleanup", return_value=True):
                 return b2.run("brief", self.root, output, BASE, HEAD, manifest, "codex"), output
@@ -1364,6 +1370,7 @@ class B2Controls(unittest.TestCase):
              patch.object(b2, "prepare", return_value=(["one.py"], "prompt")), \
              patch.object(b2, "_identity"), \
              patch.object(b2.subprocess, "run", return_value=Mock(returncode=0, stdout='{"authMethod":"claude.ai"}')), \
+             patch.object(b2, "recorder_problem", return_value=None), \
              patch.object(b2.subprocess, "Popen", side_effect=spawn), \
              patch.object(b2, "admit", admit), \
              patch.object(b2, "cleanup", return_value=True):
@@ -1414,6 +1421,7 @@ class B2Controls(unittest.TestCase):
              patch.object(b2, "prepare", return_value=(["one.py"], "prompt")), \
              patch.object(b2, "_identity"), \
              patch.object(b2.subprocess, "run", return_value=Mock(returncode=0, stdout='{"authMethod":"claude.ai"}')), \
+             patch.object(b2, "recorder_problem", return_value=None), \
              patch.object(b2.subprocess, "Popen", return_value=proc), \
              patch.object(b2, "cleanup", return_value=False):
             ok, why = b2.run("brief", self.root, self.root / "early.json", BASE, HEAD, manifest, "codex")
@@ -1459,6 +1467,104 @@ class B2Controls(unittest.TestCase):
             _, prompt = b2.prepare(repo, capture, evidence, base, head, "brief", SESSION)
         self.assertIn("Every finding needs non-empty title, severity, file, probe_field; "
                       "and at least one of probe_a or probe_b.", prompt)
+
+    # --- One owner: B2 publishes only what the shared recorder accepts (UNI-3950) ---
+
+    def recorded_run(self, change):
+        """Drive run() end to end on a real candidate: real prepare(), real recorder and
+        citation checks; only the CLI process and its login probe are stand-ins."""
+        if not hasattr(self, "recorded_candidate"):
+            self.recorded_candidate = self.fixture()
+        repo, base, head = self.recorded_candidate
+        evidence = copy.deepcopy(self.evidence)
+        evidence.update(base_sha=base, head_sha=head)
+        manifest = self.root / ("evidence-" + change.__name__ + ".json")
+        manifest.write_text(json.dumps(evidence))
+        report = copy.deepcopy(self.report)
+        report.update(base_sha=base, head_sha=head, verdict="FAIL",
+                      coverage={"reviewed": ["deleted.py", "one.py"], "not_reviewed": []},
+                      blocking_findings=[{
+                          "severity": "P1", "title": "Synthetic blocking finding", "file": "one.py",
+                          "line": 1, "quoted_line": "new = 2", "reproduction": "Synthetic reproduction.",
+                          "suggested_fix": "Synthetic fix."}])
+        change(report)
+        events = copy.deepcopy(self.events)
+        self.set_report(report, events)
+        out = self.root / ("out-" + change.__name__ + ".json")
+        proc = Mock(pid=123, returncode=0)
+        real_popen = subprocess.Popen
+        def spawn(*args, **kwargs):
+            if args[0][0] != "synthetic-cli":
+                return real_popen(*args, **kwargs)
+            next(e for e in events if e.get("subtype") == "init")["cwd"] = str(kwargs["cwd"])
+            kwargs["stdout"].write("\n".join(json.dumps(e) for e in events).encode())
+            return proc
+        real_run = subprocess.run
+        def login_or_real(cmd, *args, **kwargs):
+            if list(cmd[:3]) == ["synthetic-cli", "auth", "status"]:
+                return Mock(returncode=0, stdout='{"authMethod":"claude.ai"}')
+            return real_run(cmd, *args, **kwargs)
+        with patch("shutil.which", return_value="synthetic-cli"), \
+             patch.object(b2.uuid, "uuid4", return_value=Mock(hex="fixture", __str__=Mock(return_value=SESSION))), \
+             patch.object(b2.subprocess, "run", side_effect=login_or_real), \
+             patch.object(b2.subprocess, "Popen", side_effect=spawn), \
+             patch.object(b2, "cleanup", return_value=True):
+            ok, why = b2.run("brief", repo, out, base, head, manifest, "codex")
+        return ok, why, out
+
+    def test_b2_publishes_only_what_the_shared_recorder_accepts(self):
+        # Live run 15/12/2026 (bed535f0 driver): a real FAIL marked two desk items FAIL
+        # and cited its line under `quote`, with no quoted_line. B2 admitted it; the
+        # recorder (accept_verdict) and the citation checker both refuse it.
+        def conforming(r):
+            pass
+        ok, why, out = self.recorded_run(conforming)
+        self.assertTrue(ok, why)
+        self.assertEqual(json.loads(out.read_text())["verdict"], "FAIL")
+        def desk_items_failed(r):
+            for item in r["checklist"]:
+                if item["id"] in ("plan-conformance", "weakened-checks"):
+                    item["verdict"] = "FAIL"
+        def quote_not_quoted_line(r):
+            finding = r["blocking_findings"][0]
+            finding["quote"] = "+" + finding.pop("quoted_line")
+        def quoted_line_not_in_diff(r):
+            r["blocking_findings"][0]["quoted_line"] = "a line this change never touched"
+        # Only the citation owner refuses these two: B2 has no copy of that rule.
+        for change, reason in ((quote_not_quoted_line, "no quoted_line supplied"),
+                               (quoted_line_not_in_diff, "quoted_line is absent from that file's diff")):
+            with self.subTest(change=change.__name__):
+                ok, why, out = self.recorded_run(change)
+                self.assertEqual(why, "B2 report the shared recorder refuses: blocking finding #1 "
+                                      "(one.py) is unanchored: " + reason)
+        # Only the recorder (accept_verdict.check) refuses this one.
+        def provisional_blocker(r):
+            r["blocking_findings"][0]["title"] = "Provisional: review still running"
+        ok, why, out = self.recorded_run(provisional_blocker)
+        self.assertEqual(why, "B2 report the shared recorder refuses: still carries the provisional "
+                              "blocker — the run did not finish")
+        self.assertFalse(out.exists())
+        for change in (desk_items_failed, quote_not_quoted_line, quoted_line_not_in_diff):
+            with self.subTest(change=change.__name__):
+                ok, why, out = self.recorded_run(change)
+                self.assertFalse(ok, "B2 published a report the shared recorder refuses")
+                self.assertFalse(out.exists())
+
+    def test_the_prompt_states_the_recorders_checklist_and_citation_rules(self):
+        import accept_verdict
+        import verify_reviewer_citations
+        repo, base, head = self.fixture()
+        evidence = copy.deepcopy(self.evidence)
+        evidence.update(base_sha=base, head_sha=head)
+        capture = self.root / "recorder-rules"
+        capture.mkdir()
+        with patch.object(accept_verdict.gate, "CHECKLIST_VERDICTS", {"PASS", "N/A", "PROBE"}), \
+             patch.object(verify_reviewer_citations, "QUOTED_FIELD", "probe_quote"):
+            _, prompt = b2.prepare(repo, capture, evidence, base, head, "brief", SESSION)
+        self.assertIn("Every checklist verdict is one of N/A, PASS, PROBE; a defect is a blocking "
+                      "finding, never a checklist verdict.", prompt)
+        self.assertIn("Every blocking finding carries probe_quote: one whole line of that file "
+                      "copied from diff.patch, without its leading + or - marker.", prompt)
 
     def test_lane_is_registered_subscription_only_and_explicit(self):
         row = lane_registry.lane("claude")

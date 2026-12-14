@@ -293,34 +293,35 @@ def resolve(path: str, files: dict[str, list[str]]) -> list[str] | None:
     return matches[0] if len(matches) == 1 else None
 
 
-def main() -> int:
-    report = json.load(open(sys.argv[1], encoding="utf-8"))
-    files = diff_index(open(sys.argv[2], encoding="utf-8", errors="replace").read())
+# The field a blocking finding cites its diff line in. B2 states it to its reviewer
+# from here, so the instruction and this check cannot name different fields.
+QUOTED_FIELD = "quoted_line"
 
+
+def unanchored(report: dict, diff_text: str) -> list[tuple]:
+    """(index, severity, path, why) for every blocking finding not anchored to the diff.
+    The one owner of the rule: main() and b2_review both call it."""
+    files = diff_index(diff_text)
     findings = report.get("blocking_findings") or []
-    if not findings:
-        print("No blocking findings to anchor.")
-        return 0
-
     unanchored = []
     for i, f in enumerate(findings, 1):
         path = (f.get("file") or "").strip()
         # Pass the RAW quote to anchors(); it decides which normalisation each check
         # gets. Normalising here once and reusing that value for both is what let a
         # collapsed line reach the exact-match hatch.
-        raw = f.get("quoted_line") or ""
+        raw = f.get(QUOTED_FIELD) or ""
         quoted = norm(raw)
         sev = f.get("severity", "?")
         lines = resolve(path, files)
 
         if not quoted:
-            unanchored.append((i, sev, path, "no quoted_line supplied"))
+            unanchored.append((i, sev, path, f"no {QUOTED_FIELD} supplied"))
             continue
         if lines is None:
             unanchored.append((i, sev, path, "file does not appear in the diff"))
             continue
         if anchors(raw, lines):
-            print(f"  ANCHORED   [{sev}] {path}: {quoted[:70]}")
+            continue
         elif not _is_specific(quoted):
             unanchored.append((i, sev, path,
                                "quoted_line is a single character and matches no line "
@@ -332,11 +333,29 @@ def main() -> int:
                                "whole line, which always anchors"))
         else:
             unanchored.append((i, sev, path, "quoted_line is absent from that file's diff"))
+    return unanchored
 
-    if unanchored:
+
+def main() -> int:
+    report = json.load(open(sys.argv[1], encoding="utf-8"))
+    diff_text = open(sys.argv[2], encoding="utf-8", errors="replace").read()
+
+    findings = report.get("blocking_findings") or []
+    if not findings:
+        print("No blocking findings to anchor.")
+        return 0
+
+    missing = unanchored(report, diff_text)
+    failed = {i for i, *_ in missing}
+    for i, f in enumerate(findings, 1):
+        if i not in failed:
+            print(f"  ANCHORED   [{f.get('severity', '?')}] {(f.get('file') or '').strip()}: "
+                  f"{norm(f.get(QUOTED_FIELD) or '')[:70]}")
+
+    if missing:
         print()
-        print(f"REJECTED {len(unanchored)} of {len(findings)} blocking finding(s) as unanchored:")
-        for i, sev, path, why in unanchored:
+        print(f"REJECTED {len(missing)} of {len(findings)} blocking finding(s) as unanchored:")
+        for i, sev, path, why in missing:
             print(f"  #{i} [{sev}] {path} — {why}")
         return 2
 

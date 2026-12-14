@@ -241,7 +241,7 @@ report (warnings, checklist evidence and reasons, attack-list answers) replaced
 with short synthetic text). It keeps the event order and types, the report keys,
 verdict, SHAs, coverage list and checklist ids and verdicts, and the code fence.
 It is admitted once the report is bare JSON. The same stream as recorded (fenced) is refused, and each
-rule above has a refusal test that failed on the head before it. 86 deliberate
+rule above has a refusal test that failed on the head before it. 91 deliberate
 weakenings of the driver each import cleanly and turn a named test red. A live run with this
 driver on a throwaway Codex-made commit admitted a real PASS; an earlier one
 admitted a real FAIL.
@@ -288,3 +288,25 @@ had never asked for, the same gap as the clock. The prompt now states the
 finding fields, built from `accept_verdict.REQUIRED_FINDING_FIELDS` and
 `REQUIRED_FINDING_ALTERNATIVES`, so the rule and the instruction have one
 owner. A run that stops early also removes its empty review folder.
+
+The ruled verdict round on bed535f0 failed twice on one kind: B2 admitted a real
+FAIL that the shared recorder refuses (desk checklist items marked FAIL, and a
+blocking finding cited under `quote` with no `quoted_line`). B2 had kept its own
+copy of the recorder's rules, and the copy drifted. Phill approved the design
+change on 15/12/2026 ("Yes, both"), which also confirms the empty-folder
+reversal above. B2 now has no copy:
+
+- Before publication, `run()` writes the private `report.json` and calls
+  `accept_verdict.check` (the recorder's own decision) and
+  `verify_reviewer_citations.unanchored` on it. Only a report both accept is
+  linked to the output; otherwise the run is "no verdict" and nothing is
+  published.
+- `verify_reviewer_citations.py` holds its rule in `unanchored()`, which its
+  own command line calls (output unchanged), and names the citation field in
+  `QUOTED_FIELD`.
+- B2's checklist check takes the desk vocabulary from the recorder's
+  `CHECKLIST_VERDICTS`, and the prompt states the checklist vocabulary and the
+  citation field from the same owners.
+
+Replaying the real FAIL's own events through `run()` publishes it with the
+bed535f0 driver and refuses it now.

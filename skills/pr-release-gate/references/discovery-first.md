@@ -1,5 +1,12 @@
 # Discovery-first review
 
+## Contents
+- [The method](#the-method)
+- [Static precheck: lint and type-check before any lane (UNI-3540)](#static-precheck-lint-and-type-check-before-any-lane-uni-3540)
+- [Discover reports are never release evidence](#discover-reports-are-never-release-evidence)
+
+## The method
+
 Founder direction, 20/11/2026. Reviews used to run as a serial loop: build, a reviewer finds
 one to three defects, fix, re-review. On RA-8468 that took 8+ rounds, because each round
 surfaced the next instance of the same defect class. The default is now:

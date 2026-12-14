@@ -239,7 +239,23 @@ report (warnings, checklist evidence and reasons, attack-list answers) replaced
 with short synthetic text). It keeps the event order and types, the report keys,
 verdict, SHAs, coverage list and checklist ids and verdicts, and the code fence.
 It is admitted once the report is bare JSON. The same stream as recorded (fenced) is refused, and each
-rule above has a refusal test that failed on the head before it. 76 deliberate
+rule above has a refusal test that failed on the head before it. 78 deliberate
 weakenings of the driver each import cleanly and turn a named test red. A live run with this
 driver on a throwaway Codex-made commit admitted a real PASS; an earlier one
 admitted a real FAIL.
+
+Verdict round 3 (codex, on 42796d8f) failed with two findings, which used the
+total of three failed rounds. Phill then ruled on the pass rule (15/12/2026,
+"Yes, all four"): a finding is P1 only if a real Claude Code run started by the
+driver, or the candidate repository's own content, could get a wrong verdict
+admitted or release a change. A finding that needs a hand-built stream the CLI
+never produces is P2. One further round under that rule is allowed. Both
+findings were fixed anyway, each with a test that failed on 42796d8f:
+
+- The run is one turn. Once any assistant record ends it, every later assistant
+  record is refused, whatever its message id. Before, only a fragment of the
+  same message was refused, so a second message after the end was admitted.
+- Linking the report to the output name is the commit point. A failure to drop
+  the private second name afterwards no longer returns "no verdict" while a
+  PASS sits unstamped at the output; the lane returns the published report so
+  the runner stamps and records it.

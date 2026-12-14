@@ -73,7 +73,7 @@ class B2Controls(unittest.TestCase):
              "skills": [], "slash_commands": []},
             {"type": "assistant", "session_id": SESSION, "parent_tool_use_id": None, "request_id": "req_prose",
              "message": {"id": "msg_prose", "type": "message", "role": "assistant", "model": "synthetic-model",
-                         "stop_reason": "end_turn", "content": [
+                         "stop_reason": None, "content": [
                  {"type": "text", "text": "The quoted example says refused; this is prose."}]}},
             {"type": "assistant", "session_id": SESSION, "parent_tool_use_id": None, "request_id": "req_final",
              "message": {"id": "msg_final", "type": "message", "role": "assistant", "model": "synthetic-model",
@@ -1108,7 +1108,7 @@ class B2Controls(unittest.TestCase):
         report, why, _ = self.admit_real(split(self.bare()))
         self.assertIsNotNone(report, why)
         self.refuse_real(split(self.bare(), second_request="req_other"), "another request")
-        self.refuse_real(split(self.bare(), first_stop="end_turn"), "after its end")
+        self.refuse_real(split(self.bare(), first_stop="end_turn"), "after the turn ended")
         # A message id that comes back after another message is refused, whatever it carries.
         events = self.bare()
         last = self.index_of(events, "assistant", last=True)
@@ -1272,6 +1272,48 @@ class B2Controls(unittest.TestCase):
         self.assertEqual(legacy._stamp_report(output, {"runner_field": 1}), None)
         self.assertEqual(private.read_bytes(), before)
         self.assertEqual(list(self.root.glob("stamped.json.b2-*/publish.json")), [])
+
+    # --- UNI-3950 verdict round 3 (ruled round, 15/12/2026) ---
+
+    def test_nothing_from_the_assistant_follows_an_ended_turn(self):
+        # The original synthetic sequence: a prose message ends the turn, a second
+        # message from another request carries the report.
+        events = copy.deepcopy(self.events)
+        events[1]["message"]["stop_reason"] = "end_turn"
+        report, why = self.admit(events=events)
+        self.assertIsNone(report, "B2 admitted a second message after the turn ended")
+        self.assertIn("after the turn ended", why)
+        # The same on the real replay: a thinking-only message that ended the turn, then the report.
+        events = self.bare()
+        first = self.index_of(events, "assistant")
+        last = self.index_of(events, "assistant", last=True)
+        ended = copy.deepcopy(events[first])
+        ended["message"].update(id="msg_synthetic_ended", stop_reason="end_turn")
+        ended["request_id"] = "req_synthetic_ended"
+        events.insert(last, ended)
+        self.refuse_real(events, "after the turn ended")
+        # Control: the turn may end on the final message, and informational records still follow.
+        events = self.bare()
+        events[self.index_of(events, "assistant", last=True)]["message"]["stop_reason"] = "end_turn"
+        report, why, _ = self.admit_real(events)
+        self.assertIsNotNone(report, why)
+
+    def test_a_cleanup_error_after_publication_still_returns_the_published_report(self):
+        output = self.root / "cleanup.json"
+        real_unlink = Path.unlink
+        def failing_unlink(path, *args, **kwargs):
+            if path.name == "publish.json":
+                raise OSError(5, "Input/output error")
+            return real_unlink(path, *args, **kwargs)
+        with patch.object(Path, "unlink", failing_unlink):
+            ok, why = self.run_with_report(output, self.report)
+        # The link is the commit point: once the report is published, the lane says so,
+        # so the runner stamps and records it. Never "no verdict" with a PASS on disk.
+        self.assertTrue(ok, why)
+        self.assertEqual(json.loads(output.read_text()), self.report)
+        private = next(self.root.glob("cleanup.json.b2-*/report.json"))
+        self.assertEqual(json.loads(private.read_text()), self.report)
+        self.assertFalse(output.samefile(private))
 
     def test_lane_is_registered_subscription_only_and_explicit(self):
         row = lane_registry.lane("claude")

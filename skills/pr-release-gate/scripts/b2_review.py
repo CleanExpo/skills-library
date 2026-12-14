@@ -460,7 +460,7 @@ def admit(stream, exit_code, evidence, base, head, session, primary, changed):
         # Every record is schema-checked above; below is order and agreement only.
         init, result, assistant = False, None, False
         current_id, current_text = None, None
-        current_request, current_ended, closed, models = None, False, set(), set()
+        current_request, turn_ended, closed, models = None, False, set(), set()
         pending, used = {}, set()
         for index, event in enumerate(events):
             kind, sub = event["type"], event.get("subtype")
@@ -491,20 +491,24 @@ def admit(stream, exit_code, evidence, base, head, session, primary, changed):
                 if not init or result:
                     return None, "assistant event unavailable or outside own init"
                 message = event["message"]
-                # One message is one contiguous run of records from one request. A
-                # message id never comes back after another, and nothing follows a
-                # record that ended its turn. Each new message starts empty: a later
-                # message with no text leaves nothing to compare.
+                # The run is one turn. Once any assistant record ends it, nothing more
+                # comes from the assistant, in this message or any other; only hook
+                # completions, informational records and the result may follow.
+                if turn_ended:
+                    return None, "assistant record after the turn ended"
+                # One message is one contiguous run of records from one request, and a
+                # message id never comes back after another. Each new message starts
+                # empty: a later message with no text leaves nothing to compare.
                 if message["id"] == current_id:
-                    if event["request_id"] != current_request or current_ended:
-                        return None, "assistant message fragment from another request or after its end"
+                    if event["request_id"] != current_request:
+                        return None, "assistant message fragment from another request"
                 else:
                     if message["id"] in closed:
                         return None, "assistant message id reopened"
                     closed.add(current_id)
                     current_id, current_text = message["id"], None
-                    current_request, current_ended = event["request_id"], False
-                current_ended = message["stop_reason"] == "end_turn"
+                    current_request = event["request_id"]
+                turn_ended = message["stop_reason"] == "end_turn"
                 models.add(message["model"])
                 for block in message["content"]:
                     if block["type"] == "text":
@@ -700,7 +704,14 @@ def run(brief, root, out, base, head, evidence_path, primary):
             with (run_dir / name).open("x") as target:
                 target.write(data)
         os.link(run_dir / "publish.json", out)
-        (run_dir / "publish.json").unlink()
+        # The link is the commit point: from here the report is published, and the lane
+        # must say so, so the runner stamps and records it. Dropping the private second
+        # name is housekeeping; failing at it never turns a published report into
+        # "no verdict" (the stray name holds the same bytes as the published file).
+        try:
+            (run_dir / "publish.json").unlink()
+        except OSError:
+            pass
         return True, why
     except (ValueError, TypeError, AttributeError, OSError, RecursionError, subprocess.TimeoutExpired) as exc:
         return False, "B2 no verdict: " + type(exc).__name__

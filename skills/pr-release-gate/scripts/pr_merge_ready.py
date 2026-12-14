@@ -403,7 +403,10 @@ def workflow_file_change(repo, workflow_run, sha, call):
     if head is None:
         return f"{path} is not on this head"
     if base != head:
-        return f"this head changes {path}, the workflow that wrote the marker"
+        # The default branch's tip, not the merge base: a head that is only behind a later change
+        # to the workflow also differs, and is excused again once it is updated.
+        return (f"{path}, the workflow that wrote the marker, differs between this head and the default "
+                "branch (the PR edits it, or the head is behind a change to it)")
     return None
 
 

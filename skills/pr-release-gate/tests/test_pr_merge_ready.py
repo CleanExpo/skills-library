@@ -915,7 +915,8 @@ class WorkflowPinTests(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("check failure: Migration applied on production", out)
         self.assertNotIn("founder step:", out)
-        self.assertIn("changes .github/workflows/migration-merge-gate.yml", out)
+        self.assertIn(".github/workflows/migration-merge-gate.yml, the workflow that wrote the marker, "
+                      "differs between this head and the default branch", out)
         self.assertEqual(github.notes_read, [], "a changed workflow's annotations prove nothing, so none are read")
 
     def test_a_workflow_file_missing_on_either_side_is_a_failure(self):

@@ -94,7 +94,11 @@ that red is FAILED at once, so a waiter cannot tell whether the other checks are
   and its annotations are not read. A failed read, or a run with no path, is UNKNOWN for that
   check. Limit: only the workflow file is compared. Code the workflow runs from the head (a
   local action, or a script it checks out from the head) is not, so a declared workflow must
-  run its gate from the base branch, as RestoreAssist's migration merge gate does.
+  run its gate from the base branch, as RestoreAssist's migration merge gate does. The
+  comparison is with the default branch's tip, so a head that is behind a later change to the
+  workflow, or a PR into another base branch, is a plain failure until it is updated. A token
+  that cannot see the file also answers 404 and reads as "not on the default branch"; all three
+  only withhold the excuse, never grant it.
   Before each poll the waiter keeps (`PIN_READS` + `MARKER_PAGES`) x 2 calls per declared step
   on top of its reserve, including the first poll. The check
   must come from GitHub Actions, and be the only check of its name in its suite. It must join exactly one

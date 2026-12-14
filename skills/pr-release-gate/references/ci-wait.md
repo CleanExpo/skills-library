@@ -86,8 +86,21 @@ that red is FAILED at once, so a waiter cannot tell whether the other checks are
   (`pr_merge_ready.founder_candidates`, the one owner of eligibility). A note with no title is
   not the marker. A short or unreadable read is UNKNOWN for that check only: a proven failure
   elsewhere on the head is still `CI_WAIT_FAILED`, with the unread marker listed beside it.
-  Before each poll the waiter keeps `MARKER_PAGES` x 2 calls per declared step on top of its
-  reserve, including the first poll. The check
+  Before the marker is read, the check's workflow file (the `path` its workflow run names) is
+  read on the default branch and at the head (RA-9118). On pull_request GitHub runs the head's
+  copy of a workflow, so a pull request could edit the workflow to write the marker itself.
+  Only the same blob on both sides lets the marker count. A different blob, a file missing on
+  either side, or a path that is not a file directly in `.github/workflows` is a plain failure,
+  and its annotations are not read. A failed read, or a run with no path, is UNKNOWN for that
+  check. Limit: only the workflow file is compared. Code the workflow runs from the head (a
+  local action, or a script it checks out from the head) is not, so a declared workflow must
+  run its gate from the base branch, as RestoreAssist's migration merge gate does. The
+  comparison is with the default branch's tip, so a head that is behind a later change to the
+  workflow, or a PR into another base branch, is a plain failure until it is updated. A token
+  that cannot see the file also answers 404 and reads as "not on the default branch"; all three
+  only withhold the excuse, never grant it.
+  Before each poll the waiter keeps (`PIN_READS` + `MARKER_PAGES`) x 2 calls per declared step
+  on top of its reserve, including the first poll. The check
   must come from GitHub Actions, and be the only check of its name in its suite. It must join exactly one
   workflow run through a valid check-suite id (`pr_merge_ready.workflow_of`, the one join that
   supersession in `read_checks` and in `pr_release_gate.py` also uses; a suite two workflow runs

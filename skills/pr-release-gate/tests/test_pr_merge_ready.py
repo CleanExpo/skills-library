@@ -507,6 +507,13 @@ FIXTURE = pathlib.Path(__file__).resolve().parent / "fixtures" / "ra_migration_f
 MARKER = "Founder step: migration not applied on production"
 MIGRATION = "Migration applied on production"
 DECLARED = ("Migration merge gate", MIGRATION, MARKER)
+WORKFLOW_FILE = ".github/workflows/migration-merge-gate.yml"  # the path its workflow runs carry
+BLOB = "b" * 40  # the workflow file's blob on the default branch
+
+
+def blob(sha=BLOB, path=WORKFLOW_FILE):
+    """The contents-API answer for one file: GitHub names its blob in `sha`."""
+    return {"type": "file", "encoding": "base64", "path": path, "sha": sha, "content": ""}
 
 
 def designed_red_head():
@@ -519,7 +526,8 @@ def designed_red_head():
 def marked(runs, titles=frozenset({MARKER})):
     """Copies of the runs with the annotation titles read_founder_markers attaches to the declared check,
     for tests that call evaluate or classify_checks directly."""
-    return [dict(r, annotation_titles=titles) if r["name"] == MIGRATION else r for r in runs]
+    return [dict(r, annotation_titles=titles, workflow_pinned=True) if r["name"] == MIGRATION else r
+            for r in runs]
 
 
 def step_json(workflow=DECLARED[0], check=DECLARED[1], marker=DECLARED[2], **extra):
@@ -529,7 +537,7 @@ def step_json(workflow=DECLARED[0], check=DECLARED[1], marker=DECLARED[2], **ext
 class FounderGitHub(FakeGitHub):
     """FakeGitHub answering with the real migration head and a founder-step declaration."""
 
-    def __init__(self, declared=(DECLARED,), full=False, notes_by=None, **kw):
+    def __init__(self, declared=(DECLARED,), full=False, notes_by=None, files=None, workflow_url=WORKFLOW_FILE, **kw):
         """full keeps the head's three unrelated startup_failure workflow runs. notes_by serves
         annotation pages by (check-run id, page); an answer that is an exception is raised. By
         default each declared-name run has one page: the runner's note and the marker."""
@@ -545,6 +553,11 @@ class FounderGitHub(FakeGitHub):
         self.notes_by = notes_by if notes_by is not None else {
             (r["id"], 1): two_notes for r in self.runs if r["name"] == MIGRATION}
         self.notes_read = []
+        # The workflow file as the default branch ("base") and the head ("head") hold it; an answer
+        # that is an exception is raised. By default both are the same blob: the PR leaves it alone.
+        self.files = files if files is not None else {"base": blob(), "head": blob()}
+        self.file_reads = []
+        self.workflow_url = workflow_url  # the file's path as it appears in the request (URL-encoded)
 
     def __call__(self, args):
         import base64
@@ -564,6 +577,16 @@ class FounderGitHub(FakeGitHub):
             return {"total_count": len(self.runs), "check_runs": copy.deepcopy(self.runs)}
         if "/actions/runs" in path:
             return {"total_count": len(self.wf), "workflow_runs": copy.deepcopy(self.wf)}
+        if "/contents/.github/workflows/" in path:
+            m = re.fullmatch(r"repos/o/r/contents/([^?]+)(\?ref=(.*))?", path)
+            assert m and m.group(1) == self.workflow_url, f"only the run's own workflow file is read: {args}"
+            assert m.group(3) in (None, SHA), f"the head copy is read at the exact head: {args}"
+            which = "head" if m.group(3) else "base"
+            self.file_reads.append(which)
+            answer = self.files[which]
+            if isinstance(answer, Exception):
+                raise answer
+            return copy.deepcopy(answer)
         if "/contents/.github/pr-release-gate-founder-steps" in path:
             assert "?ref=" not in path, "the declaration is read from the default branch"
             doc = {"founder_steps": [{"workflow": w, "check": c, "marker": m} for w, c, m in self.declared]}
@@ -684,7 +707,7 @@ class FounderStepSweepGuards(unittest.TestCase):
 
         class Counting:
             def __call__(self, args):
-                if "/contents/" in args[1]:
+                if "/contents/.github/pr-release-gate-founder-steps" in args[1]:  # the declaration only
                     reads.append(args[1])
                 return inner(args)
         run_main(Counting(), wait=900)
@@ -849,22 +872,125 @@ class FounderStepRound5Guards(unittest.TestCase):
         self.assertTrue(any(b.startswith("unknown: ") for b in pending), pending)
         self.assertFalse(any(b.startswith(pr_merge_ready.FOUNDER_STEP) for b in pending), pending)
 
-    def test_marker_state_never_outlives_the_read_that_set_it(self):  # item 5
+    def test_marker_state_never_outlives_the_read_that_set_it(self):  # item 5; RA-9118 sweep
         two_notes = [{"title": ""}, {"title": MARKER}]
+        down = pr_merge_ready.ReadError("gh api exit 1: gh: Bad Gateway (HTTP 502)", status=502)
 
-        def good(args):
-            return copy.deepcopy(two_notes)
+        def reader(base, head, notes):
+            def call(args):
+                path = args[1]
+                answer = (head if "?ref=" in path else base) if "/contents/" in path else notes
+                if isinstance(answer, Exception):
+                    raise answer
+                return copy.deepcopy(answer)
+            return call
+        outcomes = {  # each read, and the keys it must leave on a declared run
+            "pinned": (reader(blob(), blob(), two_notes), {"workflow_pinned", "annotation_titles"}),
+            "changed": (reader(blob(), blob("c" * 40), two_notes), {"workflow_changed"}),
+            "file unread": (reader(down, blob(), two_notes), {"marker_unread"}),
+            "notes unread": (reader(blob(), blob(), down), {"workflow_pinned", "marker_unread"}),
+        }
+        keys = {"annotation_titles", "marker_unread", "workflow_pinned", "workflow_changed"}
+        for first, (call1, _) in outcomes.items():
+            for second, (call2, want) in outcomes.items():
+                with self.subTest(first=first, second=second):
+                    runs, wf = designed_red_head()
+                    for call in (call1, call2):
+                        pr_merge_ready.read_founder_markers("o/r", runs, wf, frozenset({DECLARED}), call, sha=SHA)
+                    for r in (r for r in runs if r["name"] == MIGRATION):
+                        self.assertEqual(keys & set(r), want, r)
 
-        def down(args):
-            raise pr_merge_ready.ReadError("gh api annotations exit 1: gh: Bad Gateway (HTTP 502)", status=502)
-        for first, second, titles_left in ((good, down, False), (down, good, True)):
-            with self.subTest(first=first.__name__):
-                runs, wf = designed_red_head()
-                for call in (first, second):
-                    pr_merge_ready.read_founder_markers("o/r", runs, wf, frozenset({DECLARED}), call)
-                for r in (r for r in runs if r["name"] == MIGRATION):
-                    self.assertEqual("annotation_titles" in r, titles_left, r)
-                    self.assertEqual("marker_unread" in r, not titles_left, r)
+
+
+def not_found():
+    return pr_merge_ready.ReadError("gh api repos/o/r/contents exit 1: gh: Not Found (HTTP 404)", status=404)
+
+
+class WorkflowPinTests(unittest.TestCase):
+    """RA-9118. On pull_request GitHub runs the HEAD's copy of a workflow file, so a PR could edit
+    the declared workflow to write the marker. The marker counts only when the workflow file that
+    ran is the same blob on the default branch and at the head."""
+
+    def verdict(self, files):
+        github = FounderGitHub(polls=[RECEIPTED], files=files)
+        code, out, _ = run_main(github)
+        return code, out, github
+
+    def test_an_unchanged_workflow_file_keeps_the_founder_step(self):  # positive control
+        code, out, github = self.verdict({"base": blob(), "head": blob()})
+        self.assertIn("founder step: check failure: Migration applied on production", out)
+        self.assertIn("base", github.file_reads)
+        self.assertIn("head", github.file_reads)
+
+    def test_a_head_that_changes_the_workflow_file_is_a_failure_never_founder(self):
+        code, out, github = self.verdict({"base": blob(), "head": blob("c" * 40)})
+        self.assertEqual(code, 1, out)
+        self.assertIn("check failure: Migration applied on production", out)
+        self.assertNotIn("founder step:", out)
+        self.assertIn(".github/workflows/migration-merge-gate.yml, the workflow that wrote the marker, "
+                      "differs between this head and the default branch", out)
+        self.assertEqual(github.notes_read, [], "a changed workflow's annotations prove nothing, so none are read")
+
+    def test_a_workflow_file_missing_on_either_side_is_a_failure(self):
+        for side in ("base", "head"):
+            with self.subTest(missing=side):
+                files = {"base": blob(), "head": blob()}
+                files[side] = not_found()
+                code, out, _ = self.verdict(files)
+                self.assertIn("check failure: Migration applied on production", out)
+                self.assertNotIn("founder step:", out)
+
+    def test_an_unreadable_workflow_file_is_unknown_never_founder(self):
+        bad = pr_merge_ready.ReadError("gh api contents exit 1: gh: Bad Gateway (HTTP 502)", status=502)
+        cases = {"base read fails": {"base": bad, "head": blob()},
+                 "head read fails": {"base": blob(), "head": bad},
+                 "not a file": {"base": {"type": "dir"}, "head": blob()},
+                 "no blob sha": {"base": dict(blob(), sha="xyz"), "head": blob()}}
+        for label, files in cases.items():
+            with self.subTest(label):
+                code, out, _ = self.verdict(files)
+                self.assertEqual(code, 1, out)
+                self.assertNotIn("founder step:", out)
+                self.assertIn("founder-step marker unread", out)
+
+    def test_a_run_whose_workflow_is_not_a_repository_file_is_a_failure(self):
+        for path in ("dynamic/github-code-scanning/codeql", ".github/workflows/sub/x.yml",
+                     "../.github/workflows/migration-merge-gate.yml"):
+            with self.subTest(path=path):
+                github = FounderGitHub(polls=[RECEIPTED])
+                github.wf = [dict(w, path=path) if w.get("name") == "Migration merge gate" else w for w in github.wf]
+                code, out, _ = run_main(github)
+                self.assertNotIn("founder step:", out)
+                self.assertIn("check failure: Migration applied on production", out)
+                self.assertEqual(github.file_reads, [], "nothing to compare, so nothing is read")
+
+    def test_a_run_with_no_workflow_path_is_unknown(self):
+        for label, path in (("absent", None), ("empty", ""), ("blank", "  ")):
+            with self.subTest(label):
+                github = FounderGitHub(polls=[RECEIPTED])
+                github.wf = [({k: v for k, v in w.items() if k != "path"} if path is None else dict(w, path=path))
+                             if w.get("name") == "Migration merge gate" else w for w in github.wf]
+                code, out, _ = run_main(github)
+                self.assertNotIn("founder step:", out)
+                self.assertIn("founder-step marker unread", out)
+                self.assertEqual(github.file_reads, [])
+
+    def test_any_yaml_file_directly_in_the_workflows_folder_is_compared(self):  # RA-9118 sweep
+        for name, url in (("Build App.yml", "Build%20App.yml"), ("-build.yaml", "-build.yaml")):
+            with self.subTest(name=name):
+                github = FounderGitHub(polls=[RECEIPTED], workflow_url=".github/workflows/" + url)
+                github.wf = [dict(w, path=".github/workflows/" + name) if w.get("name") == "Migration merge gate"
+                             else w for w in github.wf]
+                code, out, _ = run_main(github)
+                self.assertIn("founder step: check failure: Migration applied on production", out)
+                self.assertEqual(sorted(set(github.file_reads)), ["base", "head"])
+
+    def test_marker_titles_without_a_pinned_workflow_are_not_excused(self):
+        runs, wf = designed_red_head()
+        runs = [dict(r, annotation_titles=frozenset({MARKER})) if r["name"] == MIGRATION else r for r in runs]
+        hard, pending, founder, unread = pr_merge_ready.classify_checks(runs, STATUSES, wf, frozenset({DECLARED}))
+        self.assertEqual(founder, [])
+        self.assertIn("check failure: Migration applied on production", hard)
 
 
 if __name__ == "__main__":

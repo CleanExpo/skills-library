@@ -105,22 +105,29 @@ def ignore_findings(root):
 
 
 class RealTree(unittest.TestCase):
+    def assertNone(self, findings):
+        # Every finding, one per line. assertEqual(findings, []) shows only the first element
+        # of a long list, and a guard that hides eight of nine findings sends the reader to
+        # fix one and rerun eight times.
+        if findings:
+            self.fail(f"{len(findings)} finding(s):\n" + "\n".join(findings))
+
     def test_floor_is_archived(self):
-        self.assertEqual(floor_findings(ROOT), [])
+        self.assertNone(floor_findings(ROOT))
 
     def test_no_retired_skill_is_back(self):
         names = archived(ROOT) | set(FLOOR)
-        self.assertEqual(twin_findings(ROOT, names), [])
+        self.assertNone(twin_findings(ROOT, names))
 
     def test_nothing_names_a_retired_skill(self):
         findings, read = mention_findings(ROOT, archived(ROOT) | set(FLOOR))
         self.assertGreater(read, 1000, "the scan read too few files to mean anything")
-        self.assertEqual(findings, [])
+        self.assertNone(findings)
 
     def test_archive_is_not_ignored(self):
         findings, checked = ignore_findings(ROOT)
         self.assertGreaterEqual(checked, len(FLOOR), "too few archived files were checked")
-        self.assertEqual(findings, [])
+        self.assertNone(findings)
 
 
 def plant(root, files):

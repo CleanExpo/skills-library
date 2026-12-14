@@ -154,19 +154,15 @@ values it knew about. It is now an allow-list:
   records (message, content blocks, rate-limit windows, hook answers) are checked
   the same way, and `_eq` compares type as well as value. A field the schema does
   not name is no verdict. The field sets are those the installed CLI wrote in
-  real runs on Claude Code 2.1.346; telemetry fields whose content decides
-  nothing (usage, timings, inventories) are named and accepted as `_any`. A CLI
-  release that adds a field makes B2 refuse until the field is added with a test.
+  real runs on Claude Code 2.1.346. A CLI release that adds a field makes B2
+  refuse until the field is added with a test.
 - What the schemas require, beyond the earlier rules: init reports no tools, no
   MCP servers, `apiKeySource` `none` (subscription login) and a permission mode
   of `default`, `auto` or `plan`; every assistant message is role `assistant`
   with an id and a stop reason of null or `end_turn`, and holds only text or
   thinking blocks; the result records one completed turn (`end_turn`,
   `completed`, no API error, `result_index` 0, `num_turns` 1, no queued turn, no
-  safety stop, no denial); a hook answer is an explicit approval only
-  (`continue` true, `decision` `approve`, `permissionDecision` `allow`,
-  `{"decision": {"behavior": "allow"}}`) and nothing else, at progress and
-  completion alike.
+  safety stop, no denial).
 - Order and agreement are checked after the schemas: init once and first, the
   result last except informational records, every hook finished, and the final
   assistant message's text equal to the result. A later message with no text
@@ -183,6 +179,30 @@ values it knew about. It is now an allow-list:
   published with a hard link, which refuses an existing destination. A failed
   write leaves nothing at the output path, and nothing there is ever replaced.
 
+Verdict round 2 (codex, 14/12/2026) found the same two kinds a third time: a
+record that omitted a value admission relied on was read as clean (queued turns,
+safety stops, a PermissionRequest answer without its decision), and a field the
+schema named but did not read (`_any` usage telemetry carrying tool requests).
+It also found that the checklist was read item by item, so two answers for one
+item were settled by list order. The design rule is now:
+
+- Nothing is accepted unread. `_any` is gone. Usage, per-model usage and
+  subagent telemetry have exact schemas in which every field is required, and
+  the server tool, web search and subagent counters must be exactly `0`. Init
+  inventories are typed, and skills and slash commands must be empty.
+- A value that decides the outcome is required, never defaulted: the result must
+  carry `queued_turn_count` and `safety_stops` (both `0`) and its usage records.
+- The lane has no tools, so only session hooks are admitted (`SessionStart`,
+  `UserPromptSubmit`, `Stop`). A tool or permission hook (`PreToolUse`,
+  `PostToolUse`, `PostToolUseFailure`, `PermissionRequest` or any other event) is
+  no verdict even when it succeeds. A hook's event and name are required and
+  must match from start to response. Its JSON answer may only approve
+  (`continue` true, `decision` `approve`) and carry context for its own event
+  (`hookSpecificOutput.hookEventName` equal to the event). A permission decision
+  key of any kind is refused as unknown.
+- The checklist is read as a whole: each of the eight ids exactly once, before
+  any verdict is read.
+
 Controls: `tests/test_b2_review.py` replays the real stream from
 `tests/fixtures/b2_real_stream_20261214.jsonl` (hook records and everything the
 Stop hook caused removed; identifiers, usage and rate-limit numbers made
@@ -191,7 +211,7 @@ report (warnings, checklist evidence and reasons, attack-list answers) replaced
 with short synthetic text). It keeps the event order and types, the report keys,
 verdict, SHAs, coverage list and checklist ids and verdicts, and the code fence.
 It is admitted once the report is bare JSON. The same stream as recorded (fenced) is refused, and each
-rule above has a refusal test that failed on the head before it. 41 deliberate
-weakenings of the driver each turned a named test red. A live run with this
+rule above has a refusal test that failed on the head before it. 52 deliberate
+weakenings of the driver each import cleanly and turn a named test red. A live run with this
 driver on a throwaway Codex-made commit admitted a real PASS; an earlier one
 admitted a real FAIL.

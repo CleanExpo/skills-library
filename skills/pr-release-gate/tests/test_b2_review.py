@@ -20,6 +20,32 @@ import b2_review as b2
 BASE, HEAD, SESSION = "a" * 40, "b" * 40, "synthetic-session"
 
 
+# Result telemetry as the CLI writes it for a commandless run: no server tool
+# request, no subagent, nothing queued, no safety stop (synthetic numbers).
+_TOKENS = {"cache_creation": {"ephemeral_1h_input_tokens": 1000, "ephemeral_5m_input_tokens": 0},
+           "cache_creation_input_tokens": 1000, "cache_read_input_tokens": 0,
+           "input_tokens": 10, "output_tokens": 100}
+_MODEL = {"cacheCreationEphemeral1hInputTokens": 1000, "cacheCreationEphemeral5mInputTokens": 0,
+          "cacheCreationInputTokens": 1000, "cacheReadInputTokens": 0, "canonicalModel": "synthetic-model",
+          "contextWindow": 200000, "costBasis": "subscription", "costUSD": 0.1, "inputTokens": 10,
+          "maxOutputTokens": 32000, "outputTokens": 100, "provider": "synthetic",
+          "thinkingTokens": 0, "webSearchRequests": 0}
+RESULT_TELEMETRY = {
+    "queued_turn_count": 0, "safety_stops": 0,
+    "usage": {**_TOKENS, "inference_geo": "global", "service_tier": "standard", "speed": "standard",
+              "fallback_credit": None, "iterations": [{**_TOKENS, "type": "message"}],
+              "output_tokens_details": {"thinking_tokens": 0},
+              "server_tool_use": {"web_fetch_requests": 0, "web_search_requests": 0}},
+    "modelUsage": {"synthetic-model": _MODEL},
+    "model_usage_since_last_result": {"synthetic-model": _MODEL},
+    "subagent_stats": {"by_type": {}, "completed": 0, "failed": 0,
+                       "killed": {"parent": 0, "system": 0, "user": 0}, "max_depth": 0,
+                       "refused": {"budget": 0, "concurrency_limit": 0, "depth_limit": 0},
+                       "requested": {"background": 0, "foreground": 0, "unset": 0},
+                       "spawned": 0, "spawned_by_subagents": 0, "started_in_background": 0}}
+HOOK_SESSION_START = {"hook_event": "SessionStart", "hook_name": "SessionStart:startup"}
+
+
 class B2Controls(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -53,7 +79,8 @@ class B2Controls(unittest.TestCase):
             {"type": "result", "subtype": "success", "session_id": SESSION,
              "is_error": False, "permission_denials": [], "stop_reason": "end_turn",
              "terminal_reason": "completed", "num_turns": 1, "result_index": 0,
-             "api_error_status": None, "result": json.dumps(self.report)}]
+             "api_error_status": None, "result": json.dumps(self.report),
+             **copy.deepcopy(RESULT_TELEMETRY)}]
 
     def set_report(self, report, events=None):
         """The reviewer's final text and the result carry the same report, as in a real run."""
@@ -278,13 +305,13 @@ class B2Controls(unittest.TestCase):
         driver.assert_not_called()
 
     def hook_progress_events(self, progress):
-        start = {"type": "system", "subtype": "hook_started", "hook_id": "h1", "session_id": SESSION}
-        done = {"type": "system", "subtype": "hook_response", "hook_id": "h1", "session_id": SESSION,
+        start = {"type": "system", "subtype": "hook_started", "hook_id": "h1", "session_id": SESSION, **HOOK_SESSION_START}
+        done = {"type": "system", "subtype": "hook_response", "hook_id": "h1", "session_id": SESSION, **HOOK_SESSION_START,
                 "outcome": "success", "exit_code": 0, "stdout": "", "stderr": "", "output": ""}
         return [start, progress, done, *self.events]
 
     def progress(self):
-        return {"type": "system", "subtype": "hook_progress", "hook_id": "h1", "session_id": SESSION,
+        return {"type": "system", "subtype": "hook_progress", "hook_id": "h1", "session_id": SESSION, **HOOK_SESSION_START,
                 "stdout": "", "stderr": "", "output": ""}
 
     def test_hook_progress_refusal_never_yields_verdict(self):
@@ -316,8 +343,8 @@ class B2Controls(unittest.TestCase):
         self.assertEqual(report, self.report, why)
 
     def test_hook_failure_or_missing_hook_completion(self):
-        start = {"type": "system", "subtype": "hook_started", "hook_id": "h1", "session_id": SESSION}
-        done = {"type": "system", "subtype": "hook_response", "hook_id": "h1", "session_id": SESSION,
+        start = {"type": "system", "subtype": "hook_started", "hook_id": "h1", "session_id": SESSION, **HOOK_SESSION_START}
+        done = {"type": "system", "subtype": "hook_response", "hook_id": "h1", "session_id": SESSION, **HOOK_SESSION_START,
                 "outcome": "error", "exit_code": 2, "stdout": "", "stderr": "", "output": ""}
         self.reject("hook", events=[start, *self.events])
         self.reject("hook", events=[start, done, *self.events])
@@ -622,36 +649,128 @@ class B2Controls(unittest.TestCase):
                        json.dumps({"decision": "block", "reason": "Claim verifier (05)"}),
                        json.dumps({"decision": "future"})]:
             with self.subTest(stdout=stdout[:30]):
-                start = {"type": "system", "subtype": "hook_started", "hook_id": "h1", "session_id": session}
-                done = {"type": "system", "subtype": "hook_response", "hook_id": "h1", "session_id": session,
+                start = {"type": "system", "subtype": "hook_started", "hook_id": "h1", "session_id": session, **HOOK_SESSION_START}
+                done = {"type": "system", "subtype": "hook_response", "hook_id": "h1", "session_id": session, **HOOK_SESSION_START,
                         "outcome": "success", "exit_code": 0, "stdout": stdout, "stderr": "", "output": stdout}
                 self.refuse_real([start, done, *events])
 
-    def test_permission_request_decisions_are_read_at_both_stages(self):
-        events = self.bare()
+    def session_hook(self, events, event="SessionStart", name=None, stage_output=None, stage="done"):
         session = events[0]["session_id"]
-        def hook(stage_output):
-            start = {"type": "system", "subtype": "hook_started", "hook_id": "h1", "session_id": session,
-                     "hook_event": "PermissionRequest"}
-            progress = {"type": "system", "subtype": "hook_progress", "hook_id": "h1", "session_id": session,
-                        "stdout": "", "stderr": "", "output": ""}
-            done = {"type": "system", "subtype": "hook_response", "hook_id": "h1", "session_id": session,
-                    "outcome": "success", "exit_code": 0, "stdout": "", "stderr": "", "output": ""}
-            return start, progress, done
-        allow = {"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}}}
-        start, progress, done = hook(None)
-        done["stdout"] = json.dumps(allow)
-        report, why, _ = self.admit_real([events[0], start, progress, done, *events[1:]])
-        self.assertIsNotNone(report, why)
-        for decision in ({"behavior": "deny"}, {"behavior": "ask"}, {}, "deny", None):
+        ident = {"hook_event": event, "hook_name": name or event + ":synthetic"}
+        start = {"type": "system", "subtype": "hook_started", "hook_id": "h1", "session_id": session, **ident}
+        progress = {"type": "system", "subtype": "hook_progress", "hook_id": "h1", "session_id": session,
+                    **ident, "stdout": "", "stderr": "", "output": ""}
+        done = {"type": "system", "subtype": "hook_response", "hook_id": "h1", "session_id": session,
+                **ident, "outcome": "success", "exit_code": 0, "stdout": "", "stderr": "", "output": ""}
+        if stage_output is not None:
+            (progress if stage == "progress" else done)["stdout"] = json.dumps(stage_output)
+        return [events[0], start, progress, done, *events[1:]]
+
+    def test_only_session_hooks_run_in_a_commandless_review(self):
+        events = self.bare()
+        for event in ("SessionStart", "UserPromptSubmit", "Stop"):
+            with self.subTest(admitted=event):
+                report, why, _ = self.admit_real(self.session_hook(events, event))
+                self.assertIsNotNone(report, why)
+        # A tool or permission hook cannot run without a tool: even a clean success is no verdict.
+        for event in ("PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest",
+                      "SubagentStop", "Unknown"):
+            with self.subTest(refused=event):
+                self.refuse_real(self.session_hook(events, event), "hook record")
+
+    def test_hook_identity_is_bound_from_start_to_response(self):
+        events = self.session_hook(self.bare())
+        for stage in (2, 3):
+            for field, value in (("hook_event", "Stop"), ("hook_name", "Other:synthetic")):
+                with self.subTest(stage=stage, field=field):
+                    changed = copy.deepcopy(events)
+                    changed[stage][field] = value
+                    self.refuse_real(changed, "matching start")
+        for stage in (1, 2, 3):
+            for field in ("hook_event", "hook_name"):
+                with self.subTest(missing=field, stage=stage):
+                    changed = copy.deepcopy(events)
+                    del changed[stage][field]
+                    self.refuse_real(changed, "hook record")
+
+    def test_hook_answers_carry_no_permission_decision(self):
+        events = self.bare()
+        for answer in ({"hookSpecificOutput": {"hookEventName": "PermissionRequest"}},
+                       {"hookSpecificOutput": {"hookEventName": "PermissionRequest",
+                                               "decision": {"behavior": "allow"}}},
+                       {"hookSpecificOutput": {"hookEventName": "SessionStart", "permissionDecision": "allow"}},
+                       {"hookSpecificOutput": {"hookEventName": "SessionStart", "decision": {"behavior": "allow"}}},
+                       {"hookSpecificOutput": {"hookEventName": "Stop"}},
+                       {"hookSpecificOutput": {"additionalContext": "no event name"}}):
             for stage in ("progress", "done"):
-                for field in ("stdout", "stderr", "output"):
-                    with self.subTest(decision=decision, stage=stage, field=field):
-                        start, progress, done = hook(None)
-                        payload = {"hookSpecificOutput": {"hookEventName": "PermissionRequest",
-                                                          "decision": decision}}
-                        (progress if stage == "progress" else done)[field] = json.dumps(payload)
-                        self.refuse_real([events[0], start, progress, done, *events[1:]], "permission")
+                with self.subTest(answer=answer, stage=stage):
+                    self.refuse_real(self.session_hook(events, "SessionStart", stage_output=answer,
+                                                       stage=stage), "hook output")
+        ok = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "context"}}
+        report, why, _ = self.admit_real(self.session_hook(events, "SessionStart", stage_output=ok))
+        self.assertIsNotNone(report, why)
+
+    # --- UNI-3950 verdict round 2: decision-bearing values are required and read ---
+
+    def test_tool_and_subagent_counters_must_be_present_and_zero(self):
+        def at(path):
+            def change(result, value):
+                node = result
+                for key in path[:-1]:
+                    node = node[key]
+                if value is None:
+                    del node[path[-1]]
+                else:
+                    node[path[-1]] = value
+            return change
+        model = next(iter(self.bare()[self.index_of(self.bare(), "result", "success")]["modelUsage"]))
+        paths = [("usage", "server_tool_use", "web_search_requests"),
+                 ("usage", "server_tool_use", "web_fetch_requests"),
+                 ("modelUsage", model, "webSearchRequests"),
+                 ("model_usage_since_last_result", model, "webSearchRequests"),
+                 ("subagent_stats", "spawned"), ("subagent_stats", "requested", "foreground"),
+                 ("subagent_stats", "failed")]
+        for path in paths:
+            for value in (1, None, False, 0.0):
+                with self.subTest(path=path, value=value):
+                    events = self.bare()
+                    at(path)(events[self.index_of(events, "result", "success")], value)
+                    self.refuse_real(events, "completion")
+        for top in ("usage", "modelUsage", "model_usage_since_last_result", "subagent_stats"):
+            with self.subTest(missing=top):
+                events = self.bare()
+                del events[self.index_of(events, "result", "success")][top]
+                self.refuse_real(events, "completion")
+        events = self.bare()
+        last = self.index_of(events, "assistant", last=True)
+        events[last]["message"]["usage"]["server_tool_use"] = {"web_search_requests": 1, "web_fetch_requests": 0}
+        self.refuse_real(events, "assistant")
+
+    def test_queued_turns_and_safety_stops_are_required(self):
+        for field in ("queued_turn_count", "safety_stops"):
+            for value in (None, 1, False):
+                with self.subTest(field=field, value=value):
+                    events = self.bare()
+                    result = events[self.index_of(events, "result", "success")]
+                    if value is None:
+                        del result[field]
+                    else:
+                        result[field] = value
+                    self.refuse_real(events, "completion")
+
+    def test_every_checklist_id_is_answered_exactly_once(self):
+        def duplicate(first, second):
+            def change(report):
+                items = [i for i in report["checklist"] if i["id"] != "coverage-ledger"]
+                base = {"id": "coverage-ledger", "evidence": "Synthetic evidence.", "reason": "Synthetic."}
+                report["checklist"] = items + [dict(base, verdict=first), dict(base, verdict=second)]
+            return change
+        for first, second in (("N/A", "PASS"), ("PASS", "N/A"), ("PASS", "PASS")):
+            with self.subTest(order=(first, second)):
+                self.refuse_real(self.set_real_report(self.bare(), duplicate(first, second)), "exactly once")
+        def drop(report):
+            report["checklist"] = [i for i in report["checklist"] if i["id"] != "blast-radius"]
+        self.refuse_real(self.set_real_report(self.bare(), drop), "exactly once")
 
     # --- UNI-3950 verdict round 1: every admitted record is checked by one schema ---
 
@@ -840,14 +959,14 @@ class B2Controls(unittest.TestCase):
         self.assertIsNone(report)
 
     def test_a_failed_hook_is_refused_whatever_its_exit_code(self):
-        start = {"type": "system", "subtype": "hook_started", "hook_id": "h1", "session_id": SESSION}
-        done = {"type": "system", "subtype": "hook_response", "hook_id": "h1", "session_id": SESSION,
+        start = {"type": "system", "subtype": "hook_started", "hook_id": "h1", "session_id": SESSION, **HOOK_SESSION_START}
+        done = {"type": "system", "subtype": "hook_response", "hook_id": "h1", "session_id": SESSION, **HOOK_SESSION_START,
                 "outcome": "error", "exit_code": 0, "stdout": "", "stderr": "", "output": ""}
         self.reject("hook", events=[start, done, *self.events])
 
     def test_nothing_but_informational_records_follows_the_result(self):
-        start = {"type": "system", "subtype": "hook_started", "hook_id": "late", "session_id": SESSION}
-        done = {"type": "system", "subtype": "hook_response", "hook_id": "late", "session_id": SESSION,
+        start = {"type": "system", "subtype": "hook_started", "hook_id": "late", "session_id": SESSION, **HOOK_SESSION_START}
+        done = {"type": "system", "subtype": "hook_response", "hook_id": "late", "session_id": SESSION, **HOOK_SESSION_START,
                 "outcome": "success", "exit_code": 0, "stdout": "", "stderr": "", "output": ""}
         self.reject("completion", events=[*self.events, start, done])
 

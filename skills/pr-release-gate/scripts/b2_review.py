@@ -69,10 +69,11 @@ def evidence_problem(evidence, base, head):
 # field the schema does not name, a value of the wrong type (False for 0, "false"
 # for false, a missing field read through a default) or a record type that is not
 # listed is no verdict. The field sets are the ones the installed CLI wrote in
-# real runs on Claude Code 2.1.346, 14/12/2026; fields marked _any are named
-# telemetry (usage, timings, inventories) whose content decides nothing. A CLI
-# release that adds a field makes B2 refuse until the field is added here with a
-# test: fail closed, never "accept what we do not know".
+# real runs on Claude Code 2.1.346, 14/12/2026. No field is accepted unread: usage
+# and subagent telemetry have exact schemas whose tool and subagent counters must
+# be zero, and every value that decides the outcome is required, never defaulted.
+# A CLI release that adds or drops such a field makes B2 refuse until it is added
+# here with a test: fail closed, never "accept what we do not know".
 # ---------------------------------------------------------------------------
 
 def _is_str(value):
@@ -99,10 +100,6 @@ def _is_none(value):
     return value is None
 
 
-def _any(value):
-    return True  # named telemetry; the strict decoder already refused non-finite numbers
-
-
 def _eq(*allowed):
     """Exact values with exact types: _eq(0) refuses False, _eq(True) refuses 1 and "true"."""
     return lambda value: any(type(value) is type(a) and value == a for a in allowed)
@@ -110,6 +107,19 @@ def _eq(*allowed):
 
 def _empty_list(value):
     return type(value) is list and value == []
+
+
+def _list_of(check):
+    return lambda value: type(value) is list and all(check(v) for v in value)
+
+
+def _map_of(check):
+    return lambda value: isinstance(value, dict) and all(_is_str(k) and check(v) for k, v in value.items())
+
+
+def _exact(fields):
+    """A nested record whose every field is required."""
+    return lambda value: _record_problem(value, fields, set(fields)) is None
 
 
 def _record_problem(record, fields, required):
@@ -145,6 +155,31 @@ _RATE_INFO = _schema({
 
 _ID = {"session_id": _is_str, "uuid": _is_str, "written_at": _is_str}
 
+# Usage telemetry. A commandless review makes no server tool request and starts no
+# subagent: those counters are required and must be exactly zero.
+_CACHE = _exact({"ephemeral_1h_input_tokens": _is_count, "ephemeral_5m_input_tokens": _is_count})
+_TOKENS = {"cache_creation": _CACHE, "cache_creation_input_tokens": _is_count,
+           "cache_read_input_tokens": _is_count, "input_tokens": _is_count, "output_tokens": _is_count}
+_MESSAGE_USAGE = _exact({**_TOKENS, "inference_geo": _is_str, "service_tier": _is_str, "speed": _is_str})
+_RESULT_USAGE = _exact({
+    **_TOKENS, "inference_geo": _is_str, "service_tier": _is_str, "speed": _is_str,
+    "fallback_credit": _is_none,
+    "iterations": _list_of(_exact({**_TOKENS, "type": _is_str})),
+    "output_tokens_details": _exact({"thinking_tokens": _is_count}),
+    "server_tool_use": _exact({"web_fetch_requests": _eq(0), "web_search_requests": _eq(0)})})
+_MODEL_USAGE = _map_of(_exact({
+    "cacheCreationEphemeral1hInputTokens": _is_count, "cacheCreationEphemeral5mInputTokens": _is_count,
+    "cacheCreationInputTokens": _is_count, "cacheReadInputTokens": _is_count, "canonicalModel": _is_str,
+    "contextWindow": _is_count, "costBasis": _is_str, "costUSD": _is_number, "inputTokens": _is_count,
+    "maxOutputTokens": _is_count, "outputTokens": _is_count, "provider": _is_str,
+    "thinkingTokens": _is_count, "webSearchRequests": _eq(0)}))
+_SUBAGENT_STATS = _exact({
+    "by_type": lambda v: v == {} and isinstance(v, dict), "completed": _eq(0), "failed": _eq(0),
+    "killed": _exact({"parent": _eq(0), "system": _eq(0), "user": _eq(0)}), "max_depth": _eq(0),
+    "refused": _exact({"budget": _eq(0), "concurrency_limit": _eq(0), "depth_limit": _eq(0)}),
+    "requested": _exact({"background": _eq(0), "foreground": _eq(0), "unset": _eq(0)}),
+    "spawned": _eq(0), "spawned_by_subagents": _eq(0), "started_in_background": _eq(0)})
+
 # Content-free records the CLI writes into the stream. Admitted and then set aside,
 # so "the result is the last event" reads the remaining events only (the CLI writes
 # a ui_invalidate after the result). Notifications are not here: the only one ever
@@ -171,18 +206,23 @@ INFORMATIONAL_EVENTS = {
 # is no verdict.
 SAFE_PERMISSION_MODES = ("default", "auto", "plan")
 
-_HOOK = {**_ID, "type": _eq("system"), "hook_id": _is_text, "hook_name": _is_str, "hook_event": _is_str}
+# The lane has no tools, so no tool or permission hook can legitimately run. Only the
+# session hooks observed in real runs are admitted; PreToolUse, PostToolUse,
+# PostToolUseFailure, PermissionRequest and every other event are no verdict.
+COMMANDLESS_HOOK_EVENTS = ("SessionStart", "UserPromptSubmit", "Stop")
+_HOOK = {**_ID, "type": _eq("system"), "hook_id": _is_text, "hook_name": _is_text,
+         "hook_event": _eq(*COMMANDLESS_HOOK_EVENTS)}
+_HOOK_REQUIRED = {"type", "subtype", "session_id", "hook_id", "hook_name", "hook_event"}
 _HOOK_STREAMS = {"stdout": _is_str, "stderr": _is_str, "output": _is_str}
-_HOOK_DECISION = _schema({"behavior": _eq("allow")}, {"behavior"})
-# A hook's JSON answer is admitted only as an explicit approval: no block, no stop,
-# no deny/ask, no unknown key, at progress and completion alike.
-HOOK_OUTPUT = ({"continue": _eq(True), "suppressOutput": _is_bool, "systemMessage": _is_str,
-                "decision": _eq("approve"), "reason": _is_str,
-                "hookSpecificOutput": _schema({
-                    "hookEventName": _is_str, "additionalContext": _is_str,
-                    "permissionDecision": _eq("allow"), "permissionDecisionReason": _is_str,
-                    "decision": _HOOK_DECISION}, set())},
-               set())
+
+
+def _hook_answer(event):
+    """A session hook's JSON answer: an explicit approval and context for its own event only."""
+    return ({"continue": _eq(True), "suppressOutput": _is_bool, "systemMessage": _is_str,
+             "decision": _eq("approve"), "reason": _is_str,
+             "hookSpecificOutput": _schema({"hookEventName": _eq(event), "additionalContext": _is_str},
+                                           {"hookEventName"})},
+            set())
 
 _BLOCK = {"text": _schema({"type": _eq("text"), "text": _is_str}, {"type", "text"}),
           "thinking": _schema({"type": _eq("thinking"), "thinking": _is_str, "signature": _is_str},
@@ -202,29 +242,35 @@ _MESSAGE = _schema({
     "stop_reason": lambda v: v is None or _eq("end_turn")(v),
     "stop_sequence": _is_none, "stop_details": _is_none, "container": _is_none,
     "context_management": _is_none, "diagnostics": _is_none, "input_transformations": _empty_list,
-    "model": _is_str, "usage": _any}, {"id", "type", "role", "content", "stop_reason"})
+    "model": _is_str, "usage": _MESSAGE_USAGE}, {"id", "type", "role", "content", "stop_reason"})
 
 NATIVE_EVENTS = {
     ("system", "hook_started"): (
-        {**_HOOK, "subtype": _eq("hook_started")}, {"type", "subtype", "session_id", "hook_id"}),
+        {**_HOOK, "subtype": _eq("hook_started")}, _HOOK_REQUIRED),
     ("system", "hook_progress"): (
         {**_HOOK, **_HOOK_STREAMS, "subtype": _eq("hook_progress")},
-        {"type", "subtype", "session_id", "hook_id", "stdout", "stderr", "output"}),
+        _HOOK_REQUIRED | set(_HOOK_STREAMS)),
     ("system", "hook_response"): (
         {**_HOOK, **_HOOK_STREAMS, "subtype": _eq("hook_response"), "outcome": _eq("success"),
          "exit_code": _eq(0)},
-        {"type", "subtype", "session_id", "hook_id", "stdout", "stderr", "output", "outcome", "exit_code"}),
+        _HOOK_REQUIRED | set(_HOOK_STREAMS) | {"outcome", "exit_code"}),
     ("system", "init"): (
         {**_ID, "type": _eq("system"), "subtype": _eq("init"),
          "tools": _empty_list, "mcp_servers": _empty_list,
          "permissionMode": _eq(*SAFE_PERMISSION_MODES), "apiKeySource": _eq("none"),
-         **{name: _any for name in (
-             "additional_directories", "agents", "analytics_disabled", "capabilities",
-             "claude_code_version", "cwd", "fast_mode_disabled_reason", "fast_mode_state",
-             "memory_paths", "messaging_socket_path", "model", "original_cwd", "output_style",
-             "per_turn_effort_active", "plugins", "product_feedback_disabled", "sandbox_enabled",
-             "served_by_anthropic", "skills", "slash_commands", "ultrathink_available",
-             "ultrathink_typed_raises", "view_mode")}},
+         # Inventories, typed. Nothing listed here can act: the tool list is empty.
+         "skills": _empty_list, "slash_commands": _empty_list,
+         "agents": _list_of(_is_str), "capabilities": _list_of(_is_str),
+         "additional_directories": _list_of(_is_str), "memory_paths": _map_of(_is_str),
+         "plugins": _list_of(_schema({"name": _is_str, "path": _is_str, "source": _is_str,
+                                      "version": _is_str}, {"name", "path", "source"})),
+         **{name: _is_str for name in ("claude_code_version", "cwd", "fast_mode_disabled_reason",
+                                       "fast_mode_state", "messaging_socket_path", "model",
+                                       "original_cwd", "output_style", "view_mode")},
+         **{name: _is_bool for name in ("analytics_disabled", "per_turn_effort_active",
+                                        "product_feedback_disabled", "sandbox_enabled",
+                                        "served_by_anthropic", "ultrathink_available",
+                                        "ultrathink_typed_raises")}},
         {"type", "subtype", "session_id", "tools", "mcp_servers", "permissionMode", "apiKeySource"}),
     ("assistant", None): (
         {**_ID, "type": _eq("assistant"), "message": _MESSAGE, "parent_tool_use_id": _is_none,
@@ -242,10 +288,12 @@ NATIVE_EVENTS = {
          "credential_expires_at": _is_str, "fast_mode_disabled_reason": _is_str, "fast_mode_state": _is_str,
          "duration_ms": _is_count, "duration_api_ms": _is_count, "first_content_frame_ms": _is_count,
          "time_to_request_ms": _is_count, "ttft_ms": _is_count, "ttft_stream_ms": _is_count,
-         "total_cost_usd": _is_number, "usage": _any, "modelUsage": _any,
-         "model_usage_since_last_result": _any, "subagent_stats": _any},
+         "total_cost_usd": _is_number, "usage": _RESULT_USAGE, "modelUsage": _MODEL_USAGE,
+         "model_usage_since_last_result": _MODEL_USAGE, "subagent_stats": _SUBAGENT_STATS},
+        # Every value that decides the outcome is required: absent is no verdict, never zero.
         {"type", "subtype", "session_id", "is_error", "result", "permission_denials", "stop_reason",
-         "terminal_reason", "api_error_status", "result_index", "num_turns"}),
+         "terminal_reason", "api_error_status", "result_index", "num_turns", "queued_turn_count",
+         "safety_stops", "usage", "modelUsage", "model_usage_since_last_result", "subagent_stats"}),
 }
 
 # How a schema refusal is named, per record kind.
@@ -260,7 +308,7 @@ def _hook_output_problem(event):
     for field in ("stdout", "stderr", "output"):
         value = event[field]
         if value.strip():
-            problem = _record_problem(_json(value), *HOOK_OUTPUT)
+            problem = _record_problem(_json(value), *_hook_answer(event["hook_event"]))
             if problem:
                 return "hook output is not an explicit approval (permission, decision, continue): " + problem
     return None
@@ -271,9 +319,12 @@ def _checklist_problem(report, legacy):
     items = report.get("checklist")
     if type(items) is not list:
         return "checklist missing"
+    # The checklist is read as a whole: every known id exactly once, so two answers for
+    # one item can never be settled by list order.
+    ids = [item.get("id") if isinstance(item, dict) else None for item in items]
+    if sorted(map(str, ids)) != sorted(legacy.CHECKLIST_IDS) or len(set(ids)) != len(ids):
+        return "checklist must answer every known id exactly once"
     for item in items:
-        if not isinstance(item, dict) or item.get("id") not in legacy.CHECKLIST_IDS:
-            return "checklist item id is not an exact known id"
         cid = item["id"]
         allowed = ("PASS", "N/A") if cid in legacy.DESK_CHECKLIST_ITEMS else ("N/A",)
         if "mutants" in item or item.get("verdict") not in allowed or not _is_str(item.get("verdict")):
@@ -319,23 +370,24 @@ def admit(stream, exit_code, evidence, base, head, session, primary, changed):
         # Every record is schema-checked above; below is order and agreement only.
         init, result, assistant = False, None, False
         current_id, current_text = None, None
-        pending = set()
+        pending = {}
         for index, event in enumerate(events):
             kind, sub = event["type"], event.get("subtype")
             if sub in ("hook_started", "hook_progress", "hook_response"):
                 hook = event["hook_id"]
+                identity = (event["hook_event"], event["hook_name"])
                 if sub == "hook_started":
                     if hook in pending:
                         return None, "duplicate hook start"
-                    pending.add(hook)
+                    pending[hook] = identity
                     continue
-                if hook not in pending:
-                    return None, "hook response/progress without start"
+                if pending.get(hook) != identity:
+                    return None, "hook response/progress without a matching start"
                 problem = _hook_output_problem(event)
                 if problem:
                     return None, problem
                 if sub == "hook_response":
-                    pending.remove(hook)
+                    del pending[hook]
             elif sub == "init":
                 if init or assistant:
                     return None, "native init repeated or after assistant output"

@@ -47,6 +47,37 @@ def evidence_problem(evidence, base, head):
     return None
 
 
+# Content-free records the current CLI writes into the stream. Each is admitted by
+# its exact (type, subtype) and only when every field is one listed here, so a
+# record that gains a field (a decision, a tool, an error) stops being one of
+# these and is refused like any other unknown event. Observed in a real run on
+# Claude Code 2.1.x, 14/12/2026 (UNI-3950). Never widen this to "any system event".
+INFORMATIONAL_EVENTS = {
+    ("system", "thinking_tokens"): {"type", "subtype", "session_id", "uuid", "written_at",
+                                    "estimated_tokens", "estimated_tokens_delta"},
+    ("system", "ui_log"): {"type", "subtype", "session_id", "uuid", "written_at", "plugin", "text"},
+    ("system", "ui_invalidate"): {"type", "subtype", "session_id", "uuid", "written_at",
+                                  "event", "prompts_screened"},
+    ("system", "notification"): {"type", "subtype", "session_id", "uuid", "written_at",
+                                 "key", "text", "priority"},
+    ("rate_limit_event", None): {"type", "session_id", "uuid", "written_at", "rate_limit_info"},
+}
+
+
+def _informational_problem(event):
+    """None: not an informational record. "": an admitted one. Else the refusal."""
+    allowed = INFORMATIONAL_EVENTS.get((event.get("type"), event.get("subtype")))
+    if allowed is None:
+        return None
+    if not set(event) <= allowed:
+        return "informational event carries unknown fields"
+    key = event.get("key")
+    if key is not None and (not isinstance(key, str) or "error" in key.lower()):
+        # A notification that reports an error (e.g. "stop-hook-error") is not informational.
+        return "native notification reports an error"
+    return ""
+
+
 def _hook_output_problem(event):
     # Progress can carry output before the completion record. One reader for
     # both stages prevents a later empty success from hiding an earlier denial.
@@ -75,7 +106,17 @@ def admit(stream, exit_code, evidence, base, head, session, primary, changed):
     if problem:
         return None, problem
     try:
-        events = [_json(line) for line in stream.splitlines() if line.strip()]
+        events = []
+        for event in (_json(line) for line in stream.splitlines() if line.strip()):
+            if not isinstance(event, dict) or event.get("session_id") != session:
+                return None, "native event session mismatch"
+            problem = _informational_problem(event)
+            if problem:
+                return None, problem
+            if problem is None:
+                events.append(event)
+        # Admitted informational records are set aside above; every rule below,
+        # including "the result is the last event", reads only the remaining ones.
         init, result, assistant = False, None, False
         pending = set()
         for index, event in enumerate(events):
@@ -172,12 +213,17 @@ def admit(stream, exit_code, evidence, base, head, session, primary, changed):
 
 
 def command(exe, session):
-    # Keep normal settings sources and installed hooks. No permission bypass.
+    # The reviewer loads the candidate's project settings and hooks only. The
+    # account's personal (user) and local settings, with their hooks and plugins,
+    # are not the candidate's and are not loaded: on 14/12/2026 they wrote
+    # non-JSON hook output and a Stop-hook "block" that forced a prose rewrite of a
+    # finished review (UNI-3950). Managed policy settings still apply. No
+    # permission bypass, and hook events are still captured and admitted.
     return [exe, "-p", "--output-format", "stream-json", "--verbose",
             "--include-hook-events", "--session-id", session, "--tools", "",
             "--disallowedTools", "mcp__*", "--strict-mcp-config",
-            "--mcp-config", '{"mcpServers":{}}', "--settings",
-            '{"disableClaudeAiConnectors":true}', "--disable-slash-commands"]
+            "--mcp-config", '{"mcpServers":{}}', "--setting-sources", "project",
+            "--settings", '{"disableClaudeAiConnectors":true}', "--disable-slash-commands"]
 
 
 def _git(root, *args):
@@ -226,7 +272,9 @@ def prepare(root, run_dir, evidence, base, head, brief, session):
               + "\nYou have no tools. Read every supplied file. Return ONE schema2 reviewer-report JSON object as final text. "
               "Do not write files or run commands. Assess the supplied deterministic results; do not claim you executed them. "
               "Keep all checklist items; execution items not personally performed must be N/A with reasons. "
-              "Any refusal means no verdict, never a repaired report.\n")
+              "Any refusal means no verdict, never a repaired report. "
+              "Your final message is parsed with json.loads and nothing else: it must begin with { and end "
+              "with }, with no code fence, no heading and no text before or after the object.\n")
     for name, data in files.items():
         prompt += "\n" + json.dumps({"file": name, "contents": data}) + "\n"
     if len(prompt.encode()) > 2_000_000:

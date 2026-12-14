@@ -26,7 +26,8 @@ including deletions. It refuses unreadable inputs and excess context instead of
 truncating. Binary inputs that cannot be decoded as UTF-8 are unreviewable here.
 
 The candidate's project settings and installed hooks remain in scope: the CLI
-starts in that candidate worktree. No settings sources are suppressed. The
+starts in that candidate worktree. Since UNI-3950 only the project settings
+source loads; the account's user and local settings do not (see below). The
 reviewer gets no built-in tools; strict empty MCP configuration, connector
 disablement and actual empty init inventories are required. Subscription auth is
 checked without changing settings or forwarding API-key environment variables.
@@ -95,3 +96,49 @@ commit. Fresh B5 review and the normal release process remain necessary. Install
 readers are unchanged until human merge and governed installation. The native
 UNI-3696 ledger remains BLOCKED at strategy 3 / attempt 3, with no reset or new
 model invocation. Local test success is neither release nor VERIFIED_SHIPPED.
+
+## UNI-3950 — real Claude Code runs admitted, 14/12/2026
+
+Owner ruling, 14/12/2026. Phill was asked "Build UNI-3950 as Tier 1, and let
+Claude verdicts count once it merges?" and answered "Yes, build it". This is
+Tier 1, and his B5 ruling is that B2 Claude verdicts count as release evidence
+once this fix is merged. The normal receipt, exact-head GitHub checks and his
+merge still apply.
+
+The defect: every real run on the MacBook was refused. A recorded stream
+(14/12/2026, reviewing skills-library #426) held plain-text SessionStart output
+from two personal hooks, a personal Stop hook that returned `{"decision":"block"}`
+and forced a second, prose-wrapped turn, a `notification` reporting that hook
+error, and five content-free record types the driver did not know.
+
+What changed, each with one owner in `b2_review.py`:
+
+- `command()` passes `--setting-sources project`. The reviewer loads the
+  candidate's project settings and hooks, plus managed policy settings, and
+  none of the account's personal user or local settings, hooks or plugins.
+  Hook events are still captured and admitted under the rules above; candidate
+  hooks are not switched off (`--bare`, `--safe-mode` and `--restricted` stay
+  out; `--bare` also refuses subscription login). A live probe on Claude Code
+  2.1.346 in a skills-library worktree showed 25 hook starts and 25 responses
+  without the flag and none with it.
+- `INFORMATIONAL_EVENTS` admits exactly `system/thinking_tokens`,
+  `system/ui_log`, `system/ui_invalidate`, `system/notification` and
+  `rate_limit_event`, each only while every field is one listed for it, in the
+  same session. A notification whose key reports an error is refused. Any other
+  type or subtype is still "refused or unknown native event". Admitted records
+  are set aside before the existing rules run, so "the result is the last
+  event" reads the remaining events only (the CLI writes a `ui_invalidate`
+  after the result).
+- The prompt tells the reviewer its final message is parsed with `json.loads`
+  alone. The parser is unchanged: a fenced or prose-wrapped report is still no
+  verdict. `--json-schema` was rejected because it adds a `StructuredOutput`
+  tool, which the empty-tool rule correctly refuses.
+
+Controls: `tests/test_b2_review.py` replays the real stream from
+`tests/fixtures/b2_real_stream_20261214.jsonl` (hook records and everything the
+Stop hook caused removed, free text redacted for a public repository) and
+admits it once the report is bare JSON; the same stream as recorded (fenced)
+is refused. Unknown types, extra fields, another session, an error
+notification, a hook `block`, plain-text hook output and a prose result are
+each refused. Nine deliberate weakenings of the driver each turned a named
+test red.

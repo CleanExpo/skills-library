@@ -227,6 +227,7 @@ class B2Controls(unittest.TestCase):
         capture.mkdir()
         changed, prompt = b2.prepare(repo, capture, evidence, base, head, "brief", SESSION)
         self.assertEqual(sorted(changed), ["deleted.py", "one.py"])
+        self.assertIn("no code fence", prompt)
         manifest = json.loads((capture / "inputs.json").read_text())
         sources = {(s["path"], s["revision"]): (capture / s["file"]).read_bytes()
                    for s in manifest["facts"]["sources"]}
@@ -317,14 +318,147 @@ class B2Controls(unittest.TestCase):
         self.events[-1]["result"] = json.dumps(self.report)
         self.reject("coverage")
 
-    def test_command_has_no_tools_or_hook_suppression(self):
+    def test_command_has_no_tools_and_no_personal_settings(self):
         argv = b2.command("synthetic-executable", SESSION)
         self.assertEqual(argv[argv.index("--tools") + 1], "")
         self.assertIn("--strict-mcp-config", argv)
+        self.assertIn("--include-hook-events", argv)
         self.assertNotIn("Bash", argv)
-        for forbidden in ["--setting-sources", "--restricted", "--dangerously-skip-permissions"]:
+        # Only the candidate's project settings load: the account's user and local
+        # settings (and their hooks and plugins) never reach the reviewer (UNI-3950).
+        self.assertEqual(argv.count("--setting-sources"), 1)
+        self.assertEqual(argv[argv.index("--setting-sources") + 1], "project")
+        # Candidate hooks are not switched off, and nothing bypasses permissions.
+        for forbidden in ["--restricted", "--dangerously-skip-permissions", "--bare", "--safe-mode",
+                          "--json-schema"]:
             self.assertNotIn(forbidden, argv)
+        settings = json.loads(argv[argv.index("--settings") + 1])
+        self.assertEqual(settings, {"disableClaudeAiConnectors": True})
         self.assertEqual(json.loads(argv[argv.index("--mcp-config") + 1]), {"mcpServers": {}})
+
+    # --- UNI-3950: a real Claude Code stream, recorded 14/12/2026 -----------------
+    # tests/fixtures/b2_real_stream_20261214.jsonl is that run with every hook record
+    # and everything the user Stop hook caused removed (its feedback message, its
+    # notification and the second turn it forced). Every other event is kept in order
+    # with its exact type, subtype and fields; thinking text, the plugin log line and
+    # init fields admission does not read are redacted for a public repository. The
+    # result carries the reviewer's own first-turn text, which arrived in a fence.
+    REAL = Path(__file__).resolve().parent / "fixtures" / "b2_real_stream_20261214.jsonl"
+    REAL_BASE = "1e4874d59a9c00a93365258ac00fe4510482248b"
+    REAL_HEAD = "f3c900b37ed8e9f36db4909bcc711c81dfbb86d2"
+    REAL_CHANGED = ["scripts/test-manifest.txt", "skills/pr-release-gate/scripts/independent_review.py",
+                    "skills/pr-release-gate/tests/test_review_no_report.py", "skills/shared-knowledge/SKILL.md",
+                    "skills/shared-knowledge/scripts/sot_hook.py", "skills/shared-knowledge/tests/test_sot.py"]
+    FENCE_OPEN, FENCE_CLOSE = "```json\n", "\n```"
+
+    def real_events(self):
+        return [json.loads(line) for line in self.REAL.read_text().splitlines()]
+
+    def admit_real(self, events):
+        evidence = copy.deepcopy(self.evidence)
+        evidence.update(base_sha=self.REAL_BASE, head_sha=self.REAL_HEAD)
+        session = events[0]["session_id"]
+        stream = "\n".join(json.dumps(e) for e in events)
+        # Freshness has its own controls; this replay is older than the review window.
+        with patch.object(legacy, "_reviewed_at_problem", return_value="") as fresh:
+            report, why = b2.admit(stream, 0, evidence, self.REAL_BASE, self.REAL_HEAD,
+                                   session, "codex", self.REAL_CHANGED)
+        return report, why, fresh
+
+    def unfenced(self, events):
+        events = copy.deepcopy(events)
+        text = events[-2]["result"] if events[-1]["type"] != "result" else events[-1]["result"]
+        self.assertTrue(text.startswith(self.FENCE_OPEN) and text.endswith(self.FENCE_CLOSE))
+        bare = text[len(self.FENCE_OPEN):-len(self.FENCE_CLOSE)]
+        for event in events:
+            if event["type"] == "result":
+                event["result"] = bare
+        return events
+
+    def test_real_stream_without_personal_hooks_is_admitted(self):
+        events = self.unfenced(self.real_events())
+        kinds = {(e["type"], e.get("subtype")) for e in events}
+        for kind in [("system", "thinking_tokens"), ("system", "ui_log"),
+                     ("system", "ui_invalidate"), ("rate_limit_event", None)]:
+            self.assertIn(kind, kinds, "fixture lost a real informational event")
+        self.assertNotEqual(events[-1]["type"], "result", "fixture lost the trailing ui_invalidate")
+        report, why, fresh = self.admit_real(events)
+        self.assertIsNotNone(report, why)
+        self.assertEqual(report["verdict"], "PASS")
+        self.assertEqual(report["head_sha"], self.REAL_HEAD)
+        fresh.assert_called_once()
+
+    def test_real_notification_event_is_informational_unless_it_reports_an_error(self):
+        events = self.unfenced(self.real_events())
+        note = {"type": "system", "subtype": "notification", "key": "turn-complete", "text": "done",
+                "priority": "low", "session_id": events[0]["session_id"], "uuid": "n1",
+                "written_at": "2026-12-14T08:05:45.176Z"}
+        report, why, _ = self.admit_real([*events[:3], note, *events[3:]])
+        self.assertIsNotNone(report, why)
+        note["key"] = "stop-hook-error"  # line 86 of the real stream
+        report, why, _ = self.admit_real([*events[:3], note, *events[3:]])
+        self.assertIsNone(report, "B2 admitted a notification that reports a hook error")
+        self.assertIn("error", why)
+
+    def test_real_fenced_result_is_still_refused(self):
+        report, why, _ = self.admit_real(self.real_events())
+        self.assertIsNone(report, "B2 parsed a fenced report")
+        self.assertIn("unreadable", why)
+
+    def test_prose_result_is_still_refused(self):
+        events = self.unfenced(self.real_events())
+        for event in events:
+            if event["type"] == "result":
+                event["result"] = "Here is the report again.\n\n" + event["result"]
+        report, why, _ = self.admit_real(events)
+        self.assertIsNone(report, "B2 parsed a report wrapped in prose")
+
+    def test_unknown_event_types_are_still_refused(self):
+        events = self.unfenced(self.real_events())
+        session = events[0]["session_id"]
+        for unknown in [{"type": "system", "subtype": "future_record", "session_id": session},
+                        {"type": "system", "session_id": session},
+                        {"type": "rate_limit_event", "subtype": "x", "session_id": session},
+                        {"type": "user", "session_id": session,
+                         "message": {"role": "user", "content": [{"type": "text", "text": "Stop hook feedback"}]}}]:
+            with self.subTest(unknown=unknown):
+                report, why, _ = self.admit_real([*events[:2], unknown, *events[2:]])
+                self.assertIsNone(report, "B2 admitted an unknown event")
+                self.assertIn("unknown", why)
+
+    def test_informational_event_with_an_extra_field_is_refused(self):
+        events = self.unfenced(self.real_events())
+        for index, event in enumerate(events):
+            if (event["type"], event.get("subtype")) in b2.INFORMATIONAL_EVENTS:
+                for extra in ({"decision": "block"}, {"tool_use": {"name": "Bash"}}):
+                    with self.subTest(index=index, extra=extra):
+                        changed = copy.deepcopy(events)
+                        changed[index].update(extra)
+                        report, why, _ = self.admit_real(changed)
+                        self.assertIsNone(report, "B2 admitted an informational event carrying " + str(extra))
+                        self.assertIn("unknown fields", why)
+
+    def test_informational_event_from_another_session_is_refused(self):
+        events = self.unfenced(self.real_events())
+        index = next(i for i, e in enumerate(events) if e.get("subtype") == "thinking_tokens")
+        events[index]["session_id"] = "other-session"
+        report, why, _ = self.admit_real(events)
+        self.assertIsNone(report)
+        self.assertIn("session", why)
+
+    def test_real_hook_outputs_are_still_refused(self):
+        # Lines 14 and 83 of the real stream: plain-text SessionStart output and a
+        # Stop hook "block". Either one, from any hook that does run, is no verdict.
+        events = self.unfenced(self.real_events())
+        session = events[0]["session_id"]
+        for stdout in ["TRD session gate: plain text, not JSON\n",
+                       json.dumps({"decision": "block", "reason": "Claim verifier (05)"})]:
+            with self.subTest(stdout=stdout[:30]):
+                start = {"type": "system", "subtype": "hook_started", "hook_id": "h1", "session_id": session}
+                done = {"type": "system", "subtype": "hook_response", "hook_id": "h1", "session_id": session,
+                        "outcome": "success", "exit_code": 0, "stdout": stdout, "stderr": "", "output": stdout}
+                report, why, _ = self.admit_real([start, done, *events])
+                self.assertIsNone(report, "B2 admitted a hook refusal or unreadable hook output")
 
     def test_lane_is_registered_subscription_only_and_explicit(self):
         row = lane_registry.lane("claude")

@@ -107,6 +107,14 @@ class FileLockTest(unittest.TestCase):
         finally:
             os.close(fd)
 
+    def test_an_error_that_is_not_contention_is_raised_not_reported_busy(self):
+        # A closed descriptor is a fault, not "another holder". Reporting it as busy would
+        # make callers wait and retry, then say the claim is taken, hiding the real fault.
+        fd = os.open(self.path, os.O_RDWR)
+        os.close(fd)
+        with self.assertRaises(OSError):
+            file_lock.try_lock(fd)
+
     def test_lock_waits_until_the_holder_goes(self):
         p = self._holder()
         with open(self.path, "a+") as f:

@@ -219,13 +219,59 @@ GIT_TARGET_OVERRIDE = re.compile(
 )
 
 
+class GitCommandError(RuntimeError):
+    """A git command exited non-zero. The message names the command, the exit code and git's own
+    words; an empty stderr is said to be empty, because `git merge-base` exits 1 with nothing to
+    say when two commits share no history (RA-7257: the refusal was just "git command failed")."""
+
+    def __init__(self, args: tuple[str, ...], returncode: int, stderr: str):
+        self.git_args, self.returncode, self.stderr = args, returncode, stderr
+        shown = re.sub(r"://[^/@\s]+@", "://***@", " ".join(args))
+        if len(shown) > 200:
+            shown = shown[:200] + "..."
+        super().__init__(f"git {shown} failed with exit {returncode}: "
+                         f"{stderr or 'git printed nothing on stderr'}")
+
+
 def run_git(*args: str, cwd: Path | None = None) -> str:
     result = subprocess.run(
         ["git", *args], cwd=cwd, text=True, capture_output=True, check=False
     )
     if result.returncode:
-        raise RuntimeError(result.stderr.strip() or "git command failed")
+        raise GitCommandError(args, result.returncode, result.stderr.strip())
     return result.stdout.strip()
+
+
+class MergeBaseUnavailable(RuntimeError):
+    """`git merge-base` found no common ancestor of two commits the gate needs to compare."""
+
+
+def merge_base(root: Path, first: str, second: str) -> str:
+    """The one place the gate asks for a merge-base, so every caller refuses with the same words.
+
+    Exit 1 with no stderr means "no common ancestor". Usually that is a shallow clone (the
+    actions/checkout default): the commits that join the two sides were never fetched. Any other
+    failure (a missing object, a bad ref) is git's own message and passes through unchanged."""
+    try:
+        return run_git("merge-base", first, second, cwd=root)
+    except GitCommandError as exc:
+        if exc.returncode != 1 or exc.stderr:
+            raise
+        try:
+            shallow = run_git("rev-parse", "--is-shallow-repository", cwd=root) == "true"
+        except RuntimeError:
+            shallow = None
+        cause = {
+            True: "this is a shallow clone, so the history that joins them was not fetched. "
+                  "Set fetch-depth: 0 on actions/checkout (or run git fetch --unshallow) and "
+                  "run again",
+            False: "this is not a shallow clone, so the two histories are unrelated",
+            None: "this is usually a shallow clone: set fetch-depth: 0 on actions/checkout or "
+                  "run git fetch --unshallow",
+        }[shallow]
+        raise MergeBaseUnavailable(
+            f"merge-base could not be computed: git merge-base {first} {second} found no "
+            f"common ancestor; {cause}") from exc
 
 
 def repo_state(cwd: Path | None = None) -> tuple[Path, str, str]:
@@ -289,10 +335,46 @@ def tree_entry(root: Path, ref: str, path: str) -> str:
     return run_git("ls-tree", ref, "--", path, cwd=root)
 
 
+def delta_paths(root: Path, base: str, head: str) -> tuple[str, list[str], list[str]]:
+    """(merge-base, paths changed since it, the ones whose final blob differs from `base`)."""
+    mb = merge_base(root, base, head)
+    changed = run_git("diff", "--name-only", mb, head, cwd=root).splitlines()
+    return mb, changed, [p for p in changed if tree_entry(root, base, p) != tree_entry(root, head, p)]
+
+
 def has_content_delta(root: Path, base: str, head: str) -> bool:
-    merge_base = run_git("merge-base", base, head, cwd=root)
-    changed = run_git("diff", "--name-only", merge_base, head, cwd=root).splitlines()
-    return any(tree_entry(root, base, path) != tree_entry(root, head, path) for path in changed)
+    return bool(delta_paths(root, base, head)[2])
+
+
+def worktree_problem(root: Path, base: str, head: str) -> str | None:
+    """Why the tree cannot be released, or None. The one owner of "clean, with a real delta".
+
+    The two conditions are judged separately and only the ones that hold are reported, each with
+    its evidence (RA-7257: one message asserted both, "dirty worktree or empty effective content
+    delta", and so named neither). A merge-base that cannot be computed is reported as that, never
+    as an empty delta."""
+    problems = []
+    if not clean(root):
+        lines = [line.strip() for line in run_git("status", "--porcelain", cwd=root).splitlines()]
+        if lines:
+            more = f"; and {len(lines) - 10} more" if len(lines) > 10 else ""
+            problems.append(f"dirty worktree: {len(lines)} uncommitted path(s) "
+                            f"({'; '.join(lines[:10])}{more}); commit or remove them and run again")
+        else:
+            problems.append("dirty worktree (git status lists no paths); run again")
+    try:
+        has_delta = has_content_delta(root, base, head)
+    except MergeBaseUnavailable as exc:
+        problems.append(str(exc))
+        has_delta = True
+    if not has_delta:
+        mb, changed, _ = delta_paths(root, base, head)
+        seen = (f"{len(changed)} path(s) changed since the merge-base {mb[:12]} and every one "
+                f"already matches {base[:12]}" if changed
+                else f"no paths changed since the merge-base {mb[:12]}")
+        problems.append(f"no effective content delta: head {head[:12]} adds nothing to "
+                        f"{base[:12]} ({seen})")
+    return "; and ".join(problems) or None
 
 
 def is_release_command(command: str) -> bool:
@@ -2337,8 +2419,7 @@ def changed_files(root: Path, base: str, head: str) -> set[str]:
     Computed here rather than read from the report: a ledger the report also
     supplies its own denominator for is the seven-dimensions bug again.
     """
-    merge_base = run_git("merge-base", base, head, cwd=root)
-    return {p for p in run_git("diff", "--name-only", merge_base, head,
+    return {p for p in run_git("diff", "--name-only", merge_base(root, base, head), head,
                                cwd=root).splitlines() if p.strip()}
 
 
@@ -2603,8 +2684,8 @@ def check_engineering_requirements(root: Path, base: str, head: str) -> None:
     Scoped to the branch diff on purpose: new specs only, no retro-fit of the existing estate.
     Inert on repos with no spec, and on branches that did not touch one.
     """
-    merge_base = run_git("merge-base", base, head, cwd=root)
-    changed = run_git("diff", "--name-only", merge_base, head, cwd=root).splitlines()
+    changed = run_git("diff", "--name-only", merge_base(root, base, head), head,
+                      cwd=root).splitlines()
     specs = [path for path in changed if Path(path).name == "spec.md" and (root / path).exists()]
     if not specs:
         return
@@ -4309,8 +4390,9 @@ def issue_preflight(args: argparse.Namespace) -> dict:
     if expected and branch != expected:
         raise ValueError(f"this worktree is on branch {branch!r} but --expect-branch is "
                          f"{expected!r}; switch to {expected!r} and run again")
-    if not clean(root) or not has_content_delta(root, base, head):
-        raise ValueError("dirty worktree or no effective candidate content")
+    problem = worktree_problem(root, base, head)
+    if problem:
+        raise ValueError(problem)
     ensure_branch_not_reused(root)
     check_engineering_requirements(root, base, head)
     review_path = Path(args.review_report).expanduser().resolve()
@@ -4696,8 +4778,9 @@ def verify_receipt(root: Path | None = None, rerun_tests: bool = True,
     load_review(review_path, receipt["primary_agent"], review_base, review_head, root)
     check_ci_mirror(receipt, review_head)
     check_engineering_requirements(root, base, head)
-    if not clean(root) or not has_content_delta(root, base, head):
-        raise ValueError("dirty worktree or empty effective content delta")
+    problem = worktree_problem(root, base, head)
+    if problem:
+        raise ValueError(problem)
     check_recorded_tests(receipt.get("tests"))
     if rerun_tests and rerun_needed(root, base, head, receipt, published):
         ensure_node(root)

@@ -239,7 +239,7 @@ report (warnings, checklist evidence and reasons, attack-list answers) replaced
 with short synthetic text). It keeps the event order and types, the report keys,
 verdict, SHAs, coverage list and checklist ids and verdicts, and the code fence.
 It is admitted once the report is bare JSON. The same stream as recorded (fenced) is refused, and each
-rule above has a refusal test that failed on the head before it. 78 deliberate
+rule above has a refusal test that failed on the head before it. 79 deliberate
 weakenings of the driver each import cleanly and turn a named test red. A live run with this
 driver on a throwaway Codex-made commit admitted a real PASS; an earlier one
 admitted a real FAIL.
@@ -259,3 +259,10 @@ findings were fixed anyway, each with a test that failed on 42796d8f:
   the private second name afterwards no longer returns "no verdict" while a
   PASS sits unstamped at the output; the lane returns the published report so
   the runner stamps and records it.
+
+The live run on that head then exposed a third gap: a real review refused as
+"reviewed_at is in the future". The reviewer has no clock, so it dated the
+review from the local calendar day (15/12, AEST) as midnight UTC, 4 h 40 min
+ahead. The driver now puts the run's start instant, in UTC from the machine
+clock, into the run facts and tells the reviewer to copy it exactly; the
+future-time refusal stays as the check.

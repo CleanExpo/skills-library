@@ -1315,6 +1315,25 @@ class B2Controls(unittest.TestCase):
         self.assertEqual(json.loads(private.read_text()), self.report)
         self.assertFalse(output.samefile(private))
 
+    def test_the_driver_gives_the_reviewer_its_clock(self):
+        # Live run 15/12/2026 05:20 AEST: the reviewer, with no clock, wrote
+        # reviewed_at 2026-12-15T00:00:00+00:00 from the local date, 4h40m ahead of
+        # UTC, and the future-time rule refused a real review.
+        repo, base, head = self.fixture()
+        evidence = copy.deepcopy(self.evidence)
+        evidence.update(base_sha=base, head_sha=head)
+        capture = self.root / "clock"
+        capture.mkdir()
+        before = datetime.now(timezone.utc)
+        _, prompt = b2.prepare(repo, capture, evidence, base, head, "brief", SESSION)
+        after = datetime.now(timezone.utc)
+        facts = json.loads((capture / "inputs.json").read_text())["facts"]
+        given = datetime.fromisoformat(facts["reviewed_at"])
+        self.assertTrue(before <= given <= after, given)
+        self.assertEqual(given.utcoffset().total_seconds(), 0)
+        self.assertIn(json.dumps(facts), prompt)
+        self.assertIn("set reviewed_at to the run facts' reviewed_at exactly", prompt)
+
     def test_lane_is_registered_subscription_only_and_explicit(self):
         row = lane_registry.lane("claude")
         self.assertIsNotNone(row, "B2 Claude lane not registered")

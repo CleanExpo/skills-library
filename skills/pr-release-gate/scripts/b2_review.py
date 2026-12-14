@@ -610,7 +610,10 @@ def prepare(root, run_dir, evidence, base, head, brief, session):
             raise ValueError("captured deterministic evidence changed")
         files[f"test-{index}.txt"] = captured.decode("utf-8")
     facts = {"base_sha": base, "head_sha": head, "reviewer_agent": "claude", "implementation_agent": "codex",
-             "reviewer_session_id": session, "changed": changed, "sources": source_map, "test_results": evidence}
+             "reviewer_session_id": session, "changed": changed, "sources": source_map, "test_results": evidence,
+             # The reviewer has no clock: left to itself it dates the review from the
+             # local calendar day, hours away from UTC. The driver supplies the instant.
+             "reviewed_at": datetime.now(timezone.utc).isoformat()}
     manifest = {"facts": facts, "files": []}
     for name, data in files.items():
         (run_dir / name).write_bytes(data.encode("utf-8"))
@@ -621,6 +624,7 @@ def prepare(root, run_dir, evidence, base, head, brief, session):
               "Do not write files or run commands. Assess the supplied deterministic results; do not claim you executed them. "
               "Keep all checklist items; execution items not personally performed must be N/A with reasons. "
               "Any refusal means no verdict, never a repaired report. "
+              "You have no clock: set reviewed_at to the run facts' reviewed_at exactly. "
               "Your final message is parsed with json.loads and nothing else: it must begin with { and end "
               "with }, with no code fence, no heading and no text before or after the object.\n")
     for name, data in files.items():

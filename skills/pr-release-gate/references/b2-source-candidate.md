@@ -1,5 +1,9 @@
 # UNI-3696 B2 source candidate — 03/12/2026
 
+## Contents
+- [Receipt readers — owner-authorised source correction, 03/12/2026](#receipt-readers--owner-authorised-source-correction-03122026)
+- [UNI-3950 — real Claude Code runs admitted, 14/12/2026](#uni-3950--real-claude-code-runs-admitted-14122026)
+
 Tier 1: this changes admission to an independent release review. Owner B2 permits a
 commandless reviewer from a different vendor, with code supplying complete files
 and deterministic test results. Any actual refusal means no verdict. This source

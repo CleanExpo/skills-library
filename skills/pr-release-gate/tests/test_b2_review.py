@@ -368,10 +368,11 @@ class B2Controls(unittest.TestCase):
         return [json.loads(line) for line in self.REAL.read_text().splitlines()]
 
     def admit_real(self, events):
+        return self.admit_stream("\n".join(json.dumps(e) for e in events), events[0]["session_id"])
+
+    def admit_stream(self, stream, session):
         evidence = copy.deepcopy(self.evidence)
         evidence.update(base_sha=self.REAL_BASE, head_sha=self.REAL_HEAD)
-        session = events[0]["session_id"]
-        stream = "\n".join(json.dumps(e) for e in events)
         # Freshness has its own controls; this replay is older than the review window.
         with patch.object(legacy, "_reviewed_at_problem", return_value="") as fresh:
             report, why = b2.admit(stream, 0, evidence, self.REAL_BASE, self.REAL_HEAD,
@@ -447,14 +448,23 @@ class B2Controls(unittest.TestCase):
                 text = result["result"][:-1].rstrip() + ', "measurement": ' + constant + "}"
                 result["result"] = self.final_text_block(events)["text"] = text
                 self.refuse_real(events, "unreadable")
-                events = self.bare()
-                line = json.dumps(events[1])[:-1] + ', "estimate": ' + constant + "}"
-                stream = "\n".join([json.dumps(events[0]), line, *map(json.dumps, events[2:])])
-                report, why = b2.admit(stream, 0, {**self.evidence, "base_sha": self.REAL_BASE,
-                                                   "head_sha": self.REAL_HEAD},
-                                       self.REAL_BASE, self.REAL_HEAD, events[0]["session_id"],
-                                       "codex", self.REAL_CHANGED)
-                self.assertIsNone(report, "B2 decoded a non-standard constant in an event")
+        # In an event: the same numeric field, finite (admitted) and non-standard (refused).
+        events = self.bare()
+        rate = self.index_of(events, "rate_limit_event")
+        def with_utilization(literal):
+            lines = [json.dumps(e) for e in events]
+            assert lines[rate].count('"utilization": 0.8,') == 2
+            lines[rate] = lines[rate].replace('"utilization": 0.8,', '"utilization": ' + literal + ",", 1)
+            return "\n".join(lines)
+        for literal, admitted in (("0.5", True), ("NaN", False), ("Infinity", False),
+                                  ("-Infinity", False), ("1e400", False)):
+            with self.subTest(event_literal=literal):
+                report, why, _ = self.admit_stream(with_utilization(literal), events[0]["session_id"])
+                if admitted:
+                    self.assertIsNotNone(report, why)
+                else:
+                    self.assertIsNone(report, "B2 decoded a non-standard number in an event")
+                    self.assertIn("unreadable", why)
 
     def test_deep_nesting_is_a_refusal_not_a_crash(self):
         events = self.bare()
@@ -752,26 +762,82 @@ class B2Controls(unittest.TestCase):
                 result["result"] = self.final_text_block(events)["text"] = text
                 self.refuse_real(events, "unreadable")
 
-    def test_written_report_is_strict_json(self):
-        # The driver serialises with allow_nan=False before the output file exists.
-        output = self.root / "strict.json"
-        manifest = self.root / "evidence.json"
+    def run_with_report(self, output, report, admit_side_effect=None):
+        """Drive run() to the point where it writes `report`; process cleanup is mocked."""
+        manifest = self.root / ("evidence-" + output.name)
         manifest.write_text(json.dumps(self.evidence))
         proc = Mock(pid=123, returncode=0)
         def spawn(*args, **kwargs):
             kwargs["stdout"].write("\n".join(json.dumps(e) for e in self.events).encode())
             return proc
-        poisoned = dict(self.report, measurement=float("inf"))
+        admit = Mock(return_value=(report, "synthetic"), side_effect=admit_side_effect)
         with patch("shutil.which", return_value="synthetic-cli"), \
              patch.object(b2, "prepare", return_value=(["one.py"], "prompt")), \
-             patch.object(b2, "_identity"), patch.object(b2.uuid, "uuid4", return_value=Mock(hex="fixture2", __str__=Mock(return_value=SESSION))), \
+             patch.object(b2, "_identity"), \
              patch.object(b2.subprocess, "run", return_value=Mock(returncode=0, stdout='{"authMethod":"claude.ai"}')), \
              patch.object(b2.subprocess, "Popen", side_effect=spawn), \
-             patch.object(b2, "admit", return_value=(poisoned, "synthetic")), \
-             patch.object(b2.os, "killpg", side_effect=ProcessLookupError):
+             patch.object(b2, "admit", admit), \
+             patch.object(b2, "cleanup", return_value=True):
             ok, why = b2.run("brief", self.root, output, BASE, HEAD, manifest, "codex")
-        self.assertFalse(ok, "B2 wrote a non-standard JSON report")
-        self.assertFalse(output.exists(), "B2 left a partial report behind")
+        self.assertEqual(admit.call_count, 1, "run() stopped before admission: " + why)
+        return ok, why
+
+    def test_written_report_is_strict_json(self):
+        finite = self.root / "finite.json"
+        ok, why = self.run_with_report(finite, dict(self.report, measurement=0.5))
+        self.assertTrue(ok, why)
+        self.assertEqual(json.loads(finite.read_text()), dict(self.report, measurement=0.5))
+        for value in (float("inf"), float("-inf"), float("nan")):
+            with self.subTest(value=value):
+                output = self.root / ("strict-" + str(value) + ".json")
+                ok, why = self.run_with_report(output, dict(self.report, measurement=value))
+                self.assertFalse(ok, "B2 wrote a non-standard JSON report")
+                self.assertEqual(why, "B2 no verdict: ValueError")
+                self.assertFalse(output.exists(), "B2 left a partial report behind")
+
+    def test_a_failed_report_write_leaves_nothing_and_replaces_nothing(self):
+        output = self.root / "partial.json"
+        real_open = Path.open
+        def failing_open(path, *args, **kwargs):
+            handle = real_open(path, *args, **kwargs)
+            if path.name == "report.json":
+                write = handle.write
+                def partial(data):
+                    write(data[:20])
+                    raise OSError(28, "No space left on device")
+                handle.write = partial
+            return handle
+        with patch.object(Path, "open", failing_open):
+            ok, why = self.run_with_report(output, self.report)
+        self.assertFalse(ok)
+        self.assertEqual(why, "B2 no verdict: OSError")
+        self.assertFalse(output.exists(), "B2 left a partial report at the output path")
+        # A destination that appears while the reviewer runs is never replaced.
+        raced = self.root / "raced.json"
+        def appear(*args):
+            raced.write_text("someone else's file")
+            return self.report, "synthetic"
+        ok, why = self.run_with_report(raced, None, admit_side_effect=appear)
+        self.assertFalse(ok)
+        self.assertEqual(raced.read_text(), "someone else's file")
+
+    def test_records_are_framed_on_line_feeds_only(self):
+        for separator in ("\u2028", "\u2029", "\u0085"):
+            with self.subTest(separator=hex(ord(separator))):
+                events = self.bare()
+                log = self.index_of(events, "system", "ui_log")
+                events[log]["text"] = "render" + separator + "complete"
+                stream = "\n".join(json.dumps(e, ensure_ascii=False) for e in events)
+                report, why, _ = self.admit_stream(stream, events[0]["session_id"])
+                self.assertIsNotNone(report, why)
+        events = self.bare()
+        stream = "\r\n".join(json.dumps(e) for e in events)
+        report, why, _ = self.admit_stream(stream, events[0]["session_id"])
+        self.assertIsNotNone(report, why)
+        # A real line break still ends a record: half a record is no verdict.
+        broken = "\n".join(json.dumps(e) for e in events).replace('"text": "', '"text": "\n', 1)
+        report, why, _ = self.admit_stream(broken, events[0]["session_id"])
+        self.assertIsNone(report)
 
     def test_a_failed_hook_is_refused_whatever_its_exit_code(self):
         start = {"type": "system", "subtype": "hook_started", "hook_id": "h1", "session_id": SESSION}

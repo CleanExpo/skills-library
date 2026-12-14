@@ -298,7 +298,9 @@ def admit(stream, exit_code, evidence, base, head, session, primary, changed):
         return None, problem
     try:
         events = []
-        for event in (_json(line) for line in stream.splitlines() if line.strip()):
+        # JSON Lines are framed on LF alone (a CR before it is JSON whitespace). str.splitlines
+        # would also break on U+2028, U+2029 or U+0085 inside a JSON string, splitting a record.
+        for event in (_json(line) for line in stream.split("\n") if line.strip()):
             if not isinstance(event, dict) or event.get("session_id") != session:
                 return None, "native event session mismatch"
             key = (event.get("type"), event.get("subtype"))
@@ -525,10 +527,14 @@ def run(brief, root, out, base, head, evidence_path, primary):
         if report is None:
             return False, why
         # The driver writes only the actual reviewer-authored object, never edits a verdict.
-        # Serialised strictly before the file exists, so a failure leaves no partial report.
+        # Serialised strictly, written and closed in the private run folder, then published
+        # with a hard link, which refuses an existing destination. A failed serialise, write
+        # or close leaves nothing at the output path, and nothing there is ever replaced.
         data = json.dumps(report, indent=2, allow_nan=False)
-        with out.open("x") as target:
+        staged = run_dir / "report.json"
+        with staged.open("x") as target:
             target.write(data)
+        os.link(staged, out)
         return True, why
     except (ValueError, TypeError, AttributeError, OSError, RecursionError, subprocess.TimeoutExpired) as exc:
         return False, "B2 no verdict: " + type(exc).__name__

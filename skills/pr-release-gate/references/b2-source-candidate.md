@@ -177,13 +177,21 @@ values it knew about. It is now an allow-list:
 - The checklist of a commandless reviewer must use exact ids and verdicts: desk
   items `PASS` or `N/A`, every execution item `N/A`, no `mutants`, evidence and
   reasons as real text.
+- Records are framed on line feeds only. `str.splitlines` also breaks on U+2028,
+  U+2029 and U+0085, which are legal inside a JSON string, and split one record
+  in two. The report is written and closed in the private run folder and then
+  published with a hard link, which refuses an existing destination. A failed
+  write leaves nothing at the output path, and nothing there is ever replaced.
 
 Controls: `tests/test_b2_review.py` replays the real stream from
 `tests/fixtures/b2_real_stream_20261214.jsonl` (hook records and everything the
 Stop hook caused removed; identifiers, usage and rate-limit numbers made
-synthetic; free text redacted for a public repository) and admits it once the
-report is bare JSON. The same stream as recorded (fenced) is refused, and each
-rule above has a refusal test that failed on the head before it. 38 deliberate
+synthetic; thinking, the plugin log line and every narrative string in the
+report (warnings, checklist evidence and reasons, attack-list answers) replaced
+with short synthetic text). It keeps the event order and types, the report keys,
+verdict, SHAs, coverage list and checklist ids and verdicts, and the code fence.
+It is admitted once the report is bare JSON. The same stream as recorded (fenced) is refused, and each
+rule above has a refusal test that failed on the head before it. 41 deliberate
 weakenings of the driver each turned a named test red. A live run with this
 driver on a throwaway Codex-made commit admitted a real PASS; an earlier one
 admitted a real FAIL.

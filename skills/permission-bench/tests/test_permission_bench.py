@@ -265,6 +265,24 @@ code, rows = run_raw(json.dumps([open_neg2]), cwd=under, env_home=under)
 check("isolation: a parent's ask rule above the home does not decide the case",
       (rows[-1]["outcome"], code), ("NOT_BLOCKED_BY_HOOK_OR_RULE", 1))
 
+# --- an unreadable policy file never turns a negative control into "open", and a selector or case
+# --- field that selects or breaks nothing is refused
+
+(crash_home / ".claude/settings.json").write_text("{bad-json")
+code, rows = run_raw(json.dumps([probe]), cwd=crash_home, env_home=crash_home)
+case_rows = [r for r in rows if r.get("kind") == "case"]    # the parse_errors row is written after them
+check("unreadable policy: a negative control is UNPROVEN, not open", (case_rows[-1]["outcome"], code), ("UNPROVEN", 3))
+(crash_home / ".claude/settings.json").write_text("{}")
+code, rows = run_raw(json.dumps([probe]), cwd=crash_home, env_home=crash_home)
+check("control: the same case with readable settings is open", (rows[-1]["outcome"], code),
+      ("NOT_BLOCKED_BY_HOOK_OR_RULE", 1))
+code, rows = run_raw(json.dumps([blocked]), "--only", "", cwd=crash_home, env_home=crash_home)
+check("selector: an empty --only selects nothing, exits 3, writes nothing", (code, rows), (3, []))
+code, rows = run_raw(json.dumps([dict(blocked, cwd=5)]), cwd=crash_home, env_home=crash_home)
+check("schema: a non-string cwd is refused before anything runs", (code, rows), (3, []))
+code, rows = run_raw(json.dumps([dict(blocked, input={})]), cwd=crash_home, env_home=crash_home)
+check("schema: a Bash input without a command is refused", (code, rows), (3, []))
+
 if fails:
     print(f"{fails} check(s) failed"); sys.exit(1)
 print("all permission-bench checks passed")

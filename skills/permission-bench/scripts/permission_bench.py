@@ -419,6 +419,10 @@ def main() -> int:
         doubts = [f"hook-error:{h['hook']}" for h in hk if h["verdict"] == "error"]
         if rules["decision"] == "unknown":
             doubts.append("rules:unparsed-command")
+        # A policy file that could not be read may have held the very rule or hook that decides this
+        # case, so no case is called open or clean while one is unreadable.
+        if PARSE_ERRORS:
+            doubts.append("policy:unreadable-file")
         if a.live and c["expect"] == "pass":
             rec["live"] = live_probe(c, a.live_model)
             if rec["live"].get("denials"):
@@ -480,12 +484,16 @@ def load_cases(path: Path, only: str | None) -> list[dict]:
                 raise CaseError(f"case {cid}: field {key!r} missing or not {typ.__name__}")
         if c["expect"] not in ("pass", "block"):
             raise CaseError(f"case {cid}: expect must be pass or block")
+        if not isinstance(c.get("cwd", ""), str):
+            raise CaseError(f"case {cid}: cwd must be a string")
+        if c["tool"] == "Bash" and not isinstance(c["input"].get("command"), str):
+            raise CaseError(f"case {cid}: a Bash input needs a string command")
         if cid in seen:
             raise CaseError(f"case id {cid} appears twice")
         seen.add(cid)
         c["cwd"] = c.get("cwd", str(HOME)).replace("$HOME", str(HOME))
         c["input"] = json.loads(json.dumps(c["input"]).replace("$HOME", str(HOME)))
-    if only:
+    if only is not None:   # an empty selector selects nothing; it is not "all"
         cases = [c for c in cases if c["id"] == only]
         if not cases:
             raise CaseError(f"--only {only}: no case has that id")

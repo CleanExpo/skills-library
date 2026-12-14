@@ -6,10 +6,12 @@ single-quoted text before it looks for a substitution, because bash runs nothing
 quotes. The loop-breaker's check was broader than the gate it predicts, so it refused a routine
 commit that the gate lets through.
 
-The fix tests the command with single-quoted spans removed, and only when the command holds no
-double quote and no backslash and its single quotes balance. Any other shape is judged on the whole
-text as before. The DENY rows are the controls: each must stay denied, by the substitution reason
-and not by some other rule.
+The fix empties only the message of a `git commit` or `git tag` (-m, -am, --message, --message=),
+the same text the storage guard treats as a message, and only when the command holds no double quote
+and no backslash and its single quotes balance. A single-quoted span anywhere else is code a child
+shell runs (`sh -c '...'`, an alias value) and stays in the text, as in the estate gate. Any other
+shape is judged on the whole text as before. The DENY rows are the controls: each must stay denied,
+by the substitution reason and not by some other rule.
 
 Every case runs guard.py as a process with HOME, USERPROFILE and CLAUDE_PLUGIN_DATA in a temporary
 folder, so no real ledger is read or written. UNITE_GUARD_PY selects another guard.py.
@@ -36,6 +38,11 @@ PERMIT = [
     "git commit -m 'fix the " + BT + "x" + BT + " helper'",
     "git commit -m 'use $(cmd) in the docs'",
     "git status",
+    "git commit -am 'fix $(x) and " + BT + "y" + BT + "'",
+    "git commit --message 'use " + BT + "a" + BT + " here'",
+    "git tag -a v1 -m 'release " + BT + "x" + BT + "'",
+    "git -C /work/repo commit -m 'a $(b)'",
+    "git commit -m 'a $(b)' && git status",
 ]
 DENY = [
     'git commit -m "$(date)"',
@@ -49,6 +56,24 @@ DENY = [
     "git commit -m 'ok' && git push $(echo origin)",  # real substitution beside quoted text
     "git commit -m 'ok' && git push " + BT + "echo origin" + BT,
     "git commit -m \\'a\\' $(date)",                  # a backslash: judged whole
+    "sh -c 'echo x; git log $(git rev-parse HEAD)'",   # a child shell runs the quoted script
+    "bash -c 'echo; git status " + BT + "date" + BT + "'",
+    "echo ok; sh -c 'echo x; git status $(date)'",
+    "git -c alias.x='!git log $(date)' commit -m 'ok'",  # an alias value is code, not a message
+    "git commit -m 'ok' $(date)",                       # unquoted substitution beside a message
+    "git log -m 'a $(b)'",                              # -m outside commit and tag is not a message
+    "git commit --message='use $(a) here'",             # a form the estate gate refuses whole
+    "git commit -m 'a $(b)' -m 'plain'",               # two messages: judged whole, as the gate does
+    "git commit -m 'a $(b)' -m 'c " + BT + "d" + BT + "'",  # two messages: judged whole, as the gate does
+]
+# The estate gate refuses these too: the loop-breaker predicts it and must not be the narrower of the two.
+GATE_REFUSES = [
+    "sh -c 'echo x; git log $(git rev-parse HEAD)'",
+    "bash -c 'echo; git status " + BT + "date" + BT + "'",
+    "echo ok; sh -c 'echo x; git status $(date)'",
+    "git commit --message='use $(a) here'",
+    "git commit -m 'a $(b)' -m 'c " + BT + "d" + BT + "'",
+    "git commit -m 'a $(b)' -m 'plain'",
 ]
 
 
@@ -83,6 +108,14 @@ class Case(unittest.TestCase):
         for command in PERMIT:
             with self.subTest(command=command):
                 self.assertFalse(pr_release_gate.substitution_near_git(command))
+
+    def test_every_command_the_estate_gate_refuses_is_denied_here_too(self):
+        sys.path.insert(0, str(HERE.parents[1] / "skills" / "pr-release-gate" / "scripts"))
+        import pr_release_gate
+        for command in GATE_REFUSES:
+            with self.subTest(command=command):
+                self.assertTrue(pr_release_gate.substitution_near_git(command))
+                self.assertIn('"deny"', self.pre_bash(command))
 
     def test_a_substitution_that_runs_is_still_denied_for_the_substitution(self):
         for command in DENY:

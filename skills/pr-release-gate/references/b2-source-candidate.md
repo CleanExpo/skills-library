@@ -141,26 +141,49 @@ What changed, each with one owner in `b2_review.py`:
   report is still no verdict. `--json-schema` was rejected because it adds a
   `StructuredOutput` tool, which the empty-tool rule correctly refuses.
 
-Discovery sweep round 1 (codex, 14/12/2026) found the existing admission rules
-read too little of the native record. The same change now also requires:
+Discovery sweep 1 and verdict round 1 (codex, 14/12/2026) kept finding the same
+kinds of gap one field further along: an outcome field read through a default,
+a value of the wrong type (`False` for `0`, `"false"` for `false`), a nested
+object nobody looked inside, a padded verdict string. The cause was the design:
+admission read chosen fields of loosely typed records and refused the bad
+values it knew about. It is now an allow-list:
 
-- the result to record one completed turn: `stop_reason` `end_turn`,
-  `terminal_reason` `completed`, no API error status, `result_index` 0 and
-  `num_turns` exactly 1;
-- the final assistant message (role `assistant`, an id, no subtype) to carry
-  text, and that text to equal the result exactly;
-- init to report a permission mode that bypasses nothing (`default`, `auto`
-  or `plan`);
-- a hook's decision to be an explicit approval, including the
-  `PermissionRequest` form `{"decision": {"behavior": "allow"}}`, at progress
-  and completion alike;
-- every checklist item that needs execution to be N/A, with evidence and
-  reasons that are real text.
+- Every record kind admission accepts has one schema in `NATIVE_EVENTS` or
+  `INFORMATIONAL_EVENTS`, checked by one function, `_record_problem`. Each field
+  is named with a predicate, the fields admission relies on are required, nested
+  records (message, content blocks, rate-limit windows, hook answers) are checked
+  the same way, and `_eq` compares type as well as value. A field the schema does
+  not name is no verdict. The field sets are those the installed CLI wrote in
+  real runs on Claude Code 2.1.346; telemetry fields whose content decides
+  nothing (usage, timings, inventories) are named and accepted as `_any`. A CLI
+  release that adds a field makes B2 refuse until the field is added with a test.
+- What the schemas require, beyond the earlier rules: init reports no tools, no
+  MCP servers, `apiKeySource` `none` (subscription login) and a permission mode
+  of `default`, `auto` or `plan`; every assistant message is role `assistant`
+  with an id and a stop reason of null or `end_turn`, and holds only text or
+  thinking blocks; the result records one completed turn (`end_turn`,
+  `completed`, no API error, `result_index` 0, `num_turns` 1, no queued turn, no
+  safety stop, no denial); a hook answer is an explicit approval only
+  (`continue` true, `decision` `approve`, `permissionDecision` `allow`,
+  `{"decision": {"behavior": "allow"}}`) and nothing else, at progress and
+  completion alike.
+- Order and agreement are checked after the schemas: init once and first, the
+  result last except informational records, every hook finished, and the final
+  assistant message's text equal to the result. A later message with no text
+  leaves nothing to compare.
+- One decoder, `_json`, refuses duplicate keys, `NaN`, `Infinity` and numbers
+  that overflow to infinity (`1e400`); deep nesting is no verdict, not a crash.
+  The report is serialised with `allow_nan=False` before its file exists.
+- The checklist of a commandless reviewer must use exact ids and verdicts: desk
+  items `PASS` or `N/A`, every execution item `N/A`, no `mutants`, evidence and
+  reasons as real text.
 
 Controls: `tests/test_b2_review.py` replays the real stream from
 `tests/fixtures/b2_real_stream_20261214.jsonl` (hook records and everything the
 Stop hook caused removed; identifiers, usage and rate-limit numbers made
 synthetic; free text redacted for a public repository) and admits it once the
 report is bare JSON. The same stream as recorded (fenced) is refused, and each
-rule above has a refusal test. 25 deliberate weakenings of the driver each
-turned a named test red, and every new test class failed on the previous head.
+rule above has a refusal test that failed on the head before it. 38 deliberate
+weakenings of the driver each turned a named test red. A live run with this
+driver on a throwaway Codex-made commit admitted a real PASS; an earlier one
+admitted a real FAIL.

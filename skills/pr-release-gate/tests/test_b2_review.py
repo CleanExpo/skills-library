@@ -43,12 +43,12 @@ class B2Controls(unittest.TestCase):
                                      for cid in sorted(legacy.CHECKLIST_IDS)]}
         self.events = [
             {"type": "system", "subtype": "init", "session_id": SESSION,
-             "tools": [], "mcp_servers": [], "permissionMode": "default"},
-            {"type": "assistant", "session_id": SESSION,
-             "message": {"id": "msg_prose", "role": "assistant", "stop_reason": "end_turn", "content": [
+             "tools": [], "mcp_servers": [], "permissionMode": "default", "apiKeySource": "none"},
+            {"type": "assistant", "session_id": SESSION, "parent_tool_use_id": None,
+             "message": {"id": "msg_prose", "type": "message", "role": "assistant", "stop_reason": "end_turn", "content": [
                  {"type": "text", "text": "The quoted example says refused; this is prose."}]}},
-            {"type": "assistant", "session_id": SESSION,
-             "message": {"id": "msg_final", "role": "assistant", "content": [
+            {"type": "assistant", "session_id": SESSION, "parent_tool_use_id": None,
+             "message": {"id": "msg_final", "type": "message", "role": "assistant", "stop_reason": None, "content": [
                  {"type": "text", "text": json.dumps(self.report)}]}},
             {"type": "result", "subtype": "success", "session_id": SESSION,
              "is_error": False, "permission_denials": [], "stop_reason": "end_turn",
@@ -560,15 +560,15 @@ class B2Controls(unittest.TestCase):
 
     def test_assistant_envelope_is_checked(self):
         last = lambda ev: max(i for i, e in enumerate(ev) if e["type"] == "assistant")
-        for name, change in {
-            "subtype": lambda ev: ev[last(ev)].update(subtype="future_record"),
-            "role": lambda ev: ev[last(ev)]["message"].update(role="unknown"),
-            "no message id": lambda ev: ev[last(ev)]["message"].pop("id"),
+        for name, (change, reason) in {
+            "subtype": (lambda ev: ev[last(ev)].update(subtype="future_record"), "unknown"),
+            "role": (lambda ev: ev[last(ev)]["message"].update(role="unknown"), "assistant"),
+            "no message id": (lambda ev: ev[last(ev)]["message"].pop("id"), "assistant"),
         }.items():
             with self.subTest(case=name):
                 events = self.bare()
                 change(events)
-                self.refuse_real(events, "assistant")
+                self.refuse_real(events, reason)
 
     def test_init_permission_mode_must_bypass_nothing(self):
         for mode in ("default", "auto", "plan"):
@@ -642,6 +642,163 @@ class B2Controls(unittest.TestCase):
                                                           "decision": decision}}
                         (progress if stage == "progress" else done)[field] = json.dumps(payload)
                         self.refuse_real([events[0], start, progress, done, *events[1:]], "permission")
+
+    # --- UNI-3950 verdict round 1: every admitted record is checked by one schema ---
+
+    def test_every_native_record_refuses_an_unknown_field(self):
+        cases = [(("system", "init"), "wire_tool_inputs", []),
+                 (("assistant", None), "wire_tool_inputs", {"StructuredOutput": {}}),
+                 (("assistant", None), "error", "overloaded"),
+                 (("result", "success"), "errors", ["x"]),
+                 (("result", "success"), "structured_output", {"ok": True}),
+                 (("result", "success"), "deferred_tool_use", {"name": "Bash"})]
+        for (kind, sub), field, value in cases:
+            with self.subTest(kind=kind, field=field):
+                events = self.bare()
+                index = self.index_of(events, kind, sub, last=kind == "assistant")
+                events[index][field] = value
+                self.refuse_real(events, "schema")
+        events = self.bare()
+        self.final_text_block(events)["citations"] = []
+        self.refuse_real(events, "schema")
+        events = self.bare()
+        events[self.index_of(events, "assistant", last=True)]["message"]["refusal"] = "no"
+        self.refuse_real(events, "schema")
+
+    def test_init_must_prove_subscription_auth(self):
+        for source in ("ANTHROPIC_API_KEY", "apiKeyHelper", None):
+            with self.subTest(source=source):
+                events = self.bare()
+                events[self.index_of(events, "system", "init")]["apiKeySource"] = source
+                self.refuse_real(events, "init")
+        events = self.bare()
+        del events[self.index_of(events, "system", "init")]["apiKeySource"]
+        self.refuse_real(events, "init")
+
+    def test_every_assistant_stop_reason_is_checked(self):
+        for value in ("tool_use", "max_tokens", "refusal", "pause_turn", False):
+            with self.subTest(stop_reason=value):
+                events = self.bare()
+                events[self.index_of(events, "assistant", last=True)]["message"]["stop_reason"] = value
+                self.refuse_real(events, "assistant")
+        for value in (None, "end_turn"):
+            with self.subTest(stop_reason=value):
+                events = self.bare()
+                events[self.index_of(events, "assistant", last=True)]["message"]["stop_reason"] = value
+                report, why, _ = self.admit_real(events)
+                self.assertIsNotNone(report, why)
+        events = self.bare()
+        del events[self.index_of(events, "assistant", last=True)]["message"]["stop_reason"]
+        self.refuse_real(events, "assistant")
+
+    def test_a_later_message_without_text_does_not_inherit_the_verdict(self):
+        events = self.bare()
+        thinking = copy.deepcopy(events[self.index_of(events, "assistant")])
+        self.assertEqual([b["type"] for b in thinking["message"]["content"]], ["thinking"])
+        thinking["message"]["id"] = "msg_synthetic_later"
+        last = self.index_of(events, "assistant", last=True)
+        events.insert(last + 1, thinking)
+        self.refuse_real(events, "final reviewer text")
+        # Fragments of one message still join.
+        events = self.bare()
+        last = self.index_of(events, "assistant", last=True)
+        text = self.final_text_block(events)["text"]
+        second = copy.deepcopy(events[last])
+        self.final_text_block(events)["text"] = text[:10]
+        second["message"]["content"] = [{"type": "text", "text": text[10:]}]
+        events.insert(last + 1, second)
+        report, why, _ = self.admit_real(events)
+        self.assertIsNotNone(report, why)
+
+    def test_hook_continue_must_be_boolean_true(self):
+        for value in ("false", None, [], 0, 1, False):
+            for subtype in ("hook_progress", "hook_response"):
+                with self.subTest(value=value, stage=subtype):
+                    progress = self.progress()
+                    events = self.hook_progress_events(progress)
+                    target = events[1] if subtype == "hook_progress" else events[2]
+                    target["stdout"] = json.dumps({"continue": value})
+                    self.reject("hook", events=events)
+        progress = self.progress()
+        progress["stdout"] = json.dumps({"continue": True})
+        report, why = self.admit(events=self.hook_progress_events(progress))
+        self.assertIsNotNone(report, why)
+
+    def test_hook_output_refuses_unknown_keys(self):
+        for payload in ({"stopReason": "x"}, {"hookSpecificOutput": {"updatedInput": {}}},
+                        {"hookSpecificOutput": {"decision": {"behavior": "allow", "updatedInput": {}}}},
+                        {"hookSpecificOutput": {"permissionDecision": " allow"}}):
+            with self.subTest(payload=payload):
+                progress = self.progress()
+                progress["output"] = json.dumps(payload)
+                self.reject("hook", events=self.hook_progress_events(progress))
+
+    def test_result_index_must_be_present_integer_zero(self):
+        for value in (False, "0", 0.0, 1, None):
+            with self.subTest(result_index=value):
+                events = self.bare()
+                events[self.index_of(events, "result", "success")]["result_index"] = value
+                self.refuse_real(events, "completion")
+        events = self.bare()
+        del events[self.index_of(events, "result", "success")]["result_index"]
+        self.refuse_real(events, "completion")
+
+    def test_numbers_that_overflow_to_infinity_are_refused(self):
+        for literal in ("1e400", "-1e400"):
+            with self.subTest(literal=literal):
+                events = self.bare()
+                result = events[self.index_of(events, "result", "success")]
+                text = result["result"][:-1].rstrip() + ', "measurement": ' + literal + "}"
+                result["result"] = self.final_text_block(events)["text"] = text
+                self.refuse_real(events, "unreadable")
+
+    def test_written_report_is_strict_json(self):
+        # The driver serialises with allow_nan=False before the output file exists.
+        output = self.root / "strict.json"
+        manifest = self.root / "evidence.json"
+        manifest.write_text(json.dumps(self.evidence))
+        proc = Mock(pid=123, returncode=0)
+        def spawn(*args, **kwargs):
+            kwargs["stdout"].write("\n".join(json.dumps(e) for e in self.events).encode())
+            return proc
+        poisoned = dict(self.report, measurement=float("inf"))
+        with patch("shutil.which", return_value="synthetic-cli"), \
+             patch.object(b2, "prepare", return_value=(["one.py"], "prompt")), \
+             patch.object(b2, "_identity"), patch.object(b2.uuid, "uuid4", return_value=Mock(hex="fixture2", __str__=Mock(return_value=SESSION))), \
+             patch.object(b2.subprocess, "run", return_value=Mock(returncode=0, stdout='{"authMethod":"claude.ai"}')), \
+             patch.object(b2.subprocess, "Popen", side_effect=spawn), \
+             patch.object(b2, "admit", return_value=(poisoned, "synthetic")), \
+             patch.object(b2.os, "killpg", side_effect=ProcessLookupError):
+            ok, why = b2.run("brief", self.root, output, BASE, HEAD, manifest, "codex")
+        self.assertFalse(ok, "B2 wrote a non-standard JSON report")
+        self.assertFalse(output.exists(), "B2 left a partial report behind")
+
+    def test_a_failed_hook_is_refused_whatever_its_exit_code(self):
+        start = {"type": "system", "subtype": "hook_started", "hook_id": "h1", "session_id": SESSION}
+        done = {"type": "system", "subtype": "hook_response", "hook_id": "h1", "session_id": SESSION,
+                "outcome": "error", "exit_code": 0, "stdout": "", "stderr": "", "output": ""}
+        self.reject("hook", events=[start, done, *self.events])
+
+    def test_nothing_but_informational_records_follows_the_result(self):
+        start = {"type": "system", "subtype": "hook_started", "hook_id": "late", "session_id": SESSION}
+        done = {"type": "system", "subtype": "hook_response", "hook_id": "late", "session_id": SESSION,
+                "outcome": "success", "exit_code": 0, "stdout": "", "stderr": "", "output": ""}
+        self.reject("completion", events=[*self.events, start, done])
+
+    def test_checklist_verdicts_and_ids_are_exact(self):
+        def padded(field, value, reason_value):
+            def change(report):
+                item = next(e for e in report["checklist"] if e["id"] == "blast-radius")
+                item[field] = value
+                item["reason"] = reason_value
+                if field == "id":
+                    item["verdict"] = "N/A"  # only the padded id is wrong
+            return change
+        for field, value, reason_value in (("verdict", " N/A ", None), ("verdict", " N/A ", []),
+                                           ("verdict", "N/A", None), ("verdict", "pass", "r"),
+                                           ("id", " blast-radius", "r")):
+            with self.subTest(field=field, value=value, reason=reason_value):
+                self.refuse_real(self.set_real_report(self.bare(), padded(field, value, reason_value)))
 
     def test_lane_is_registered_subscription_only_and_explicit(self):
         row = lane_registry.lane("claude")

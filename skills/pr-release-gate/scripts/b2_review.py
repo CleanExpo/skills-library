@@ -28,9 +28,17 @@ def _constant(name):
     raise ValueError("non-standard JSON constant " + name)
 
 
+def _float(text):
+    value = float(text)
+    if value != value or value in (float("inf"), float("-inf")):
+        raise ValueError("JSON number out of range: " + text)  # e.g. 1e400
+    return value
+
+
 def _json(text):
-    # Strict JSON only: NaN, Infinity and -Infinity are refused, not decoded.
-    return json.loads(text, object_pairs_hook=_pairs, parse_constant=_constant)
+    # The one decoder for events, hook output and reports. Strict JSON only:
+    # NaN, Infinity and numbers that overflow to infinity are refused, not decoded.
+    return json.loads(text, object_pairs_hook=_pairs, parse_constant=_constant, parse_float=_float)
 
 
 def evidence_problem(evidence, base, head):
@@ -52,8 +60,27 @@ def evidence_problem(evidence, base, head):
     return None
 
 
+# ---------------------------------------------------------------------------
+# Native record schemas (UNI-3950, design change after verdict round 1).
+#
+# Every record admission reads is checked against one allow-list schema: each
+# field is named, each value has a predicate, the fields admission relies on are
+# required, and nested records are checked the same way down to the bottom. A
+# field the schema does not name, a value of the wrong type (False for 0, "false"
+# for false, a missing field read through a default) or a record type that is not
+# listed is no verdict. The field sets are the ones the installed CLI wrote in
+# real runs on Claude Code 2.1.346, 14/12/2026; fields marked _any are named
+# telemetry (usage, timings, inventories) whose content decides nothing. A CLI
+# release that adds a field makes B2 refuse until the field is added here with a
+# test: fail closed, never "accept what we do not know".
+# ---------------------------------------------------------------------------
+
 def _is_str(value):
     return isinstance(value, str)
+
+
+def _is_text(value):
+    return isinstance(value, str) and bool(value.strip())
 
 
 def _is_count(value):
@@ -61,33 +88,32 @@ def _is_count(value):
 
 
 def _is_number(value):
-    return type(value) in (int, float) and value == value and abs(value) != float("inf")
+    return type(value) in (int, float)
 
 
 def _is_bool(value):
     return type(value) is bool
 
 
-_RATE_OK = ("allowed", "allowed_warning")
-_WINDOW = {"status": lambda v: v in _RATE_OK, "utilization": _is_number,
-           "resetsAt": _is_count, "surpassedThreshold": _is_number}
+def _is_none(value):
+    return value is None
 
 
-def _windows_ok(value):
-    return isinstance(value, dict) and all(
-        _is_str(name) and _record_problem(window, _WINDOW, {"status"}) is None
-        for name, window in value.items())
+def _any(value):
+    return True  # named telemetry; the strict decoder already refused non-finite numbers
 
 
-_RATE_INFO = {"status": lambda v: v in _RATE_OK, "resetsAt": _is_count, "rateLimitType": _is_str,
-              "utilization": _is_number, "overageStatus": _is_str, "overageDisabledReason": _is_str,
-              # Subscription only: a run that is spending paid extra usage is no verdict.
-              "isUsingOverage": lambda v: v is False, "surpassedThreshold": _is_number,
-              "unifiedWindows": _windows_ok, "overageEnabled": _is_bool}
+def _eq(*allowed):
+    """Exact values with exact types: _eq(0) refuses False, _eq(True) refuses 1 and "true"."""
+    return lambda value: any(type(value) is type(a) and value == a for a in allowed)
+
+
+def _empty_list(value):
+    return type(value) is list and value == []
 
 
 def _record_problem(record, fields, required):
-    """One schema check for every nested record: known fields, typed values, required present."""
+    """The one schema check: known fields, typed values, required fields present."""
     if not isinstance(record, dict):
         return "not an object"
     unknown = set(record) - set(fields)
@@ -102,68 +128,161 @@ def _record_problem(record, fields, required):
     return None
 
 
-_COMMON = {"type": _is_str, "subtype": _is_str, "session_id": _is_str, "uuid": _is_str,
-           "written_at": _is_str}
+def _schema(fields, required):
+    return lambda value: _record_problem(value, fields, required) is None
 
-# Content-free records the current CLI writes into the stream, admitted by exact
-# (type, subtype) and only when the whole record matches its schema: every field
-# known and typed, nested records checked to the bottom, required fields present.
-# Observed in real runs on Claude Code 2.1.346, 14/12/2026 (UNI-3950). A record
-# that gains a field, carries an object where a value belongs, reports a refused
-# or paid rate limit, or is any other type is refused as unknown. Notifications
-# are not here: the only one observed reported a hook error. Never widen this to
-# "any system event".
+
+_RATE_OK = _eq("allowed", "allowed_warning")
+_WINDOW = _schema({"status": _RATE_OK, "utilization": _is_number, "resetsAt": _is_count,
+                   "surpassedThreshold": _is_number}, {"status"})
+_RATE_INFO = _schema({
+    "status": _RATE_OK, "resetsAt": _is_count, "rateLimitType": _is_str, "utilization": _is_number,
+    "overageStatus": _is_str, "overageDisabledReason": _is_str,
+    # Subscription only: a run that is spending paid extra usage is no verdict.
+    "isUsingOverage": _eq(False), "surpassedThreshold": _is_number,
+    "unifiedWindows": lambda v: isinstance(v, dict) and all(_is_str(k) and _WINDOW(w) for k, w in v.items()),
+    "overageEnabled": _is_bool}, {"status", "isUsingOverage"})
+
+_ID = {"session_id": _is_str, "uuid": _is_str, "written_at": _is_str}
+
+# Content-free records the CLI writes into the stream. Admitted and then set aside,
+# so "the result is the last event" reads the remaining events only (the CLI writes
+# a ui_invalidate after the result). Notifications are not here: the only one ever
+# observed reported a hook error.
 INFORMATIONAL_EVENTS = {
     ("system", "thinking_tokens"): (
-        {**_COMMON, "estimated_tokens": _is_count, "estimated_tokens_delta": _is_count},
+        {**_ID, "type": _eq("system"), "subtype": _eq("thinking_tokens"),
+         "estimated_tokens": _is_count, "estimated_tokens_delta": _is_count},
         {"type", "subtype", "session_id", "uuid", "estimated_tokens", "estimated_tokens_delta"}),
     ("system", "ui_log"): (
-        {**_COMMON, "plugin": _is_str, "text": _is_str},
+        {**_ID, "type": _eq("system"), "subtype": _eq("ui_log"), "plugin": _is_str, "text": _is_str},
         {"type", "subtype", "session_id", "uuid", "plugin", "text"}),
     ("system", "ui_invalidate"): (
-        {**_COMMON, "event": lambda v: v == "ui.render", "prompts_screened": _is_bool},
+        {**_ID, "type": _eq("system"), "subtype": _eq("ui_invalidate"), "event": _eq("ui.render"),
+         "prompts_screened": _is_bool},
         {"type", "subtype", "session_id", "uuid", "event", "prompts_screened"}),
     ("rate_limit_event", None): (
-        {**{k: v for k, v in _COMMON.items() if k != "subtype"},
-         "rate_limit_info": lambda v: _record_problem(v, _RATE_INFO, {"status", "isUsingOverage"}) is None},
+        {**_ID, "type": _eq("rate_limit_event"), "rate_limit_info": _RATE_INFO},
         {"type", "session_id", "uuid", "rate_limit_info"}),
 }
 
-
-def _informational_problem(event):
-    """None: not an informational record. "": an admitted one. Else the refusal."""
-    spec = INFORMATIONAL_EVENTS.get((event.get("type"), event.get("subtype")))
-    if spec is None:
-        return None
-    problem = _record_problem(event, *spec)
-    return "" if problem is None else "informational event does not match its schema: " + problem
-
-
 # Modes observed on a real B2 run ("default" with project settings only, "auto"
-# under the account's own settings). Anything else, bypassPermissions above all,
-# or a missing mode, is no verdict.
+# under the account's own settings). bypassPermissions, any other mode, or none,
+# is no verdict.
 SAFE_PERMISSION_MODES = ("default", "auto", "plan")
+
+_HOOK = {**_ID, "type": _eq("system"), "hook_id": _is_text, "hook_name": _is_str, "hook_event": _is_str}
+_HOOK_STREAMS = {"stdout": _is_str, "stderr": _is_str, "output": _is_str}
+_HOOK_DECISION = _schema({"behavior": _eq("allow")}, {"behavior"})
+# A hook's JSON answer is admitted only as an explicit approval: no block, no stop,
+# no deny/ask, no unknown key, at progress and completion alike.
+HOOK_OUTPUT = ({"continue": _eq(True), "suppressOutput": _is_bool, "systemMessage": _is_str,
+                "decision": _eq("approve"), "reason": _is_str,
+                "hookSpecificOutput": _schema({
+                    "hookEventName": _is_str, "additionalContext": _is_str,
+                    "permissionDecision": _eq("allow"), "permissionDecisionReason": _is_str,
+                    "decision": _HOOK_DECISION}, set())},
+               set())
+
+_BLOCK = {"text": _schema({"type": _eq("text"), "text": _is_str}, {"type", "text"}),
+          "thinking": _schema({"type": _eq("thinking"), "thinking": _is_str, "signature": _is_str},
+                              {"type", "thinking"}),
+          "redacted_thinking": _schema({"type": _eq("redacted_thinking"), "data": _is_str}, {"type", "data"})}
+
+
+def _blocks(value):
+    return (type(value) is list and bool(value)
+            and all(isinstance(b, dict) and b.get("type") in _BLOCK and _BLOCK[b["type"]](b) for b in value))
+
+
+_MESSAGE = _schema({
+    "id": _is_text, "type": _eq("message"), "role": _eq("assistant"), "content": _blocks,
+    # Partial stream records carry no stop reason; a finished one may say end_turn.
+    # tool_use, max_tokens, refusal or anything else is no verdict.
+    "stop_reason": lambda v: v is None or _eq("end_turn")(v),
+    "stop_sequence": _is_none, "stop_details": _is_none, "container": _is_none,
+    "context_management": _is_none, "diagnostics": _is_none, "input_transformations": _empty_list,
+    "model": _is_str, "usage": _any}, {"id", "type", "role", "content", "stop_reason"})
+
+NATIVE_EVENTS = {
+    ("system", "hook_started"): (
+        {**_HOOK, "subtype": _eq("hook_started")}, {"type", "subtype", "session_id", "hook_id"}),
+    ("system", "hook_progress"): (
+        {**_HOOK, **_HOOK_STREAMS, "subtype": _eq("hook_progress")},
+        {"type", "subtype", "session_id", "hook_id", "stdout", "stderr", "output"}),
+    ("system", "hook_response"): (
+        {**_HOOK, **_HOOK_STREAMS, "subtype": _eq("hook_response"), "outcome": _eq("success"),
+         "exit_code": _eq(0)},
+        {"type", "subtype", "session_id", "hook_id", "stdout", "stderr", "output", "outcome", "exit_code"}),
+    ("system", "init"): (
+        {**_ID, "type": _eq("system"), "subtype": _eq("init"),
+         "tools": _empty_list, "mcp_servers": _empty_list,
+         "permissionMode": _eq(*SAFE_PERMISSION_MODES), "apiKeySource": _eq("none"),
+         **{name: _any for name in (
+             "additional_directories", "agents", "analytics_disabled", "capabilities",
+             "claude_code_version", "cwd", "fast_mode_disabled_reason", "fast_mode_state",
+             "memory_paths", "messaging_socket_path", "model", "original_cwd", "output_style",
+             "per_turn_effort_active", "plugins", "product_feedback_disabled", "sandbox_enabled",
+             "served_by_anthropic", "skills", "slash_commands", "ultrathink_available",
+             "ultrathink_typed_raises", "view_mode")}},
+        {"type", "subtype", "session_id", "tools", "mcp_servers", "permissionMode", "apiKeySource"}),
+    ("assistant", None): (
+        {**_ID, "type": _eq("assistant"), "message": _MESSAGE, "parent_tool_use_id": _is_none,
+         "request_id": _is_str, "timestamp": _is_str, "thinking_display": lambda v: v is None or _is_str(v),
+         "thinking_duration_ms": _is_number},
+        {"type", "session_id", "message", "parent_tool_use_id"}),
+    ("result", "success"): (
+        {**_ID, "type": _eq("result"), "subtype": _eq("success"), "is_error": _eq(False),
+         "result": _is_str, "permission_denials": _empty_list,
+         # One prompt, answered in one completed turn: nothing stopped, truncated,
+         # deferred, retried or errored it, whatever text survived.
+         "stop_reason": _eq("end_turn"), "terminal_reason": _eq("completed"),
+         "api_error_status": _is_none, "result_index": _eq(0), "num_turns": _eq(1),
+         "queued_turn_count": _eq(0), "safety_stops": _eq(0),
+         "credential_expires_at": _is_str, "fast_mode_disabled_reason": _is_str, "fast_mode_state": _is_str,
+         "duration_ms": _is_count, "duration_api_ms": _is_count, "first_content_frame_ms": _is_count,
+         "time_to_request_ms": _is_count, "ttft_ms": _is_count, "ttft_stream_ms": _is_count,
+         "total_cost_usd": _is_number, "usage": _any, "modelUsage": _any,
+         "model_usage_since_last_result": _any, "subagent_stats": _any},
+        {"type", "subtype", "session_id", "is_error", "result", "permission_denials", "stop_reason",
+         "terminal_reason", "api_error_status", "result_index", "num_turns"}),
+}
+
+# How a schema refusal is named, per record kind.
+_LABEL = {("system", "init"): "native init (tools, MCP, permission mode, auth)",
+          ("assistant", None): "assistant record (identity, content, refusal, stop)",
+          ("result", "success"): "native completion (turn, denial, error)"}
 
 
 def _hook_output_problem(event):
     # Progress can carry output before the completion record. One reader for
     # both stages prevents a later empty success from hiding an earlier denial.
     for field in ("stdout", "stderr", "output"):
-        value = event.get(field)
-        if not isinstance(value, str):
-            return "hook output evidence missing"
+        value = event[field]
         if value.strip():
-            payload = _json(value)
-            if (not isinstance(payload, dict) or payload.get("decision", "approve") != "approve"
-                    or payload.get("continue") is False):
-                return "hook refusal/unknown output"
-            specific = payload.get("hookSpecificOutput", {})
-            if not isinstance(specific, dict) or specific.get("permissionDecision", "allow") != "allow":
-                return "hook permission refusal"
-            # PermissionRequest hooks answer with {"decision": {"behavior": ...}}.
-            if "decision" in specific and (not isinstance(specific["decision"], dict)
-                                           or specific["decision"].get("behavior") != "allow"):
-                return "hook permission refusal"
+            problem = _record_problem(_json(value), *HOOK_OUTPUT)
+            if problem:
+                return "hook output is not an explicit approval (permission, decision, continue): " + problem
+    return None
+
+
+def _checklist_problem(report, legacy):
+    """Commandless reviewer: exact ids and verdicts, execution items N/A, real text."""
+    items = report.get("checklist")
+    if type(items) is not list:
+        return "checklist missing"
+    for item in items:
+        if not isinstance(item, dict) or item.get("id") not in legacy.CHECKLIST_IDS:
+            return "checklist item id is not an exact known id"
+        cid = item["id"]
+        allowed = ("PASS", "N/A") if cid in legacy.DESK_CHECKLIST_ITEMS else ("N/A",)
+        if "mutants" in item or item.get("verdict") not in allowed or not _is_str(item.get("verdict")):
+            return ("commandless mutation execution claim" if cid == "mutation-control"
+                    else "commandless execution claim or inexact verdict: " + cid)
+        if not _is_text(item.get("evidence")):
+            return "checklist evidence is not text: " + cid
+        if item["verdict"] == "N/A" and not _is_text(item.get("reason")):
+            return "checklist N/A reason is not text: " + cid
     return None
 
 
@@ -182,87 +301,61 @@ def admit(stream, exit_code, evidence, base, head, session, primary, changed):
         for event in (_json(line) for line in stream.splitlines() if line.strip()):
             if not isinstance(event, dict) or event.get("session_id") != session:
                 return None, "native event session mismatch"
-            problem = _informational_problem(event)
+            key = (event.get("type"), event.get("subtype"))
+            if key in INFORMATIONAL_EVENTS:
+                problem = _record_problem(event, *INFORMATIONAL_EVENTS[key])
+                if problem:
+                    return None, "informational event does not match its schema: " + problem
+                continue
+            if key not in NATIVE_EVENTS:
+                return None, "refused or unknown native event"
+            problem = _record_problem(event, *NATIVE_EVENTS[key])
             if problem:
-                return None, problem
-            if problem is None:
-                events.append(event)
-        # Admitted informational records are set aside above; every rule below,
-        # including "the result is the last event", reads only the remaining ones.
+                label = _LABEL.get(key, "hook record" if key[1] and key[1].startswith("hook_") else "native record")
+                return None, label + " does not match its schema: " + problem
+            events.append(event)
+        # Every record is schema-checked above; below is order and agreement only.
         init, result, assistant = False, None, False
-        final_id, final_text = None, None
+        current_id, current_text = None, None
         pending = set()
         for index, event in enumerate(events):
-            if not isinstance(event, dict) or event.get("session_id") != session:
-                return None, "native event session mismatch"
-            kind, sub = event.get("type"), event.get("subtype")
-            if kind == "system" and sub in ("hook_started", "hook_progress", "hook_response"):
-                hook = event.get("hook_id")
-                if not isinstance(hook, str) or not hook:
-                    return None, "hook identity missing"
+            kind, sub = event["type"], event.get("subtype")
+            if sub in ("hook_started", "hook_progress", "hook_response"):
+                hook = event["hook_id"]
                 if sub == "hook_started":
                     if hook in pending:
                         return None, "duplicate hook start"
                     pending.add(hook)
-                elif hook not in pending:
+                    continue
+                if hook not in pending:
                     return None, "hook response/progress without start"
-                if sub in ("hook_progress", "hook_response"):
-                    problem = _hook_output_problem(event)
-                    if problem:
-                        return None, problem
+                problem = _hook_output_problem(event)
+                if problem:
+                    return None, problem
                 if sub == "hook_response":
-                    if event.get("outcome") != "success" or type(event.get("exit_code")) is not int or event["exit_code"] != 0:
-                        return None, "hook refused/failed or exit evidence missing"
                     pending.remove(hook)
-            elif kind == "system" and sub == "init":
-                if init or assistant or event.get("tools") != [] or event.get("mcp_servers") != []:
-                    return None, "native init tools/MCP evidence is not explicitly empty"
-                if event.get("permissionMode") not in SAFE_PERMISSION_MODES:
-                    return None, "native init permission mode missing or not a safe mode"
+            elif sub == "init":
+                if init or assistant:
+                    return None, "native init repeated or after assistant output"
                 init = True
             elif kind == "assistant":
-                if not init or result or event.get("error") or event.get("aborted") or event.get("parent_tool_use_id"):
+                if not init or result:
                     return None, "assistant event unavailable or outside own init"
-                if "subtype" in event:
-                    return None, "unknown assistant event subtype"
-                message = event.get("message", {})
-                if not isinstance(message, dict) or message.get("stop_reason") == "refusal" or message.get("refusal"):
-                    return None, "model refusal"
-                if message.get("role") != "assistant" or not _is_str(message.get("id")) or not message["id"]:
-                    return None, "assistant message identity missing"
-                blocks = message.get("content")
-                if not isinstance(blocks, list) or not blocks:
-                    return None, "missing assistant content"
-                if any(not isinstance(b, dict) or b.get("type") not in ("text", "thinking", "redacted_thinking") for b in blocks):
-                    return None, "tool/refusal/unknown assistant content"
-                for block in blocks:
+                message = event["message"]
+                # Each new message starts empty: a later message with no text
+                # leaves nothing to compare, never an earlier message's text.
+                if message["id"] != current_id:
+                    current_id, current_text = message["id"], None
+                for block in message["content"]:
                     if block["type"] == "text":
-                        if not _is_str(block.get("text")):
-                            return None, "assistant text missing"
-                        if final_id != message["id"]:
-                            final_id, final_text = message["id"], ""
-                        final_text += block["text"]
+                        current_text = (current_text or "") + block["text"]
                 assistant = True
-            elif kind == "result":
+            else:  # the result
                 if result is not None or index != len(events) - 1 or not init or not assistant or pending:
                     return None, "missing/duplicate native completion or unfinished hook"
-                if event.get("subtype") != "success" or event.get("is_error") is not False:
-                    return None, "native completion was not successful"
-                if event.get("permission_denials") != []:
-                    return None, "native denial list missing or nonempty"
-                if event.get("stop_reason") == "refusal" or event.get("errors") or event.get("deferred_tool_use"):
-                    return None, "native refusal/error/deferred action"
-                # The one prompt was answered in one completed turn: nothing stopped,
-                # truncated, deferred or errored it, whatever text survived.
-                if (event.get("stop_reason") != "end_turn" or event.get("terminal_reason") != "completed"
-                        or event.get("api_error_status") is not None or event.get("result_index", 0) != 0
-                        or type(event.get("num_turns")) is not int or event["num_turns"] != 1):
-                    return None, "native turn did not complete normally"
-                if final_text is None or event.get("result") != final_text:
+                if current_text is None or event["result"] != current_text:
                     return None, "final reviewer text missing or differs from the result"
                 result = event
-            else:
-                return None, "refused or unknown native event"
         if result is None or pending:
             return None, "native completion/hook evidence missing"
         report = _json(result["result"])
@@ -276,7 +369,7 @@ def admit(stream, exit_code, evidence, base, head, session, primary, changed):
             return None, "report session mismatch"
         if report.get("mode", "verdict") != "verdict":
             return None, "B2 requires verdict mode"
-        if report.get("verdict") not in ("PASS", "FAIL"):
+        if report.get("verdict") not in ("PASS", "FAIL") or not _is_str(report.get("verdict")):
             return None, "invalid verdict"
         if report["verdict"] == "FAIL":
             if not report.get("blocking_findings"):
@@ -284,22 +377,12 @@ def admit(stream, exit_code, evidence, base, head, session, primary, changed):
         else:
             if report.get("blocking_findings") != []:
                 return None, "PASS with missing/nonempty findings"
+            problem = _checklist_problem(report, legacy)
+            if problem:
+                return None, problem
             ok, why = legacy._check_schema2_pass(report)
             if not ok:
                 return None, why
-            # This run's verified tool inventory is empty. Never infer personal
-            # execution capability from a vendor name in the legacy validator:
-            # every item that needs execution is N/A, and no item carries mutants.
-            for item in report["checklist"]:
-                cid = str(item.get("id", "")).strip()
-                if "mutants" in item or (cid not in legacy.DESK_CHECKLIST_ITEMS
-                                         and item.get("verdict") != "N/A"):
-                    return None, "commandless mutation execution claim" if cid == "mutation-control" \
-                        else "commandless execution claim: " + cid
-                if not _is_str(item.get("evidence")) or not item["evidence"].strip():
-                    return None, "checklist evidence is not text: " + cid
-                if item.get("verdict") == "N/A" and (not _is_str(item.get("reason")) or not item["reason"].strip()):
-                    return None, "checklist N/A reason is not text: " + cid
             why = legacy._reviewed_at_problem(report.get("reviewed_at"))
             if why:
                 return None, why
@@ -368,7 +451,7 @@ def prepare(root, run_dir, evidence, base, head, brief, session):
     for name, data in files.items():
         (run_dir / name).write_bytes(data.encode("utf-8"))
         manifest["files"].append({"path": name, "sha256": hashlib.sha256(data.encode()).hexdigest()})
-    (run_dir / "inputs.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    (run_dir / "inputs.json").write_text(json.dumps(manifest, indent=2))
     prompt = (brief + "\n\nB2 RUN FACTS OVERRIDE ANY OTHER IDENTITIES: " + json.dumps(facts)
               + "\nYou have no tools. Read every supplied file. Return ONE schema2 reviewer-report JSON object as final text. "
               "Do not write files or run commands. Assess the supplied deterministic results; do not claim you executed them. "
@@ -380,7 +463,7 @@ def prepare(root, run_dir, evidence, base, head, brief, session):
         prompt += "\n" + json.dumps({"file": name, "contents": data}) + "\n"
     if len(prompt.encode()) > 2_000_000:
         raise ValueError("complete input exceeds bounded context; no truncation allowed")
-    (run_dir / "prompt.txt").write_text(prompt, encoding="utf-8")
+    (run_dir / "prompt.txt").write_text(prompt)
     return changed, prompt
 
 
@@ -414,7 +497,7 @@ def run(brief, root, out, base, head, evidence_path, primary):
     session = str(uuid.uuid4())
     env = {k: os.environ[k] for k in ("HOME", "USER", "LOGNAME", "PATH", "LANG", "LC_ALL", "TMPDIR") if k in os.environ}
     try:
-        evidence = _json(Path(evidence_path).read_text(encoding="utf-8"))
+        evidence = _json(Path(evidence_path).read_text())
         changed, prompt = prepare(root, run_dir, evidence, base, head, brief, session)
         # No resolver, key, login or settings mutation. Refuse non-subscription auth.
         auth = subprocess.run([exe, "auth", "status"], env=env, capture_output=True, text=True, timeout=15)
@@ -431,19 +514,21 @@ def run(brief, root, out, base, head, evidence_path, primary):
             finally:
                 group_gone = cleanup(proc)
             (run_dir / "process.json").write_text(json.dumps({"exit_code": proc.returncode, "timeout": timeout,
-                                                              "group_gone_before_cleanup": group_gone}), encoding="utf-8")
+                                                              "group_gone_before_cleanup": group_gone}))
         if timeout or not group_gone:
             return False, "B2 process deadline/descendant cleanup: no verdict"
         _identity(root, head)
         if (run_dir / "stderr.txt").read_bytes().strip():
             return False, "B2 stderr requires disposition: no verdict"
-        report, why = admit((run_dir / "events.jsonl").read_text(encoding="utf-8"), proc.returncode, evidence,
+        report, why = admit((run_dir / "events.jsonl").read_text(), proc.returncode, evidence,
                             base, head, session, primary, changed)
         if report is None:
             return False, why
         # The driver writes only the actual reviewer-authored object, never edits a verdict.
-        with out.open("x", encoding="utf-8") as target:
-            json.dump(report, target, indent=2)
+        # Serialised strictly before the file exists, so a failure leaves no partial report.
+        data = json.dumps(report, indent=2, allow_nan=False)
+        with out.open("x") as target:
+            target.write(data)
         return True, why
     except (ValueError, TypeError, AttributeError, OSError, RecursionError, subprocess.TimeoutExpired) as exc:
         return False, "B2 no verdict: " + type(exc).__name__

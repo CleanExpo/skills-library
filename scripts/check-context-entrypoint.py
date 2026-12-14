@@ -42,6 +42,8 @@ GUARDS = {
     "branch deletion boundary": "branch deletes",
     "forcing hook authority": "founder's explicit Bash permission rule",
     "known-fact trigger": "2nd Brain lookup before broad Grep",
+    "multi-model rule": "Sweep with two or more families before every verdict round",
+    "act, do not hand over": "Do an allowed next step in the same turn",
 }
 DONE_GUARDS = ("only two", "Nothing lifts this gate", "Every session must run",
                "ENFORCEMENT_UNPROVEN", "process the builder cannot edit", "UNPROVEN")

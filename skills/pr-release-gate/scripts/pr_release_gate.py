@@ -3902,7 +3902,10 @@ def remote_checks_problems(command: str, cwd: str) -> list[str]:
     proc = subprocess.run(args, cwd=cwd, capture_output=True, text=True)
     if proc.returncode != 0:
         return [f"could not read the PR's GitHub checks: {proc.stderr.strip()[:200]}"]
-    data = json.loads(proc.stdout)
+    try:
+        data = _merge_ready_module().strict_json(proc.stdout)
+    except ValueError:
+        return ["GitHub's answer for the PR's checks is not single-meaning JSON; refusing"]
     local_head = run_git("rev-parse", "HEAD", cwd=Path(cwd))
     problems = [] if data.get("headRefOid") == local_head else [
         f"PR head {str(data.get('headRefOid', ''))[:12]} is not local HEAD {local_head[:12]}"]
@@ -3921,7 +3924,7 @@ def _gh_api(path: str, cwd: str) -> object:
     proc = subprocess.run(["gh", "api", path], cwd=cwd, capture_output=True, text=True)
     if proc.returncode != 0:
         raise ValueError(f"could not read GitHub ({path}): {proc.stderr.strip()[:200]}")
-    return json.loads(proc.stdout)
+    return _merge_ready_module().strict_json(proc.stdout)
 
 
 DISPATCH_DECLARATION = Path(".github") / "pr-release-gate-dispatch"
@@ -4129,23 +4132,24 @@ def _merge_ready_module():
     return module
 
 
-def without_superseded_runs(runs: list, workflows) -> list:
+def without_superseded_runs(runs: list, workflows, head: str) -> list:
     """Drop the finished non-green check runs a later-triggered green run of the same check and
     workflow replaced, on this head. The rule is pr_merge_ready.superseded (the one owner, also
-    used by ci_wait); this only attaches the workflow facts it needs, the way read_checks does.
+    used by ci_wait); the workflow facts come from pr_merge_ready.workflow_of, the one join
+    owner, so a suite that two workflow runs carry joins nothing here either.
 
     Why: 28/11/2026. A duplicate dispatch left a cancelled run beside its green replacement.
     GitHub and pr_merge_ready read the head as green; this gate judged every run and refused,
     so the two tools disagreed about one commit. An unreadable workflow list attaches nothing,
     and a run with no known workflow is never superseded: unknown keeps the refusal."""
-    listed = workflows.get("workflow_runs") if isinstance(workflows, dict) else None
-    by_suite = {}
-    for w in listed if isinstance(listed, list) else []:
-        if isinstance(w, dict) and {"check_suite_id", "workflow_id", "created_at"} <= w.keys():
-            by_suite[w["check_suite_id"]] = {"id": w["workflow_id"], "created_at": w["created_at"]}
-    annotated = [dict(r, workflow=by_suite.get((r.get("check_suite") or {}).get("id")))
-                 for r in runs]
     module = _merge_ready_module()
+    try:  # only valid check runs and a complete, valid workflow page join anything; otherwise every run is judged as it is
+        module.checked_check_runs(runs, head)  # one check-run id described twice has no single reading
+        listed = module.checked_workflow_runs(module.page(workflows, "workflow_runs", head), head)
+    except module.UNREADABLE:
+        return list(runs)  # nothing is superseded: every run is judged as it is
+    owners = module.suite_owners(listed)
+    annotated = [dict(r, workflow=module.workflow_of(r, owners)) for r in runs]
     return [original for original, run in zip(runs, annotated)
             if not (run.get("status") == "completed"
                     and str(run.get("conclusion") or "").lower() not in module.GREEN
@@ -4229,7 +4233,7 @@ def head_github_problems(head: str, cwd: str, api=_gh_api) -> list[str]:
         workflows = api(f"repos/{{owner}}/{{repo}}/actions/runs?head_sha={head}&per_page=100", cwd)
     except Exception:  # noqa: BLE001 - unread workflows supersede nothing; every run is judged
         workflows = None
-    runs = without_superseded_runs(runs, workflows)
+    runs = without_superseded_runs(runs, workflows, head)
     # The diagnosis: at most two entries whatever the repository declares, and always first,
     # because the callers print only the first eight problems.
     diagnosis, problems = [], []
@@ -5926,14 +5930,14 @@ def _publication_api(path: str, root: Path) -> object:
         # required checks, from an inaccessible repository. A generic 404/403 is not
         # evidence that no required checks exist.
         if path.endswith("/protection/required_status_checks"):
-            try:
-                body = json.loads(cp.stdout)
+            try:  # one meaning only: a repeated "message" key must not choose "not protected"
+                body = _merge_ready_module().strict_json(cp.stdout)
             except (ValueError, TypeError):
                 body = {}
             if body.get("message") in ("Branch not protected", "Required status checks not enabled"):
                 return {"contexts": [], "checks": []}
         raise ValueError(f"could not read publication prerequisite {path}: {cp.stderr.strip()[:200]}")
-    return json.loads(cp.stdout)
+    return _merge_ready_module().strict_json(cp.stdout)
 
 
 def publication_identity(root: Path) -> tuple[str, str, str, str, str]:
@@ -6038,7 +6042,7 @@ def publication_checks(root: Path, repo: str, head: str) -> tuple[list[dict], li
         workflows = _publication_api(f"repos/{repo}/actions/runs?head_sha={head}&per_page=100", root)
     except Exception:  # noqa: BLE001 - unread workflows supersede nothing; every run is judged
         workflows = None
-    return without_superseded_runs(runs, workflows), statuses
+    return without_superseded_runs(runs, workflows, head), statuses
 
 
 class MissingRequiredCheck(ValueError):

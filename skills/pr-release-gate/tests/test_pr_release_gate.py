@@ -459,7 +459,7 @@ class HeadGithubProblemsTests(unittest.TestCase):
 
     @staticmethod
     def workflow(suite_id, created_at, workflow_id=77):
-        return {"check_suite_id": suite_id, "workflow_id": workflow_id, "created_at": created_at}
+        return {"id": suite_id, "check_suite_id": suite_id, "workflow_id": workflow_id, "created_at": created_at}
 
     def test_no_runs_for_the_head_refuses(self):
         self.assertIn("no checks", gate.head_github_problems("a" * 40, ".", self.fake([]))[0])

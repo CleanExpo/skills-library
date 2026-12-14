@@ -917,7 +917,7 @@ def _provision(candidate: Path, copy: Path) -> CopyDeps:
         gate_problem = f"cannot load pr_release_gate.provision_steps: {type(exc).__name__}: {exc}"
     # The gate's own provision environment (minus git-redirecting variables), non-interactive.
     # pnpm: never hardlink from its store, whose files the candidate's node_modules may share.
-    env = dict(gate.clean_test_env() if gate else os.environ,
+    env = dict(gate.provision_env() if gate else os.environ,
                CI="1", npm_config_audit="false", npm_config_fund="false",
                npm_config_package_import_method="clone-or-copy")
     for project, lockfile in projects:

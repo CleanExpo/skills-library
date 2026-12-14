@@ -78,6 +78,14 @@ class ProvisionEnvironment(unittest.TestCase):
         self.assertNotIn("NODE_ENV", env)
 
 
+# Calls that open a file in text mode unless the mode says "b", and the position of the mode
+# argument. The temporary-file forms are binary unless a text mode is given; open() and
+# fdopen() are text unless it says "b".
+TEXT_BY_DEFAULT = {"open": 1, "fdopen": 1}
+BINARY_BY_DEFAULT = {"NamedTemporaryFile": 0, "TemporaryFile": 0, "SpooledTemporaryFile": 1}
+NOT_FILES = ("os", "webbrowser", "tarfile", "zipfile", "gzip")
+
+
 def text_io_without_encoding(path: Path) -> list[str]:
     """`file:line call` for every text-mode read or write in `path` that names no encoding."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -86,19 +94,26 @@ def text_io_without_encoding(path: Path) -> list[str]:
         if not isinstance(node, ast.Call):
             continue
         func = node.func
-        if isinstance(func, ast.Attribute) and func.attr in ("read_text", "write_text"):
+        name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+        receiver = ast.unparse(func.value) if isinstance(func, ast.Attribute) else ""
+        if name in ("read_text", "write_text"):
             text_mode = True
-        elif (isinstance(func, ast.Name) and func.id == "open") or (
-                isinstance(func, ast.Attribute) and func.attr == "open"
-                and ast.unparse(func.value) not in ("os", "webbrowser", "tarfile", "zipfile", "gzip")):
+        elif name in TEXT_BY_DEFAULT or name in BINARY_BY_DEFAULT:
+            if name == "open" and receiver in NOT_FILES:
+                continue
+            index = TEXT_BY_DEFAULT.get(name, BINARY_BY_DEFAULT.get(name))
+            if name == "open" and receiver:  # path.open(mode): the receiver is the file
+                index = 0
             mode = None
-            index = 1 if isinstance(func, ast.Name) else 0
             if len(node.args) > index and isinstance(node.args[index], ast.Constant):
                 mode = node.args[index].value
             for keyword in node.keywords:
                 if keyword.arg == "mode" and isinstance(keyword.value, ast.Constant):
                     mode = keyword.value.value
-            text_mode = not (isinstance(mode, str) and "b" in mode)
+            if name in BINARY_BY_DEFAULT:
+                text_mode = isinstance(mode, str) and "b" not in mode
+            else:
+                text_mode = not (isinstance(mode, str) and "b" in mode)
         else:
             continue
         if text_mode and "encoding" not in {k.arg for k in node.keywords}:
@@ -114,13 +129,19 @@ class EncodingIsNamed(unittest.TestCase):
             sample.write_text(
                 "p.read_text()\np.write_text('x')\nopen('f')\nopen('f', 'w')\np.open('a')\n"
                 "p.read_text(encoding='utf-8')\nopen('f', 'rb')\nos.open('f', 0)\n"
-                "p.read_text(errors='replace')\n", encoding="utf-8")
+                "p.read_text(errors='replace')\n"
+                "os.fdopen(fd)\nos.fdopen(fd, 'wb')\ntempfile.NamedTemporaryFile('w')\n"
+                "tempfile.NamedTemporaryFile()\ntempfile.NamedTemporaryFile(mode='w+', suffix='.sh')\n"
+                "tempfile.NamedTemporaryFile('w', encoding='utf-8')\n", encoding="utf-8")
             self.assertEqual([line.split(" ")[0] for line in text_io_without_encoding(sample)],
                              ["sample.py:1", "sample.py:2", "sample.py:3", "sample.py:4",
-                              "sample.py:5", "sample.py:9"])
+                              "sample.py:5", "sample.py:9", "sample.py:10", "sample.py:12",
+                              "sample.py:14"])
 
     def test_every_gate_script_names_its_text_encoding(self):
-        bare = [hit for script in sorted(SCRIPTS.glob("*.py")) for hit in text_io_without_encoding(script)]
+        scripts = sorted(SCRIPTS.glob("*.py")) + sorted((ROOT / "install").glob("*.py"))
+        self.assertGreater(len(scripts), 20, "the scan found no gate scripts to read")
+        bare = [hit for script in scripts for hit in text_io_without_encoding(script)]
         self.assertEqual(bare, [], "a text read or write with no encoding is the locale's, "
                                    "cp1252 on Windows; name encoding='utf-8'")
 

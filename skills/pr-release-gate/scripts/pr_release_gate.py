@@ -2698,8 +2698,9 @@ def clean_test_env() -> dict:
 
 # Variables that change WHAT an install installs. CI's install step carries none of them, so a
 # shell that exports one (NODE_ENV=production made `npm ci` skip every devDependency on the PC,
-# 14/12/2026, UNI-4000) would provision an environment the checks then fail against. Only the
-# install is cleaned: --test commands keep the ambient environment, as before.
+# 14/12/2026, UNI-4000) would provision an environment the checks then fail against. Every
+# provisioning command takes this environment (the install, prisma generate, linked builds, and
+# the review copy's install in independent_review). --test commands keep the ambient one, as before.
 INSTALL_ENV_DROP = ("NODE_ENV",)
 
 

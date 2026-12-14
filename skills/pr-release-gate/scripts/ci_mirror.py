@@ -3448,7 +3448,7 @@ def run_step(step: dict, job: dict, wf: dict, root: Path, ctx: Ctx, job_env: dic
         # GitHub's own wrapper for `shell: pwsh`: stop on error, exit with the last code
         script = ("$ErrorActionPreference = 'stop'\n" + script +
                   "\nif ((Test-Path -LiteralPath variable:\\LASTEXITCODE)) { exit $LASTEXITCODE }\n")
-    with tempfile.NamedTemporaryFile("w", suffix=".ps1" if pwsh else ".sh", delete=False) as fh:
+    with tempfile.NamedTemporaryFile("w", suffix=".ps1" if pwsh else ".sh", delete=False, encoding="utf-8") as fh:
         fh.write(script)
     if pwsh:
         cmd = ["pwsh", "-NoProfile", "-NonInteractive", "-Command", f". '{fh.name}'"]

@@ -442,6 +442,84 @@ class VerdictNeedsDiscoveryTests(_RepoCase):
         (folder / f"{self.head}.json").write_text(json.dumps(good))
         self.assertEqual(runner.failed_heads(), [good])  # control
 
+    # Verdict round on f98e574b, P1: a second failed round replaced the report the first
+    # one set aside. Every set-aside goes through set_aside, which never overwrites.
+    def test_a_second_failed_round_keeps_the_first_set_aside_report(self):
+        runner.write_discovery_record(self.repo, self.base, self.head,
+                                      {"lanes_with_report": ["codex"]})
+        first = self.out.with_name(self.out.name + ".unledgered")
+        first.write_bytes(b"earlier evidence\n")
+        self.lane_verdict = "FAIL"
+        with patch.object(runner, "record_failed_head", side_effect=OSError("disk full")):
+            code, text = self.run_main()
+        self.assertEqual(code, 2, text)
+        self.assertEqual(first.read_bytes(), b"earlier evidence\n")
+        second = self.out.with_name(self.out.name + ".unledgered.2")
+        self.assertEqual(json.loads(second.read_text())["verdict"], "FAIL")
+        self.assertFalse(self.out.exists())
+
+    def test_set_aside_never_overwrites_and_reports_where_it_went(self):
+        for n, body in enumerate((b"one", b"two", b"three"), 1):
+            self.out.write_bytes(body)
+            with contextlib.redirect_stdout(io.StringIO()) as said:
+                dest = runner.set_aside(self.out, ".unstamped")
+            self.assertEqual(dest.name, self.out.name + ".unstamped" + ("" if n == 1 else f".{n}"))
+            self.assertIn(str(dest), said.getvalue())
+        self.assertEqual(sorted(p.read_bytes() for p in self.out.parent.glob("*.unstamped*")),
+                         [b"one", b"three", b"two"])
+        self.assertIsNone(runner.set_aside(self.out, ".unstamped"))
+
+    # Verdict round on f98e574b, P2s: the disproof by patch identity must not read a doubt
+    # as "not disproved", and must not ask git about a commit this clone lacks.
+    def test_a_git_error_on_the_swept_range_still_disproves(self):
+        record = self._sweep_then_rebase()
+        rec = json.loads(record.read_text())
+        swept = f"{rec['merge_base']}..{rec['head_sha']}"
+        runner.record_failed_head(self.repo, self.base, self.head)
+        real = runner._patch_ids
+        reads = []
+
+        def second_swept_read_fails(workdir, rev_range):
+            if rev_range == swept:
+                reads.append(rev_range)
+                if len(reads) == 2:  # the first read is the match, the second the disproof
+                    return None
+            return real(workdir, rev_range)
+
+        with patch.object(runner, "_patch_ids", side_effect=second_swept_read_fails):
+            self.assertIsNone(runner.find_discovery_record(self.repo, self.base, self.head))
+        self.assertEqual(len(reads), 2, "the disproof never re-read the swept range")
+
+    def test_a_failed_merge_base_this_clone_lacks_disproves_without_asking_git_log(self):
+        self._sweep_then_rebase()
+        runner.record_failed_head(self.repo, self.base, self.head)
+        real_holds = runner._holds_commit
+        logged = []
+
+        def lacks_base(workdir, sha, held):
+            return False if sha == self.base else real_holds(workdir, sha, held)
+
+        def spy(workdir, rev_range):
+            logged.append(rev_range)
+            return []
+
+        with patch.object(runner, "_holds_commit", side_effect=lacks_base), \
+                patch.object(runner, "_patch_identical_proof", return_value={"matched_by": "x"}), \
+                patch.object(runner, "_patch_ids", side_effect=spy):
+            self.assertIsNone(runner.find_discovery_record(self.repo, self.base, self.head))
+        # Only the current change's own range is read (by the matcher, before any disproof);
+        # the failed change's range is never asked about when its merge base is not here.
+        self.assertEqual(logged, [f"{self.base}..{self.head}"])
+
+    def test_a_wider_rebased_record_outranks_a_narrower_one_at_the_head(self):
+        old = self._sweep_then_rebase()
+        rec = json.loads(old.read_text())
+        rec["lanes_with_report"] = ["codex", "cursor", "gemini"]
+        old.write_text(json.dumps(rec))
+        runner.write_discovery_record(self.repo, self.base, self.head,
+                                      {"lanes_with_report": ["codex"]})
+        self.assertEqual(runner.find_discovery_record(self.repo, self.base, self.head), old)
+
     def test_a_failed_ledger_write_fails_the_round(self):
         runner.write_discovery_record(self.repo, self.base, self.head,
                                       {"lanes_with_report": ["codex"]})

@@ -1183,8 +1183,7 @@ def lane_codex(brief: str, workdir: Path, out: Path, base: str, head: str) -> tu
                     # The runner, not the model, records what the copy had (UNI-3518).
                     problem = _stamp_report(out, {"review_copy_deps": deps.record()})
                     if problem:
-                        if out.exists():   # never left at --out for the next lane to judge
-                            out.replace(out.with_name(out.name + ".unstamped"))
+                        set_aside(out, ".unstamped")  # never left at --out for the next lane
                         return False, f"report could not be marked with its dependencies: {problem}"
                     return True, why
                 if candidate != out:
@@ -2313,12 +2312,42 @@ def _disproved_by(workdir: Path, rec: dict, failed: list[dict], held: dict[str, 
         if _holds_commit(workdir, swept, held):
             if _is_ancestor(workdir, swept, failed_head) is not False:  # True, or no answer
                 return failed_head
-        if failed_head not in patch_cache:
-            patch_cache[failed_head] = _patch_ids(workdir, f"{failed_mb}..{failed_head}")
-        ids = patch_cache[failed_head]
-        if ids is None or _patch_identical_proof(workdir, rec, failed_mb, failed_head, ids, held):
-            return failed_head
+        if _swept_into(workdir, rec, failed_mb, failed_head, held, patch_cache) is not False:
+            return failed_head  # True, or no answer
     return None
+
+
+def _swept_into(workdir: Path, rec: dict, failed_mb: str, failed_head: str,
+                held: dict[str, bool], patch_cache: dict) -> bool | None:
+    """Whether every commit `rec` swept is patch-identical in failed_mb..failed_head (the
+    rule _patch_identical_proof matches by), or None when that cannot be shown either way: a
+    commit not held here (never fetched, UNI-3751) or a git error. Only ever asked about a
+    record that already matched this change, so its swept commits are normally here."""
+    old_mb, old_head = rec.get("merge_base"), rec.get("head_sha")
+    for sha in (old_mb, old_head, failed_mb):
+        if not (isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha)
+                and _holds_commit(workdir, sha, held)):
+            return None
+    merges = subprocess.run(["git", "-C", str(workdir), "rev-list", "--merges",
+                             f"{old_mb}..{old_head}"], capture_output=True, text=True)
+    if merges.returncode != 0:
+        return None
+    if merges.stdout.strip():
+        return False  # never a patch-identity match, so not this rule's to disprove
+    swept = _patch_ids(workdir, f"{old_mb}..{old_head}")
+    if failed_head not in patch_cache:
+        patch_cache[failed_head] = _patch_ids(workdir, f"{failed_mb}..{failed_head}")
+    failed_ids = patch_cache[failed_head]
+    if swept is None or failed_ids is None:
+        return None
+    if not swept:
+        return False
+    remaining = Counter(failed_ids)
+    for patch_id in swept:
+        if remaining[patch_id] <= 0:
+            return False
+        remaining[patch_id] -= 1
+    return True
 
 
 def _is_ancestor(workdir: Path, older: str, newer: str) -> bool | None:
@@ -2392,13 +2421,11 @@ def find_discovery_match(workdir: Path, base: str, head: str,
                 and _head_is_in_history(workdir, rec.get("head_sha"), head, held)
                 and usable(path, rec)):
             found.append((path, rec, {}))  # the report keeps its old shape for an ancestry match
-    if found:
-        return best(found)
     current: list[str] | None = None  # this change's patch-ids: read once, only if a record needs them
     for path in sorted(folder.glob("*.json")):
         rec = _read_record(path)
         if not rec or rec.get("merge_base") == mb:
-            continue  # same merge-base is the first loop's answer; a miss there stays a miss
+            continue  # same merge-base is the first loop's answer
         if current is None:
             current = _patch_ids(workdir, f"{mb}..{head}") or []  # failing = nothing to match
         proof = _patch_identical_proof(workdir, rec, mb, head, current, held)
@@ -2493,6 +2520,25 @@ def _head_is_in_history(workdir: Path, swept_head, head: str, held: dict[str, bo
     p = subprocess.run(["git", "-C", str(workdir), "merge-base", "--is-ancestor", swept_head, head],
                        capture_output=True, text=True)
     return p.returncode == 0
+
+
+def set_aside(out: Path, suffix: str) -> Path | None:
+    """Move a report that must not count from `out` to `<out><suffix>`, or `<out><suffix>.<n>`
+    when that name is taken. Never overwrites: a second failed round once replaced the report
+    the first one set aside (UNI-3971). Prints and returns where it went; None if no report."""
+    if not out.exists():
+        return None
+    dest, n = out.with_name(out.name + suffix), 1
+    while True:
+        try:
+            os.link(out, dest)  # refuses an existing name, so nothing earlier is lost
+            break
+        except FileExistsError:
+            n += 1
+            dest = out.with_name(f"{out.name}{suffix}.{n}")
+    out.unlink()
+    print(f"[report] set aside as {dest}")
+    return dest
 
 
 _UNREADABLE = object()  # the report did not read back as a JSON object
@@ -2776,8 +2822,7 @@ def main() -> int:
             # would read as verdict evidence.
             problem = _stamp_report(out, stamp)
             if problem:
-                if out.exists():
-                    out.replace(out.with_name(out.name + ".unstamped"))
+                set_aside(out, ".unstamped")
                 print(f"[lane] {name} report could not be marked {stamp}: {problem}")
                 return 2
         if ok:
@@ -2788,8 +2833,7 @@ def main() -> int:
                 # The FAIL ledger cannot be skipped by a report that will not read back.
                 print(f"[ledger] the stamped report {out} could not be read back, so a "
                       "FAIL cannot be ruled out. This round does not count; run it again.")
-                if out.exists():
-                    out.replace(out.with_name(out.name + ".unledgered"))
+                set_aside(out, ".unledgered")
                 return 2
             if verdict == "FAIL":
                 # UNI-3971 stage 3: written before returning, and a failed write fails the
@@ -2800,8 +2844,7 @@ def main() -> int:
                     print(f"[ledger] the FAIL on {args.head} could not be written to the "
                           f"failed-heads ledger ({exc}). This round does not count; fix the "
                           "ledger folder and run it again.")
-                    if out.exists():
-                        out.replace(out.with_name(out.name + ".unledgered"))
+                    set_aside(out, ".unledgered")
                     return 2
                 print(f"[ledger] FAIL on {args.head} recorded in {ledger}; the sweep behind "
                       "this round no longer counts. Sweep the fixed head before the next round.")

@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import signal
 import subprocess
+import tempfile
 import unicodedata
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -427,7 +428,7 @@ def _checklist_problem(report, legacy):
     return None
 
 
-def admit(stream, exit_code, evidence, base, head, session, primary, changed):
+def admit(stream, exit_code, evidence, base, head, session, primary, changed, workdir=None):
     """Accept only a complete own-run stream. Returns (report or None, reason)."""
     import independent_review as legacy
     if type(exit_code) is not int or exit_code != 0:
@@ -486,6 +487,11 @@ def admit(stream, exit_code, evidence, base, head, session, primary, changed):
             elif sub == "init":
                 if init or assistant:
                     return None, "native init repeated or after assistant output"
+                # The run the driver started is the one in its empty review folder.
+                if workdir is not None and (
+                        not _is_str(event.get("cwd"))
+                        or os.path.realpath(event["cwd"]) != os.path.realpath(workdir)):
+                    return None, "native init did not run in the empty review folder"
                 init = True
             elif kind == "assistant":
                 if not init or result:
@@ -561,12 +567,13 @@ def admit(stream, exit_code, evidence, base, head, session, primary, changed):
 
 
 def command(exe, session):
-    # The reviewer loads the candidate's project settings and hooks only. The
-    # account's personal (user) and local settings, with their hooks and plugins,
-    # are not the candidate's and are not loaded: on 14/12/2026 they wrote
-    # non-JSON hook output and a Stop-hook "block" that forced a prose rewrite of a
-    # finished review (UNI-3950). Managed policy settings still apply. No
-    # permission bypass, and hook events are still captured and admitted.
+    # Project settings only, and run() starts the process in an empty folder outside
+    # any Git tree, so there is no project: neither the account's personal and local
+    # settings (on 14/12/2026 their hooks wrote non-JSON output and a Stop-hook
+    # "block" forced a prose rewrite of a finished review) nor the candidate's own
+    # .claude settings, hooks, CLAUDE.md or AGENTS.md shape the reviewer; every
+    # candidate file reaches it only as supplied input. Managed policy settings still
+    # apply. No permission bypass, and hook events are still captured and admitted.
     return [exe, "-p", "--output-format", "stream-json", "--verbose",
             "--include-hook-events", "--session-id", session, "--tools", "",
             "--disallowedTools", "mcp__*", "--strict-mcp-config",
@@ -615,6 +622,13 @@ def prepare(root, run_dir, evidence, base, head, brief, session):
              # local calendar day, hours away from UTC. The driver supplies the instant.
              "reviewed_at": datetime.now(timezone.utc).isoformat()}
     manifest = {"facts": facts, "files": []}
+    # Admission holds each finding to these fields (one owner, accept_verdict); the
+    # reviewer is told them here, so a real finding is never refused for a field it
+    # was not asked for.
+    import accept_verdict
+    finding_rule = ("Every finding needs non-empty " + ", ".join(accept_verdict.REQUIRED_FINDING_FIELDS)
+                    + "; " + "; ".join("and at least one of " + " or ".join(pair)
+                                       for pair in accept_verdict.REQUIRED_FINDING_ALTERNATIVES) + ". ")
     for name, data in files.items():
         (run_dir / name).write_bytes(data.encode("utf-8"))
         manifest["files"].append({"path": name, "sha256": hashlib.sha256(data.encode()).hexdigest()})
@@ -625,6 +639,7 @@ def prepare(root, run_dir, evidence, base, head, brief, session):
               "Keep all checklist items; execution items not personally performed must be N/A with reasons. "
               "Any refusal means no verdict, never a repaired report. "
               "You have no clock: set reviewed_at to the run facts' reviewed_at exactly. "
+              + finding_rule +
               "Your final message is parsed with json.loads and nothing else: it must begin with { and end "
               "with }, with no code fence, no heading and no text before or after the object.\n")
     for name, data in files.items():
@@ -666,6 +681,7 @@ def run(brief, root, out, base, head, evidence_path, primary):
     except OSError as exc:
         return False, "B2 output folder missing or unwritable: " + type(exc).__name__
     session = str(uuid.uuid4())
+    workdir = None
     env = {k: os.environ[k] for k in ("HOME", "USER", "LOGNAME", "PATH", "LANG", "LC_ALL", "TMPDIR") if k in os.environ}
     try:
         evidence = _json(Path(evidence_path).read_text())
@@ -674,8 +690,15 @@ def run(brief, root, out, base, head, evidence_path, primary):
         auth = subprocess.run([exe, "auth", "status"], env=env, capture_output=True, text=True, timeout=15)
         if auth.returncode or _json(auth.stdout).get("authMethod") != "claude.ai":
             return False, "B2 subscription authentication unproven"
+        # An empty folder of its own, outside the candidate and outside any Git tree:
+        # started in the candidate, the CLI would load its .claude settings, hooks,
+        # CLAUDE.md and AGENTS.md, so candidate content could steer its own review.
+        workdir = Path(tempfile.mkdtemp(prefix="b2-review-")).resolve()
+        if any((folder / ".git").exists() for folder in (workdir, *workdir.parents)):
+            workdir.rmdir()
+            return False, "B2 review folder is inside a Git tree: no verdict"
         with (run_dir / "events.jsonl").open("wb") as stdout, (run_dir / "stderr.txt").open("wb") as stderr:
-            proc = subprocess.Popen(command(exe, session), cwd=root, env=env, stdin=subprocess.PIPE,
+            proc = subprocess.Popen(command(exe, session), cwd=workdir, env=env, stdin=subprocess.PIPE,
                                     stdout=stdout, stderr=stderr, start_new_session=True)
             timeout, group_gone = False, False
             try:
@@ -688,12 +711,17 @@ def run(brief, root, out, base, head, evidence_path, primary):
                                                               "group_gone_before_cleanup": group_gone}))
         if timeout or not group_gone:
             return False, "B2 process deadline/descendant cleanup: no verdict"
+        # A reviewer with no tools writes nothing; anything left there means no verdict.
+        try:
+            workdir.rmdir()
+        except OSError:
+            return False, "B2 reviewer left files in its empty folder: no verdict"
         _identity(root, head)
         if (run_dir / "stderr.txt").read_bytes().strip():
             return False, "B2 stderr requires disposition: no verdict"
         # Bytes as the CLI wrote them: no newline translation, strict UTF-8.
         report, why = admit((run_dir / "events.jsonl").read_bytes().decode("utf-8"), proc.returncode, evidence,
-                            base, head, session, primary, changed)
+                            base, head, session, primary, changed, workdir=workdir)
         if report is None:
             return False, why
         # The driver writes only the actual reviewer-authored object, never edits a verdict.
@@ -719,3 +747,11 @@ def run(brief, root, out, base, head, evidence_path, primary):
         return True, why
     except (ValueError, TypeError, AttributeError, OSError, RecursionError, subprocess.TimeoutExpired) as exc:
         return False, "B2 no verdict: " + type(exc).__name__
+    finally:
+        # On every path the review folder goes if it is empty. A folder the reviewer
+        # wrote into stays for inspection; that run is already "no verdict".
+        if workdir is not None:
+            try:
+                workdir.rmdir()
+            except OSError:
+                pass

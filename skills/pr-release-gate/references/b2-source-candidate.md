@@ -29,9 +29,11 @@ the complete diff and both complete revisions of every changed text file,
 including deletions. It refuses unreadable inputs and excess context instead of
 truncating. Binary inputs that cannot be decoded as UTF-8 are unreviewable here.
 
-The candidate's project settings and installed hooks remain in scope: the CLI
-starts in that candidate worktree. Since UNI-3950 only the project settings
-source loads; the account's user and local settings do not (see below). The
+Since UNI-3950 the CLI starts in an empty folder of its own, outside the
+candidate and outside any Git tree, with only the project settings source; so
+neither the account's user and local settings nor the candidate's own
+settings, hooks, CLAUDE.md or AGENTS.md load (see below). Candidate files reach
+the reviewer only as supplied input. The
 reviewer gets no built-in tools; strict empty MCP configuration, connector
 disablement and actual empty init inventories are required. Subscription auth is
 checked without changing settings or forwarding API-key environment variables.
@@ -117,12 +119,12 @@ error, and five content-free record types the driver did not know.
 
 What changed, each with one owner in `b2_review.py`:
 
-- `command()` passes `--setting-sources project`. The reviewer loads the
-  candidate's project settings and hooks, plus managed policy settings, and
-  none of the account's personal user or local settings, hooks or plugins.
-  Hook events are still captured and admitted under the rules above; candidate
-  hooks are not switched off (`--bare`, `--safe-mode` and `--restricted` stay
-  out; `--bare` also refuses subscription login). A live probe on Claude Code
+- `command()` passes `--setting-sources project`, so none of the account's
+  personal user or local settings, hooks or plugins load; managed policy
+  settings still apply. Hook events are still captured and admitted under the
+  rules above (`--bare`, `--safe-mode` and `--restricted` stay out; `--bare`
+  also refuses subscription login). The project is empty: see the review
+  folder below. A live probe on Claude Code
   2.1.346 in a skills-library worktree showed 25 hook starts and 25 responses
   without the flag and none with it.
 - `INFORMATIONAL_EVENTS` admits exactly `system/thinking_tokens`,
@@ -239,7 +241,7 @@ report (warnings, checklist evidence and reasons, attack-list answers) replaced
 with short synthetic text). It keeps the event order and types, the report keys,
 verdict, SHAs, coverage list and checklist ids and verdicts, and the code fence.
 It is admitted once the report is bare JSON. The same stream as recorded (fenced) is refused, and each
-rule above has a refusal test that failed on the head before it. 79 deliberate
+rule above has a refusal test that failed on the head before it. 86 deliberate
 weakenings of the driver each import cleanly and turn a named test red. A live run with this
 driver on a throwaway Codex-made commit admitted a real PASS; an earlier one
 admitted a real FAIL.
@@ -266,3 +268,23 @@ review from the local calendar day (15/12, AEST) as midnight UTC, 4 h 40 min
 ahead. The driver now puts the run's start instant, in UTC from the machine
 clock, into the run facts and tells the reviewer to copy it exactly; the
 future-time refusal stays as the check.
+
+The Claude discovery sweep on a7904c29 then found that the reviewer still
+started in the candidate worktree, so the candidate's own committed
+`.claude/settings.json` (model, environment, hooks whose additionalContext is
+admitted), CLAUDE.md and AGENTS.md could steer the review of that same
+candidate. Under the 15/12 rule that is the candidate's own content reaching a
+verdict. This reverses the choice, carried from the first B2 source on
+03/12/2026, that candidate hooks stay in scope: the reviewer has no tools, so no
+tool hook can ever act as a control there, and only session hooks that add
+context remain. `run()` now starts the CLI in an empty folder made for the run
+outside any Git tree, refuses one inside a Git tree, removes it afterwards and
+refuses the run if anything was left there; `admit()` refuses an init record
+whose `cwd` is not that folder.
+
+The live run from the empty folder then refused a real FAIL because its finding
+had no reproduction and no fix: admission held findings to fields the driver
+had never asked for, the same gap as the clock. The prompt now states the
+finding fields, built from `accept_verdict.REQUIRED_FINDING_FIELDS` and
+`REQUIRED_FINDING_ALTERNATIVES`, so the rule and the instruction have one
+owner. A run that stops early also removes its empty review folder.

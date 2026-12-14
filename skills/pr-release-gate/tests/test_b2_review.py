@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import subprocess
@@ -220,16 +221,23 @@ class B2Controls(unittest.TestCase):
             self.assertTrue(b2.cleanup(proc))
         proc.communicate.assert_called_once_with(timeout=5)
 
-    def test_process_keeps_candidate_hooks_context(self):
+    def events_in(self, cwd):
+        """The synthetic stream as a CLI started in `cwd` reports it."""
+        events = copy.deepcopy(self.events)
+        next(e for e in events if e.get("subtype") == "init")["cwd"] = str(cwd)
+        return events
+
+    def test_process_runs_outside_the_candidate_in_its_own_group(self):
         # Inspect the actual spawn arguments without invoking a vendor executable.
         proc = Mock(pid=123, returncode=0)
         output = self.root / "report.json"
         manifest = self.root / "evidence.json"
         manifest.write_text(json.dumps(self.evidence))
         def spawn(*args, **kwargs):
-            self.assertEqual(kwargs["cwd"], self.root, "review must inherit candidate project hooks")
+            self.assertNotEqual(Path(kwargs["cwd"]).resolve(), Path(self.root).resolve(),
+                                "the candidate's own settings, hooks and CLAUDE.md must not load")
             self.assertTrue(kwargs["start_new_session"])
-            (kwargs["stdout"]).write("\n".join(json.dumps(e) for e in self.events).encode())
+            (kwargs["stdout"]).write("\n".join(json.dumps(e) for e in self.events_in(kwargs["cwd"])).encode())
             return proc
         with patch("shutil.which", return_value="synthetic-cli"), \
              patch.object(b2, "prepare", return_value=(["one.py"], "prompt")), \
@@ -939,7 +947,7 @@ class B2Controls(unittest.TestCase):
         self.assertFalse(output.exists(), "B2 left a partial report at the output path")
         # A destination that appears while the reviewer runs is never replaced.
         raced = self.root / "raced.json"
-        def appear(*args):
+        def appear(*args, **kwargs):
             raced.write_text("someone else's file")
             return self.report, "synthetic"
         ok, why = self.run_with_report(raced, None, admit_side_effect=appear)
@@ -1238,7 +1246,7 @@ class B2Controls(unittest.TestCase):
             manifest.write_text(json.dumps(self.evidence))
             proc = Mock(pid=123, returncode=0)
             def spawn(*args, **kwargs):
-                kwargs["stdout"].write(separator.join(json.dumps(e) for e in self.events).encode())
+                kwargs["stdout"].write(separator.join(json.dumps(e) for e in self.events_in(kwargs["cwd"])).encode())
                 return proc
             with patch("shutil.which", return_value="synthetic-cli"), \
                  patch.object(b2, "prepare", return_value=(["one.py"], "prompt")), \
@@ -1333,6 +1341,124 @@ class B2Controls(unittest.TestCase):
         self.assertEqual(given.utcoffset().total_seconds(), 0)
         self.assertIn(json.dumps(facts), prompt)
         self.assertIn("set reviewed_at to the run facts' reviewed_at exactly", prompt)
+
+    # --- Candidate content never configures the reviewer (Claude sweep, 15/12/2026) ---
+
+    def spawn_cwd(self, output, tmp_parent=None, leave_file=False):
+        """Run run() far enough to see where the reviewer process starts."""
+        manifest = self.root / ("evidence-" + output.name)
+        manifest.write_text(json.dumps(self.evidence))
+        seen = {}
+        proc = Mock(pid=123, returncode=0)
+        def spawn(*args, **kwargs):
+            seen["cwd"] = Path(kwargs["cwd"])
+            seen["listing"] = sorted(p.name for p in seen["cwd"].iterdir())
+            if leave_file:
+                (seen["cwd"] / "note.txt").write_text("left behind")
+            return proc
+        admit = Mock(return_value=(self.report, "synthetic"))
+        env = {"TMPDIR": str(tmp_parent)} if tmp_parent else {}
+        with patch("shutil.which", return_value="synthetic-cli"), \
+             patch.dict(os.environ, env), \
+             patch.object(tempfile, "tempdir", None), \
+             patch.object(b2, "prepare", return_value=(["one.py"], "prompt")), \
+             patch.object(b2, "_identity"), \
+             patch.object(b2.subprocess, "run", return_value=Mock(returncode=0, stdout='{"authMethod":"claude.ai"}')), \
+             patch.object(b2.subprocess, "Popen", side_effect=spawn), \
+             patch.object(b2, "admit", admit), \
+             patch.object(b2, "cleanup", return_value=True):
+            ok, why = b2.run("brief", self.root, output, BASE, HEAD, manifest, "codex")
+        return ok, why, seen, admit
+
+    def test_the_reviewer_runs_in_an_empty_folder_outside_the_candidate(self):
+        # Started in the candidate tree, the CLI loads the candidate's committed
+        # .claude/settings.json (model, env, hooks whose additionalContext is admitted),
+        # its CLAUDE.md and AGENTS.md: candidate content steering its own review.
+        tmp = self.root / "tmp-outside"
+        tmp.mkdir()
+        ok, why, seen, admit = self.spawn_cwd(self.root / "cwd.json", tmp)
+        self.assertTrue(ok, why)
+        self.assertNotEqual(seen["cwd"].resolve(), Path(self.root).resolve())
+        self.assertEqual(seen["listing"], [], "the reviewer folder must start empty")
+        self.assertEqual(seen["cwd"].resolve().parent, tmp.resolve())
+        self.assertFalse(seen["cwd"].exists(), "the empty review folder is removed after the run")
+        self.assertEqual(Path(admit.call_args.kwargs["workdir"]).resolve(), seen["cwd"].resolve())
+
+    def test_a_review_folder_inside_a_git_tree_is_refused(self):
+        tree = self.root / "some-repo"
+        (tree / ".git").mkdir(parents=True)
+        (tree / "tmp").mkdir()
+        ok, why, seen, admit = self.spawn_cwd(self.root / "in-git.json", tree / "tmp")
+        self.assertFalse(ok)
+        self.assertEqual(why, "B2 review folder is inside a Git tree: no verdict")
+        self.assertNotIn("cwd", seen, "the reviewer started inside a Git tree")
+        self.assertEqual(list((tree / "tmp").iterdir()), [], "the refused folder was left behind")
+
+    def test_files_left_by_the_reviewer_mean_no_verdict(self):
+        tmp = self.root / "tmp-left"
+        tmp.mkdir()
+        ok, why, seen, admit = self.spawn_cwd(self.root / "left.json", tmp, leave_file=True)
+        self.assertFalse(ok)
+        self.assertEqual(why, "B2 reviewer left files in its empty folder: no verdict")
+        self.assertEqual(admit.call_count, 0)
+
+    def test_no_review_folder_outlives_a_run_that_stops_early(self):
+        tmp = self.root / "tmp-early"
+        tmp.mkdir()
+        manifest = self.root / "evidence-early.json"
+        manifest.write_text(json.dumps(self.evidence))
+        proc = Mock(pid=123, returncode=0)
+        with patch("shutil.which", return_value="synthetic-cli"), \
+             patch.dict(os.environ, {"TMPDIR": str(tmp)}), \
+             patch.object(tempfile, "tempdir", None), \
+             patch.object(b2, "prepare", return_value=(["one.py"], "prompt")), \
+             patch.object(b2, "_identity"), \
+             patch.object(b2.subprocess, "run", return_value=Mock(returncode=0, stdout='{"authMethod":"claude.ai"}')), \
+             patch.object(b2.subprocess, "Popen", return_value=proc), \
+             patch.object(b2, "cleanup", return_value=False):
+            ok, why = b2.run("brief", self.root, self.root / "early.json", BASE, HEAD, manifest, "codex")
+        self.assertFalse(ok)
+        self.assertEqual(why, "B2 process deadline/descendant cleanup: no verdict")
+        self.assertEqual(list(tmp.iterdir()), [], "an empty review folder was left behind")
+
+    def test_the_run_is_bound_to_the_review_folder(self):
+        folder = self.root / "review-folder"
+        folder.mkdir()
+        events = self.bare()
+        init = events[self.index_of(events, "system", "init")]
+        evidence = copy.deepcopy(self.evidence)
+        evidence.update(base_sha=self.REAL_BASE, head_sha=self.REAL_HEAD)
+        def admit_in(cwd):
+            if cwd is None:
+                init.pop("cwd", None)
+            else:
+                init["cwd"] = cwd
+            stream = "\n".join(json.dumps(e) for e in events)
+            with patch.object(legacy, "_reviewed_at_problem", return_value=""):
+                return b2.admit(stream, 0, evidence, self.REAL_BASE, self.REAL_HEAD,
+                                events[0]["session_id"], "codex", self.REAL_CHANGED, workdir=folder)
+        report, why = admit_in(str(folder))
+        self.assertIsNotNone(report, why)
+        for cwd in (str(self.root), None):
+            with self.subTest(cwd=cwd):
+                report, why = admit_in(cwd)
+                self.assertIsNone(report)
+                self.assertEqual(why, "native init did not run in the empty review folder")
+
+    def test_the_prompt_states_every_rule_admission_holds_a_finding_to(self):
+        # Live run 15/12/2026: a real FAIL was refused because its finding had no
+        # reproduction and no fix; nothing the driver sent had asked for them.
+        import accept_verdict
+        repo, base, head = self.fixture()
+        evidence = copy.deepcopy(self.evidence)
+        evidence.update(base_sha=base, head_sha=head)
+        capture = self.root / "fields"
+        capture.mkdir()
+        with patch.object(accept_verdict, "REQUIRED_FINDING_FIELDS", ("title", "severity", "file", "probe_field")), \
+             patch.object(accept_verdict, "REQUIRED_FINDING_ALTERNATIVES", (("probe_a", "probe_b"),)):
+            _, prompt = b2.prepare(repo, capture, evidence, base, head, "brief", SESSION)
+        self.assertIn("Every finding needs non-empty title, severity, file, probe_field; "
+                      "and at least one of probe_a or probe_b.", prompt)
 
     def test_lane_is_registered_subscription_only_and_explicit(self):
         row = lane_registry.lane("claude")

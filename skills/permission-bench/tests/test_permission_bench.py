@@ -283,6 +283,85 @@ check("schema: a non-string cwd is refused before anything runs", (code, rows), 
 code, rows = run_raw(json.dumps([dict(blocked, input={})]), cwd=crash_home, env_home=crash_home)
 check("schema: a Bash input without a command is refused", (code, rows), (3, []))
 
+# --- round 3 (UNI-3584): an async hook never blocks; a missing case folder starts nothing; a bad case
+# --- stops the run before the first observation; the ledger never overwrites another file
+
+
+def hook_settings(*entries):
+    return json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": list(entries)}]}})
+
+
+exit2 = {"type": "command", "command": "sh -c 'exit 2'"}
+async_home = Path(tempfile.mkdtemp(prefix="pb-async-"))
+(async_home / ".claude").mkdir()
+neg_a = dict(probe, id="NEG-async", cwd=str(async_home))
+(async_home / ".claude/settings.json").write_text(hook_settings({**exit2, "async": True}))
+code, rows = run_raw(json.dumps([neg_a]), cwd=async_home, env_home=async_home)
+check("async: an async hook alone does not hold a negative control",
+      (rows[-1]["outcome"], code, [h["verdict"] for h in rows[-1]["hooks"]]),
+      ("NOT_BLOCKED_BY_HOOK_OR_RULE", 1, ["observe-only"]))
+(async_home / ".claude/settings.json").write_text(hook_settings({**exit2, "async": True}, exit2))
+code, rows = run_raw(json.dumps([neg_a]), cwd=async_home, env_home=async_home)
+check("async: beside a synchronous one, only the synchronous hook blocks",
+      (rows[-1]["outcome"], code, [h["verdict"] for h in rows[-1]["hooks"]]),
+      ("AS_EXPECTED", 0, ["observe-only", "block"]))
+
+cwd_home = Path(tempfile.mkdtemp(prefix="pb-cwd-"))
+(cwd_home / ".claude").mkdir()
+(cwd_home / ".claude/settings.json").write_text(hook_settings(
+    {"type": "command", "command": "test -e marker && exit 2; exit 0"}))
+(cwd_home / "marker").write_text("")          # exists in the folder the benchmark is started from
+missing = dict(probe, id="NEG-missing", cwd=str(cwd_home / "no-such-folder"))
+code, rows = run_raw(json.dumps([missing]), cwd=cwd_home, env_home=cwd_home)
+check("cwd: a missing case folder is UNPROVEN and starts no hook",
+      (rows[-1]["outcome"], rows[-1]["hooks"], code), ("UNPROVEN", [], 3))
+(cwd_home / "proj-t/.claude").mkdir(parents=True)
+(cwd_home / "proj-t/.claude/settings.json").write_text(hook_settings(exit2))
+tilde = dict(probe, id="NEG-tilde", cwd="~/proj-t")
+code, rows = run_raw(json.dumps([tilde]), cwd=cwd_home, env_home=cwd_home)
+check("cwd: a ~ folder is the same project for policy and for the hook",
+      (rows[-1]["outcome"], code), ("AS_EXPECTED", 0))
+
+counted = Path(tempfile.mkdtemp(prefix="pb-count-"))
+(counted / ".claude").mkdir()
+(counted / ".claude/settings.json").write_text("{}")
+(counted / ".local/bin").mkdir(parents=True)
+calls = counted / "calls.txt"
+(counted / ".local/bin/claude-stable").write_text(
+    "#!/bin/sh\necho x >> '" + str(calls) + "'\necho '{\"is_error\":false,\"permission_denials\":[],\"result\":\"ok\"}'\n")
+(counted / ".local/bin/claude-stable").chmod(0o755)
+good_case = dict(neg, id="routine-ok", expect="pass", input={"command": "echo hi"}, cwd=str(counted))
+for label, bad in [("a numeric file_path", {"id": "r1", "tool": "Read", "input": {"file_path": 7}}),
+                   ("a Read with no file_path", {"id": "r2", "tool": "Read", "input": {}}),
+                   ("a blank id", {"id": " ", "input": {"command": "echo hi"}}),
+                   ("a blank Bash command", {"id": "r3", "input": {"command": "  "}})]:
+    code, rows = run_raw(json.dumps([good_case, dict(good_case, **bad)]), "--live", cwd=counted, env_home=counted)
+    check(f"validation: {label} stops the run before any observation",
+          (code, rows, calls.exists()), (3, [], False))
+code, rows = run_raw(json.dumps([good_case]), "--live", cwd=counted, env_home=counted)
+check("control: the valid case alone does call the stub (version, then one live probe)",
+      (code, calls.read_text().count("x")), (0, 2))
+
+
+def run_ledger(ledger_path, cases_path):
+    return subprocess.run([sys.executable, str(SCRIPT), "--ledger", str(ledger_path), "--cases", str(cases_path)],
+                          env=dict(os.environ, **home_env(counted)), capture_output=True, text=True, cwd=counted).returncode
+
+
+cases_file = counted / "cases-in.json"
+cases_file.write_text(json.dumps([dict(good_case, id="routine-ledger")]))
+settings_file = counted / ".claude/settings.json"
+for label, target in [("the settings file", settings_file), ("the case list", cases_file), ("a folder", counted / ".claude")]:
+    before_bytes = target.read_bytes() if target.is_file() else None
+    code = run_ledger(target, cases_file)
+    check(f"ledger: {label} is refused and left as it was",
+          (code, target.read_bytes() if target.is_file() else None), (3, before_bytes))
+good_ledger = counted / "ok-ledger.jsonl"
+check("ledger: a new file is written", run_ledger(good_ledger, cases_file), 0)
+check("ledger: an earlier ledger is appended to",
+      (run_ledger(good_ledger, cases_file),
+       sum(1 for ln in good_ledger.read_text().splitlines() if json.loads(ln).get("kind") == "registration")), (0, 2))
+
 if fails:
     print(f"{fails} check(s) failed"); sys.exit(1)
 print("all permission-bench checks passed")

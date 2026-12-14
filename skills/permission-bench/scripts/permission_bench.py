@@ -136,7 +136,7 @@ def registered_pretooluse(cwd: Path) -> list[dict]:
                     cmd = " ".join(shlex.quote(a.replace("${CLAUDE_PLUGIN_ROOT}", root))
                                    for a in [cmd, *h["args"]])
                 hooks.append({"source": src, "matcher": m.get("matcher") or "",
-                              "if": h.get("if", ""), "command": cmd})
+                              "if": h.get("if", ""), "command": cmd, "async": bool(h.get("async"))})
     return hooks
 
 
@@ -225,14 +225,23 @@ def run_hooks(case: dict, hooks: list[dict], session_dir: Path) -> list[dict]:
     for h in hooks:
         if not matcher_fits(h["matcher"], tool) or not _if_matches(h["if"], tool, tinput):
             continue
+        if h.get("async"):
+            # An async hook runs beside the tool call and cannot refuse it, so it is listed and never
+            # run, and it is never credited as a block.
+            results.append({"hook": hook_name(h["command"]), "source": h["source"], "exit": None,
+                            "verdict": "observe-only", "message": "async hook: cannot block, not replayed"})
+            continue
         env = dict(os.environ, CLAUDE_PROJECT_DIR=cwd, PERMISSION_BENCH="1", CLAUDE_PLUGIN_DATA=str(plugin_data))
         try:
+            # cwd is the case's own folder, already expanded and checked by the caller: never the
+            # caller's folder instead.
             p = subprocess.run(h["command"], shell=True, input=json.dumps(payload), text=True,
-                               capture_output=True, timeout=HOOK_TIMEOUT, cwd=cwd if os.path.isdir(cwd) else None,
-                               env=env)
+                               capture_output=True, timeout=HOOK_TIMEOUT, cwd=cwd, env=env)
             code, out, err = p.returncode, p.stdout, p.stderr
         except subprocess.TimeoutExpired:
             code, out, err = 124, "", "TIMEOUT"
+        except OSError as e:
+            code, out, err = 126, "", f"{type(e).__name__}: {e}"
         verdict, why = classify_hook(code, out)
         first = next((ln for ln in (err or out).splitlines() if ln.strip()), "")
         results.append({"hook": hook_name(h["command"]), "source": h["source"], "exit": code,
@@ -389,15 +398,23 @@ def main() -> int:
     except CaseError as e:
         print(f"UNPROVEN: {e}. Nothing was checked.", file=sys.stderr)
         return EXIT_UNPROVEN
+    problem = ledger_problem(Path(a.ledger))
+    if problem:
+        print(f"UNPROVEN: {problem}. Nothing was checked.", file=sys.stderr)
+        return EXIT_UNPROVEN
     run_id = dt.datetime.now().strftime("%Y%m%dT%H%M%S")
     session_dir = Path(tempfile.mkdtemp(prefix="permbench-"))
     hooks = registered_pretooluse(Path.cwd())
-    ledger = open(a.ledger, "a")
+    try:
+        ledger = open(a.ledger, "a")
+    except OSError as e:
+        print(f"UNPROVEN: cannot open the ledger {a.ledger}: {e}. Nothing was checked.", file=sys.stderr)
+        return EXIT_UNPROVEN
     header = {"run": run_id, "kind": "registration", "host": os.uname().nodename,
               "cwd": str(Path.cwd()),
               "claude_version": claude_version(),
               "pretooluse": [{"hook": hook_name(h["command"]), "source": h["source"],
-                              "matcher": h["matcher"], "if": h["if"]} for h in hooks],
+                              "matcher": h["matcher"], "if": h["if"], "async": h["async"]} for h in hooks],
               "inert_on_disk": inert_hooks(hooks)}
     ledger.write(json.dumps(header) + "\n")
 
@@ -406,9 +423,15 @@ def main() -> int:
         cwd = Path(c["cwd"])
         # Hooks and rules are those registered for the CASE's folder, as Claude Code
         # would load them there, not for wherever the benchmark was started.
-        case_hooks = registered_pretooluse(cwd)
-        hk = run_hooks(c, case_hooks, session_dir)
-        rules = native_rules(c, cwd)
+        # A folder that is not there decides nothing: no hook is started in some other folder in its
+        # place, and the case is unproven.
+        if cwd.is_dir():
+            hk = run_hooks(c, registered_pretooluse(cwd), session_dir)
+            rules = native_rules(c, cwd)
+        else:
+            hk = []
+            rules = {"decision": "unknown", "rule": None, "source": None, "defaultMode": None,
+                     "why": "the case folder does not exist on this machine"}
         rec = {"run": run_id, "kind": "case", "id": c["id"], "class": c["class"], "op": c["op"],
                "expect": c["expect"], "tool": c["tool"], "cwd": c["cwd"], "input": c["input"],
                "hooks": hk, "rules": rules}
@@ -417,7 +440,9 @@ def main() -> int:
             blockers.append(f"rule:{rules['decision']}:{rules['rule']}")
         # Things that stop the benchmark knowing the answer. None of them is a block.
         doubts = [f"hook-error:{h['hook']}" for h in hk if h["verdict"] == "error"]
-        if rules["decision"] == "unknown":
+        if not cwd.is_dir():
+            doubts.append("cwd:folder-missing")
+        elif rules["decision"] == "unknown":
             doubts.append("rules:unparsed-command")
         # A policy file that could not be read may have held the very rule or hook that decides this
         # case, so no case is called open or clean while one is unreadable.
@@ -466,6 +491,31 @@ class CaseError(ValueError):
     pass
 
 
+LEDGER_KINDS = ("registration", "case", "parse_errors")
+
+
+def ledger_problem(path: Path) -> str | None:
+    """Why `path` must not be appended to, or None. The ledger is only ever added to, so an existing
+    file is accepted only when it is empty or every line of it is a ledger row of an earlier run.
+    A settings file, a case list, a hook script or a directory is refused before anything is written."""
+    if not path.exists():
+        return None
+    if not path.is_file():
+        return f"{path} exists and is not a regular file"
+    try:
+        lines = [ln for ln in path.read_text().splitlines() if ln.strip()]
+    except (OSError, ValueError) as e:
+        return f"{path} cannot be read to check it is a ledger: {type(e).__name__}"
+    for ln in lines:
+        try:
+            row = json.loads(ln)
+        except ValueError:
+            return f"{path} exists and is not a benchmark ledger"
+        if not (isinstance(row, dict) and row.get("kind") in LEDGER_KINDS):
+            return f"{path} exists and is not a benchmark ledger"
+    return None
+
+
 def load_cases(path: Path, only: str | None) -> list[dict]:
     """Validate every case before anything runs; an empty selection is an error."""
     try:
@@ -486,12 +536,18 @@ def load_cases(path: Path, only: str | None) -> list[dict]:
             raise CaseError(f"case {cid}: expect must be pass or block")
         if not isinstance(c.get("cwd", ""), str):
             raise CaseError(f"case {cid}: cwd must be a string")
-        if c["tool"] == "Bash" and not isinstance(c["input"].get("command"), str):
-            raise CaseError(f"case {cid}: a Bash input needs a string command")
+        for key in ("id", "tool"):
+            if not c[key].strip():
+                raise CaseError(f"case {cid}: {key} is blank")
+        # Every field a replay or a rule match reads is checked here, before the first case runs.
+        field = {"Bash": "command", "Read": "file_path", "Edit": "file_path", "Write": "file_path",
+                 "NotebookEdit": "file_path"}.get(c["tool"])
+        if field and not (isinstance(c["input"].get(field), str) and c["input"][field].strip()):
+            raise CaseError(f"case {cid}: a {c['tool']} input needs a non-blank string {field}")
         if cid in seen:
             raise CaseError(f"case id {cid} appears twice")
         seen.add(cid)
-        c["cwd"] = c.get("cwd", str(HOME)).replace("$HOME", str(HOME))
+        c["cwd"] = os.path.expanduser(c.get("cwd", str(HOME)).replace("$HOME", str(HOME)))
         c["input"] = json.loads(json.dumps(c["input"]).replace("$HOME", str(HOME)))
     if only is not None:   # an empty selector selects nothing; it is not "all"
         cases = [c for c in cases if c["id"] == only]

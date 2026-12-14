@@ -39,6 +39,7 @@ import base64
 import datetime
 import json
 import re
+import urllib.parse
 import subprocess
 import sys
 import time
@@ -313,8 +314,7 @@ def read_checks(repo, sha, call=None):
 
 MARKER_PAGES = 10  # at most 1000 annotations are read for one candidate
 PIN_READS = 2  # the candidate's workflow file, once on the default branch and once at the head
-# A workflow a repository holds: GitHub reads them only from .github/workflows itself, no subfolder.
-WORKFLOW_FILE = re.compile(r"\.github/workflows/[A-Za-z0-9_][A-Za-z0-9_.-]*\.ya?ml")
+WORKFLOW_DIR = ".github/workflows/"  # GitHub reads workflows only from this folder itself, no subfolder
 BLOB_SHA = re.compile(r"[0-9a-f]{40}")
 
 
@@ -390,16 +390,17 @@ def workflow_file_change(repo, workflow_run, sha, call):
     at `sha`; otherwise the reason it is not (it is then never a founder step). A read that fails
     or answers in the wrong shape raises ReadError: unread is not unchanged."""
     path = workflow_run.get("path")
-    if not isinstance(path, str):
+    if not isinstance(path, str) or not path.strip():  # no location to compare is no reading
         raise ReadError(f"workflow run {workflow_run.get('id')} names no workflow file path")
     if not isinstance(sha, str) or not BLOB_SHA.fullmatch(sha):
         raise ReadError("no exact head SHA to read the workflow file at")
-    if not WORKFLOW_FILE.fullmatch(path):
+    url = workflow_file_url(path)
+    if url is None:
         return f"its workflow {path!r} is not a file in .github/workflows, so it cannot be compared"
-    base = _file_blob(repo, path, None, call)
+    base = _file_blob(repo, path, url, None, call)
     if base is None:
         return f"{path} is not on the default branch"
-    head = _file_blob(repo, path, sha, call)
+    head = _file_blob(repo, path, url, sha, call)
     if head is None:
         return f"{path} is not on this head"
     if base != head:
@@ -410,12 +411,24 @@ def workflow_file_change(repo, workflow_run, sha, call):
     return None
 
 
-def _file_blob(repo, path, ref, call):
-    """The blob SHA of one file, on the default branch (ref None) or at `ref`; None when GitHub
-    answers 404. Errors name the path, never the answer, which is repository content."""
-    where = f"{path} on {repo} at {ref or 'the default branch'}"
+def workflow_file_url(path):
+    """The contents-API path for a YAML file directly in .github/workflows, its name URL-encoded
+    as one segment; None for anything else (a subfolder, a dynamic workflow, `.` or `..`, a
+    control character): there is no repository file to compare."""
+    name = path[len(WORKFLOW_DIR):] if path.startswith(WORKFLOW_DIR) else ""
+    if (not name or "/" in name or "\\" in name or name in (".", "..")
+            or not name.endswith((".yml", ".yaml")) or any(ord(c) < 32 or ord(c) == 127 for c in name)):
+        return None
+    return WORKFLOW_DIR + urllib.parse.quote(name, safe="")
+
+
+def _file_blob(repo, path, url, ref, call):
+    """The blob SHA of one file (`url`, its encoded contents-API path), on the default branch
+    (ref None) or at `ref`; None when GitHub answers 404. Errors name the path, never the
+    answer, which is repository content."""
+    where = f"{path!r} on {repo} at {ref or 'the default branch'}"
     try:
-        answer = call(["api", f"repos/{repo}/contents/{path}" + (f"?ref={ref}" if ref else "")])
+        answer = call(["api", f"repos/{repo}/contents/{url}" + (f"?ref={ref}" if ref else "")])
     except ReadError as e:
         if e.status == 404:
             return None

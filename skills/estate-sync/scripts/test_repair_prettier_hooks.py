@@ -140,6 +140,26 @@ def t4_idempotent() -> None:
         assert before == after, "t4: re-run rewrote an already-guarded file"
 
 
+def _windows_safe_bash() -> str | None:
+    """The bash t5 runs. On Windows a system-only PATH finds C:\\Windows\\System32\\bash.exe,
+    the WSL bash, which runs inside Linux and cannot see the Windows temp folder, so the fake
+    npx never runs and t5 fails for the wrong reason. There, use the Git Bash that ships
+    beside git, and never the WSL one."""
+    if os.name != "nt":
+        return shutil.which("bash")
+    git = shutil.which("git")
+    if git:
+        for rel in ("bin/bash.exe", "usr/bin/bash.exe"):
+            candidate = Path(git).resolve().parents[1] / rel
+            if candidate.is_file():
+                return str(candidate)
+    found = shutil.which("bash")
+    system32 = Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32"
+    if found and Path(found).resolve().parent != system32.resolve():
+        return found
+    return None
+
+
 def t5_guard_actually_suppresses_invocation() -> None:
     """THE REAL TEST. Run both variants in a shell and see if prettier is called.
 
@@ -147,8 +167,8 @@ def t5_guard_actually_suppresses_invocation() -> None:
     directory) and one case that must keep working (a real file). A guard that
     also suppressed the file case would be a silent regression, not a fix.
     """
-    bash = shutil.which("bash")
-    assert bash, "t5: no bash on PATH — cannot test shell semantics, refusing to pass"
+    bash = _windows_safe_bash()
+    assert bash, "t5: no usable bash — cannot test shell semantics, refusing to pass"
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)

@@ -314,7 +314,12 @@ def t_lock_file_symlink_not_followed(r, cpath):
     key = hashlib.sha256(os.path.realpath(os.path.join(r, ".claude", "done")).encode()).hexdigest()[:24]
     victim = os.path.join(r, "..", "victim.txt")
     open(victim, "w").write("SECRET\n")
-    os.symlink(os.path.abspath(victim), os.path.join(d, key + ".lock"))
+    # `start` now takes this lock too (UNI-4034), so the fixture already made the real
+    # file: replace it with the planted symlink.
+    real = os.path.join(d, key + ".lock")
+    if os.path.lexists(real):
+        os.remove(real)
+    os.symlink(os.path.abspath(victim), real)
     out, rc = run(r, "criteria", "put", "--id", "C1", "--text", "t", "--recipe", "true")
     assert rc != 0, out
     assert open(victim).read() == "SECRET\n"
@@ -325,6 +330,8 @@ def t_lock_dir_symlink_refused(r, cpath):
     os.makedirs(os.path.dirname(d), exist_ok=True)
     outside = os.path.join(r, "..", "outside-locks")
     os.makedirs(outside)
+    if os.path.lexists(d):  # made by `start` under the lock since UNI-4034
+        shutil.rmtree(d)
     os.symlink(os.path.abspath(outside), d)
     out, rc = run(r, "criteria", "put", "--id", "C1", "--text", "t", "--recipe", "true")
     assert rc != 0, out

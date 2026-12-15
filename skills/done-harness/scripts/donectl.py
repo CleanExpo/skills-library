@@ -280,7 +280,9 @@ def _lock_identity_problem(lock, ident):
     """One owner for 'does this lock authorise this branch and worktree' (status and lock
     both ask it; lock used to skip it and report LOCKED where status said DRAFT)."""
     here = f"{ident.get('branch')}@{os.path.realpath(ident.get('git_dir') or '')}"
-    if lock.get("identity_key") and lock["identity_key"] != here:
+    # Absent = a lock written before identity binding (still honoured). Present but null,
+    # empty or different is not agreement (review r2: a null key read as a match).
+    if "identity_key" in lock and lock["identity_key"] != here:
         return ("this lock was agreed for %s, not %s - it does not authorise this identity"
                 % (lock["identity_key"], ident.get("branch")))
     return None
@@ -2179,6 +2181,10 @@ CRITERION_HINT = ("add criteria - each needs an id, text, and a recipe (a shell 
 
 def start(goal, cwd=None):
     """Open a work item and bind it to this branch/worktree. Refuses to clobber a lock."""
+    return _under_contract_lock(_start, goal, cwd=cwd)
+
+
+def _start(goal, cwd=None):
     ident, root, err = _require_tree(cwd)
     if err:
         return err
@@ -2214,6 +2220,27 @@ def start(goal, cwd=None):
 # ("read the tail summary and the named failing gates"), not shell. Executing prose would
 # turn a readout bug into an execution bug. A criterion with an oracle but no runnable
 # recipe stays UNPROVEN - it just now says WHY, instead of claiming nothing measures it.
+def _str_or_absent(v):
+    return v is None or isinstance(v, str)
+
+
+# Every criterion field any reader uses, with the type it must have. _criteria_problems
+# checks all of them and the _c_* readers return only values of these types, so a reader
+# can never meet a type the validator let through. A test fails if donectl reads a field
+# this table does not list (UNI-4034 review r2: recipe, then required, then oracle were
+# each read without being type-checked).
+CRITERION_FIELDS = {
+    "id": lambda v: isinstance(v, str) and bool(v.strip()),
+    "text": _str_or_absent,
+    "statement": _str_or_absent,
+    "recipe": _str_or_absent,
+    "oracle": _str_or_absent,
+    "required": lambda v: isinstance(v, bool),
+    "timeout": None,   # checked by _c_timeout
+    "lock": None,      # checked by _c_lock
+}
+
+
 def _c_text(c):
     t = c.get("statement") or c.get("text") or ""
     return t.strip() if isinstance(t, str) else ""
@@ -2278,7 +2305,8 @@ def _c_recipe(c):
 
 
 def _c_oracle(c):
-    return (c.get("oracle") or "").strip()
+    o = c.get("oracle")
+    return o.strip() if isinstance(o, str) else ""
 
 
 CONTRACT_LOCK_WAIT = 30.0
@@ -2413,8 +2441,9 @@ def _lock(cwd=None):
                 "work_id": work_id,
                 "contract_path": os.path.join(wdir, "contract.json"),
                 "next": CRITERION_HINT}, 2
-    if any(not isinstance(c, dict) for c in criteria):
-        return {"error": "every criterion must be a JSON object", "work_id": work_id}, 2
+    if (not isinstance(criteria, list) or any(not isinstance(c, dict) for c in criteria)
+            or any(not CRITERION_FIELDS["id"](c.get("id")) for c in criteria)):
+        return {"error": _criteria_problems(criteria), "work_id": work_id}, 2
     bad = [c.get("id") or "<no id>" for c in criteria if not _c_text(c)]
     if bad:
         return {"error": "every criterion needs text describing what must be true",
@@ -2467,18 +2496,19 @@ def _criteria_problems(criteria):
         if not isinstance(c, dict):
             return "every criterion must be a JSON object"
         cid = c.get("id")
-        if not isinstance(cid, str) or not cid.strip():
+        if not CRITERION_FIELDS["id"](cid):
             return "every criterion needs a non-empty string id"
-        t = c.get("statement") or c.get("text") or ""
-        if not isinstance(t, str) or not t.strip():
+        for name, ok in CRITERION_FIELDS.items():
+            if ok is not None and name != "id" and name in c and not ok(c[name]):
+                if name == "recipe":
+                    return "criterion %s: recipe must be a shell command string" % cid
+                if name == "required":
+                    # Anything but true/false was coerced to False, so a failing check
+                    # read as optional and verify could PASS over it (review r1).
+                    return "criterion %s: required must be true or false" % cid
+                return "criterion %s: %s must be a string" % (cid, name)
+        if not _c_text(c):
             return "criterion %s needs text describing what must be true" % cid
-        r = c.get("recipe")
-        if r is not None and not isinstance(r, str):
-            return "criterion %s: recipe must be a shell command string" % cid
-        if "required" in c and not isinstance(c["required"], bool):
-            # Anything but true/false was coerced to False, so a failing check read as
-            # optional and verify could PASS over it (UNI-4034 review r1).
-            return "criterion %s: required must be true or false" % cid
         if _c_timeout(c) is None:
             return "criterion %s: timeout must be a whole number of seconds, 1-%d" % (
                 cid, MAX_CRITERION_TIMEOUT)
@@ -2683,6 +2713,7 @@ def _verify(cwd=None, only=None):
     wdir = _work_dir(root, work_id)
     contract = _read_json(os.path.join(wdir, "contract.json")) or {}
     head = ident.get("head")
+    lock_bytes_at_start = _file_digest(os.path.join(wdir, "lock.json"))
     # status() validated one read of contract.json; this is a second read. Run only the
     # bytes status agreed, or nothing (UNI-4034 review r1: an edit in between could PASS).
     if digest(contract) != st.get("contract_digest") or _criteria_problems(contract.get("criteria")):
@@ -2869,6 +2900,42 @@ def _verify(cwd=None, only=None):
                         "evidence does not bind to one revision" % ((head or "?")[:9],
                                                                     (after.get("head") or "?")[:9]))
 
+    # Publish only what is still authorised: the same work item, LOCKED for this identity,
+    # the same contract and lock bytes. Check and write under the lock start, revise and
+    # lock take, so none of them can land between the check and the write (review r2).
+    fh, lerr = _contract_lock(cwd)
+    if lerr:
+        fh = None
+        vstatus, cev = "BLOCKED", "UNPROVEN"
+        blockers.append("could not take the contract lock to publish: %s"
+                        % lerr[0].get("error"))
+    try:
+        if not lerr:
+            now = status(cwd)
+            if (now.get("contract_status") != "LOCKED" or now.get("work_id") != work_id
+                    or now.get("contract_digest") != st.get("contract_digest")
+                    or _file_digest(os.path.join(wdir, "lock.json")) != lock_bytes_at_start):
+                vstatus, cev = "BLOCKED", "UNPROVEN"
+                blockers.append("the agreed contract, lock or active work item changed "
+                                "while recipes ran (now %s, %s) - nothing is proven"
+                                % (now.get("contract_status"), now.get("work_id")))
+        return _publish_verify(wdir, work_id, head, vstatus, cev, product_dirty, matrix,
+                               blockers, contract)
+    finally:
+        if fh is not None:
+            fh.close()
+
+
+def _file_digest(path):
+    try:
+        with open(path, "rb") as f:
+            return sha256_bytes(f.read())
+    except OSError:
+        return None
+
+
+def _publish_verify(wdir, work_id, head, vstatus, cev, product_dirty, matrix, blockers,
+                    contract):
     state = _read_state(wdir) or _fresh_state()
     state.update({"criterion_evidence": cev, "verification_status": vstatus,
                   "verified_head": head if not product_dirty else None,
@@ -2936,6 +3003,10 @@ def _refresh(cwd, ident, root, work_id):
 
 def revise(goal, cwd=None):
     """Supersede the current contract with a new version. Never edits the locked one."""
+    return _under_contract_lock(_revise, goal, cwd=cwd)
+
+
+def _revise(goal, cwd=None):
     ident, root, err = _require_tree(cwd)
     if err:
         return err
@@ -3042,8 +3113,9 @@ def explain(cwd=None):
              "Contract %s, version %s, status %s."
              % (work_id, contract.get("version"), st["contract_status"]),
              "Done means all %d criteria below hold; it is NOT done if any fails or "
-             "cannot be measured." % len(criteria)]
-    for c in criteria:
+             "cannot be measured." % (len(criteria) if isinstance(criteria, list) else 0)]
+    for c in (criteria if st["contract_status"] != "INVALID" and isinstance(criteria, list)
+              else []):
         plain.append("  [%s] %s  (proven by: %s)"
                      % (c.get("id") or "?", _c_text(c) or "(no text)",
                         _c_recipe(c) or (("oracle (not machine-run): " + _c_oracle(c))

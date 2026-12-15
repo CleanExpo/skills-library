@@ -12,6 +12,8 @@ Plain Python, the same way test_donectl_verify.py runs:
 """
 import json
 import os
+import re
+import shlex
 import shutil
 import sys
 import tempfile
@@ -145,6 +147,7 @@ def test_explicit_boolean_required_still_locks(repo):
 
 def test_contract_edited_between_status_and_verify_cannot_pass(repo):
     # Review r1 P1: verify validated one read of contract.json and ran a second read.
+    marker = os.path.join(os.path.dirname(repo), "race-ran")
     _draft([{"id": "C1", "text": "one", "recipe": "false"}])
     out, rc = donectl.lock()
     assert rc == 0, out
@@ -159,7 +162,7 @@ def test_contract_edited_between_status_and_verify_cannot_pass(repo):
         if st.get("work_id") and sys._getframe(1).f_code.co_name == "_verify":
             p = os.path.join(repo, ".claude", "done", "work", st["work_id"], "contract.json")
             c = json.load(open(p))
-            c["criteria"][0]["recipe"] = "true"
+            c["criteria"][0]["recipe"] = "touch %s" % shlex.quote(marker)
             json.dump(c, open(p, "w"), indent=2)
         return st
 
@@ -168,7 +171,8 @@ def test_contract_edited_between_status_and_verify_cannot_pass(repo):
         out, rc = donectl.verify()
     finally:
         donectl.status = real_status
-    assert rc != 0 and out["verification_status"] != "PASS", out
+    assert rc != 0 and out["verification_status"] == "BLOCKED", out
+    assert not os.path.exists(marker), "the edited recipe ran"
 
 
 def test_relock_refuses_a_lock_agreed_for_another_identity(repo):
@@ -193,11 +197,11 @@ def test_lock_refuses_a_null_criterion_without_crashing(repo):
 
 
 def test_verify_runs_no_sibling_recipe_on_an_invalid_contract(repo):
-    marker = os.path.join(repo, "..", "sibling-ran")
+    marker = os.path.join(os.path.dirname(repo), "sibling ran")
     wdir = legacy_locked(repo)
     path = os.path.join(wdir, "contract.json")
     c = json.load(open(path))
-    c["criteria"].insert(0, {"id": "C0", "text": "sibling", "recipe": "touch %s" % marker})
+    c["criteria"].insert(0, {"id": "C0", "text": "sibling", "recipe": "touch %s" % shlex.quote(marker)})
     json.dump(c, open(path, "w"), indent=2)
     lp = os.path.join(wdir, "lock.json")
     lk = json.load(open(lp))
@@ -221,6 +225,109 @@ def test_explain_survives_an_object_text(repo):
     json.dump(lk, open(lp, "w"), indent=2)
     out, rc = donectl.explain()
     assert "INVALID" in "\n".join(out.get("plain", [])), out
+
+
+def _legacy_with(repo, mutate):
+    """A locked contract whose bytes an older donectl left, re-signed as it would have."""
+    wdir = legacy_locked(repo, recipe="true")
+    path = os.path.join(wdir, "contract.json")
+    c = json.load(open(path))
+    mutate(c)
+    json.dump(c, open(path, "w"), indent=2)
+    lp = os.path.join(wdir, "lock.json")
+    lk = json.load(open(lp))
+    lk["contract_digest"] = donectl.digest(c)
+    json.dump(lk, open(lp, "w"), indent=2)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "legacy")
+    return wdir
+
+
+# --- Review r2, kind A: a field some reader uses was not type-checked by the validator.
+def test_every_criterion_field_read_is_in_the_typed_table(repo):
+    src = open(donectl.__file__).read()
+    read = set(re.findall(r'\bc\.get\("([a-z_]+)"', src)) | set(re.findall(r'\bc\["([a-z_]+)"\]', src))
+    missing = read - set(donectl.CRITERION_FIELDS)
+    assert not missing, "criterion fields read but never validated: %s" % sorted(missing)
+
+
+def test_an_object_oracle_is_refused_and_a_legacy_one_is_invalid(repo):
+    _draft([{"id": "C1", "text": "check", "oracle": {"description": "manual"}}])
+    out, rc = donectl.lock()
+    assert rc == 2 and "oracle" in out.get("error", ""), out
+
+
+def test_a_legacy_object_oracle_is_invalid_and_explain_survives(repo):
+    def m(c):
+        c["criteria"][0].pop("recipe")
+        c["criteria"][0]["oracle"] = {"description": "manual"}
+    _legacy_with(repo, m)
+    assert donectl.status()["contract_status"] == "INVALID"
+    out, rc = donectl.verify()
+    assert rc == 1 and out["verification_status"] == "BLOCKED", out
+    donectl.explain()
+
+
+def test_a_prose_oracle_still_locks_and_stays_unproven(repo):
+    _draft([{"id": "C1", "text": "check", "oracle": "a person reads the page"}])
+    out, rc = donectl.lock()
+    assert rc == 0, out
+
+
+def test_lock_refuses_a_scalar_collection_and_an_unhashable_id(repo):
+    for crit in (1, [{"id": [], "text": "t", "recipe": "true"}]):
+        _draft(crit)
+        out, rc = donectl.lock()
+        assert rc == 2 and out.get("error"), (crit, out)
+
+
+def test_explain_on_a_legacy_null_row(repo):
+    _legacy_with(repo, lambda c: c["criteria"].append(None))
+    assert donectl.status()["contract_status"] == "INVALID"
+    out, rc = donectl.explain()
+    assert "INVALID" in "\n".join(out.get("plain", [])), out
+
+
+# --- Review r2, kind B: whether a lock authorises this run was decided once, by truthiness.
+def test_a_null_or_empty_identity_key_does_not_authorise(repo):
+    for bad in (None, ""):
+        wdir = legacy_locked(repo, recipe="true")
+        lp = os.path.join(wdir, "lock.json")
+        lk = json.load(open(lp))
+        lk["identity_key"] = bad
+        json.dump(lk, open(lp, "w"), indent=2)
+        assert donectl.status()["contract_status"] == "DRAFT", bad
+        out, rc = donectl.lock()
+        assert rc != 0, (bad, out)
+        out, rc = donectl.verify()
+        assert rc == 1 and out["verification_status"] == "BLOCKED", (bad, out)
+        shutil.rmtree(os.path.join(repo, ".claude", "done", "work"))
+        os.makedirs(os.path.join(repo, ".claude", "done", "work"))
+        a = os.path.join(repo, ".claude", "done", "ACTIVE.json")
+        if os.path.exists(a):
+            os.remove(a)
+
+
+def _verify_with_recipe_that(repo, action):
+    _draft([{"id": "C1", "text": "one", "recipe": action}])
+    out, rc = donectl.lock()
+    assert rc == 0, out
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "contract")
+    return donectl.verify()
+
+
+def test_a_lock_identity_changed_mid_run_cannot_pass(repo):
+    edit = ("import json,glob; p=glob.glob('.claude/done/work/*/lock.json')[0]; "
+            "d=json.load(open(p)); d['identity_key']='other@/elsewhere'; json.dump(d,open(p,'w'))")
+    out, rc = _verify_with_recipe_that(repo, "%s -c %s" % (sys.executable, shlex.quote(edit)))
+    assert rc == 1 and out["verification_status"] == "BLOCKED", out
+
+
+def test_a_revise_mid_run_cannot_pass(repo):
+    cmd = "%s %s revise 'second goal'" % (sys.executable, shlex.quote(donectl.__file__))
+    out, rc = _verify_with_recipe_that(repo, cmd)
+    assert rc == 1 and out["verification_status"] == "BLOCKED", out
 
 
 def test_explain_does_not_crash(repo):

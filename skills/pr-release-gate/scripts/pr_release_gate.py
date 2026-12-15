@@ -2331,15 +2331,30 @@ def parse_time(value: str, label: str) -> datetime:
     return parsed
 
 
+def _repo_paths():
+    """Path identity has one owner (repo_paths.py, UNI-3950); loaded beside this file."""
+    spec = importlib.util.spec_from_file_location(
+        "repo_paths_for_gate", Path(__file__).resolve().parent / "repo_paths.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def changed_files(root: Path, base: str, head: str) -> set[str]:
     """The two-dot changed set, by the SAME definition has_content_delta uses.
 
     Computed here rather than read from the report: a ledger the report also
     supplies its own denominator for is the seven-dimensions bug again.
+
+    NUL-delimited and exact (UNI-3950): the text listing was stripped as a whole and
+    line by line, which turned ` one.py` into `one.py`, and C-quoted non-ASCII names.
     """
     merge_base = run_git("merge-base", base, head, cwd=root)
-    return {p for p in run_git("diff", "--name-only", merge_base, head,
-                               cwd=root).splitlines() if p.strip()}
+    proc = subprocess.run(["git", "diff", "--name-only", "-z", merge_base, head],
+                          cwd=root, capture_output=True, check=False)
+    if proc.returncode:
+        raise RuntimeError(proc.stderr.decode("utf-8", "replace").strip() or "git command failed")
+    return set(_repo_paths().nul_paths(proc.stdout))
 
 
 def check_review_checklist(review: dict) -> None:
@@ -2490,7 +2505,8 @@ def check_review_coverage(review: dict, changed: set[str]) -> list[str]:
     coverage = review.get("coverage")
     if not isinstance(coverage, dict):
         raise ValueError("schema 2 review has no `coverage` object")
-    reviewed = [str(p) for p in (coverage.get("reviewed") or [])]
+    paths = _repo_paths()
+    reviewed = [paths.path_key(p) for p in (coverage.get("reviewed") or [])]
     skipped = coverage.get("not_reviewed") or []
     if not isinstance(skipped, list):
         raise ValueError("`coverage.not_reviewed` must be a list")
@@ -2499,14 +2515,15 @@ def check_review_coverage(review: dict, changed: set[str]) -> list[str]:
     for entry in skipped:
         if not isinstance(entry, dict):
             raise ValueError(f"not_reviewed entry is not an object: {entry!r}")
-        path = str(entry.get("path", "")).strip()
+        path = paths.path_key(entry.get("path", ""))
         if not path:
             raise ValueError("a not_reviewed entry has no path")
         if not str(entry.get("reason", "")).strip():
             raise ValueError(f"not_reviewed {path!r} carries no reason")
         skipped_paths.append(path)
 
-    reviewed_set = {p.strip() for p in reviewed if p.strip()}
+    # Exact keys (repo_paths): a name with stray whitespace is another path, not this one.
+    reviewed_set = {p for p in reviewed if p}
     if changed and not reviewed_set:
         # RA-7255: every changed file in `not_reviewed` is a report that read nothing. A
         # count of zero is the one ratio that needs no threshold: a lockfile-heavy diff

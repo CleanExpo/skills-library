@@ -97,7 +97,7 @@ the defaults, and read his newest pick back before building on any of them.
    on it exits 0; `donectl lock`) and note the `work_id` it prints. It lets the tier script, the
    shelf and the engineering gate run; step 10 replaces it with the build contract.
 2. **Recon, read-only.** `git branch/status/log/diff`, the relevant source, tests, schemas, CI, open
-   PRs and tickets. Unobserved state stays `unknown`.
+   PRs and tickets. Unobserved state stays `unknown`. Substantial or risky build: load `tandem` now.
 3. **Search before you build.** By capability, not by the name you'd invent: repo grep, the
    2nd Brain (`nexus-recall` / known-fact lookup), `skills/index.md`, CLAUDE.md registries
    (e.g. Unite-Group §AI providers). Quote the search terms in §6.
@@ -166,7 +166,7 @@ be proven right; bench to the tier: `references/moa-board.md` seats, `ceo-board`
 | **Pi Durable agents** | long-running, resumable, crash-safe jobs that outlive a session: estate audits, batch passes, overnight runs | `@unite/durable-spike` (UNI-2780). **Status today: spike under review, flag `PI_DURABLE_SPIKE=1`, no model calls.** Check it has merged before planning on it; until then mark `UNAVAILABLE` in §17 and use the fallback below | API-credit key only — never Max OAuth in a third-party harness |
 | **Off-Claude lanes** | gates, heavy runs, independent review | gates/CI-mirror on the Mac mini (`fleet-compute`, mini-gate pattern); review via `lane_registry.py` — Codex first, fresh-context Claude only as a recorded degradation | — |
 
-Harnesses (`references/harnesses.md`): repeat job → a piloted `.claude/workflows/` script · new capability → `forge` · "beat X" → `gauntlet-loop` · overnight backlog → `shipyard` · stuck `/goal` → `goal-circuit-breaker`.
+Harnesses (`references/harnesses.md`): repeat job → a piloted `.claude/workflows/` script · new capability → `forge` · "beat X" → `gauntlet-loop` · overnight backlog → `shipyard` · substantial or risky build → `tandem` (from step 2: Astra and Claude plan blind, one builds, the other attacks) · stuck `/goal` → `goal-circuit-breaker`.
 Rules: a sub-agent's green is `[UNCONFIRMED]` until re-run on the integrated tree; one opinion polled three ways is one opinion; never a
 reviewer from the builder's own lane; no polling. Honour `~/.claude/HARD_STOP` and `TAO_MAX_COST_USD`; narrow the bench before breaching either, never dropping a mandatory seat.
 

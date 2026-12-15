@@ -89,6 +89,7 @@ run  skills/cloudroom-router/tests/test_board.py
 run  skills/cloudroom-router/tests/test_watchdog.py
 run  skills/cloudroom-router/tests/test_docs.py
 run  skills/done-harness/install/test_done_mutation_gate.py
+run  skills/tandem/scripts/test_tandem.py
 run  skills/done-harness/install/test_kill_switch.py
 run  skills/done-harness/scripts/test_donectl_contract_write.py
 run  skills/done-harness/scripts/test_donectl_home_form.py

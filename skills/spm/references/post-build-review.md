@@ -60,6 +60,7 @@ An empty findings list is a valid answer. No finding without a proof command.
 4. `medium` and `low` go into the release-gate brief as known items, so the independent lane sees
    them; fix them when cheap.
 5. Record one line in the spec's §14: `Post-build review: <n> high confirmed, <n> fixed, head <sha>`.
+   Under `tandem` the spec is frozen: write that line in `post-build.md` beside the spec instead.
 
 A reader that never returns, or returns no parseable JSON, is `UNPROVEN: post-build <agent>`, not
 clean. Re-dispatch it once; if it fails again, say so in the release brief and carry on.

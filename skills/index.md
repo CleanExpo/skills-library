@@ -31,6 +31,7 @@ Read on demand when selecting a workflow; keep routing descriptions concise. Int
 | "leave Claude working overnight" / a routine step refused or prompted and you need to know which layer did it / after a settings or hook change | `permission-bench` (measures; settings and hooks stay founder-gated) |
 | "/repo-captain" / "captain for <repo>" / "run the <repo> PR queue" / any build-to-PR work in a CleanExpo repo (replaces tao, gatehouse, tier-orchestrator for this) | `repo-captain` (per-PR runner: `shipyard`) |
 | "/spm" / "plan this feature" / plan, build, fix or investigate a project task | `spm` |
+| "/tandem" / "god mode" / "boil the ocean" / "use Astra" / "two models" | `tandem` (runs inside `spm`) |
 | "/wayfinder" / too big for one session, too much fog to spec · "/waterline" / "get this out of my head" | `wayfinder` · `waterline` |
 | "/bench" / "engineering requirements" / "what am I missing" — before a spec becomes code | `engineering-requirements` |
 | "/judge" / pre-build challenge / devil's advocate before approving a build | `judge` |

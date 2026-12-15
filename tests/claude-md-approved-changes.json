@@ -65,6 +65,21 @@
       "line": "Model routing (founder rule, 13/12/2026): read skills/context-cockpit/references/model-routing.md before planning or delegating.",
       "ticket": "UNI-3971",
       "reason": "the same pointer, with its path and date, is folded into the UNI-3971 rule line in the same Orchestration section; byte cap"
+    },
+    {
+      "line": "  - 3-attempt limit per problem: a \"problem\" is one root cause, including its variants (the same leak found one layer further along counts as the same problem). After 3 fix attempts at one problem that still fail review or tests, stop patching. Re-adjust the steps: widen the root-cause search to every reader and writer of the affected data, fix the whole class in one change with tests for each path, then resume the loop with a fresh count of 3 fix attempts. The total cap on review rounds (repeat-finding rule 7 below) is not reset by this.",
+      "ticket": "UNI-4030",
+      "reason": "same rule, fewer words: shorter example, shorter wording for the fresh count and for the cap that is not reset; byte cap"
+    },
+    {
+      "line": "  - Only if the re-adjusted approach also uses its 3 attempts without resolving the problem: park it in PAIR-STATUS.md naming the lead lane as owner, tell Phill in one line what is stuck and why, and keep working on everything else. That is a report, not a request for permission.",
+      "ticket": "UNI-4030",
+      "reason": "'That is a report, not a request for permission.' is now '(a report, not a request)' in the same sentence; byte cap"
+    },
+    {
+      "line": "- A PR is never left waiting on Phill for review rounds, an open review thread, or a receipt. Fix valid review comments (or reply with a reason) and resolve them; keep the job running until nexus/release-receipt reads success. There are two exceptions. The 3-attempt stop above is a report, not a request for another review round. The total cap (repeat-finding rule 7 below) is a real stop: after the third failed round the work waits for Phill's ruling on the pass rule.",
+      "ticket": "UNI-4030",
+      "reason": "same two exceptions, fewer words: the 3-attempt stop is a report and the total cap waits for Phill's ruling; byte cap"
     }
   ]
 }

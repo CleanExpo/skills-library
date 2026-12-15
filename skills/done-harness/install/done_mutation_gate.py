@@ -183,6 +183,9 @@ def main() -> int:
         if target:
             if not os.path.isabs(target):
                 target = os.path.join(cwd, target)
+                # preflight must judge the same file: left relative, it was resolved against this
+                # process's own folder, and from .claude/done a product edit was allowed (UNI-4030).
+                ti = dict(ti, **{"notebook_path" if tool == "NotebookEdit" else "file_path": target})
             d = os.path.dirname(os.path.realpath(target))
             while d and not os.path.isdir(d) and d != os.path.dirname(d):
                 d = os.path.dirname(d)  # a new file in a new directory: nearest that exists
@@ -198,6 +201,9 @@ def main() -> int:
         return 2
     if res.get("decision") == "ALLOW":
         return 0
+    if res.get("state") == "LOCKED":     # a planning lock: "until LOCKED" and `start` would mislead
+        sys.stderr.write("Done gate BLOCKED: %s.\n" % res.get("reason"))
+        return 2
     sys.stderr.write("Done gate BLOCKED: %s. Only read-only recon and writes under "
                      ".claude/done are allowed until the contract is LOCKED "
                      "(donectl status / start / lock).\n" % res.get("reason"))

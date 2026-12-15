@@ -33,16 +33,30 @@ ROUTING_ABS = "`~/.claude/skills/context-cockpit/references/model-routing.md`"
 
 
 def active_lines(text: str) -> list:
-    """Lines with HTML comments removed, each tagged True when inside a ``` fence."""
+    """Lines with HTML comments removed, each tagged True when inside a ``` or ~~~ fence."""
     text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
-    out, fenced = [], False
+    out, fence = [], ""
     for line in text.splitlines():
-        if line.lstrip().startswith("```"):
-            fenced = not fenced
+        mark = re.match(r"\s*(`{3,}|~{3,})(.*)$", line)
+        if fence:
             out.append((line, True))
+            if mark and mark.group(1).startswith(fence) and not mark.group(2).strip():
+                fence = ""
             continue
-        out.append((line, fenced))
+        fence = mark.group(1) if mark else ""
+        out.append((line, bool(mark)))
     return out
+
+
+def blocks(lines: list) -> list:
+    """The lines split at blank lines; a fenced line keeps its tag, so it never equals plain text."""
+    out = [[]]
+    for line, fenced in lines:
+        if line.strip():
+            out[-1].append(f"[fenced] {line}" if fenced else line.rstrip())
+        elif out[-1]:
+            out.append([])
+    return [b for b in out if b]
 
 
 def section(text: str, heading: str) -> list:
@@ -100,10 +114,21 @@ class HandoffCarriesRouting(unittest.TestCase):
         self.text = prose(self.lines)
         self.active = [l.rstrip() for l, f in self.lines if not f]
 
-    def test_required_output_lists_model_routing_then_quality_check(self):
-        self.assertIn("10. Model routing (required; see below)", self.active)
-        self.assertIn("11. Handoff quality check (a handoff with no Model routing section is INCOMPLETE)",
-                      self.active)
+    def test_required_output_lists_model_routing_then_scope_then_quality_check(self):
+        # The required list is the block straight after the introduction. It is read there and
+        # nowhere else, so an example or a second copy cannot stand in for a missing item.
+        intro, items = blocks(self.lines)[:2]
+        self.assertTrue(intro[0].startswith("**Write it to `docs/session-handoffs/"))
+        self.assertTrue(intro[-1].endswith("Phase 0 log path in §5/§6:"))
+        numbers = [int(m.group(1)) for m in (re.match(r"(\d+)\. ", l) for l in items) if m]
+        self.assertEqual(numbers, list(range(1, 13)))
+        self.assertEqual(items[next(i for i, l in enumerate(items) if l.startswith("10. ")):], [
+            "10. Model routing (required; see below)",
+            "11. Scope (required): the outcome in Phill's own words; the spec path, or `none`; the Done work id",
+            "   and each acceptance criterion with its result; the next stage and who owns it. The next session",
+            "   builds from this, so a criterion left out here is lost.",
+            "12. Handoff quality check (a handoff with no Model routing or Scope section is INCOMPLETE)",
+        ])
 
     def test_table_has_task_model_effort_reason_start_columns(self):
         self.assertIn("| Task | Model | Effort | Reason (one line) | Start |", self.active)

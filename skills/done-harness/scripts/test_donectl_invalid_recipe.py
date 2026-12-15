@@ -325,8 +325,15 @@ def test_a_lock_identity_changed_mid_run_cannot_pass(repo):
 
 
 def test_a_revise_mid_run_cannot_pass(repo):
-    cmd = "%s %s revise 'second goal'" % (sys.executable, shlex.quote(donectl.__file__))
+    # Recipes run with the OS account's home, not the test's; pin HOME so the nested
+    # revise contends for the same writer lock this process uses (review r4 P2, and the
+    # CI mirror, where the account home is sealed).
+    home = os.environ["HOME"]
+    cmd = "HOME=%s %s %s revise 'second goal'" % (
+        shlex.quote(home), sys.executable, shlex.quote(donectl.__file__))
     out, rc = _verify_with_recipe_that(repo, cmd)
+    assert out["matrix"][0]["exit_code"] == 0, out["matrix"][0].get("output_tail")
+    assert donectl.status().get("work_id") != out["work_id"], "revise opened no new item"
     assert rc == 1 and out["verification_status"] == "BLOCKED", out
 
 

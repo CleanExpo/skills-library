@@ -100,6 +100,7 @@ import yaml
 # The one owner of feeding a child's stdin (bytes, never text mode). Its folder is put on
 # sys.path here, not left to sys.path[0], because tests and the gate import this file by path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import host_bash as bash_finder  # noqa: E402
 import stdin_bytes  # noqa: E402
 
 STATE = Path.home() / ".local" / "state" / "pr-release-gate" / "ci-mirror"
@@ -975,25 +976,14 @@ def host_bash() -> str:
 
     On Windows, CreateProcess / list-form Popen finds `C:\\Windows\\System32\\bash.exe`
     (the WSL launcher) before Git Bash. That launcher cannot run GitHub steps; the
-    containment tests already refuse it by path. Resolve the same way here so a
-    native Windows mirror actually executes shell steps.
+    containment tests already refuse it by path. host_bash.py owns the search, shared with
+    the gate (UNI-4022).
     """
     if os.name != "nt":
         return "bash"
-    candidates = []
-    found = shutil.which("bash")
+    found = bash_finder.windows_bash()
     if found:
-        candidates.append(found)
-    for root in (os.environ.get("ProgramFiles", r"C:\Program Files"),
-                 os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")):
-        candidates.append(os.path.join(root, "Git", "bin", "bash.exe"))
-    for c in candidates:
-        if not c or not os.path.isfile(c):
-            continue
-        low = os.path.normcase(os.path.abspath(c))
-        if os.path.normcase("\\System32\\") in low or os.path.normcase("\\WindowsApps\\") in low:
-            continue
-        return c
+        return found
     raise Unrunnable(
         "no Git Bash on this Windows host; System32/bash.exe is the WSL launcher "
         "and cannot run workflow steps. Install Git for Windows so Git\\bin\\bash.exe exists")

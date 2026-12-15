@@ -2754,17 +2754,36 @@ def sigint_kwargs() -> dict:
     return {"preexec_fn": default_sigint}
 
 
-def pipefail_argv(command: str) -> list[str] | None:
-    """The argv that runs one --test command with `pipefail`, or None where there is no bash.
+def _host_bash():
+    """scripts/host_bash.py, the one owner of how a bash command runs on Windows. Loaded by its
+    absolute sibling path under a private name, for the reason given in _stdin_bytes."""
+    path = Path(__file__).resolve().parent / "host_bash.py"
+    spec = importlib.util.spec_from_file_location("host_bash_for_gate", path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader
+    spec.loader.exec_module(module)
+    return module
+
+
+def pipefail_argv(command: str) -> list[str]:
+    """The argv that runs one --test command with `pipefail`.
 
     RA-7254: `shell=True` is `/bin/sh -c`, and a pipeline's exit status there is the LAST
     stage's, so `false | cat` passed and a receipt could bind an exit code 0 to a check that
     had failed. `bash -o pipefail` makes any failing stage fail the command. bash is named,
-    not assumed: a POSIX host without it refuses rather than quietly running the old way.
-    Windows keeps `shell=True` (cmd.exe has no pipefail; the estate's Windows hosts run
-    their checks through WSL, which is POSIX)."""
-    if os.name != "posix":
-        return None
+    not assumed: a host without it refuses rather than quietly running the old way.
+
+    UNI-4022: Windows used to keep `shell=True`, which is cmd.exe. It cannot read the POSIX
+    quoting of the command `--affected-tests` records, so no receipt could be issued there,
+    and with no pipefail it passed `false | cat`. It now runs the same bash line through Git
+    Bash, so a --test command means the same thing on every host."""
+    if os.name == "nt":
+        helper = _host_bash()
+        bash = helper.windows_bash()
+        if not bash:
+            raise ValueError("Git Bash is required to run a --test command on Windows (UNI-4022); "
+                             "none was found, so the command was not run. Install Git for Windows")
+        return [bash, "-o", "pipefail", "-c", helper.windows_command_word(command)]
     bash = shutil.which("bash") or ("/bin/bash" if os.access("/bin/bash", os.X_OK) else "")
     if not bash:
         raise ValueError("bash is required to run a --test command with pipefail (RA-7254); "
@@ -2821,15 +2840,12 @@ def run_tests(root: Path, tests: list[dict], heavy_lock: dict | None = None) -> 
         print(f"PR release gate: running {command}", flush=True)
         argv = pipefail_argv(command)
         if heavy_lock:
-            if not argv:
-                raise ValueError("a re-run under the heavy lock needs bash; none was found")
             argv = [*heavy_lock_prefix(str(heavy_lock["path"]), float(heavy_lock["timeout"])),
                     *argv]
         env = clean_test_env()
         if heavy_lock:
             env[_affected_module().HELD_ENV] = str(Path(str(heavy_lock["path"])).expanduser())
-        result = subprocess.run(argv if argv else command, cwd=root, shell=argv is None,
-                                env=env, **sigint_kwargs())
+        result = subprocess.run(argv, cwd=root, env=env, **sigint_kwargs())
         if heavy_lock and result.returncode == HEAVY_LOCK_BUSY_EXIT:
             raise ValueError(f"timed out waiting for the heavy lock {heavy_lock['path']}; "
                              f"no test ran: {command}")

@@ -41,6 +41,12 @@ if mode != "unfinished": print(json.dumps({"type": "turn.completed", "usage": {"
 '''
 DONE = r'''
 import json, os, subprocess, sys
+if sys.argv[1] == "verify" and os.environ.get("STUB_SWAP"):  # somebody else works in the run folder meanwhile
+    target, text = os.environ["STUB_SWAP"].split("|")
+    try:
+        if os.path.exists(target): os.rename(target, target + ".moved")
+        open(target, "w").write(text)
+    except PermissionError: pass  # Windows does not move a file that is open
 h = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
 ok = os.environ.get("STUB_DONE", "PASS") == "PASS"
 print(json.dumps({"contract_status": os.environ.get("STUB_LOCK", "LOCKED"), "work_id": os.environ.get("STUB_WORK", "w1"),
@@ -159,6 +165,12 @@ class Tandem(unittest.TestCase):
                     self.assertEqual(os.stat(where).st_mode & 0o777, 0o700)
                 (Path(where) / "git-object").write_text("x"); os.chmod(Path(where) / "git-object", 0o444)
             self.assertFalse(Path(where).exists(), "a read-only file kept the folder alive")
+            mine = self.tmp / "read-only.txt"; mine.write_text("x"); os.chmod(mine, 0o444)
+            with tandem.scratch("linked") as where:
+                os.link(mine, Path(where) / "second-name")
+            self.assertFalse(os.access(mine, os.W_OK) and os.name == "nt", "cleanup unlocked a file outside its folder")
+            if Path(where).exists():  # left behind on purpose on Windows
+                os.chmod(mine, 0o600); shutil.rmtree(where)
         finally:
             around.rmdir()
 
@@ -197,6 +209,41 @@ class Tandem(unittest.TestCase):
         with mock.patch.dict(os.environ, {**self.env, "TANDEM_CODEX": str(leave)}), self.assertRaises(tandem.Stop) as caught:
             tandem.astra("x", self.repo, self.run_dir / "l.log", "low", "read-only", 1)
         self.assertIn("exit 0, no finished answer", str(caught.exception))
+        self.stopped(beat)
+
+    def test_login_check_leaves_nothing_running(self):
+        sys.path.insert(0, str(HERE))
+        import tandem
+        beat = self.tmp / "login-beat"
+        if os.name == "nt":
+            (self.tmp / "loop.cmd").write_text(f'@:again\n@echo x>>"{beat}"\n@ping -n 2 127.0.0.1 >nul\n@goto again\n', encoding="utf-8")
+            login = self.tmp / "login.cmd"
+            login.write_text('@chcp 65001 >nul\n@start "" /b cmd /c "%~dp0loop.cmd" <nul >nul 2>&1\n@ping -n 3 127.0.0.1 >nul\n'
+                             '@echo Logged in using ChatGPT\n@exit /b 0\n', encoding="utf-8")
+        else:
+            login = self.tmp / "login"
+            login.write_text(f'#!/bin/sh\n(while :; do echo x >> "{beat}"; sleep 1; done) >/dev/null 2>&1 &\nsleep 2\necho "Logged in using ChatGPT"\n', encoding="utf-8")
+            login.chmod(0o755)
+        with mock.patch.dict(os.environ, {**self.env, "TANDEM_CODEX": str(login)}):
+            tandem.require_login()
+        self.stopped(beat)
+
+    @unittest.skipUnless(os.name == "nt", "job objects are Windows only")
+    def test_programs_windows_starts_outside_the_job_are_ended_too(self):
+        """Store apps are. Here nothing joins the job, so only following descendants can end the grandchild."""
+        sys.path.insert(0, str(HERE))
+        import tandem
+        beat = self.tmp / "beat"
+        (self.tmp / "loop.cmd").write_text(f'@chcp 65001 >nul\n@:again\n@echo x>>"{beat}"\n@ping -n 2 127.0.0.1 >nul\n@goto again\n', encoding="utf-8")
+        (self.tmp / "start.cmd").write_text('@start "" /b cmd /c "%~dp0loop.cmd" <nul >nul 2>&1\n@ping -n 30 127.0.0.1 >nul\n', encoding="utf-8")
+        real = tandem.WindowsJob.__init__
+        def outside(job): real(job); job.k.AssignProcessToJobObject = lambda *a: 1
+        with mock.patch.object(tandem.WindowsJob, "__init__", outside), \
+                tandem.contained([str(self.tmp / "start.cmd")],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL):
+            for _ in range(200):
+                if beat.exists(): break
+                time.sleep(0.1)
         self.stopped(beat)
 
     @unittest.skipUnless(os.name == "nt", "job objects are Windows only")
@@ -269,6 +316,63 @@ class Tandem(unittest.TestCase):
                 self.put(name, mine)
         self.attack(CLEAN); self.finish()
         self.assertEqual((self.last("finish")["result"], (run / "finish-2.json").exists()), ("PASS", True))
+
+    def test_a_file_put_in_place_while_a_command_runs_is_left_alone(self):
+        sys.path.insert(0, str(HERE))
+        import argparse, tandem
+        self.ready(); self.claude_builds(); self.attack(CLEAN)
+        pending = self.run_dir / "finish-1.json"
+        self.finish(0 if os.name == "nt" else 2, STUB_SWAP=f"{pending}|draft")
+        if os.name != "nt":
+            self.assertEqual(pending.read_text(), "draft"); (self.run_dir / "finish-1.json.moved").unlink(); pending.unlink()
+            self.finish()
+        self.assertEqual(self.last("finish")["result"], "PASS")
+        whole, real = self.tmp / "whole", tandem.git
+        whole.mkdir()
+        def git(repo, *a):
+            if a[0] == "merge-base": (whole / "brief.md").write_text("draft")
+            return real(repo, *a)
+        with mock.patch.object(tandem, "git", git), self.assertRaises(tandem.Stop):
+            tandem.cmd_adopt(argparse.Namespace(run=whole, repo=self.repo, part=[self.run_dir]))
+        self.assertEqual((whole / "brief.md").read_text(), "draft")
+
+    def test_only_real_record_names_are_records(self):
+        sys.path.insert(0, str(HERE))
+        import tandem
+        for name in ("finish-2.json", "finish-10.json", "finish-old-20.json", "finish-99x.json", "finish-030.json", "finish.json", "LOCK-1.JSON", "build-astra-notes.json"):
+            self.put(name, {})
+        self.assertEqual([p.name for p in tandem.numbered(self.run_dir, "finish")], ["finish-2.json", "finish-10.json"])
+        self.assertEqual([tandem.next_free(self.run_dir, s) for s in ("finish", "lock", "build-astra")], ["finish-11", "lock-2", "build-astra-1"])
+        with self.assertRaises(TypeError):
+            tandem.claim(self.run_dir, "finish", {"bad": object()})
+        self.assertFalse((self.run_dir / "finish-11.json").exists(), "data that cannot be written left an empty record")
+
+    def test_proof_goes_stale_when_what_it_rests_on_changes(self):
+        self.ready(); self.claude_builds(); self.attack(CLEAN); self.finish()
+        part, whole = self.run_dir, self.tmp / "whole"
+        brief = (part / "brief.md").read_bytes()
+        (part / "brief.md").write_text("another job"); self.finish(1, "brief.md changed")
+        self.run_dir = whole; self.run_it("adopt", "--part", str(part), code=1, has="brief.md changed"); self.run_dir = part
+        (part / "brief.md").write_bytes(brief)
+        source = self.last("lock")["spec_source"]
+        kept = Path(source).read_bytes()
+        with mock.patch.object(self, "files", dict):  # here the stand-in changes a file, not tandem
+            self.finish(1, "spec changed", STUB_SWAP=f"{source}|C1: something easier")
+        Path(source).write_bytes(kept)
+        self.put("ledger.json", [{**ROW, "evidence": True}]); self.finish(2, "evidence"); self.put("ledger.json", [ROW])
+        self.lock(); self.finish(2, "attack")  # the same agreement locked again still retires earlier attacks
+
+    def test_every_unfinished_build_needs_an_answer(self):
+        self.ready(); self.claude_builds()
+        for n in (1, 2): self.put(f"build-astra-{n}.json", {"ok": False, "unresolved": True})
+        mine = {"builder": "claude", "sessions": ["cb"]}
+        self.put("build-claude.json", {**mine, "took_over": ["build-astra-2.json"]}); self.finish(2, "build-astra-1.json did not finish")
+
+    def test_a_look_nobody_asked_for_still_counts(self):
+        self.ready(); self.claude_builds(); self.attack(CLEAN); self.finish()
+        at = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.repo, capture_output=True, text=True).stdout.strip()
+        self.put("look-astra-1.json", {"outcome": "broken", "findings": [], "summary": "blank page", "not_checked": [], "head": at, "lock": self.lock_id})
+        self.finish(1, "look-astra-1.json has 1 unresolved")
 
     def test_only_the_newest_finish_counts(self):
         self.ready(); self.claude_builds(); self.attack(CLEAN); self.finish()

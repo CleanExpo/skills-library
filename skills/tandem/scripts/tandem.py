@@ -103,49 +103,71 @@ def load(path):
         raise missing(f"{Path(path).name} is unreadable: {exc}")
 
 
-def written(data): return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+class Record:
+    """A file this command created and still holds open. Everything is written through that handle and never
+    by name, so a file that somebody else puts there is never touched."""
+
+    def __init__(self, path, data):
+        data = self.encoded(data)  # first, so that data which cannot be written leaves no empty record behind
+        self.path, self.file = path, open(path, "xb")
+        self.write(data)
+
+    @staticmethod
+    def encoded(data):
+        return data if isinstance(data, bytes) else (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+    def write(self, data):
+        data = self.encoded(data)
+        self.file.seek(0)
+        self.file.truncate()
+        self.file.write(data)
+        self.file.flush()
+
+    def complete(self, data):
+        self.write(data)
+        with self.file:
+            try:
+                with open(self.path, "rb") as there:
+                    ours = os.path.sameopenfile(there.fileno(), self.file.fileno())
+            except OSError:
+                ours = False
+        if not ours:
+            raise missing(f"{self.path} was moved or replaced while this ran, so its result does not count; run it again")
 
 
 def create(path, data):
-    """Write a record only if nothing has that name. Tandem never overwrites or deletes a file it found."""
     try:
-        with open(path, "x", encoding="utf-8") as fresh:
-            fresh.write(written(data))
+        Record(path, data).file.close()
     except FileExistsError:
         raise missing(f"{path} already exists, so it was left alone; check --run is the right folder")
-    return path
 
 
-def update(path, data):
-    """Complete a record this same command created."""
-    handle, tmp = tempfile.mkstemp(prefix=path.name, dir=path.parent)
-    with open(handle, "w", encoding="utf-8") as fresh:
-        fresh.write(written(data))
-    os.replace(tmp, path)
+def record_number(path, stem):
+    """0 for the plain name, N for stem-N, None for any other file. Windows ignores case in names, so this does too."""
+    match = re.fullmatch(re.escape(stem) + r"(?:-([1-9]\d*))?\.(?:json|log)", path.name, re.I)
+    return int(match[1] or 0) if match else None
 
 
-def numbered(run, stem):
-    """Every record of one kind, oldest first."""
-    return sorted(run.glob(f"{stem}*.json"), key=lambda p: int((re.search(r"-(\d+)$", p.stem) or [0, 0])[1]))
+def numbered(run, stem, plain=False):
+    """Every record of one kind, oldest first. Only kinds that allow a plain name, such as look-astra.json, ask for it."""
+    found = [(record_number(p, stem), p) for p in run.iterdir() if p.suffix.lower() == ".json"]
+    return [p for n, p in sorted((n, p) for n, p in found if n is not None and (n or plain))]
 
 
 def next_free(run, stem):
     """The next unused number. The newest record is the one that counts, so a gap is never filled."""
-    used = [re.fullmatch(re.escape(stem) + r"-(\d+)\.(json|log)", p.name) for p in run.iterdir()]
-    return f"{stem}-{max([int(m[1]) for m in used if m], default=0) + 1}"
+    return f"{stem}-{max([record_number(p, stem) or 0 for p in run.iterdir()], default=0) + 1}"
 
 
 def claim(run, stem, data):
-    """Create the next numbered record. Exclusive, so two commands can never share one."""
+    """Create the next numbered record and keep it open. Two commands can never share one."""
     while True:
-        path = run / f"{next_free(run, stem)}.json"
-        with contextlib.suppress(FileExistsError), open(path, "x", encoding="utf-8") as fresh:
-            fresh.write(written(data))
-            return path
+        with contextlib.suppress(FileExistsError):
+            return Record(run / f"{next_free(run, stem)}.json", data)
 
 
 def newest(run, stem, what):
-    found = numbered(run, f"{stem}-")
+    found = numbered(run, stem)
     if not found:
         raise missing(f"{run.name} has no {what}")
     return found[-1]
@@ -209,9 +231,11 @@ def copy_at(repo, commit, where):
 
 
 def unlock_and_retry(func, path, _):
-    """Git marks its files read-only, and Windows will not delete those."""
+    """Git marks its files read-only, and Windows will not delete those. A file with a second name (a hard link)
+    may belong to somebody else, so it is left as it is."""
     with contextlib.suppress(OSError):
-        if not os.path.islink(path):
+        info = os.lstat(path)
+        if WIN and not stat.S_ISLNK(info.st_mode) and (stat.S_ISDIR(info.st_mode) or info.st_nlink == 1):
             os.chmod(path, stat.S_IWRITE)
             func(path)
 
@@ -365,7 +389,8 @@ class WindowsJob:
 
 
 class ProcessGroup:
-    """The same on Mac and Linux. A program that leaves the group on purpose (setsid) is out of reach."""
+    """The same on Mac and Linux. Out of reach: a program that leaves the group
+    on purpose (setsid), and everything in it if this script itself is killed outright."""
 
     def start(self, cmd, **options):
         self.proc = subprocess.Popen(cmd, start_new_session=True, **options)
@@ -408,14 +433,16 @@ def contained(cmd, **options):
 
 
 def require_login():
-    try:
-        run = subprocess.run([codex_bin(), "login", "status"], capture_output=True, text=True,
-                             encoding="utf-8", errors="replace", env=clean_env(),
-                             stdin=subprocess.DEVNULL, timeout=60)
-    except subprocess.TimeoutExpired:
-        raise missing("UNAVAILABLE: codex login status did not answer")
-    said = (run.stdout + run.stderr).strip()
-    if run.returncode or not re.search(r"^logged in using chatgpt\b", said, re.I | re.M):
+    with scratch("login") as tmp:
+        answer = Path(tmp) / "answer.txt"
+        with open(answer, "wb") as out, contained([codex_bin(), "login", "status"], stdin=subprocess.DEVNULL,
+                                                  stdout=out, stderr=subprocess.STDOUT, env=clean_env()) as proc:
+            try:
+                proc.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                raise missing("UNAVAILABLE: codex login status did not answer")
+        said = answer.read_text(encoding="utf-8", errors="replace").strip()
+    if proc.returncode or not re.search(r"^logged in using chatgpt\b", said, re.I | re.M):
         raise missing(f"UNAVAILABLE: Codex is not on the ChatGPT login ({said[:200] or 'no answer'})")
 
 
@@ -502,7 +529,7 @@ def cmd_plan(a):
         raise missing("brief.md is missing or empty")
     claude = a.run / "proposal-claude.json"
     rival = proposal(claude)
-    if not str(rival.get("session") or "").strip():
+    if not isinstance(rival.get("session"), str) or not rival["session"].strip():
         raise missing("proposal-claude.json needs the 'session' that wrote it")
     # Claude commits first, so it cannot have seen Astra's answer.
     if any((a.run / n).exists() for n in ("proposal-astra.json", "plan-seal.json")):
@@ -664,10 +691,10 @@ def cmd_lock(a):
     if not done["created"] or done["created"] < seal["sealed_at"]:
         raise missing(f"Done contract {done['work_id']} is older than this job's plans, so it belongs to earlier work; "
                       "revise and lock the build contract for this spec")
-    locked = {"root": str(root), "branch": branch, "base": base, "spec_source": str(a.spec.resolve()), "spec": frozen,
+    locked = {"serial": uuid.uuid4().hex, "root": str(root), "branch": branch, "base": base, "spec_source": str(a.spec.resolve()), "spec": frozen,
               "screen": a.screen == "yes", "risk": a.risk, "protect": a.protect, "leave_open": a.leave_open,
               "allow_new": a.allow_new, "protected": protected, "done": done}
-    earlier = load(newest(a.run, "lock", "lock")) if numbered(a.run, "lock-") else None
+    earlier = load(newest(a.run, "lock", "lock")) if numbered(a.run, "lock") else None
     if earlier:
         if (earlier["root"], earlier["branch"]) != (str(root), branch):
             raise failed("this run folder belongs to another worktree; use one folder per deliverable")
@@ -684,8 +711,9 @@ def cmd_lock(a):
     if exposed:
         raise missing(f"{len(exposed)} file(s) that judge the work are unprotected: {', '.join(exposed[:8])}. Add "
                       "--protect, or --leave-open for ones the spec says must change")
-    path = claim(a.run, "lock", locked)  # a relock adds a record; the newest one counts
-    return {"lock": digest(path), "base": base, "criteria": locked["done"]["criteria"], "protected": len(locked["protected"])}
+    record = claim(a.run, "lock", locked)  # a relock adds a record; the newest one counts
+    record.complete(locked)
+    return {"lock": digest(record.path), "base": base, "criteria": locked["done"]["criteria"], "protected": len(locked["protected"])}
 
 
 def locked_run(a):
@@ -726,11 +754,11 @@ def cmd_build(a):
               "approach when one fails; stop when Verification passes or the Stop condition is met. Finish "
               "by listing each verification command with its real result, and anything left undone.")
     # stays like this if the run is killed
-    path = claim(a.run, "build-astra", {"builder": "astra", "ok": False, "unresolved": True, "error": "started, never finished"})
+    claimed = claim(a.run, "build-astra", {"builder": "astra", "ok": False, "unresolved": True, "error": "started, never finished"})
     record = {"builder": "astra", "ok": False, "start_commit": start, "effort": a.effort}
     trouble = None
     try:
-        text, session, tokens = astra(prompt, root, path.with_suffix(".log"), a.effort,
+        text, session, tokens = astra(prompt, root, claimed.path.with_suffix(".log"), a.effort,
                                       "workspace-write", a.minutes)
         record.update(session=session, tokens=tokens, report=text)
     except Stop as exc:
@@ -746,7 +774,7 @@ def cmd_build(a):
         trouble = failed("Astra changed nothing. Its answer: " + record["report"][:400])
     record.update(ok=not trouble, error=str(trouble) if trouble else None,
                   unresolved=bool(trouble and (record["changed"] or head(a.repo) != start)))
-    update(path, record)
+    claimed.complete(record)
     if trouble:
         raise trouble
     return {"changed": record["changed"], "report": record["report"], "tokens": tokens,
@@ -847,7 +875,7 @@ def settled_ids(ledger, at, lock):
 
 def latest_attack(run, rival, base, at, lock):
     """The newest report for this exact commit and lock, else the newest there is, so the error names it."""
-    found = [(p.name, load(p)) for p in numbered(run, f"challenge-{rival}")]
+    found = [(p.name, load(p)) for p in numbered(run, f"challenge-{rival}", plain=True)]
     if not found:
         raise missing(f"challenge-{rival}.json does not exist")
     current = [f for f in found if (f[1].get("base"), f[1].get("head"), f[1].get("lock")) == (base, at, lock)]
@@ -937,8 +965,8 @@ def check_ledger(run):
             still_open.append(name)
             continue
         for key in ["topic", "decision", "evidence"] + extra.get(row["kind"], []):
-            if not str(row.get(key) or "").strip():
-                raise missing(f"ledger {name}: resolved without '{key}'")
+            if not isinstance(row.get(key), str) or not row[key].strip():
+                raise missing(f"ledger {name}: resolved without '{key}' in words")
     if still_open:
         raise failed(f"ledger still open: {', '.join(still_open)}")
     if not any(r["kind"] in ("disagreement", "shared-assumption") for r in ledger):
@@ -976,9 +1004,8 @@ def rewritten_tests(repo, locked, at):
 def who_built(run):
     """Which models' work is in this commit, and every session that planned or built it."""
     builders, makers = set(), set(load(run / "plan-seal.json")["sessions"])
-    records = sorted(run.glob("build-astra-*.json"), key=lambda p: int(p.stem.rsplit("-", 1)[1]))
-    unresolved = None
-    for path in records:
+    unresolved = set()
+    for path in numbered(run, "build-astra"):
         try:
             record = load(path)
         except Stop:  # killed while writing: something started and nobody knows how it ended
@@ -987,9 +1014,9 @@ def who_built(run):
         if record.get("ok") or record.get("unresolved"):
             builders.add("astra")
         if record.get("ok"):
-            unresolved = None
+            unresolved.clear()
         elif record.get("unresolved"):
-            unresolved = path.name
+            unresolved.add(path.name)
     for path in sorted(run.glob("build-claude*.json")):
         record = load(path)
         validate(record, CLAUDE_BUILD, path.name)
@@ -997,14 +1024,13 @@ def who_built(run):
             raise missing(f"{path.name} names no session")
         builders.add("claude")
         makers |= set(record["sessions"])
-        if unresolved in record.get("took_over", []):
-            unresolved = None
+        unresolved -= set(record.get("took_over", []))
     if (run / "parts.json").exists():
         parts = load(run / "parts.json")
         builders |= set(parts["builders"])
         makers |= set(parts["makers"])
     if unresolved:
-        raise missing(f"{unresolved} did not finish cleanly and may have left changes; check them, then build again or list it in build-claude.json 'took_over'")
+        raise missing(f"{', '.join(sorted(unresolved))} did not finish cleanly and may have left changes; check them, then build again or list it in build-claude.json 'took_over'")
     if not builders:
         raise missing("no successful build record, so nobody can say who must attack it")
     return builders, makers - {None}
@@ -1018,8 +1044,11 @@ def cmd_adopt(a):
     if any(a.run.iterdir()):
         raise failed("use a new, empty run folder for the integrated result")
     builders, makers, seals, ledger = set(), set(), set(), []
-    for part in a.part:
-        part = part.expanduser().resolve()
+    parts = [p.expanduser().resolve() for p in a.part]
+    if len({p.name for p in parts}) != len(parts):
+        raise missing("two parts have the same folder name, so their ledgers cannot be told apart")
+    for part in parts:
+        check_plan(argparse.Namespace(run=part, repo=a.repo))
         done = load(newest(part, "finish", "finish record; finish it first"))
         if done.get("result") != "PASS":
             raise missing(f"{part.name} did not pass when it was last finished; finish it again")
@@ -1036,7 +1065,7 @@ def cmd_adopt(a):
     if len(seals) != 1:
         raise failed("these parts do not come from the same pair of plans")
     for name in PLAN_FILES[:-1]:
-        shutil.copy(a.part[0].expanduser() / name, a.run / name)
+        create(a.run / name, (parts[0] / name).read_bytes())
     create(a.run / "ledger.json", ledger)
     create(a.run / "parts.json", {"builders": sorted(builders), "makers": sorted(makers)})
     return {"built_by": sorted(builders), "next": "lock this folder against the integration Done contract, then attack"}
@@ -1083,18 +1112,18 @@ def cmd_finish(a):
     if rewritten:
         raise missing(f"tests added during this job were later edited or removed: {', '.join(rewritten)}. Show they are "
                       "not weaker and add a 'test-change' ledger line for this commit")
+    looks = [(p.name, load(p)) for p in numbered(a.run, "look-astra", plain=True)]
+    current = [x for x in looks if (x[1].get("head"), x[1].get("lock")) == (at, locked["id"])]
+    if locked["screen"] and not current:
+        raise missing("the screen recording is for another commit or lock; record and look again" if looks
+                      else "look-astra.json does not exist")
+    for name, data in current:  # also when no look was required; and looking again never clears a fault
+        validate(data, LOOK, name)
+        left = standing_faults(data, ledger, at, locked["id"])
+        if left:
+            raise failed(f"{name} has {len(left)} unresolved fault(s) on this commit: {describe(left)}")
     if locked["screen"]:
-        looks = [(p.name, load(p)) for p in numbered(a.run, "look-astra")]
-        if not looks:
-            raise missing("look-astra.json does not exist")
-        looks = [x for x in looks if (x[1].get("head"), x[1].get("lock")) == (at, locked["id"])]
-        if not looks:
-            raise missing("the screen recording is for another commit or lock; record and look again")
-        for name, data in looks:  # looking again never clears a fault
-            validate(data, LOOK, name)
-            left = standing_faults(data, ledger, at, locked["id"])
-            if left:
-                raise failed(f"{name} has {len(left)} unresolved fault(s) on this commit: {describe(left)}")
+        name, data = current[-1]
         from_log(a.run, data, name)
         if not Path(data["video"]).is_file() or digest(data["video"]) != data["video_digest"]:
             raise missing("the screen recording is gone or was replaced")
@@ -1110,9 +1139,11 @@ def cmd_finish(a):
         raise missing("the Done proof is for another commit or contract")
     if head(a.repo) != at or changes(a.repo):
         raise failed("the worktree changed while it was being verified")
+    if locked_run(a)["id"] != locked["id"]:  # this also reads the spec and the contract again
+        raise missing("the lock changed while finishing; run finish again")
     if evidence(a.run) != weighed:
         raise missing("new evidence arrived while finishing; run finish again")
-    update(answer, {"result": "PASS", "evidence": weighed, "head": at, "lock": locked["id"], "built_by": sorted(builders)})
+    answer.complete({"result": "PASS", "evidence": weighed, "head": at, "lock": locked["id"], "built_by": sorted(builders)})
     return {"head": at, "built_by": sorted(builders), "tell_phill_was_set_aside":
             [f"{r['covers']} ({r['evidence']})" for r in ledger if r["kind"] == "dismissed" and r["head"] == at], "next": "pr-release-gate with a fresh reviewer"}
 

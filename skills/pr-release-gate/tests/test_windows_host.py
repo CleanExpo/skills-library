@@ -193,13 +193,16 @@ class BrowserCopyOnWindows(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tree = Path(tmp) / "tree"
             tree.mkdir()
-            (tree / "link").write_text("")
+            (tree / "target").write_text("")
+            # A real link, not a patched os.path.islink: ci_mirror.os.path IS posixpath, and
+            # Python 3.9's realpath calls islink itself, so the patch made it readlink a plain
+            # file and raise EINVAL on the Mac (UNI-4023, where this blocked a review start).
+            (tree / "link").symlink_to(tree / "target")
 
             def no_common_root(paths):
                 raise ValueError("Paths don't have the same drive")
 
-            with mock.patch.object(ci_mirror.os.path, "islink", lambda p: Path(p).name == "link"), \
-                    mock.patch.object(ci_mirror.os.path, "commonpath", no_common_root):
+            with mock.patch.object(ci_mirror.os.path, "commonpath", no_common_root):
                 self.assertTrue(ci_mirror.links_escape(tree))
 
     def _without_isjunction(self):

@@ -685,7 +685,7 @@ def prepare(root, run_dir, evidence, base, head, brief, session):
     for name, data in files.items():
         (run_dir / name).write_bytes(data.encode("utf-8"))
         manifest["files"].append({"path": name, "sha256": hashlib.sha256(data.encode()).hexdigest()})
-    (run_dir / "inputs.json").write_text(json.dumps(manifest, indent=2))
+    (run_dir / "inputs.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     prompt = (brief + "\n\nB2 RUN FACTS OVERRIDE ANY OTHER IDENTITIES: " + json.dumps(facts)
               + "\nYou have no tools. Read every supplied file. Return ONE schema2 reviewer-report JSON object as final text. "
               "Do not write files or run commands. Assess the supplied deterministic results; do not claim you executed them. "
@@ -699,7 +699,7 @@ def prepare(root, run_dir, evidence, base, head, brief, session):
         prompt += "\n" + json.dumps({"file": name, "contents": data}) + "\n"
     if len(prompt.encode()) > 2_000_000:
         raise ValueError("complete input exceeds bounded context; no truncation allowed")
-    (run_dir / "prompt.txt").write_text(prompt)
+    (run_dir / "prompt.txt").write_text(prompt, encoding="utf-8")
     return changed, prompt
 
 
@@ -778,7 +778,8 @@ def run(brief, root, out, base, head, evidence_path, primary):
             finally:
                 group_gone = cleanup(proc)
             (run_dir / "process.json").write_text(json.dumps({"exit_code": proc.returncode, "timeout": timeout,
-                                                              "group_gone_before_cleanup": group_gone}))
+                                                              "group_gone_before_cleanup": group_gone}),
+                                              encoding="utf-8")
         if timeout or not group_gone:
             return False, "B2 process deadline/descendant cleanup: no verdict"
         # A reviewer with no tools writes nothing; anything left there means no verdict.
@@ -802,14 +803,14 @@ def run(brief, root, out, base, head, evidence_path, primary):
         # failed serialise, write or close leaves nothing at the output path, and nothing
         # there is ever replaced.
         data = json.dumps(report, indent=2, allow_nan=False)
-        with (run_dir / "report.json").open("x") as target:
+        with (run_dir / "report.json").open("x", encoding="utf-8") as target:
             target.write(data)
         # Nothing is published that the shared recorder would refuse: its own checks
         # (accept_verdict) and the citation check, called, never copied.
         problem = recorder_problem(run_dir, root, head)
         if problem:
             return False, "B2 report the shared recorder refuses: " + problem
-        with (run_dir / "publish.json").open("x") as target:
+        with (run_dir / "publish.json").open("x", encoding="utf-8") as target:
             target.write(data)
         os.link(run_dir / "publish.json", out)
         # The link is the commit point: from here the report is published, and the lane

@@ -2738,8 +2738,8 @@ def sigint_kwargs() -> dict:
 
 
 def _host_bash():
-    """scripts/host_bash.py, the one owner of which bash.exe runs a command on Windows. Loaded
-    by its absolute sibling path under a private name, for the reason given in _stdin_bytes."""
+    """scripts/host_bash.py, the one owner of how a bash command runs on Windows. Loaded by its
+    absolute sibling path under a private name, for the reason given in _stdin_bytes."""
     path = Path(__file__).resolve().parent / "host_bash.py"
     spec = importlib.util.spec_from_file_location("host_bash_for_gate", path)
     module = importlib.util.module_from_spec(spec)
@@ -2761,11 +2761,12 @@ def pipefail_argv(command: str) -> list[str]:
     and with no pipefail it passed `false | cat`. It now runs the same bash line through Git
     Bash, so a --test command means the same thing on every host."""
     if os.name == "nt":
-        bash = _host_bash().windows_bash()
+        helper = _host_bash()
+        bash = helper.windows_bash()
         if not bash:
             raise ValueError("Git Bash is required to run a --test command on Windows (UNI-4022); "
                              "none was found, so the command was not run. Install Git for Windows")
-        return [bash, "-o", "pipefail", "-c", command]
+        return [bash, "-o", "pipefail", "-c", helper.windows_command_word(command)]
     bash = shutil.which("bash") or ("/bin/bash" if os.access("/bin/bash", os.X_OK) else "")
     if not bash:
         raise ValueError("bash is required to run a --test command with pipefail (RA-7254); "

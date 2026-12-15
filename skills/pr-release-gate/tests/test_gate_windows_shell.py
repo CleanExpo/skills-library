@@ -5,9 +5,11 @@ gate handed it to cmd.exe, which cannot read single quotes, so no receipt could 
 cmd.exe has no pipefail either, so `false | cat` passed there (RA-7254 was open on Windows).
 affected_tests.py started a bare `bash`, which on Windows can be the WSL launcher in System32.
 
-CATCHES: a quoted command that does not run; a failed pipeline stage that passes; a WSL
-launcher, or a bash.exe named by a relative PATH entry, being chosen; a missing Git Bash read
-as anything but a refusal; a gate script that starts a bare `bash` again.
+CATCHES: a quoted command that does not run; a failed pipeline stage that passes; a command
+whose text is changed on its way into Git Bash (Windows programs re-read their command line:
+`exit${IFS}3` arrived as `exit$IFS3` and passed); a bash.exe that is not Git for Windows, by
+whatever path it is named, or one named by a relative PATH entry; a missing Git Bash read as
+anything but a refusal; a gate script that starts a bare `bash` again.
 MISSES: a bare `bash` built any way other than a list literal (named limit). The finder's
 rules run on every system (it takes its environment and file check as arguments); the
 real-process tests prove the Windows path only when run on Windows.
@@ -38,53 +40,73 @@ def load(name: str, file: str):
 gate = load("gate_windows_shell_gate", "pr_release_gate.py")
 affected = load("gate_windows_shell_affected", "affected_tests.py")
 
-WSL = r"C:\Windows\System32\bash.exe"
-STORE = r"C:\Users\A B\AppData\Local\Microsoft\WindowsApps\bash.exe"
-GIT = r"C:\Program Files\Git\bin\bash.exe"
-OTHER_GIT = r"D:\Tools\Git\usr\bin\bash.exe"
+GIT = "C:\\Program Files\\Git"
+OTHER = "D:\\Tools\\Git"
+
+
+def install(root: str) -> list[str]:
+    return [root + r"\cmd\git.exe", root + r"\bin\bash.exe", root + r"\usr\bin\bash.exe"]
 
 
 class Finder(unittest.TestCase):
-    def find(self, path: str, *present: str, **env: str):
+    def find(self, path: str, present: list[str], **env: str):
         helper = load("gate_windows_shell_finder", "host_bash.py")
         have = {p.lower() for p in present}
         return helper.windows_bash({"PATH": path, **env}, lambda p: p.lower() in have)
 
-    def test_a_wsl_launcher_first_on_path_is_passed_over(self):
-        path = r"C:\Windows\System32;D:\Tools\Git\usr\bin"
-        self.assertEqual(self.find(path, WSL, OTHER_GIT), OTHER_GIT)
+    def test_every_git_folder_on_path_leads_to_the_one_bash(self):
+        # bin\bash.exe puts Git's own tools on PATH; usr\bin\bash.exe does not, so
+        # `false | cat` there failed for want of cat.
+        for folder in (r"\cmd", r"\bin", r"\usr\bin", r"\mingw64\bin", "\\CMD\\"):
+            with self.subTest(folder=folder):
+                self.assertEqual(self.find(OTHER + folder, install(OTHER)),
+                                 OTHER + r"\bin\bash.exe")
 
-    def test_only_launchers_on_path_falls_back_to_the_git_install(self):
-        path = r"c:\windows\SYSTEM32;C:\Users\A B\AppData\Local\Microsoft\WindowsApps"
-        self.assertEqual(self.find(path, WSL, STORE, GIT), GIT)
-
-    def test_no_git_bash_is_none_never_a_launcher(self):
-        path = r"C:\Windows\System32;C:\Users\A B\AppData\Local\Microsoft\WindowsApps"
-        self.assertIsNone(self.find(path, WSL, STORE))
+    def test_a_bash_that_is_not_git_for_windows_is_passed_over(self):
+        # System32 and WindowsApps hold the WSL launcher; a short name spells the same folder.
+        for folder in (r"C:\Windows\System32", r"C:\WINDOW~1\SYSTEM~1", r"C:\Windows\SysWOW64",
+                       r"C:\Users\A B\AppData\Local\Microsoft\WindowsApps", r"C:\cygwin64\bin"):
+            with self.subTest(folder=folder):
+                there = [folder + r"\bash.exe"]
+                self.assertIsNone(self.find(folder, there))
+                self.assertEqual(self.find(folder, there + install(GIT)), GIT + r"\bin\bash.exe")
 
     def test_a_relative_or_empty_path_entry_is_never_searched(self):
-        # The gate runs inside the repository it checks: a bash.exe there must not be found.
-        for path in ("", ".", "tools", r"\tools", "C:tools", ";;"):
+        # The gate runs inside the repository it checks: a Git folder there must not be found.
+        have = [f for root in ("", ".", "tools", r"\tools", "C:tools") for f in install(root)]
+        for path in ("", ".", r"tools\bin", r"\tools\bin", r"C:tools\bin", r".\bin", ";;"):
             with self.subTest(path=path):
-                have = [p + r"\bash.exe" for p in (".", "tools", r"\tools", "C:tools")]
-                self.assertIsNone(self.find(path, "bash.exe", *have))
+                self.assertIsNone(self.find(path, have + ["bash.exe", r"bin\bash.exe"]))
 
     def test_program_files_is_read_from_the_environment(self):
-        self.assertEqual(self.find("", r"E:\PF\Git\bin\bash.exe", ProgramFiles=r"E:\PF"),
+        self.assertEqual(self.find("", install(r"E:\PF\Git"), ProgramFiles=r"E:\PF"),
                          r"E:\PF\Git\bin\bash.exe")
 
 
 class GateOnWindows(unittest.TestCase):
     """pipefail_argv's Windows branch, reached on any system."""
 
-    def argv(self, found):
-        helper = mock.Mock(**{"windows_bash.return_value": found})
-        with mock.patch.object(gate, "_host_bash", lambda: helper), \
+    def argv(self, found, command="false | cat"):
+        helper = load("gate_windows_shell_argv", "host_bash.py")
+        with mock.patch.object(helper, "windows_bash", lambda: found), \
+                mock.patch.object(gate, "_host_bash", lambda: helper), \
                 mock.patch.object(gate.os, "name", "nt"):
-            return gate.pipefail_argv("false | cat")
+            return gate.pipefail_argv(command)
 
     def test_the_command_goes_to_git_bash_with_pipefail(self):
-        self.assertEqual(self.argv(GIT), [GIT, "-o", "pipefail", "-c", "false | cat"])
+        self.assertEqual(self.argv("B", "npm run test")[:-1], ["B", "-o", "pipefail", "-c"])
+
+    def test_nothing_windows_rereads_is_left_in_the_words(self):
+        # A quote, a double backslash, or an argument with no space is what gets re-read.
+        word = self.argv("B", "exit${IFS}3;'a\\\\b' \"c\" *.py\n~")[-1]
+        self.assertIn(" ", word)
+        self.assertNotIn('"', word)
+        self.assertNotIn("\\\\", word)
+        self.assertRegex(word, r"\Aeval \$'(?:[A-Za-z0-9 /._:,=@%+-]|\\x[0-9a-f]{2})*'\Z")
+
+    def test_a_nul_is_refused_not_a_place_to_cut_the_command(self):
+        with self.assertRaisesRegex(ValueError, "NUL"):
+            self.argv("B", "true\0; false")
 
     def test_no_git_bash_refuses(self):
         with self.assertRaisesRegex(ValueError, "Git Bash"):
@@ -120,6 +142,20 @@ class RealCommands(unittest.TestCase):
     def test_a_failed_pipeline_stage_is_refused(self):
         with self.assertRaisesRegex(ValueError, "verification failed"):
             gate.run_tests(self.root, [{"command": "false | cat", "exit_code": 0}])
+
+    def test_the_command_arrives_unchanged(self):
+        for text in ("back\\slash \\\\two \\\\\\\\four", "it's \"quoted\" \\\"x\\\"", "*.py ?", "{a,b}",
+                     "~ $HOME `x` $(y)", "tab\there", "line1\nline2", "trail\\", "\u00e9 \u65e5", "@x %PATH% ^&"):
+            with self.subTest(text=text):
+                done = subprocess.run(gate.pipefail_argv(f"printf %s {shlex.quote(text)}"),
+                                      cwd=SCRIPTS, capture_output=True)
+                self.assertEqual(done.stdout.decode("utf-8"), text, done.stderr)
+
+    def test_a_failing_command_with_no_space_in_it_is_refused(self):
+        for command in ("exit${IFS}3", "(exit${IFS}4)", "false"):
+            with self.subTest(command=command):
+                with self.assertRaisesRegex(ValueError, "verification failed"):
+                    gate.run_tests(self.root, [{"command": command, "exit_code": 0}])
 
     def test_affected_tests_start_a_bash_that_sees_this_machines_paths(self):
         # The WSL launcher cannot see a C: path, so it fails this; Git Bash and POSIX pass.

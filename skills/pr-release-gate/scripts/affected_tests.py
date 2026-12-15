@@ -300,7 +300,8 @@ def _gate():
 
 
 def bash(command: str) -> list[str]:
-    return ["bash", "-o", "pipefail", "-c", command]
+    """The gate's own argv for a command, so both start the same bash (UNI-4022)."""
+    return _gate().pipefail_argv(command)
 
 
 def run_full(root: Path, command: str, lock: str, timeout: float) -> int:

@@ -44,7 +44,7 @@ Contracts live under `.claude/done/` in the worktree. A missing interpreter or s
   it cannot vouch for, and `lock` refuses to re-freeze them: `revise` and lock again to pin.
 - **Today's rules apply to old locks (UNI-4034, 15/12/2026).** `status` re-checks a locked
   contract's criteria with the same rules `criteria put` and `lock` use. One that breaks them
-  (an object recipe or a missing timeout from an older donectl) is `INVALID`: `verify` runs
+  (an object recipe, a null timeout or a non-boolean `required` from an older donectl) is `INVALID`: `verify` runs
   nothing and the mutation gate stays closed. `revise` and write the recipe as one command string.
 - **A second work item on the same branch:** one contract is active per branch and
   worktree, by design — the gate asks one question. When item A is verified, run

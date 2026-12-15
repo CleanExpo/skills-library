@@ -92,6 +92,137 @@ def test_first_lock_refuses_a_hand_edited_object_recipe(repo):
     assert not os.path.exists(os.path.join(os.path.dirname(path), "lock.json"))
 
 
+def _draft(criteria):
+    out, rc = donectl.start("review r1")
+    assert rc == 0, out
+    path = out["contract_path"]
+    c = json.load(open(path))
+    c["criteria"] = criteria
+    json.dump(c, open(path, "w"), indent=2)
+    return path
+
+
+def test_a_non_boolean_required_is_refused_at_lock(repo):
+    # Review r1 P1: required={} was coerced to False, so a failing check read as optional.
+    for bad in ({}, None, "yes", 1):
+        _draft([{"id": "C1", "text": "one", "recipe": "true"},
+                {"id": "C2", "text": "two", "recipe": "false", "required": bad}])
+        out, rc = donectl.lock()
+        assert rc == 2 and "required" in out.get("error", ""), (bad, out)
+        shutil.rmtree(os.path.join(repo, ".claude", "done", "work"), ignore_errors=True)
+        os.makedirs(os.path.join(repo, ".claude", "done", "work"), exist_ok=True)
+        for f in ("ACTIVE.json",):
+            p = os.path.join(repo, ".claude", "done", f)
+            if os.path.exists(p):
+                os.remove(p)
+
+
+def test_a_legacy_lock_with_a_non_boolean_required_is_invalid(repo):
+    legacy_locked(repo, recipe="true")
+    st = donectl.status()
+    wdir = os.path.join(repo, ".claude", "done", "work", st["work_id"])
+    path = os.path.join(wdir, "contract.json")
+    c = json.load(open(path))
+    c["criteria"][0]["required"] = {}
+    json.dump(c, open(path, "w"), indent=2)
+    lp = os.path.join(wdir, "lock.json")
+    lk = json.load(open(lp))
+    lk["contract_digest"] = donectl.digest(c)
+    json.dump(lk, open(lp, "w"), indent=2)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "legacy required")
+    assert donectl.status()["contract_status"] == "INVALID"
+    out, rc = donectl.verify()
+    assert rc == 1 and out["verification_status"] == "BLOCKED", out
+
+
+def test_explicit_boolean_required_still_locks(repo):
+    _draft([{"id": "C1", "text": "one", "recipe": "true", "required": True},
+            {"id": "C2", "text": "two", "recipe": "true", "required": False}])
+    out, rc = donectl.lock()
+    assert rc == 0, out
+
+
+def test_contract_edited_between_status_and_verify_cannot_pass(repo):
+    # Review r1 P1: verify validated one read of contract.json and ran a second read.
+    _draft([{"id": "C1", "text": "one", "recipe": "false"}])
+    out, rc = donectl.lock()
+    assert rc == 0, out
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "contract")
+    real_status = donectl.status
+
+    def status_then_edit(cwd=None):
+        st = real_status(cwd)
+        # Edit only after the status read that _verify itself trusts, the window the
+        # reviewer reproduced with a line trace.
+        if st.get("work_id") and sys._getframe(1).f_code.co_name == "_verify":
+            p = os.path.join(repo, ".claude", "done", "work", st["work_id"], "contract.json")
+            c = json.load(open(p))
+            c["criteria"][0]["recipe"] = "true"
+            json.dump(c, open(p, "w"), indent=2)
+        return st
+
+    donectl.status = status_then_edit
+    try:
+        out, rc = donectl.verify()
+    finally:
+        donectl.status = real_status
+    assert rc != 0 and out["verification_status"] != "PASS", out
+
+
+def test_relock_refuses_a_lock_agreed_for_another_identity(repo):
+    # Review r1 P1: status said DRAFT but lock said LOCKED for the same files.
+    _draft([{"id": "C1", "text": "one", "recipe": "true"}])
+    out, rc = donectl.lock()
+    assert rc == 0, out
+    st = donectl.status()
+    lp = os.path.join(repo, ".claude", "done", "work", st["work_id"], "lock.json")
+    lk = json.load(open(lp))
+    lk["identity_key"] = "other-branch@/elsewhere"
+    json.dump(lk, open(lp, "w"), indent=2)
+    assert donectl.status()["contract_status"] == "DRAFT"
+    out, rc = donectl.lock()
+    assert rc != 0 and out.get("contract_status") != "LOCKED", out
+
+
+def test_lock_refuses_a_null_criterion_without_crashing(repo):
+    _draft([None])
+    out, rc = donectl.lock()
+    assert rc == 2 and out.get("error"), out
+
+
+def test_verify_runs_no_sibling_recipe_on_an_invalid_contract(repo):
+    marker = os.path.join(repo, "..", "sibling-ran")
+    wdir = legacy_locked(repo)
+    path = os.path.join(wdir, "contract.json")
+    c = json.load(open(path))
+    c["criteria"].insert(0, {"id": "C0", "text": "sibling", "recipe": "touch %s" % marker})
+    json.dump(c, open(path, "w"), indent=2)
+    lp = os.path.join(wdir, "lock.json")
+    lk = json.load(open(lp))
+    lk["contract_digest"] = donectl.digest(c)
+    json.dump(lk, open(lp, "w"), indent=2)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "sibling")
+    out, rc = donectl.verify()
+    assert rc == 1 and not os.path.exists(marker), out
+
+
+def test_explain_survives_an_object_text(repo):
+    wdir = legacy_locked(repo)
+    path = os.path.join(wdir, "contract.json")
+    c = json.load(open(path))
+    c["criteria"][0]["text"] = {"en": "C1 holds"}
+    json.dump(c, open(path, "w"), indent=2)
+    lp = os.path.join(wdir, "lock.json")
+    lk = json.load(open(lp))
+    lk["contract_digest"] = donectl.digest(c)
+    json.dump(lk, open(lp, "w"), indent=2)
+    out, rc = donectl.explain()
+    assert "INVALID" in "\n".join(out.get("plain", [])), out
+
+
 def test_explain_does_not_crash(repo):
     legacy_locked(repo)
     out, rc = donectl.explain()

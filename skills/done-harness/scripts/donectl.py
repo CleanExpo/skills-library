@@ -276,6 +276,16 @@ def _read_lock(wdir):
     return True, (rec if isinstance(rec, dict) and rec else None)
 
 
+def _lock_identity_problem(lock, ident):
+    """One owner for 'does this lock authorise this branch and worktree' (status and lock
+    both ask it; lock used to skip it and report LOCKED where status said DRAFT)."""
+    here = f"{ident.get('branch')}@{os.path.realpath(ident.get('git_dir') or '')}"
+    if lock.get("identity_key") and lock["identity_key"] != here:
+        return ("this lock was agreed for %s, not %s - it does not authorise this identity"
+                % (lock["identity_key"], ident.get("branch")))
+    return None
+
+
 def status(cwd=None):
     ident = identity(cwd)
     st = {
@@ -334,11 +344,10 @@ def status(cwd=None):
     # The lock records identity_key and nothing ever read it back, so the binding
     # was decorative. Enforce it: a lock agreed for another branch or worktree does
     # not authorise this one, however well its digest matches.
-    if lock.get("identity_key") and lock["identity_key"] != f"{ident.get('branch')}@{os.path.realpath(ident.get('git_dir') or '')}":
+    foreign = _lock_identity_problem(lock, ident)
+    if foreign:
         st["contract_status"] = "DRAFT"
-        st["reasons"].append(
-            "this lock was agreed for %s, not %s - it does not authorise this identity"
-            % (lock["identity_key"], ident.get("branch")))
+        st["reasons"].append(foreign)
         return st
 
     if lock.get("contract_digest") != st["contract_digest"]:
@@ -2206,7 +2215,8 @@ def start(goal, cwd=None):
 # turn a readout bug into an execution bug. A criterion with an oracle but no runnable
 # recipe stays UNPROVEN - it just now says WHY, instead of claiming nothing measures it.
 def _c_text(c):
-    return (c.get("statement") or c.get("text") or "").strip()
+    t = c.get("statement") or c.get("text") or ""
+    return t.strip() if isinstance(t, str) else ""
 
 
 _NO_LOCK = object()
@@ -2372,6 +2382,11 @@ def _lock(cwd=None):
                              "never overwrites a lock - use `revise` to open a new version"
                              % work_id, "work_id": work_id}, 1
         if existing.get("contract_digest") == digest(contract):
+            foreign = _lock_identity_problem(existing, ident)
+            if foreign:
+                return {"error": "%s; `lock` never re-freezes another identity's lock - use "
+                                 "`revise` to open a new version" % foreign,
+                        "work_id": work_id}, 1
             shape = _criteria_problems(contract.get("criteria"))
             if shape:
                 return {"error": "this locked contract is malformed (%s); `lock` never "
@@ -2398,6 +2413,8 @@ def _lock(cwd=None):
                 "work_id": work_id,
                 "contract_path": os.path.join(wdir, "contract.json"),
                 "next": CRITERION_HINT}, 2
+    if any(not isinstance(c, dict) for c in criteria):
+        return {"error": "every criterion must be a JSON object", "work_id": work_id}, 2
     bad = [c.get("id") or "<no id>" for c in criteria if not _c_text(c)]
     if bad:
         return {"error": "every criterion needs text describing what must be true",
@@ -2458,6 +2475,10 @@ def _criteria_problems(criteria):
         r = c.get("recipe")
         if r is not None and not isinstance(r, str):
             return "criterion %s: recipe must be a shell command string" % cid
+        if "required" in c and not isinstance(c["required"], bool):
+            # Anything but true/false was coerced to False, so a failing check read as
+            # optional and verify could PASS over it (UNI-4034 review r1).
+            return "criterion %s: required must be true or false" % cid
         if _c_timeout(c) is None:
             return "criterion %s: timeout must be a whole number of seconds, 1-%d" % (
                 cid, MAX_CRITERION_TIMEOUT)
@@ -2662,6 +2683,14 @@ def _verify(cwd=None, only=None):
     wdir = _work_dir(root, work_id)
     contract = _read_json(os.path.join(wdir, "contract.json")) or {}
     head = ident.get("head")
+    # status() validated one read of contract.json; this is a second read. Run only the
+    # bytes status agreed, or nothing (UNI-4034 review r1: an edit in between could PASS).
+    if digest(contract) != st.get("contract_digest") or _criteria_problems(contract.get("criteria")):
+        _withdraw(wdir, "BLOCKED", "UNPROVEN")
+        return {"schema": SCHEMA, "work_id": work_id, "head": head,
+                "verification_status": "BLOCKED", "criterion_evidence": "UNPROVEN",
+                "blockers": ["contract.json changed after status validated it - nothing was "
+                             "run; check the contract and verify again"]}, 1
 
     # A dirty or unmeasurable tree cannot bind evidence, so say so BEFORE running recipes
     # that can take an hour, not after them (audit 02/10/2026).
@@ -2774,7 +2803,10 @@ def _verify(cwd=None, only=None):
     lock_rec = _read_lock(wdir)[1] or {}
     pins_moved = bool(lock_rec.get("recipe_pins") is not None and
                       _pin_problem(lock_rec, recipe_pins(root, wdir, contract)))
-    moved = moved or pins_moved
+    contract_moved = (digest(_read_json(os.path.join(wdir, "contract.json")) or {})
+                      != st.get("contract_digest")
+                      or lock_rec.get("contract_digest") != st.get("contract_digest"))
+    moved = moved or pins_moved or contract_moved
 
     if only:
         state = _read_state(wdir) or _fresh_state()
@@ -2827,6 +2859,9 @@ def _verify(cwd=None, only=None):
     if moved:
         if vstatus == "PASS":
             vstatus, cev = "BLOCKED", "UNPROVEN"
+        if contract_moved:
+            blockers.append("contract.json or lock.json changed while recipes ran - "
+                            "evidence does not bind to the contract agreed at lock")
         if pins_moved:
             blockers.append("a recipe file under .claude/done changed while recipes ran - "
                             "evidence does not bind to the verifier agreed at lock")

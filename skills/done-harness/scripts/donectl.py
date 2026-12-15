@@ -363,9 +363,9 @@ def status(cwd=None):
         now_dirt = _measured_dirt(ident)
         if now_dirt is None:
             st["planning_shell_closed"] = ("git could not count the changed product files, so this "
-                                           "planning lock fails closed; retry when `git status` works. ")
+                                           "planning lock fails closed; retry when `git status` works; ")
         elif now_dirt > (lock.get("product_dirt") or 0):
-            st["planning_shell_closed"] = "product files changed since this planning lock. "
+            st["planning_shell_closed"] = "product files changed since this planning lock; "
 
     # delivery_status describes the world, not a revision, so it always carries.
     if wstate.get("delivery_status"):

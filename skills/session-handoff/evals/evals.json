@@ -7,7 +7,7 @@
     "files": [],
     "expected_behavior": [
       "Runs scripts/handoff-loop.sh first and cites the .handoff-logs log path",
-      "Classifies the session as exactly one of SHIPPED, MERGED NOT LIVE, PR OPEN, READY-TO-SHIP or WIP/BLOCKED against the five Definition-of-Done questions",
+      "Classifies the session as exactly one of SHIPPED, MERGED, NOT LIVE, PR OPEN, READY-TO-SHIP or WIP-BLOCKED against the five Definition-of-Done questions",
       "Writes the pickup point with the exact first command to run"
     ]
   },

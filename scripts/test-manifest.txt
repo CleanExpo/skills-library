@@ -95,6 +95,7 @@ run  skills/done-harness/scripts/test_donectl_lock_wait.py
 run  skills/done-harness/scripts/test_donectl_note.py
 run  skills/done-harness/scripts/test_donectl_recipe_pins.py
 run  skills/done-harness/scripts/test_donectl_resolve.py
+run  skills/done-harness/scripts/test_donectl_spec_lock.py
 run  skills/done-harness/scripts/test_donectl_verify.py
 run  skills/done-harness/scripts/test_heavy_lock.py
 run  skills/done-harness/tests/test_fail_closed.py

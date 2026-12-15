@@ -291,7 +291,7 @@ def tree_entry(root: Path, ref: str, path: str) -> str:
 
 def has_content_delta(root: Path, base: str, head: str) -> bool:
     merge_base = run_git("merge-base", base, head, cwd=root)
-    changed = run_git("diff", "--name-only", merge_base, head, cwd=root).splitlines()
+    changed = run_git(*_repo_paths().git_diff("--name-only", merge_base, head), cwd=root).splitlines()
     return any(tree_entry(root, base, path) != tree_entry(root, head, path) for path in changed)
 
 
@@ -2350,7 +2350,7 @@ def changed_files(root: Path, base: str, head: str) -> set[str]:
     line by line, which turned ` one.py` into `one.py`, and C-quoted non-ASCII names.
     """
     merge_base = run_git("merge-base", base, head, cwd=root)
-    proc = subprocess.run(["git", "diff", "--name-only", "-z", merge_base, head],
+    proc = subprocess.run(["git", *_repo_paths().git_diff("--name-only", "-z", merge_base, head)],
                           cwd=root, capture_output=True, check=False)
     if proc.returncode:
         raise RuntimeError(proc.stderr.decode("utf-8", "replace").strip() or "git command failed")

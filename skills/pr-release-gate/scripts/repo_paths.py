@@ -23,6 +23,17 @@ def same_path(a, b) -> bool:
     return path_key(a) == path_key(b)
 
 
+def git_diff(*args: str) -> list[str]:
+    """The `git diff` arguments every B2 and recorder reader uses to list or show a change.
+
+    --ignore-submodules=none overrides both the candidate's own .gitmodules (`ignore =
+    all`) and any diff.ignoreSubmodules in Git config. Without it a changed submodule
+    pointer vanished from B2's changed list, its patch and the recorder's changed set at
+    once, so the change shipped with nobody shown it (PR 438 thread, 15/12/2026).
+    """
+    return ["diff", "--ignore-submodules=none", *args]
+
+
 def nul_paths(raw: bytes) -> list[str]:
     """Paths from Git's NUL-delimited (-z) output, as strict UTF-8."""
     if raw and not raw.endswith(b"\0"):

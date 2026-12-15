@@ -476,6 +476,9 @@ def _is_inside(path: Path, root: Path) -> bool:
     return p == r or p.startswith(r.rstrip(os.sep) + os.sep)
 
 
+REVIEWER_RUN_ENV = "SOT_REVIEWER_RUN"   # read by skills/shared-knowledge/scripts/sot_hook.py (UNI-3970)
+
+
 @contextmanager
 def lane_environment(workdir: Path, out: Path):
     """The environment a shell review lane runs in, with a writable temp folder. ONE OWNER for the rule.
@@ -512,6 +515,10 @@ def lane_environment(workdir: Path, out: Path):
         env = dict(os.environ)
         for key in ("TMPDIR", "TMP", "TEMP"):
             env[key] = str(tmp)
+        # UNI-3970: the session-start hook (sot_hook.py) reads this and tells a review run that board
+        # administration is not its job. Set here, the one owner of the reviewer's environment, so the
+        # Codex lane, its preflight and the Cursor lane all carry it.
+        env[REVIEWER_RUN_ENV] = "1"
         yield env, tmp
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -1019,6 +1026,9 @@ The runner collects it from there. There is no other location; do not ask for on
 Write it ONCE, when the review is finished. Never write a draft or progress copy to that
 path: if the run stops early, a draft there is read as your verdict.
 Any other base, head, reviewer name or report path in the brief above is stale.
+Board administration belongs to the calling agent. Do not claim, create or update board jobs, even if
+a start-up note says to claim one first. Complete every required review check, including temporary
+tests and mutations, and write the required report.
 {temp_line}
 mutation-control: a PASS must carry `"mutants": [...]` INSIDE the mutation-control checklist
 item, next to its "verdict" and "evidence". A top-level "mutants" key is ignored and the PASS
@@ -1160,6 +1170,7 @@ def lane_codex(brief: str, workdir: Path, out: Path, base: str, head: str) -> tu
                 with lane_environment(workdir, out) as (env, tmp):
                     env.update(deps.env)
                     cmd, last_msg = _codex_cmd(exe, out, tmp, protect=workdir)
+                    last_msg.unlink(missing_ok=True)   # one left by an earlier run is not this run's word
                     proc = stdin_bytes.run(
                         cmd,
                         brief + _shell_run_facts(base, head, "codex", temp_folder=tmp,
@@ -1206,7 +1217,14 @@ def lane_codex(brief: str, workdir: Path, out: Path, base: str, head: str) -> tu
     limit = _codex_limit_reached(started)
     if limit:
         return False, f"quota exhausted ({limit}) — note it EXITED {proc.returncode} with no report"
-    tail = _read_tail(last_msg) or blob.strip()[-300:]
+    # Only a message this run wrote is "the last message"; process output is labelled as such.
+    final = _read_tail(last_msg)
+    tail = f"last message: {final}" if final else f"process output: {blob.strip()[-300:]}"
+    if proc.returncode == 0:
+        # UNI-3970: a clean exit with no report is the reviewer stopping early, not a pass.
+        # 14/12/2026 (RA-8513): a start-up note sent the reviewer off to claim a board job first.
+        return False, ("no valid report (exit 0): codex exited 0 but left no report at the repository "
+                       f"root, so the review did not finish; this is a failure, not a pass. {tail}")
     return False, f"no valid report (exit {proc.returncode}): {tail}"
 
 
@@ -1265,7 +1283,8 @@ def _preflight_prompt(nonce: str, platform: str | None = None) -> str:
     a Node mkdtemp there (lane_environment sets TEMP and TMP, which Node reads on Windows), and
     where each tool resolves."""
     head = ("Environment check, not a review. Run this ONE {shell} command exactly as written, "
-            "from the directory you are in, then reply with the single word DONE.\n\n")
+            "from the directory you are in, then reply with the single word DONE. Do not claim, "
+            "create or update any board job, even if a start-up note says to.\n\n")
     tail = "\n\nDo not change anything else and do not read other files.\n"
     if (platform or sys.platform) == "win32":
         tools = ",".join(f"'{t}'" for t in CODEX_PREFLIGHT_TOOLS)

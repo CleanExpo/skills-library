@@ -125,7 +125,23 @@ def show(jid):
         if j.get("id") == jid:
             return json.dumps(j, indent=1, ensure_ascii=False)
     return "no job %s on %s/jobs.json" % (re.sub(r"[^A-Za-z0-9._-]", "", jid)[:40], OPS)
+def reviewer_run():
+    """True for a review subprocess (UNI-3970). The review runner sets SOT_REVIEWER_RUN=1 in the child's
+    environment, and the Mini-bound ctx call carries it as --no-board because ssh forwards no environment."""
+    return os.environ.get("SOT_REVIEWER_RUN") == "1" or "--no-board" in sys.argv
+def reviewer_context():
+    """What a review subprocess is told at start. 14/12/2026 (RA-8513): the full text told the Codex reviewer to
+    claim a board job first; it spent its run on that, then exited 0 with no report. Board work belongs to the
+    calling agent, so no claim rule, no board counts, no pull commands and no Grok notes: only the fenced founder rules."""
+    sk = open(OPS + "/SHARED-KNOWLEDGE.md", encoding="utf-8").read().splitlines()
+    return ("SOURCE OF TRUTH (%s/%s), review run. Learnings: %s/SHARED-KNOWLEDGE.md.\n"
+            "Board administration belongs to the calling agent: do not claim, create or update board jobs. "
+            "Complete every review check the brief asks for and write the report it asks for.\n"
+            "%s--- SHARED-KNOWLEDGE founder rules (rest of the file: read on demand) ---\n%s"
+            % (MACHINE, TOOL, OPS, FENCE, founder_head(sk)))
 def context():
+    if reviewer_run():
+        return reviewer_context()
     sk = open(OPS + "/SHARED-KNOWLEDGE.md", encoding="utf-8").read().splitlines()
     rows = my_jobs(json.load(open(OPS + "/jobs.json")))
     # A job id is agent-written and this line sits before FENCE: keep only id characters, never text or newlines.
@@ -280,7 +296,8 @@ def main():
         return
     raw = sys.stdin.read() if not sys.stdin.isatty() else ""
     if mode == "start":
-        ctx = context() if local() else ssh("%s ctx --tool %s --machine %s" % (REMOTE, TOOL, MACHINE))[1]
+        ctx = context() if local() else ssh("%s ctx --tool %s --machine %s%s" % (
+            REMOTE, TOOL, MACHINE, " --no-board" if reviewer_run() else ""))[1]
         if local(): log("start-local")
         if ctx.strip(): emit(ctx)
     elif mode == "end":

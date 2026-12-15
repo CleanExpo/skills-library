@@ -12,6 +12,8 @@ Start injects only what every session needs (RA-8118, 28/10/2026: context is a b
 - `sot_hook.py board`: one line per open or claimed job for this machine.
 - `sot_hook.py show <id>`: one full card. Off the Mini, run it as `ssh mini python3 ~/.local/bin/sot_hook.py show <id>`.
 
+A review run is told something else (UNI-3970). `independent_review.py` sets `SOT_REVIEWER_RUN=1` in the reviewer's environment; start then sends only the fenced founder rules and "board administration belongs to the calling agent", with no claim rule, counts or Grok notes. Off the Mini the flag travels as `--no-board` on the `ctx` call, because ssh forwards no environment, so the Mini's copy must be updated too or it still sends the claim rule (the review brief repeats the instruction as a fallback). On 14/12/2026 the claim rule sent a Codex reviewer off to claim a job and it exited 0 with no report.
+
 Work updates go back to the card, not into the transcript. A new rule that every session must see needs a `HARD RULE` or `Phill` heading in the top 45 lines, or start will not carry it.
 
 ## What a lesson goes through

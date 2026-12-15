@@ -21,6 +21,7 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -80,6 +81,19 @@ class _Case(unittest.TestCase):
         self.lock = str(self.root / "heavy.lock")
         self.full = f"{sys.executable} suite.py"
         self.lane_calls: list[str] = []
+
+    def assert_issue_command(self, command: str) -> None:
+        """Parsed, never matched as text: shlex.quote adds quotes only when the checkout path
+        needs them (a path with a space), so a substring check passes on one machine and
+        fails on another."""
+        words = shlex.split(command)
+        self.assertEqual(Path(words[1]).name, "affected_tests.py", command)
+        self.assertEqual(words[2], "run", command)
+        options = dict(zip(words[3::2], words[4::2]))
+        self.assertEqual(options.get("--base"), self.base, command)
+        self.assertEqual(options.get("--head"), self.head, command)
+        self.assertEqual(options.get("--heavy-lock"), self.lock, command)
+        self.assertEqual(options.get("--full-command"), self.full, command)
 
     def test_args(self) -> list[str]:
         return ["--heavy-lock", self.lock, "--full-command", self.full, "--lock-timeout", "30"]
@@ -155,9 +169,7 @@ class GreenTestProceeds(_Case):
         stamp = json.loads(self.out.read_text())["test_precheck"]
         # The very command `issue --affected-tests` records: affected_tests.py run, with the
         # same base, head, heavy lock and full-suite command. Reused, never copied.
-        self.assertIn("affected_tests.py' run --base", stamp["command"])
-        for word in (self.base, self.head, self.lock, "--full-command"):
-            self.assertIn(word, stamp["command"])
+        self.assert_issue_command(stamp["command"])
         self.assertEqual(stamp["mode"], "full")
         self.assertEqual(stamp["head_sha"], self.head)
 
@@ -165,8 +177,9 @@ class GreenTestProceeds(_Case):
         code, output, seen = self.run_sweep(*self.test_args())
         self.assertEqual(code, 2, output)  # the stub lane produced no report
         self.assertEqual(len(seen), 1, output)
-        self.assertIn(self.head, seen[0])
-        self.assertIn("affected_tests.py' run --base", seen[0])
+        prefix = f"discovery_sweep tested once at {self.head}: "
+        self.assertTrue(seen[0].startswith(prefix), seen[0])
+        self.assert_issue_command(seen[0][len(prefix):])
 
 
 class NoLockAndNoSkipRefuses(_Case):

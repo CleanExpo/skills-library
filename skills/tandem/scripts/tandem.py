@@ -20,7 +20,8 @@ import argparse, contextlib, datetime, fnmatch, hashlib, json, math, os, re, shu
 from pathlib import Path
 
 MODEL = "gpt-6.3-astra"
-API_KEYS = ("OPENAI_API_KEY", "CODEX_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+# Never passed to Codex: keys would bill an API account, and a base URL would send the login elsewhere.
+API_KEYS = ("OPENAI_API_KEY", "CODEX_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_BASE_URL")
 GOAL_HEADINGS = ("outcome", "constraints", "verification", "stop")
 DONECTL = Path(os.environ.get("TANDEM_DONECTL",
                Path.home() / ".claude/skills/done-harness/scripts/donectl.py"))

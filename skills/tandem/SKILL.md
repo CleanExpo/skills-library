@@ -23,8 +23,8 @@ Exit 0 = proven, 1 = shown to fail, 2 = evidence missing. Only 0 moves on. File 
    the Done contract is tied to it. If `/spm` sizes the job as Answer or Micro, finish there without
    tandem. Then `T probe`. On exit 2, tell Phill that Astra is unavailable and why, carry on as plain
    `/spm`, and never call the result two-model.
-2. **Brief** (after `/spm` recon, before its bench). Write `D/brief.md`: problem, constraints,
-   evidence, matching past failures (`.harness/incidents.jsonl`, `nexus-recall`). Facts only: your
+2. **Brief** (after `/spm` recon, before its bench). Create `D`, then write `D/brief.md`: problem, constraints,
+   evidence, matching past failures (`nexus-recall`, and `.harness/incidents.jsonl` if the project has one). Facts only: your
    favourite solution in the brief turns two plans into one.
 3. **Think blind.** A fresh Claude subagent gets only the brief and the repo, and writes
    `D/proposal-claude.json`. Then `T plan --run D --repo R`. Each plan looks 15 moves ahead: what this
@@ -50,8 +50,8 @@ Exit 0 = proven, 1 = shown to fail, 2 = evidence missing. Only 0 moves on. File 
    aside in the ledger with your proof, never ignored. Every real defect gets a ledger line
    naming the regression test that now catches it, and an `incident-memory` record. Commit, attack
    again. Re-running an attack never clears a fault; fixing it or proving it wrong does. A changed
-   spec or contract means lock again, which retires earlier attacks. Still failing after two rounds:
-   stop this deliverable, name the blocker, continue others.
+   spec or contract means lock again, which retires earlier attacks. When the attempt or
+   review-round limits in CLAUDE.md are reached: stop this deliverable, name the blocker, continue others.
 9. **Finish.** `T finish --run D --repo R` must exit 0. Several deliverables: plan once, copy the five
    planning files into each folder, and after merging them together run
    `T adopt --run <new folder> --repo <integrated worktree> --part D1 --part D2`, then steps 5, 7 and 9

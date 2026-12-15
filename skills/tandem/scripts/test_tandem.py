@@ -15,7 +15,7 @@ cwd = pathlib.Path(a[a.index("-C") + 1])
 out = pathlib.Path(a[a.index("-o") + 1])
 print(json.dumps({"type": "thread.started", "thread_id": f"s{os.getpid()}"}))
 if "REQUIREMENT IDS" in prompt and not all(x in prompt for x in ("- C1: app works properly", "app.txt", "C1: app works properly")): sys.exit(8)
-if os.environ.get("OPENAI_API_KEY"): print("KEY LEAKED"); sys.exit(9)
+if os.environ.get("OPENAI_API_KEY") or os.environ.get("OPENAI_BASE_URL"): print("KEY LEAKED"); sys.exit(9)
 if mode == "limit":
     print(json.dumps({"type": "error", "message": "You've hit your usage limit"})); sys.exit(0)
 if mode == "partial": (cwd / "app.txt").write_text("half"); print(json.dumps({"type": "error", "message": "died"})); sys.exit(1)
@@ -72,7 +72,7 @@ class Tandem(unittest.TestCase):
             codex.chmod(0o755)
         (self.tmp / "donectl.py").write_text(DONE, encoding="utf-8")
         self.env = {**os.environ, "TANDEM_CODEX": str(codex), "TANDEM_DONECTL": str(self.tmp / "donectl.py"),
-                    "OPENAI_API_KEY": "k"}
+                    "OPENAI_API_KEY": "k", "OPENAI_BASE_URL": "http://127.0.0.1:9"}
         self.repo, self.run_dir = self.tmp / "re po", self.tmp / "run"
         (self.repo / "tests").mkdir(parents=True)
         self.run_dir.mkdir()

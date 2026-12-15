@@ -97,7 +97,7 @@ the defaults, and read his newest pick back before building on any of them.
    on it exits 0; `donectl lock`) and note the `work_id` it prints. It lets the tier script, the
    shelf and the engineering gate run; step 10 replaces it with the build contract.
 2. **Recon, read-only.** `git branch/status/log/diff`, the relevant source, tests, schemas, CI, open
-   PRs and tickets. Unobserved state stays `unknown`.
+   PRs and tickets. Unobserved state stays `unknown`. Substantial or risky build: load `tandem` now.
 3. **Search before you build.** By capability, not by the name you'd invent: repo grep, the
    2nd Brain (`nexus-recall` / known-fact lookup), `skills/index.md`, CLAUDE.md registries
    (e.g. Unite-Group §AI providers). Quote the search terms in §6.

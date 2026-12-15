@@ -96,10 +96,16 @@ class Tandem(unittest.TestCase):
     def commit(self): self.git("add", "-A", "--", ":!.claude"); self.git("commit", "-qm", "c"); return self.git("rev-parse", "HEAD")
     def put(self, name, data): (self.run_dir / name).write_text(json.dumps(data), encoding="utf-8")
 
+    def files(self): return {p.name: p.read_bytes() for p in self.run_dir.glob("*") if p.is_file()}
+    def last(self, stem): return json.loads(max(self.run_dir.glob(f"{stem}-*.json"), key=lambda p: int(p.stem.rsplit("-", 1)[1])).read_text(encoding="utf-8"))
+
     def run_it(self, *a, code, has="", **env):
         cmd = [sys.executable, str(HERE / "tandem.py"), *a]
         if a[0] != "probe": cmd += ["--run", str(self.run_dir), "--repo", str(self.repo)]
+        before = self.files()
         r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", env={**self.env, **env})
+        now = self.files()  # the rule for every command in every test: it may add files, never change or remove one
+        self.assertEqual([n for n in before if now.get(n) != before[n]], [], f"{a[0]} changed or removed a file it found")
         self.assertEqual(r.returncode, code, r.stdout + r.stderr)
         self.assertIn(has, r.stdout)
         return json.loads(r.stdout)
@@ -137,23 +143,77 @@ class Tandem(unittest.TestCase):
                 (Path(where) / "f").write_text("x")
         self.assertFalse(Path(where).exists())
 
+    def test_temp_folders_give_codex_the_access_of_the_folder_around_them(self):
+        """tempfile's own folders shut out Codex's Windows sandbox: Astra could not write in its throwaway copy."""
+        sys.path.insert(0, str(HERE))
+        import tandem
+        around = Path(tempfile.gettempdir()) / f"tandem-test-{os.getpid()}"
+        around.mkdir()
+        try:
+            with tandem.scratch("access") as where:
+                if os.name == "nt":
+                    rights = [re.sub(r"\s+", " ", subprocess.run(["icacls", str(p)], capture_output=True, text=True, errors="replace")
+                                     .stdout.replace(str(p), "")) for p in (around, where)]
+                    self.assertEqual(rights[0], rights[1])
+                else:
+                    self.assertEqual(os.stat(where).st_mode & 0o777, 0o700)
+                (Path(where) / "git-object").write_text("x"); os.chmod(Path(where) / "git-object", 0o444)
+            self.assertFalse(Path(where).exists(), "a read-only file kept the folder alive")
+        finally:
+            around.rmdir()
+
+    def stopped(self, beat):
+        self.assertTrue(beat.exists(), "the grandchild never started, so this proves nothing")
+        last = beat.read_bytes(); time.sleep(2.5)
+        self.assertEqual(beat.read_bytes(), last, "a grandchild is still running")
+
     def test_timeout_stops_the_whole_process(self):
         started = time.time()
         sys.path.insert(0, str(HERE))
         import tandem
-        old = dict(os.environ)
-        try:
-            beat = self.tmp / "beat"
-            os.environ.update(self.env, STUB="hang", STUB_BEAT=str(beat))
-            with self.assertRaises(tandem.Stop) as caught:
-                tandem.astra("x", self.repo, self.run_dir / "l.log", "low", "read-only", 0.1)
-        finally:
-            os.environ.clear(); os.environ.update(old)
+        beat = self.tmp / "beat"
+        with mock.patch.dict(os.environ, {**self.env, "STUB": "hang", "STUB_BEAT": str(beat)}), \
+                self.assertRaises(tandem.Stop) as caught:
+            tandem.astra("x", self.repo, self.run_dir / "l.log", "low", "read-only", 0.1)
         self.assertEqual(caught.exception.code, 2)
         self.assertLess(time.time() - started, 60)
-        self.assertTrue(beat.exists(), "the grandchild never started, so this proves nothing")
-        last = beat.read_text(); time.sleep(1.5)
-        self.assertEqual(beat.read_text(), last, "a grandchild survived the timeout")
+        self.stopped(beat)
+
+    def test_nothing_is_left_running_after_a_normal_finish(self):
+        """Through a whole call to Codex, whose stand-in here leaves an ordinary program behind and exits 0."""
+        sys.path.insert(0, str(HERE))
+        import tandem
+        beat = self.tmp / "beat"
+        if os.name == "nt":
+            (self.tmp / "loop.cmd").write_text(f'@:again\n@echo x>>"{beat}"\n@ping -n 2 127.0.0.1 >nul\n@goto again\n', encoding="utf-8")
+            leave = self.tmp / "leave.cmd"
+            leave.write_text('@chcp 65001 >nul\n@if "%1"=="login" (echo Logged in using ChatGPT & exit /b 0)\n'
+                             '@start "" /b cmd /c "%~dp0loop.cmd" <nul >nul 2>&1\n@ping -n 3 127.0.0.1 >nul\n@exit /b 0\n', encoding="utf-8")
+        else:
+            leave = self.tmp / "leave"
+            leave.write_text(f'#!/bin/sh\n[ "$1" = login ] && echo "Logged in using ChatGPT" && exit 0\n'
+                             f'(while :; do echo x >> "{beat}"; sleep 1; done) >/dev/null 2>&1 &\nsleep 2\n', encoding="utf-8")
+            leave.chmod(0o755)
+        with mock.patch.dict(os.environ, {**self.env, "TANDEM_CODEX": str(leave)}), self.assertRaises(tandem.Stop) as caught:
+            tandem.astra("x", self.repo, self.run_dir / "l.log", "low", "read-only", 1)
+        self.assertIn("exit 0, no finished answer", str(caught.exception))
+        self.stopped(beat)
+
+    @unittest.skipUnless(os.name == "nt", "job objects are Windows only")
+    def test_codex_never_starts_when_it_cannot_be_contained(self):
+        sys.path.insert(0, str(HERE))
+        import tandem
+        mark, real = self.tmp / "ran", tandem.WindowsJob.check
+        for refused in ("create", "set up", "use"):
+            def check(job, answer, doing): return real(job, 0 if doing == refused else answer, doing)
+            with mock.patch.object(tandem.WindowsJob, "check", check), self.assertRaises(tandem.Stop) as caught:
+                with tandem.contained([sys.executable, "-c", "import sys; open(sys.argv[1], 'w')", str(mark)]):
+                    pass
+            self.assertIn(f"would not {refused} a job", str(caught.exception))
+        self.assertFalse(mark.exists())
+        with tandem.contained([sys.executable, "-c", "import sys; open(sys.argv[1], 'w')", str(mark)]) as proc:
+            proc.wait()
+        self.assertTrue(mark.exists(), "the stand-in cannot run at all, so the refusals above prove nothing")
 
     def test_plan(self):
         self.plan(1, "NOT BLIND", STUB="peek")
@@ -187,17 +247,37 @@ class Tandem(unittest.TestCase):
         self.put("proposal-claude.json", {**PLAN, "approach": "copied from the other engineer after the blind plans were sealed"})
         self.lock(1, "changed after")
 
-    def test_a_file_tandem_did_not_write_is_never_deleted(self):
-        other = self.tmp / "other"; other.mkdir()
-        for text in ('{"mine": 1}', "not json", "[]"):
-            (other / "finish.json").write_text(text)
-            run, self.run_dir = self.run_dir, other
-            self.finish(2, "finish.json"); self.run_dir = run
-            self.assertEqual((other / "finish.json").read_text(), text)
-        self.ready(); self.claude_builds()
-        (self.run_dir / "finish.json").write_text('{"mine": 1}')
-        self.attack(CLEAN, 2, "left alone"); self.finish(2, "left alone")
-        self.assertEqual((self.run_dir / "finish.json").read_text(), '{"mine": 1}')
+    def test_files_tandem_did_not_write_are_left_alone(self):
+        """run_it checks that nothing changed; these are the folders where something used to."""
+        mine = {"notes": "keep this", "evidence": ["notes.txt"], "head": "draft", "lock": False, "built_by": "local", "result": "PASS"}
+        run, self.run_dir = self.run_dir, self.tmp / "other"; self.run_dir.mkdir()
+        names = ("finish.json", "finish-1.json", "lock.json", "lock-1.json", "plan-seal.json", "astra-plan.log", "challenge-astra-1.log")
+        for name in names:
+            self.put(name, mine)
+        clip = self.tmp / "v.mp4"; clip.write_text("x")
+        (self.run_dir / "brief.md").write_text("b")
+        for command in (["plan"], ["lock", "--spec", "s", "--done", "w1", "--risk", "normal", "--protect", "tests", "--screen", "no"],
+                        ["build", "--goal", "g"], ["challenge"], ["look", "--video", str(clip), "--ask", "q"], ["finish"]):
+            self.run_it(*command, code=2, has="proposal-claude.json")
+        self.assertEqual(len(self.files()), len(names) + 1, "a command left a file in a folder that is not a tandem run")
+        self.run_it("adopt", "--part", str(run), code=1, has="empty run folder")
+        self.run_dir = run
+        self.put("plan-seal.json", mine); self.plan(1, "already exists"); (run / "plan-seal.json").unlink()
+        self.put("astra-plan-1.log", mine); self.ready(); self.claude_builds()
+        for name in names:
+            if name != "plan-seal.json" and not (run / name).exists():
+                self.put(name, mine)
+        self.attack(CLEAN); self.finish()
+        self.assertEqual((self.last("finish")["result"], (run / "finish-2.json").exists()), ("PASS", True))
+
+    def test_only_the_newest_finish_counts(self):
+        self.ready(); self.claude_builds(); self.attack(CLEAN); self.finish()
+        part, whole = self.run_dir, self.tmp / "whole"; whole.mkdir()
+        def adopt(code, has=""):
+            self.run_dir = whole; self.run_it("adopt", "--part", str(part), code=code, has=has); self.run_dir = part
+        self.finish(1, "Done contract: FAIL", STUB_DONE="FAIL"); adopt(2, "did not pass")
+        self.finish(); self.run_it("challenge", code=2, STUB="limit"); adopt(2, "new evidence")
+        self.finish(); adopt(0)
 
     def test_small_gaps_found_by_astra(self):
         sys.path.insert(0, str(HERE))
@@ -222,7 +302,7 @@ class Tandem(unittest.TestCase):
     def test_build_cannot_move_goalposts(self):
         for mode, name in (("cheat", "tests/t.txt"), ("delete-test", "tests/t.txt"), ("conftest", "tests/conftest.py")):
             with self.subTest(mode):
-                if not (self.run_dir / "lock.json").exists(): self.ready(extra=("--allow-new", "tests/test_*.py"))
+                if not (self.run_dir / "lock-1.json").exists(): self.ready(extra=("--allow-new", "tests/test_*.py"))
                 self.build(mode, 1, name)
                 self.git("checkout", "-q", "."); self.git("clean", "-qfd", "-e", ".claude")
         self.build("new-test"); self.commit()
@@ -265,7 +345,7 @@ class Tandem(unittest.TestCase):
 
     def test_optional_attack_still_counts(self):
         self.ready(); self.build("edit"); at = self.commit()
-        base = json.loads((self.run_dir / "lock.json").read_text())["base"]
+        base = self.last("lock")["base"]
         self.put("challenge-claude.json", {**CLEAN, "by": "claude", "session": "fresh", "base": base, "head": at, "lock": self.lock_id})
         self.finish()
         self.attack(BAD, 1); self.finish(1, "has 1 unresolved")
@@ -290,7 +370,7 @@ class Tandem(unittest.TestCase):
 
     def test_a_later_claude_attack_can_clear_coverage_but_not_faults(self):
         self.ready(); self.build("edit"); at = self.commit()
-        base = json.loads((self.run_dir / "lock.json").read_text())["base"]
+        base = self.last("lock")["base"]
         mine = {**CLEAN, "by": "claude", "session": "fresh", "base": base, "head": at, "lock": self.lock_id}
         self.put("challenge-claude.json", {**mine, "checks_run": [{"what": "t", "result": "could-not-run", "observed": "x"}]})
         self.finish(2, "no check")
@@ -300,12 +380,12 @@ class Tandem(unittest.TestCase):
 
     def test_every_kind_of_bad_news_counts_even_if_optional(self):
         self.ready(); self.build("edit"); at = self.commit()
-        base = json.loads((self.run_dir / "lock.json").read_text())["base"]
+        base = self.last("lock")["base"]
         self.put("challenge-claude.json", {**CLEAN, "by": "claude", "session": "fresh", "base": base, "head": at, "lock": self.lock_id})
         settled = {**ROW, "id": "U1", "kind": "unchecked", "covers": "C1", "head": at, "lock": self.lock_id}
         self.put("ledger.json", [ROW, settled]); self.finish()
         self.attack({**CLEAN, "requirements": [{"id": "C1", "status": "broken", "how": "x"}]}, 1, "C1 broken")
-        self.finish(1, "C1 broken"); self.assertFalse((self.run_dir / "finish.json").exists())
+        self.finish(1, "C1 broken"); self.assertNotEqual(self.last("finish")["result"], "PASS")
 
     def test_new_judging_files_are_noticed(self):
         self.ready(); (self.repo / "pytest.ini").write_text("x"); self.claude_builds()
@@ -381,11 +461,12 @@ class Tandem(unittest.TestCase):
     def test_adopt(self):
         self.ready(); self.claude_builds(); self.attack(CLEAN)
         part = self.run_dir
-        self.run_dir = self.tmp / "whole"; self.run_dir.mkdir()
-        self.run_it("adopt", "--part", str(part), code=2, has="finish.json")
+        self.run_dir = self.tmp / "new" / "whole"
+        self.assertFalse(self.run_dir.exists())  # adopt starts the folder itself
+        self.run_it("adopt", "--part", str(part), code=2, has="finish record")
         self.run_dir = part; self.finish()
         self.put("challenge-claude.json", {"late": "news"})
-        self.run_dir = self.tmp / "whole"
+        self.run_dir = self.tmp / "new" / "whole"
         self.run_it("adopt", "--part", str(part), code=2, has="new evidence")
         (part / "challenge-claude.json").unlink()
         self.run_it("adopt", "--part", str(part), code=0)
@@ -420,7 +501,7 @@ class Tandem(unittest.TestCase):
         self.ready(); self.build("edit"); at = self.commit()
         self.attack(CLEAN)
         self.finish(2, "challenge-claude.json")
-        base = json.loads((self.run_dir / "lock.json").read_text())["base"]
+        base = self.last("lock")["base"]
         builder = json.loads((self.run_dir / "build-astra-1.json").read_text())["session"]
         mine = {**CLEAN, "by": "claude", "base": base, "head": at, "lock": self.lock_id}
         for used in (builder, "cp"):

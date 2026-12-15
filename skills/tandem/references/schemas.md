@@ -2,6 +2,10 @@
 
 You write these in the run folder `D`. `tandem.py` validates them and writes the Astra versions.
 
+It numbers its own records (`lock-1.json`, `challenge-astra-2.json`, `finish-3.json`). The newest `lock` and
+`finish` count; every attack and look counts. It never overwrites or deletes a file it finds: a name already
+taken stops the command or moves it to the next number.
+
 **proposal-claude.json** - at least one assumption, one test and fifteen next moves
 
     {"session": "<id of the subagent that wrote it>",

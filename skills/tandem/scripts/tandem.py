@@ -14,9 +14,10 @@
 D is this deliverable's run folder, outside the repository. One folder per deliverable.
 Exit 0 proven, 1 shown to fail, 2 evidence missing or Astra unavailable.
 A model's exit code is never trusted: a finished turn and a parseable answer must exist.
+Records are numbered and the newest counts; nothing in D is ever deleted or overwritten.
 This catches mistakes and stale evidence. It cannot stop a lead that forges the files by hand.
 """
-import argparse, contextlib, datetime, fnmatch, hashlib, json, math, os, re, shutil, signal, subprocess, sys, tempfile
+import argparse, contextlib, datetime, fnmatch, hashlib, json, math, os, re, shutil, signal, stat, subprocess, sys, tempfile, time, uuid
 from pathlib import Path
 
 MODEL = "gpt-6.3-astra"
@@ -102,11 +103,52 @@ def load(path):
         raise missing(f"{Path(path).name} is unreadable: {exc}")
 
 
-def save(path, data):
-    path = Path(path)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+def written(data): return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+
+
+def create(path, data):
+    """Write a record only if nothing has that name. Tandem never overwrites or deletes a file it found."""
+    try:
+        with open(path, "x", encoding="utf-8") as fresh:
+            fresh.write(written(data))
+    except FileExistsError:
+        raise missing(f"{path} already exists, so it was left alone; check --run is the right folder")
+    return path
+
+
+def update(path, data):
+    """Complete a record this same command created."""
+    handle, tmp = tempfile.mkstemp(prefix=path.name, dir=path.parent)
+    with open(handle, "w", encoding="utf-8") as fresh:
+        fresh.write(written(data))
     os.replace(tmp, path)
+
+
+def numbered(run, stem):
+    """Every record of one kind, oldest first."""
+    return sorted(run.glob(f"{stem}*.json"), key=lambda p: int((re.search(r"-(\d+)$", p.stem) or [0, 0])[1]))
+
+
+def next_free(run, stem):
+    """The next unused number. The newest record is the one that counts, so a gap is never filled."""
+    used = [re.fullmatch(re.escape(stem) + r"-(\d+)\.(json|log)", p.name) for p in run.iterdir()]
+    return f"{stem}-{max([int(m[1]) for m in used if m], default=0) + 1}"
+
+
+def claim(run, stem, data):
+    """Create the next numbered record. Exclusive, so two commands can never share one."""
+    while True:
+        path = run / f"{next_free(run, stem)}.json"
+        with contextlib.suppress(FileExistsError), open(path, "x", encoding="utf-8") as fresh:
+            fresh.write(written(data))
+            return path
+
+
+def newest(run, stem, what):
+    found = numbered(run, f"{stem}-")
+    if not found:
+        raise missing(f"{run.name} has no {what}")
+    return found[-1]
 
 
 def proposal(path): return check_proposal(load(path), Path(path).name)
@@ -166,20 +208,25 @@ def copy_at(repo, commit, where):
     git(where, "remote", "remove", "origin")
 
 
+def unlock_and_retry(func, path, _):
+    """Git marks its files read-only, and Windows will not delete those."""
+    with contextlib.suppress(OSError):
+        if not os.path.islink(path):
+            os.chmod(path, stat.S_IWRITE)
+            func(path)
+
+
 @contextlib.contextmanager
-def old_python_scratch(prefix):
-    path = tempfile.mkdtemp(prefix=prefix)
-    try:
-        yield path
-    finally:
-        shutil.rmtree(path, ignore_errors=True)
-
-
 def scratch(name):
-    """A temp folder whose cleanup never hides the result. macOS ships Python 3.9, which lacks the option."""
-    if sys.version_info < (3, 10):
-        return old_python_scratch(f"tandem-{name}-")
-    return tempfile.TemporaryDirectory(prefix=f"tandem-{name}-", ignore_cleanup_errors=True)
+    """A temp folder whose cleanup never hides the result. Not tempfile's own: since Python 3.12.4 that one shuts
+    Codex's Windows sandbox out, so Astra could not write in its throwaway copy, and macOS ships Python 3.9."""
+    path = Path(tempfile.gettempdir()).resolve() / f"tandem-{name}-{uuid.uuid4().hex}"
+    path.mkdir(mode=0o777 if WIN else 0o700)  # on Windows 0o777 means: the same access as the folder around it
+    try:
+        yield str(path)
+    finally:
+        hook = "onexc" if sys.version_info >= (3, 12) else "onerror"
+        shutil.rmtree(path, **{hook: unlock_and_retry})
 
 
 def clean_env():
@@ -193,21 +240,171 @@ def codex_bin():
     return found
 
 
-def kill_tree(proc):
-    if WIN:
+class WindowsJob:
+    """A Windows job object: what the program starts joins it, and ending the job ends them all, even when this
+    script itself is killed. Windows starts Store apps (Store Python is one) outside it, so descendants are
+    followed too. Out of reach: a Store app whose own launcher had already gone."""
+
+    def __init__(self):
+        import ctypes
+        from ctypes import wintypes
+        self.c = ctypes
+        self.k = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.k.CreateJobObjectW.restype = wintypes.HANDLE
+        self.k.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+        self.k.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        self.k.QueryInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p]
+        self.k.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        self.k.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        self.k.CloseHandle.argtypes = [wintypes.HANDLE]
+        self.k.CreateToolhelp32Snapshot.restype = self.k.OpenProcess.restype = wintypes.HANDLE
+        self.k.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        self.k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        self.k.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        self.k.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        self.k.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.c_void_p] * 4
+
+        class Limits(ctypes.Structure):  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+            _fields_ = [("times", ctypes.c_int64 * 2), ("flags", wintypes.DWORD), ("set_min", ctypes.c_size_t),
+                        ("set_max", ctypes.c_size_t), ("active", wintypes.DWORD), ("affinity", ctypes.c_size_t),
+                        ("priority", wintypes.DWORD), ("scheduling", wintypes.DWORD),
+                        ("io", ctypes.c_uint64 * 6), ("memory", ctypes.c_size_t * 4)]
+
+        class Counts(ctypes.Structure):  # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION
+            _fields_ = [("times", ctypes.c_int64 * 4), ("faults", wintypes.DWORD), ("total", wintypes.DWORD),
+                        ("active", wintypes.DWORD), ("ended", wintypes.DWORD)]
+
+        class Entry(ctypes.Structure):  # PROCESSENTRY32W
+            _fields_ = [("size", wintypes.DWORD), ("usage", wintypes.DWORD), ("pid", wintypes.DWORD),
+                        ("heap", ctypes.c_size_t), ("module", wintypes.DWORD), ("threads", wintypes.DWORD),
+                        ("parent", wintypes.DWORD), ("priority", wintypes.LONG), ("flags", wintypes.DWORD),
+                        ("name", wintypes.WCHAR * 260)]
+
+        for name in ("Process32FirstW", "Process32NextW"):
+            getattr(self.k, name).argtypes = [wintypes.HANDLE, ctypes.POINTER(Entry)]
+        self.Entry, self.known, self.ours = Entry, {}, None
+        self.counts = Counts()
+        self.job = self.check(self.k.CreateJobObjectW(None, None), "create")
+        limits = Limits(flags=0x2000)  # KILL_ON_JOB_CLOSE
+        self.check(self.k.SetInformationJobObject(self.job, 9, ctypes.byref(limits), ctypes.sizeof(limits)), "set up")
+
+    def check(self, answer, doing):
+        if not answer:
+            raise missing(f"UNAVAILABLE: Windows would not {doing} a job to hold Codex (error {self.c.get_last_error()})")
+        return answer
+
+    def start(self, cmd, **options):
+        proc = subprocess.Popen(cmd, creationflags=0x4, **options)  # suspended, so nothing starts outside the job
         try:
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, timeout=30)
-        except subprocess.TimeoutExpired:
+            self.check(self.k.AssignProcessToJobObject(self.job, int(proc._handle)), "use")
+            resume = self.c.WinDLL("ntdll").NtResumeProcess
+            resume.argtypes = [self.c.c_void_p]
+            if resume(int(proc._handle)):
+                raise missing("UNAVAILABLE: Windows would not start Codex inside its job")
+        except BaseException:
             proc.kill()
-    else:
+            proc.wait()
+            raise
+        # An open handle keeps a process number from being used again, so "child of" stays true after it ends.
+        self.ours = int(proc._handle)
+        self.known[proc.pid] = (self.ours, self.born(self.ours))
+        return proc
+
+    def born(self, handle):
+        times = [self.c.c_uint64() for _ in range(4)]
+        self.check(self.k.GetProcessTimes(handle, *map(self.c.byref, times)), "date")
+        return times[0].value
+
+    def processes(self):
+        snap = self.k.CreateToolhelp32Snapshot(2, 0)
+        entry = self.Entry(size=self.c.sizeof(self.Entry))
+        self.check(snap != self.c.c_void_p(-1).value and self.k.Process32FirstW(snap, self.c.byref(entry)), "list")
+        found = [(entry.pid, entry.parent)]
+        while self.k.Process32NextW(snap, self.c.byref(entry)):
+            found.append((entry.pid, entry.parent))
+        self.k.CloseHandle(snap)
+        return found
+
+    def follow(self):
+        """Learn every descendant. Returns how many could not be opened, and so could not be ended."""
+        processes, grew, refused = self.processes(), True, set()
+        while grew:
+            grew = False
+            for pid, parent in processes:
+                if pid in self.known or parent not in self.known or pid in refused:
+                    continue
+                handle = self.k.OpenProcess(0x1 | 0x1000 | 0x100000, False, pid)  # end, date, wait
+                if not handle:
+                    if self.c.get_last_error() != 87:  # 87: it has ended
+                        refused.add(pid)
+                    continue
+                if self.born(handle) < self.known[parent][1]:  # older than its "parent": that number was reused
+                    self.k.CloseHandle(handle)
+                    continue
+                self.known[pid], grew = (handle, self.born(handle)), True
+        return len(refused)
+
+    def alive(self): return [h for h, _ in self.known.values() if self.k.WaitForSingleObject(h, 0) == 0x102]
+
+    def kill(self):
+        self.follow()
+        self.k.TerminateJobObject(self.job, 1)
+        for handle in self.alive():
+            self.k.TerminateProcess(handle, 1)
+
+    def empty(self):
+        size = self.c.sizeof(self.counts)
+        self.check(self.k.QueryInformationJobObject(self.job, 1, self.c.byref(self.counts), size, None), "count")
+        return not (self.follow() or self.counts.active or self.alive())
+
+    def close(self):
+        self.k.CloseHandle(self.job)
+        for handle, _ in self.known.values():
+            if handle != self.ours:  # Popen closes its own
+                self.k.CloseHandle(handle)
+
+
+class ProcessGroup:
+    """The same on Mac and Linux. A program that leaves the group on purpose (setsid) is out of reach."""
+
+    def start(self, cmd, **options):
+        self.proc = subprocess.Popen(cmd, start_new_session=True, **options)
+        return self.proc
+
+    def signal(self, number):
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
+            os.killpg(self.proc.pid, number)
         except ProcessLookupError:
+            return False
+        except PermissionError:  # macOS says this for a program that has ended but is not yet cleared away
             pass
+        return True
+
+    def kill(self): self.signal(signal.SIGKILL)
+
+    def empty(self): return not self.signal(0)
+
+    def close(self): pass
+
+
+@contextlib.contextmanager
+def contained(cmd, **options):
+    """Run a program, then end it and everything it started, however this block is left, and check they ended."""
+    holder = WindowsJob() if WIN else ProcessGroup()
     try:
-        proc.wait(timeout=30)
-    except subprocess.TimeoutExpired:
-        raise missing(f"process {proc.pid} would not stop; end it before running anything else here")
+        proc = holder.start(cmd, **options)
+        try:
+            yield proc
+        finally:
+            give_up = time.monotonic() + 30
+            holder.kill()
+            while proc.poll() is None or not holder.empty():
+                if time.monotonic() > give_up:
+                    raise missing(f"programs started by process {proc.pid} would not stop; end them before running anything else here")
+                time.sleep(0.05)
+                holder.kill()  # again: one may have started while the others were ending
+    finally:
+        holder.close()
 
 
 def require_login():
@@ -247,17 +444,16 @@ def astra(prompt, cwd, log, effort, sandbox, minutes, schema=None, images=()):
         source = Path(tmp) / "prompt.md"
         source.write_text(prompt, encoding="utf-8")
         timed_out = False
-        with open(source, "rb") as stdin, open(log, "wb") as out:
-            proc = subprocess.Popen(cmd, stdin=stdin, stdout=out, stderr=subprocess.STDOUT,
-                                    env=clean_env(), start_new_session=not WIN)
+        try:
+            out = open(log, "xb")
+        except FileExistsError:
+            raise missing(f"{log} already exists, so it was left alone; check --run is the right folder")
+        with open(source, "rb") as stdin, out, \
+                contained(cmd, stdin=stdin, stdout=out, stderr=subprocess.STDOUT, env=clean_env()) as proc:
             try:
                 proc.wait(timeout=minutes * 60)
             except subprocess.TimeoutExpired:
                 timed_out = True
-                kill_tree(proc)
-            except BaseException:
-                kill_tree(proc)
-                raise
         text = answer.read_text(encoding="utf-8", errors="replace").strip() if answer.exists() else ""
     session, tokens, finished, errors = None, None, False, []
     for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -309,8 +505,8 @@ def cmd_plan(a):
     if not str(rival.get("session") or "").strip():
         raise missing("proposal-claude.json needs the 'session' that wrote it")
     # Claude commits first, so it cannot have seen Astra's answer.
-    if (a.run / "proposal-astra.json").exists():
-        raise failed("proposal-astra.json already exists; use a new run folder to plan again")
+    if any((a.run / n).exists() for n in ("proposal-astra.json", "plan-seal.json")):
+        raise failed("proposal-astra.json or plan-seal.json already exists; use a new run folder to plan again")
     if changes(a.repo):
         raise failed("commit or move uncommitted work first; both plans must start from one commit")
     sealed, sealed_brief, start = digest(claude), digest(brief), head(a.repo)
@@ -320,7 +516,7 @@ def cmd_plan(a):
         "Say what could prove you wrong. For next_moves give the next 15 things this job will cause, in "
         "order, and what is cheap to prepare now. Do not change files.\n\nBRIEF\n\n"
         + brief.read_text(encoding="utf-8-sig"))
-    log = a.run / "astra-plan.log"
+    log = a.run / f"{next_free(a.run, 'astra-plan')}.log"
     with scratch("plan") as tmp:
         copy_at(a.repo, start, Path(tmp) / "repo")
         text, session, tokens = astra(prompt, Path(tmp) / "repo", log, "high", "read-only", a.minutes, PROPOSAL)
@@ -329,11 +525,11 @@ def cmd_plan(a):
         raise failed("NOT BLIND: Astra saw Claude's proposal. Start again in a new run folder")
     if digest(claude) != sealed or digest(brief) != sealed_brief:
         raise failed("the brief or Claude's proposal changed while Astra was planning")
-    save(a.run / "proposal-astra.json", data)
+    create(a.run / "proposal-astra.json", data)
     sealed_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    save(a.run / "plan-seal.json", {"sealed_at": sealed_at, "start_commit": start, "repo": common_dir(a.repo), "brief": sealed_brief,
+    create(a.run / "plan-seal.json", {"sealed_at": sealed_at, "start_commit": start, "repo": common_dir(a.repo), "brief": sealed_brief,
          "claude": sealed, "astra": digest(a.run / "proposal-astra.json"), "sessions": [session, rival["session"]],
-         "log_digest": digest(log), "tokens": tokens})
+         "log": log.name, "log_digest": digest(log), "tokens": tokens})
     return {"proposal": str(a.run / "proposal-astra.json"), "start_commit": start, "tokens": tokens}
 
 
@@ -471,7 +667,7 @@ def cmd_lock(a):
     locked = {"root": str(root), "branch": branch, "base": base, "spec_source": str(a.spec.resolve()), "spec": frozen,
               "screen": a.screen == "yes", "risk": a.risk, "protect": a.protect, "leave_open": a.leave_open,
               "allow_new": a.allow_new, "protected": protected, "done": done}
-    earlier = load(a.run / "lock.json") if (a.run / "lock.json").exists() else None
+    earlier = load(newest(a.run, "lock", "lock")) if numbered(a.run, "lock-") else None
     if earlier:
         if (earlier["root"], earlier["branch"]) != (str(root), branch):
             raise failed("this run folder belongs to another worktree; use one folder per deliverable")
@@ -488,14 +684,15 @@ def cmd_lock(a):
     if exposed:
         raise missing(f"{len(exposed)} file(s) that judge the work are unprotected: {', '.join(exposed[:8])}. Add "
                       "--protect, or --leave-open for ones the spec says must change")
-    save(a.run / "lock.json", locked)
-    return {"lock": digest(a.run / "lock.json"), "base": base, "criteria": locked["done"]["criteria"], "protected": len(locked["protected"])}
+    path = claim(a.run, "lock", locked)  # a relock adds a record; the newest one counts
+    return {"lock": digest(path), "base": base, "criteria": locked["done"]["criteria"], "protected": len(locked["protected"])}
 
 
 def locked_run(a):
     """The frozen agreement, proved still to match this worktree, spec and Done contract."""
     check_plan(a)
-    locked = load(a.run / "lock.json")
+    path = newest(a.run, "lock", "lock; run lock first")
+    locked = load(path)
     if (str(root_of(a.repo)), git(a.repo, "branch", "--show-current").strip()) != (locked["root"], locked["branch"]):
         raise failed("this is not the worktree and branch that were locked")
     source = Path(locked["spec_source"])
@@ -504,7 +701,7 @@ def locked_run(a):
     if build_contract(a.repo) != locked["done"]:
         raise failed("the Done contract changed after the lock; relock first")
     git(a.repo, "merge-base", "--is-ancestor", locked["base"], "HEAD")
-    locked["id"] = digest(a.run / "lock.json")  # evidence carries this, so a relock retires old evidence
+    locked["id"] = digest(path)  # evidence carries this, so a relock retires old evidence
     return locked
 
 
@@ -528,19 +725,12 @@ def cmd_build(a):
               + f". You have {a.minutes} minutes and nobody is available to answer questions. Try another "
               "approach when one fails; stop when Verification passes or the Stop condition is met. Finish "
               "by listing each verification command with its real result, and anything left undone.")
-    number = 1
-    while True:  # claim a number atomically, so two builds can never share a record
-        path = a.run / f"build-astra-{number}.json"
-        try:
-            with open(path, "x", encoding="utf-8") as fresh:  # stays like this if the run is killed
-                json.dump({"builder": "astra", "ok": False, "unresolved": True, "error": "started, never finished"}, fresh)
-            break
-        except FileExistsError:
-            number += 1
+    # stays like this if the run is killed
+    path = claim(a.run, "build-astra", {"builder": "astra", "ok": False, "unresolved": True, "error": "started, never finished"})
     record = {"builder": "astra", "ok": False, "start_commit": start, "effort": a.effort}
     trouble = None
     try:
-        text, session, tokens = astra(prompt, root, a.run / f"astra-build-{number}.log", a.effort,
+        text, session, tokens = astra(prompt, root, path.with_suffix(".log"), a.effort,
                                       "workspace-write", a.minutes)
         record.update(session=session, tokens=tokens, report=text)
     except Stop as exc:
@@ -556,7 +746,7 @@ def cmd_build(a):
         trouble = failed("Astra changed nothing. Its answer: " + record["report"][:400])
     record.update(ok=not trouble, error=str(trouble) if trouble else None,
                   unresolved=bool(trouble and (record["changed"] or head(a.repo) != start)))
-    save(path, record)
+    update(path, record)
     if trouble:
         raise trouble
     return {"changed": record["changed"], "report": record["report"], "tokens": tokens,
@@ -635,7 +825,6 @@ def cmd_challenge(a):
         "product could realistically meet; a fault that needs absurd values is P2."
         f"\n\nREQUIREMENT IDS\n\n{criteria}\n\nCHANGED FILES\n\n" + "\n".join(files)
         + "\n\nSPEC\n\n" + locked["spec"])
-    retire_pass(a.run)
     attempt = next_free(a.run, "challenge-astra")
     log = a.run / f"{attempt}.log"
     with scratch("attack") as tmp:
@@ -646,7 +835,7 @@ def cmd_challenge(a):
     if head(a.repo) != at or changes(a.repo):
         raise failed("the worktree changed during the attack; run it again")
     data.update(by="astra", lock=locked["id"], head=at, base=base, session=session, tokens=tokens, log=log.name, log_digest=digest(log))
-    save(a.run / f"{attempt}.json", data)  # every attempt is kept
+    create(a.run / f"{attempt}.json", data)  # every attempt is kept
     judge_challenge(data, locked, files, check_ledger(a.run), at)
     return {"head": at, "findings": data["findings"], "not_checked": data["not_checked"]}
 
@@ -654,11 +843,6 @@ def cmd_challenge(a):
 def settled_ids(ledger, at, lock):
     """Proof of an unchecked criterion only counts for the commit and lock it was done on."""
     return {r["covers"] for r in ledger if r["kind"] == "unchecked" and (r["head"], r["lock"]) == (at, lock)}
-
-
-def numbered(run, stem):
-    """Every report of one kind, oldest first."""
-    return sorted(run.glob(f"{stem}*.json"), key=lambda p: int((re.search(r"-(\d+)$", p.stem) or [0, 0])[1]))
 
 
 def latest_attack(run, rival, base, at, lock):
@@ -671,27 +855,10 @@ def latest_attack(run, rival, base, at, lock):
 
 
 def evidence(run):
-    files = sorted(p for g in ("challenge-*.json", "look-*.json", "build-*.json", "ledger.json") for p in run.glob(g))
+    globs = ("challenge-*.json", "look-*.json", "build-*.json", "ledger.json",
+             "challenge-*.log", "look-*.log")  # the logs too: an attack that died still voids an old pass
+    files = sorted(p for g in globs for p in run.glob(g))
     return hashlib.sha256("".join(p.name + digest(p) for p in files).encode()).hexdigest()
-
-
-def retire_pass(run):
-    """A pass is only ever the latest answer, so an old one goes first. Only tandem's own file is removed."""
-    old = run / "finish.json"
-    if not old.exists():
-        return
-    data = load(old)
-    if not (run / "plan-seal.json").is_file() or not isinstance(data, dict) \
-            or not {"evidence", "head", "lock", "built_by"} <= set(data):
-        raise missing(f"{old} was not written by tandem, so it was left alone; check --run is the right folder")
-    old.unlink()
-
-
-def next_free(run, stem):
-    number = 1
-    while (run / f"{stem}-{number}.json").exists() or (run / f"{stem}-{number}.log").exists():
-        number += 1
-    return f"{stem}-{number}"
 
 
 def blocking(data): return [f for f in data["findings"] if f["severity"] in ("P0", "P1")]
@@ -718,7 +885,6 @@ def cmd_look(a):
         raise missing(f"cannot read the recording's length: {probe.stderr.strip()[:200]}")
     count = min(45, max(2, math.ceil(seconds * 2)))
     step = seconds / count
-    retire_pass(a.run)
     clip, attempt = digest(a.video), next_free(a.run, "look-astra")
     log = a.run / f"{attempt}.log"
     with scratch("look") as tmp:
@@ -743,7 +909,7 @@ def cmd_look(a):
     data.update(lock=locked["id"], head=at, question=a.ask, video=str(a.video.resolve()), video_digest=clip,
                 log=log.name, log_digest=digest(log), frame_every_seconds=round(step, 2),
                 session=session, tokens=tokens, limits="timed frames only: no sound, no fast flicker; trusts you that the app was running this commit")
-    save(a.run / f"{attempt}.json", data)  # every look is kept
+    create(a.run / f"{attempt}.json", data)  # every look is kept
     if faults(data):
         raise failed(f"{attempt}.json has {len(faults(data))} blocking fault(s): {describe(faults(data))}")
     if data["outcome"] != "holds":
@@ -854,8 +1020,10 @@ def cmd_adopt(a):
     builders, makers, seals, ledger = set(), set(), set(), []
     for part in a.part:
         part = part.expanduser().resolve()
-        done = load(part / "finish.json")
-        if done.get("lock") != digest(part / "lock.json"):
+        done = load(newest(part, "finish", "finish record; finish it first"))
+        if done.get("result") != "PASS":
+            raise missing(f"{part.name} did not pass when it was last finished; finish it again")
+        if done.get("lock") != digest(newest(part, "lock", "lock")):
             raise missing(f"{part.name} was relocked after it finished; finish it again")
         if done.get("evidence") != evidence(part):
             raise missing(f"{part.name} has new evidence since it finished; finish it again")
@@ -869,13 +1037,14 @@ def cmd_adopt(a):
         raise failed("these parts do not come from the same pair of plans")
     for name in PLAN_FILES[:-1]:
         shutil.copy(a.part[0].expanduser() / name, a.run / name)
-    save(a.run / "ledger.json", ledger)
-    save(a.run / "parts.json", {"builders": sorted(builders), "makers": sorted(makers)})
+    create(a.run / "ledger.json", ledger)
+    create(a.run / "parts.json", {"builders": sorted(builders), "makers": sorted(makers)})
     return {"built_by": sorted(builders), "next": "lock this folder against the integration Done contract, then attack"}
 
 
 def cmd_finish(a):
-    retire_pass(a.run)
+    check_plan(a)
+    answer = claim(a.run, "finish", {"result": "started, never passed"})  # the newest answer is the only one that counts
     weighed = evidence(a.run)
     locked, ledger = locked_run(a), check_ledger(a.run)
     if changes(a.repo):
@@ -943,7 +1112,7 @@ def cmd_finish(a):
         raise failed("the worktree changed while it was being verified")
     if evidence(a.run) != weighed:
         raise missing("new evidence arrived while finishing; run finish again")
-    save(a.run / "finish.json", {"evidence": weighed, "head": at, "lock": locked["id"], "built_by": sorted(builders)})
+    update(answer, {"result": "PASS", "evidence": weighed, "head": at, "lock": locked["id"], "built_by": sorted(builders)})
     return {"head": at, "built_by": sorted(builders), "tell_phill_was_set_aside":
             [f"{r['covers']} ({r['evidence']})" for r in ledger if r["kind"] == "dismissed" and r["head"] == at], "next": "pr-release-gate with a fresh reviewer"}
 
@@ -991,10 +1160,12 @@ def main(argv=None):
             raise missing("--minutes must be at least 1")
         if hasattr(a, "run"):
             a.run = a.run.expanduser().resolve()
-            if not a.run.is_dir():
-                raise missing(f"no run folder at {a.run}")
             if a.run.is_relative_to(root_of(a.repo)):
                 raise failed("the run folder must be outside the repository")
+            if a.command == "adopt":  # the one command that starts a folder
+                a.run.mkdir(parents=True, exist_ok=True)
+            if not a.run.is_dir():
+                raise missing(f"no run folder at {a.run}")
         out = {"result": "PASS", "command": a.command, **a.func(a)}
     except Stop as exc:
         code = exc.code

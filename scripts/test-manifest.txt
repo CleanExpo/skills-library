@@ -94,6 +94,7 @@ run  skills/done-harness/install/test_kill_switch.py
 run  skills/done-harness/scripts/test_donectl_contract_write.py
 run  skills/done-harness/scripts/test_donectl_home_form.py
 run  skills/done-harness/scripts/test_donectl_identity_cwd.py
+run  skills/done-harness/scripts/test_donectl_invalid_recipe.py
 run  skills/done-harness/scripts/test_donectl_lock_wait.py
 run  skills/done-harness/scripts/test_donectl_note.py
 run  skills/done-harness/scripts/test_donectl_recipe_pins.py

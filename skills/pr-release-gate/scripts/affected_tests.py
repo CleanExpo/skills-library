@@ -155,7 +155,7 @@ def runner_of(root: Path) -> str | None:
 
 def manifest_runs(root: Path) -> list[str]:
     runs = []
-    for raw in (root / "scripts" / "test-manifest.txt").read_text().splitlines():
+    for raw in (root / "scripts" / "test-manifest.txt").read_text(encoding="utf-8").splitlines():
         parts = raw.split("#", 1)[0].split()
         if len(parts) == 2 and parts[0] == "run":
             runs.append(parts[1])
@@ -300,7 +300,8 @@ def _gate():
 
 
 def bash(command: str) -> list[str]:
-    return ["bash", "-o", "pipefail", "-c", command]
+    """The gate's own argv for a command, so both start the same bash (UNI-4022)."""
+    return _gate().pipefail_argv(command)
 
 
 def run_full(root: Path, command: str, lock: str, timeout: float) -> int:

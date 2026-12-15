@@ -26,6 +26,11 @@ Verdicts (one line on stdout, reasons indented under it):
                            a required check not seen or still running at --timeout, a required check
                            that finished without success (neutral, skipped), or anything still
                            running at --timeout. Never a failure, never a pass: read again later.
+  CI_WAIT_FOUNDER_STEP exit 4  nothing failed and nothing is running, but a check the repository
+                           declares in .github/pr-release-gate-founder-steps.json (default branch, read
+                           once per run) finished `failure` as designed: a named step only the
+                           founder can take, e.g. applying a migration. Never a pass. While other
+                           checks still run the verdict stays PENDING, so the wait goes on.
 --require is mandatory: green without it would only mean "everything listed so far", and a robot's
 check run can finish before the workflow the caller waits for has registered.
   exit 2                   bad arguments
@@ -39,39 +44,17 @@ import subprocess
 import sys
 import time
 
-from pr_merge_ready import ReadError, check_blockers, read_checks
+# check_blockers is re-exported on purpose: tests pin that ci_wait and pr_merge_ready share one rule.
+from pr_merge_ready import (UNREADABLE, gh_run, make_call, GH_TIMEOUT, strict_json, ReadError, check_blockers, classify_checks, founder_check_runs,  # noqa: F401
+                            http_status, read_checks, read_founder_markers, read_founder_steps, PIN_READS,
+                            MARKER_PAGES)
 
 FLOOR = 300           # seconds between reads, at least
 RESERVE = 200         # leave this much of the hourly allowance for other sessions
 RESET_SLACK = 5       # seconds after GitHub's reset time before reading again
 MIN_ALLOWANCE_WAIT = 60  # shortest wait for the allowance, even when the reset time has passed
-GH_TIMEOUT = 120      # seconds for one `gh` call
 SHA_RE = re.compile(r"[0-9a-f]{40}")
 REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
-
-
-def gh_run(args):
-    """Run `gh <args>`; return (exit code, stdout, stderr). Never raises for a gh failure."""
-    try:
-        p = subprocess.run(["gh", *args], capture_output=True, text=True, encoding="utf-8",
-                           timeout=GH_TIMEOUT)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        return 1, "", f"gh did not answer: {e}"
-    return p.returncode, p.stdout, p.stderr
-
-
-def make_call(run):
-    def call(args):
-        rc, out, err = run(args)
-        if rc != 0:
-            # A rate-limit refusal (HTTP 403/429) lands here like any other failed read: gh's own
-            # message names it, and the caller reports it as UNKNOWN, never as a failed check.
-            raise ReadError(f"gh {' '.join(args[:2])} exit {rc}: {err.strip()[:300]}")
-        try:
-            return json.loads(out)
-        except ValueError:
-            raise ReadError(f"gh {' '.join(args[:2])} answered something that is not JSON")
-    return call
 
 
 def allowance(call):
@@ -104,30 +87,58 @@ def required_gaps(runs, statuses, required):
     return pending, unproven
 
 
-def judge(runs, statuses, workflow_runs, required):
-    """Return ("GREEN" | "FAILED" | "UNKNOWN" | "PENDING", reasons)."""
-    hard, pending = check_blockers(runs, statuses, workflow_runs)
-    if hard:
-        return "FAILED", hard
-    req_pending, unproven = required_gaps(runs, statuses, required)
+def judge(runs, statuses, workflow_runs, required, founder_steps=frozenset()):
+    """Return ("GREEN" | "FAILED" | "UNKNOWN" | "PENDING" | "FOUNDER_STEP", reasons).
+
+    FOUNDER_STEP: nothing failed and nothing is still running, but a check the repository declares
+    as a founder step (pr_merge_ready.read_founder_steps) finished red as designed. Never GREEN.
+    Checked last, so a real failure is still FAILED and a running check is still PENDING."""
+    required = list(required)
+    hard, pending, founder, unread = classify_checks(runs, statuses, workflow_runs, founder_steps)
+    if hard:  # a proven failure decides on its own; an unread marker beside it is only listed
+        return "FAILED", (hard + [f"founder-step marker unread (also red): {u}" for u in unread]
+                          + [f"founder step (also red): {f}" for f in founder])
+    if unread:
+        return "UNKNOWN", unread + [f"founder step (also red): {f}" for f in founder]
+    req_pending, _ = required_gaps(runs, statuses, required)
+    # A required name is let off its proof only when every finished non-success run of that name is
+    # an ACTIVE founder step (founder_check_runs): a same-named neutral check, a skipped rerun, or a
+    # red that a later run superseded proves nothing and stays unproven. Exact names, never text.
+    active = {id(r) for r in founder_check_runs(runs, workflow_runs, founder_steps)}
+
+    def excused(name):
+        done = [r for r in runs if r.get("name") == name and r.get("status") == "completed"
+                and r.get("conclusion") != "success"]
+        theirs = [s for s in statuses if s.get("context") == name]
+        return bool(done) and not theirs and all(id(r) in active for r in done)
+    _, unproven = required_gaps(runs, statuses, [n for n in required if not excused(n)])
     if unproven:
-        return "UNKNOWN", unproven
+        return "UNKNOWN", unproven + [f"founder step (also red): {f}" for f in founder]
     pending += req_pending
     if not runs:
         pending.append("no check runs on this SHA yet")
-    return ("PENDING", pending) if pending else ("GREEN", [])
+    if pending:
+        return "PENDING", pending + [f"founder step (waiting on the founder): {f}" for f in founder]
+    if founder:
+        return "FOUNDER_STEP", founder
+    return "GREEN", []
 
 
 def wait(repo, sha, required, interval, timeout, run, sleep, now):
-    """Return (verdict, reasons, counts); verdict is GREEN, FAILED or UNKNOWN."""
+    """Return (verdict, reasons, counts); verdict is GREEN, FAILED, FOUNDER_STEP or UNKNOWN."""
     call = make_call(run)
+    required = list(required)
     deadline = now() + timeout
+    founder_steps = None  # read once per run, from the default branch, after the first allowance check
     while True:
         try:
             remaining, reset = allowance(call)
-        except (ReadError, KeyError, TypeError, ValueError) as e:
+        except UNREADABLE as e:
             return "UNKNOWN", [f"could not read the remaining allowance: {e}"], None
-        if remaining < RESERVE:
+        # Marker reads come on top of the usual poll: the workflow pin (PIN_READS) and up to
+        # MARKER_PAGES pages for each of (at most) two candidates per declared step, so a poll
+        # never spends into the reserve to read them.
+        if remaining < RESERVE + (PIN_READS + MARKER_PAGES) * 2 * len(founder_steps or ()):
             # Never a zero-second sleep: a reset time already past (clock skew, stale answer) waits
             # MIN_ALLOWANCE_WAIT, so the loop always moves toward the deadline.
             pause = max(reset + RESET_SLACK - now(), MIN_ALLOWANCE_WAIT)
@@ -136,11 +147,19 @@ def wait(repo, sha, required, interval, timeout, run, sleep, now):
                                    f"would pass the {timeout}s timeout"], None
             sleep(pause)
             continue
+        if founder_steps is None:
+            try:
+                founder_steps = read_founder_steps(repo, call)
+            except UNREADABLE as e:
+                return "UNKNOWN", [f"could not read the founder-step declaration: {e}"], None
+            if founder_steps:
+                continue  # the allowance was judged before the marker cost was known; judge it again
         try:
             runs, statuses, workflow_runs = read_checks(repo, sha, call)
-        except (ReadError, KeyError, TypeError) as e:
+            read_founder_markers(repo, runs, workflow_runs, founder_steps, call, sha=sha)
+            verdict, reasons = judge(runs, statuses, workflow_runs, required, founder_steps)
+        except UNREADABLE as e:
             return "UNKNOWN", [f"could not read the checks: {e}"], None
-        verdict, reasons = judge(runs, statuses, workflow_runs, required)
         counts = (len(runs), len(statuses), len(workflow_runs))
         if verdict != "PENDING":
             return verdict, reasons, counts
@@ -176,7 +195,7 @@ def main(argv=None, run=gh_run, sleep=time.sleep, now=time.time):
     print(f"CI_WAIT_{verdict} {a.repo} sha={a.sha[:12]}{tail}")
     for r in reasons:
         print(f"  - {r}")
-    return {"GREEN": 0, "FAILED": 1}.get(verdict, 3)
+    return {"GREEN": 0, "FAILED": 1, "FOUNDER_STEP": 4}.get(verdict, 3)
 
 
 if __name__ == "__main__":

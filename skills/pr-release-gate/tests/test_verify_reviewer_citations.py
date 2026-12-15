@@ -457,9 +457,82 @@ def t28_invented_path_prefix_does_not_resolve() -> None:
     assert run_cli(finding("not-a-real-tree/skills/pkg/scripts/app.py", "    def _canon(s):"),
                    diff) == 2, (
         "t28: a genuine line anchored under an invented path prefix")
-    # A SHORTENED path is still tolerated: that is a plausible abbreviation.
-    assert run_cli(finding("scripts/app.py", "    def _canon(s):"), diff) == 0, (
-        "t28: a legitimately shortened path stopped resolving")
+    # Paths are exact (UNI-3950, owner ruling 15/12/2026): a shortened path is another
+    # path too, and the full one still anchors.
+    assert run_cli(finding("scripts/app.py", "    def _canon(s):"), diff) == 2, (
+        "t28: a shortened path resolved to a different file")
+    assert run_cli(finding("skills/pkg/scripts/app.py", "    def _canon(s):"), diff) == 0, (
+        "t28: the exact path stopped resolving")
+
+
+def t29_unquoted_name_with_spaces_keeps_its_own_lines() -> None:
+    """Review 15/12/2026, P1: git leaves `new copy.py` unquoted, and splitting the header
+    on spaces filed its added line under `copy.py`."""
+    diff = (diff_for("copy.py", ["value = 4"])
+            + "diff --git a/new copy.py b/new copy.py\n--- a/new copy.py\t\n+++ b/new copy.py\t\n"
+              "@@ -1 +1 @@\n-value = 1\n+value = 2\n")
+    idx = V.diff_index(diff)
+    assert "value = 2" not in idx.get("copy.py", []), "t29: a spaced name's line was filed under another file"
+    assert idx.get("new copy.py") == ["value = 2"], f"t29: spaced name not indexed exactly; got {idx}"
+    assert run_cli(finding("copy.py", "value = 2"), diff) == 2, "t29: wrong-file citation accepted"
+    assert run_cli(finding("new copy.py", "value = 2"), diff) == 0, "t29: right-file citation rejected"
+
+
+def t30_only_lf_ends_a_diff_line() -> None:
+    """Review 15/12/2026, P1: splitlines (and text-mode reading, for a lone CR) broke a
+    removed line, so its tail counted as an added line."""
+    for sep in ("\u2028", "\u0085", "\x0b", "\r", "\x0c", "\x1c", "\u2029"):
+        diff = diff_for("one.py", ["value = 4"], removed=["old" + sep + "+value = 2"])
+        assert run_cli(finding("one.py", "value = 2"), diff) == 2, (
+            f"t30: deleted text anchored after {sep!r}")
+    assert run_cli(finding("one.py", "value = 4"), diff) == 0, "t30: a real added line stopped anchoring"
+
+
+def t31_a_diff_that_is_not_utf8_is_refused() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        rp, dp = Path(tmp) / "r.json", Path(tmp) / "d.txt"
+        rp.write_text(json.dumps(finding("x.py", "dangerous_call()")))
+        dp.write_bytes(diff_for("x.py", ["dangerous_call()"]).encode() + b"+\xff\n")
+        rc = subprocess.run([sys.executable, str(SCRIPT), str(rp), str(dp)],
+                            capture_output=True, text=True).returncode
+    assert rc == 2, "t31: a diff that is not UTF-8 was read by guessing"
+
+
+def t32_header_only_spaced_name_is_indexed_exactly() -> None:
+    """An empty new file has no ---/+++ lines; its header alone must name it exactly."""
+    diff = ("diff --git a/empty name.txt b/empty name.txt\nnew file mode 100644\n"
+            "index 0000000..e69de29\n" + diff_for("x.py", ["dangerous_call()"]))
+    assert set(V.diff_index(diff)) == {"empty name.txt", "x.py"}, (
+        f"t32: header-only spaced name not indexed exactly; got {list(V.diff_index(diff))}")
+
+
+def t33_renamed_spaced_names_come_from_the_side_lines() -> None:
+    """A rename header with spaces is ambiguous; the ---/+++ lines name each side."""
+    diff = ("diff --git a/old name.py b/new name.py\nsimilarity index 50%\n"
+            "rename from old name.py\nrename to new name.py\n--- a/old name.py\t\n+++ b/new name.py\t\n"
+            "@@ -1 +1 @@\n-value = 1\n+value = 2\n")
+    idx = V.diff_index(diff)
+    assert set(idx) == {"old name.py", "new name.py"}, f"t33: invented paths; got {list(idx)}"
+    assert idx["new name.py"] == ["value = 2"], f"t33: post-image lines lost; got {idx}"
+    assert run_cli(finding("new name.py", "value = 2"), diff) == 0, "t33: a genuine citation was rejected"
+
+
+def t34_stray_whitespace_names_another_file() -> None:
+    """UNI-3950-D7-01: `.strip()` on the finding's file merged ` one.py` into `one.py`."""
+    diff = ("diff --git a/ one.py b/ one.py\n--- a/ one.py\t\n+++ b/ one.py\t\n"
+            "@@ -1 +1 @@\n-a = 1\n+a = 3\n" + diff_for("one.py", ["b = 4"])
+            + "diff --git a/two.py  b/two.py \n--- a/two.py \t\n+++ b/two.py \t\n"
+              "@@ -1 +1 @@\n-c = 1\n+c = 5\n" + diff_for("two.py", ["d = 6"]))
+    for path, line, rc in ((" one.py", "b = 4", 2), ("one.py", "a = 3", 2), ("two.py ", "d = 6", 2),
+                           ("two.py", "c = 5", 2), (" one.py", "a = 3", 0), ("one.py", "b = 4", 0),
+                           ("two.py ", "c = 5", 0), ("two.py", "d = 6", 0)):
+        assert run_cli(finding(path, line), diff) == rc, f"t34: {path!r} quoting {line!r} gave the wrong answer"
+
+
+def t35_a_file_field_that_is_not_a_string_is_unanchored() -> None:
+    rc = run_cli({"blocking_findings": [{"severity": "P1", "file": ["x.py"], "quoted_line": "dangerous_call()"}]},
+                 diff_for("x.py", ["dangerous_call()"]))
+    assert rc == 2, "t35: a non-string file field anchored"
 
 
 TESTS = [
@@ -491,6 +564,13 @@ TESTS = [
     t26_internal_whitespace_is_content_not_presentation,
     t27_typography_folding_cannot_manufacture_a_line,
     t28_invented_path_prefix_does_not_resolve,
+    t29_unquoted_name_with_spaces_keeps_its_own_lines,
+    t30_only_lf_ends_a_diff_line,
+    t31_a_diff_that_is_not_utf8_is_refused,
+    t32_header_only_spaced_name_is_indexed_exactly,
+    t33_renamed_spaced_names_come_from_the_side_lines,
+    t34_stray_whitespace_names_another_file,
+    t35_a_file_field_that_is_not_a_string_is_unanchored,
 ]
 
 

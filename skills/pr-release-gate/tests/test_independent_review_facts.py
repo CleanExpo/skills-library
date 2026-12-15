@@ -398,7 +398,8 @@ class MutantRecordTests(unittest.TestCase):
                     "--head", commit, "--repo", str(root),
                     # --out outside the repo: main() refuses one inside it (UNI-3363)
                     "--out", str(Path(tempfile.mkdtemp()) / "r.json"),
-                    "--skip-discovery", "test fixture: mutant chain rule under test"]
+                    "--skip-discovery", "test fixture: mutant chain rule under test",
+                    "--skip-tests", "test fixture: the test step has its own suite (test_review_tests_first)"]
         try:
             rc = runner.main()
         finally:
@@ -443,6 +444,8 @@ class CommitShaTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.stamp["static_precheck"] = runner.run_static_precheck(self.work, "", [], None)[0]
         self.assertEqual(list(self.stamp["static_precheck"]), ["not_applicable"])
+        self.stamp["test_precheck"] = {
+            "skipped": "test fixture: the test step has its own suite (test_review_tests_first)"}
 
     def git(self, *args):
         return subprocess.check_output(
@@ -455,7 +458,7 @@ class CommitShaTests(unittest.TestCase):
 
         argv = ["independent_review.py", "--brief", str(self.brief),
                 "--repo", str(self.work), "--base", base, "--head", head,
-                "--out", str(self.out)]
+                "--out", str(self.out), "--skip-tests", "test fixture: the test step has its own suite (test_review_tests_first)"]
         stderr = io.StringIO()
         with patch.object(sys, "argv", argv), \
                 patch.object(runner, "SCOPE_PATHS", []), \

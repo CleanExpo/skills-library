@@ -459,7 +459,7 @@ class HeadGithubProblemsTests(unittest.TestCase):
 
     @staticmethod
     def workflow(suite_id, created_at, workflow_id=77):
-        return {"check_suite_id": suite_id, "workflow_id": workflow_id, "created_at": created_at}
+        return {"id": suite_id, "check_suite_id": suite_id, "workflow_id": workflow_id, "created_at": created_at}
 
     def test_no_runs_for_the_head_refuses(self):
         self.assertIn("no checks", gate.head_github_problems("a" * 40, ".", self.fake([]))[0])
@@ -1273,12 +1273,18 @@ class ReviewChecklistTests(unittest.TestCase):
         with self._repo() as (repo, base, head):
             skipped = [{"path": "one.py", "reason": "generated"},
                        {"path": "two.py", "reason": "generated"}]
-            for reviewed in ([], [""], ["  "], None):
+            for reviewed in ([], [""], None):
                 with self.subTest(reviewed=reviewed):
                     path = self._review(repo, base, head, coverage={
                         "reviewed": reviewed, "not_reviewed": skipped})
                     with self.assertRaisesRegex(ValueError, "reviewed is empty"):
                         self._load(path, repo, base, head)
+            # Paths are exact (repo_paths, UNI-3950): "  " is a name, not an empty entry,
+            # and it is not in this diff.
+            path = self._review(repo, base, head, coverage={
+                "reviewed": ["  "], "not_reviewed": skipped})
+            with self.assertRaisesRegex(ValueError, "not in this diff"):
+                self._load(path, repo, base, head)
 
     # --- RA-9097: joined names and a path both read and not read ---------------------------
     def test_a_joined_spelling_of_the_implementing_agent_is_not_independent(self):
@@ -1307,19 +1313,22 @@ class ReviewChecklistTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"both reviewed and not_reviewed.*one\.py"):
             gate.check_review_coverage(review, {"one.py"})
 
-    def test_a_padded_reviewed_path_is_still_refused_as_both_reviewed_and_not_reviewed(self):
-        # The padded spelling must meet the same rule as the plain one (one owner for the
-        # stripped reviewed set). Guard: this refusal already held on main, so it is a control.
+    def test_a_padded_reviewed_path_is_another_path_and_refused(self):
+        # Paths are exact (repo_paths, UNI-3950-D7-01): " one.py" is a different file from
+        # "one.py", so it is not in this diff, never merged into the skipped one.
         review = {"coverage": {"reviewed": [" one.py"],
                                "not_reviewed": [{"path": "one.py", "reason": "skipped"}]}}
-        with self.assertRaisesRegex(ValueError, r"both reviewed and not_reviewed.*one\.py"):
+        with self.assertRaisesRegex(ValueError, r"not in this diff.*' one\.py'"):
             gate.check_review_coverage(review, {"one.py"})
 
-    def test_a_padded_reviewed_path_accounts_for_the_changed_file(self):
-        # accounted used the unstripped set while the both-check used the stripped one, so
-        # " one.py" was refused as omitted AND foreign. One stripped set now serves every check.
+    def test_a_padded_reviewed_path_does_not_account_for_the_changed_file(self):
+        # One exact key set serves every check (repo_paths, UNI-3950): " one.py " does not
+        # account for "one.py"; the real file name does.
         review = {"coverage": {"reviewed": [" one.py "], "not_reviewed": []}}
-        self.assertEqual(gate.check_review_coverage(review, {"one.py"}), [])
+        with self.assertRaisesRegex(ValueError, r"omits 1 changed file.*'one\.py'"):
+            gate.check_review_coverage(review, {"one.py"})
+        exact = {"coverage": {"reviewed": ["one.py"], "not_reviewed": []}}
+        self.assertEqual(gate.check_review_coverage(exact, {"one.py"}), [])
 
     def test_reviewer_codexish_is_refused_for_codex_primary(self):
         # Control, not a fail-first test: main already refuses this by the 4+ character

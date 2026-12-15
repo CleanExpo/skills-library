@@ -29,6 +29,7 @@
 run  skills/done-harness/scripts/test_donectl_runtime.py
 run  tests/test_nexus_activity.py
 run  tests/test_openrouter_routes.py
+run  tests/test_archived_skills.py
 run  fence/test_surrogate_crash.py
 run  hooks/parse-guard/test_parse_guard.py
 run  hooks/unite-loop-breaker/test_ledger_owner.py
@@ -155,6 +156,8 @@ run  skills/pr-release-gate/tests/test_release_copy.py
 run  skills/pr-release-gate/tests/test_state_write.py
 run  skills/pr-release-gate/tests/test_ci_mirror_command_files.py
 run  skills/pr-release-gate/tests/test_clean_env.py
+run  skills/pr-release-gate/tests/test_gate_windows_faults.py
+run  skills/pr-release-gate/tests/test_gate_windows_shell.py
 run  skills/pr-release-gate/tests/test_ci_mirror_e2e_ports.py
 run  skills/pr-release-gate/tests/test_cursor_lane_model.py
 run  tests/test_cursor_lane_removed.py
@@ -205,6 +208,7 @@ run  skills/pr-release-gate/tests/test_review_copy_deps.py
 run  skills/pr-release-gate/tests/test_failure_path_inventory.py
 run  skills/pr-release-gate/tests/test_review_report_bom.py
 run  skills/pr-release-gate/tests/test_review_static_precheck.py
+run  skills/pr-release-gate/tests/test_review_tests_first.py
 run  skills/pr-release-gate/tests/test_unfinished_review.py
 run  skills/pr-release-gate/tests/test_ollama_lane_removed.py
 run  skills/pr-release-gate/tests/test_pr_release_gate.py
@@ -336,3 +340,4 @@ run  skills/repo-captain/tests/test_repo_captain.py
 run  skills/slop-sweep/tests/test_slop_sweep.py
 run  skills/proving-ground/tests/test_lab.py
 run  skills/resume-from-handoff/tests/test_handoff_claim.py
+run  skills/resume-from-handoff/tests/test_model_routing_carried.py

@@ -1,7 +1,7 @@
 ---
 name: plaud-find
 version: 1.0.0
-description: "Find a specific Plaud recording by name keyword, date range, or topic. Use when the user says 'find the Weekly Sync', 'the meeting from Monday', 'the call about Q2', 'recordings last week', or describes what they're looking for rather than listing."
+description: "Browse, list or paginate Plaud recordings and find a recording by name, date or topic. Use when asked what recordings are available, for recent uploads, the latest recording, more results, a named meeting or calls from a given period."
 metadata:
   requires:
     bins: []
@@ -17,7 +17,14 @@ Plaud's `list_files` API does **not** accept `query` / `date_from` / `date_to` s
 
 The MCP `list_files` tool accepts the same three optional params and performs the filter for you: pass the user's keyword and/or date window and let the tool paginate up to 5 pages.
 
-## Steps
+## Browse by recency
+
+1. For “show my recordings”, call `list_files(page=1, page_size=20)` without filters. Honour a requested page. For “most recent”, return only the first item on page 1. Use the filtered search below for a topic or date.
+2. Show a compact table with **ID**, **NAME**, **DATE** (`YYYY-MM-DD`) and **DURATION** (`5m23s`). Never show raw timestamps or milliseconds.
+3. If fewer than `page_size` results come back, say there is no next page. Otherwise show the page number and offer “next page”. Increment by one only on request. Never fetch the entire library eagerly.
+4. Leave `get_note` and `get_transcript` to `plaud-read` after selection.
+
+## Find a specific recording
 
 1. **Elicit criteria if vague.** If the user just said "find a recording", ask for at least one of:
    - a name keyword (even a partial match),
@@ -52,3 +59,5 @@ User: "find the customer onboarding call from last week"
 Agent:
 - `list_files(query="onboarding", date_from="2026-04-13", date_to="2026-04-19")`
 - Return matches: "Found 2 recordings. `abc123` Customer Onboarding — Acme (2026-04-15, 42m), `def456` Onboarding Q&A (2026-04-17, 18m). Which one?"
+
+Merged from plaud-browse (15/12/2026) — unfiltered listings, latest item, lazy pagination and table formatting.

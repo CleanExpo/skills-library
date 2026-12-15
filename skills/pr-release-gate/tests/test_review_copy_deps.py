@@ -43,7 +43,7 @@ FAKE_NPM = textwrap.dedent("""\
     import os, pathlib, sys, time
     log = os.environ["FAKE_NPM_LOG"]
     with open(log, "a") as fh:
-        fh.write(os.getcwd() + "\\t" + " ".join(sys.argv[1:]) + "\\n")
+        fh.write(os.getcwd() + "\\t" + " ".join(sys.argv[1:]) + "\\t" + os.environ.get("NODE_ENV", "<unset>") + "\\n")
     if os.environ.get("FAKE_NPM_ESCAPE"):
         # Plays an install script that writes to an absolute path no path check can see.
         pathlib.Path(os.environ["FAKE_NPM_ESCAPE"]).write_text("escaped\\n")
@@ -169,6 +169,13 @@ class ReviewCopyDepsTests(unittest.TestCase):
         self.assertFalse((self.repo / "node_modules").exists(), "the install ran in the candidate")
 
     # ── fast path, and the lockfile-mismatch fallback ────────────────────────
+    def test_the_install_does_not_inherit_node_env(self):
+        """NODE_ENV=production in the shell made `npm ci` skip devDependencies (UNI-4000)."""
+        with mock.patch.dict(os.environ, {"NODE_ENV": "production"}):
+            deps, _, _ = self.provision()
+        self.assertTrue(deps.provisioned, deps.lines)
+        self.assertEqual([line.split("\t")[2] for line in self.log.read_text().splitlines()], ["<unset>"])
+
     def test_matching_lockfile_clones_the_candidates_node_modules(self):
         self.install_in_candidate()
         probe = self.root / "probe-src"

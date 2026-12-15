@@ -100,7 +100,7 @@ def active_hooks_path() -> Path:
 def preserve_existing_hook(pre_push: Path, previous: Path) -> None:
     if not pre_push.exists():
         return
-    content = pre_push.read_text(errors="replace")
+    content = pre_push.read_text(errors="replace", encoding="utf-8")
     if MARKER in content or "pr_release_gate.py" in content:
         return
     if not previous.exists():
@@ -240,7 +240,7 @@ def install_git_hook() -> None:
     pre_push = hooks / "pre-push"
     previous = hooks / "pre-push.before-pr-release-gate"
     preserve_existing_hook(pre_push, previous)
-    pre_push.write_text(render_hook(previous))
+    pre_push.write_text(render_hook(previous), encoding="utf-8")
     pre_push.chmod(pre_push.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     if configured_hooks_path() is None:
         subprocess.run(["git", "config", "--global", "core.hooksPath", str(hooks)], check=True)

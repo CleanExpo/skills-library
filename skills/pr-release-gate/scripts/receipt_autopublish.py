@@ -484,7 +484,7 @@ def write_stalls(stalls: list) -> None:
                      "machine. Owner: the lane that built it runs the gate (review, issue, publish) on this exact head.")
     try:
         if STALL_FILE.parent.is_dir():
-            STALL_FILE.write_text("\n".join(lines) + "\n")
+            STALL_FILE.write_text("\n".join(lines) + "\n", encoding="utf-8")
     except OSError as exc:
         log(f"could not write stall file: {exc}")
     for pr, waited in stalls:

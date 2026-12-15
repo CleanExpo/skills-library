@@ -16,6 +16,7 @@ Tickets: UNI-3541 (heavy lock), UNI-3544 (Node before any lock).
 
 | Where | What | Proves |
 |---|---|---|
+| Mac, review start (`discovery_sweep.py`, `independent_review.py`) | the same affected-tests command `issue` records, before any lane (UNI-4023, [discovery-first.md](discovery-first.md#test-precheck-the-affected-tests-before-any-lane-uni-4023)) | no review round is spent on a head whose own tests are red |
 | Mac, `issue` | type-check and lint (`--test`), plus the tests this change can affect (`--affected-tests`) | the change does not break what it touches |
 | Mac, push hook, pre-push `verify` and `gh pr create` | nothing again for a work branch; the recorded commands again for every other push (UNI-3566, below) | a push that reaches `main` directly was run on this machine first |
 | GitHub, required checks on the exact pushed head | the full suite (split across machines if the repo shards it) | the whole suite on this commit |

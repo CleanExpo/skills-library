@@ -227,7 +227,7 @@ def t5_deleted_tracked_skill_is_non_green_and_not_pushed(tmp: Path) -> None:
     """A deleted tracked symlink must block all pushes and never report in-sync."""
     repo, origin = _make_estate(tmp)
     blob = subprocess.run(["git", "-C", str(repo), "hash-object", "-w", "--stdin"],
-                          input="../../Pi-Dev-Ops/skills/design-audit",
+                          input="../../Pi-Dev-Ops/skills/design-system",
                           capture_output=True, text=True, check=True).stdout.strip()
     _git(repo, "update-index", "--add", "--cacheinfo",
          f"120000,{blob},skills/design-link")

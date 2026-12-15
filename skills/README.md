@@ -1,6 +1,6 @@
 ---
 type: skill-catalog
-updated: 2026-12-03
+updated: 2026-12-15
 ---
 
 # Skills Catalog — Full Inventory
@@ -34,16 +34,13 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [seo-watchlist](seo-watchlist/SKILL.md) — Track multiple domains and keywords across runs using the DataForSEO SERP API.
 - [seo-backlinks](seo-backlinks/SKILL.md) — Backlink profile audit via the DataForSEO Backlinks API.
 - [seo-content](seo-content/SKILL.md) — Content topical authority and gap analysis powered by the DataForSEO Labs API.
-- [seo-content-gap](seo-content-gap/SKILL.md) — Find keywords competitors rank for that you don't, via the DataForSEO Labs domain_intersection endpoint.
 - [seo-competitors](seo-competitors/SKILL.md) — Identify true SEO competitors and quantify the gap, powered by the DataForSEO Labs API.
 - [seo-technical](seo-technical/SKILL.md) — Technical SEO site audit via the DataForSEO On-Page API.
-- [seo-page-fix](seo-page-fix/SKILL.md) — On-Page SEO audit + concrete fix list for a single URL.
+- [seo-page-fix](seo-page-fix/SKILL.md) — Score a single page and prioritise actionable SEO fixes, including ready-to-use schema.
 - [seo-gbp-audit](seo-gbp-audit/SKILL.md) — Audits a business's Google Business Profile (GBP) for the single most-impactful local SEO lever — primary category fit.
 - [seo-gbp-posting](seo-gbp-posting/SKILL.md) — Generates an 8-week Google Business Profile posting calendar — 2 GBP posts per week, varied across Offers / Events /…
-- [seo-report](seo-report/SKILL.md) — Generate a markdown SEO report deliverable from a saved DataForSEO-powered audit.
-- [seo-report-pdf](seo-report-pdf/SKILL.md) — Generate a professional, client-ready PDF SEO report from a saved DataForSEO-powered audit.
-- [seo-compare](seo-compare/SKILL.md) — Head-to-head SEO comparison of two domains powered by the DataForSEO API.
-- [geo-optimization](geo-optimization/SKILL.md) — Generative + Answer Engine Optimization (GEO/AEO) standard for AI search visibility — the 2026 successor to SEO.
+- [seo-report](seo-report/SKILL.md) — Turn a saved DataForSEO audit into a Markdown or printable PDF report.
+- [geo-optimization](geo-optimization/SKILL.md) — Audit AI search visibility, score GEO readiness and optimise pages for citations in answer engines.
 - [ai-website](ai-website/SKILL.md) — Entry-point orchestrator for the AI-Websites product line: a normal-looking local-business site with an AI agent, lead capture, follow-up, and CRM under the hood. Owns the pipeline sequence (intake → generate → embed → capture/CRM/drip → deploy → provision); dispatches each stage, runs what is live (generate), reports Phase-2/5-gated stages honestly.
 - [ai-website-generate](ai-website-generate/SKILL.md) — Generate stage (dispatched by ai-website): one Google Business Profile location → deterministic, on-brand, schema.org-marked site section whose copy passed the estate validators (Aid Rule, ACL §18, brand voice). Calls the Synthex generator via the `generate_site_from_gbp` MCP tool or the `/api/ai-websites/generate` route; never deploys.
 - [eeat](eeat/SKILL.md) — E-E-A-T specialist — a first-class UPSTREAM consult lens that scores content for Google's Experience, Expertise…
@@ -54,12 +51,10 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [seo-geo](seo-geo/SKILL.md) — Optimize content for AI Overviews (formerly SGE), ChatGPT web search, Perplexity, and other AI-powered search experiences.
 - [seo-hreflang](seo-hreflang/SKILL.md) — Hreflang and international SEO audit, validation, and generation.
 - [seo-images](seo-images/SKILL.md) — Image optimization analysis for SEO and performance.
-- [seo-page](seo-page/SKILL.md) — Deep single-page SEO analysis covering on-page elements, content quality, technical meta tags, schema, images, and performance.
 - [seo-plan](seo-plan/SKILL.md) — Strategic SEO planning for new or existing websites.
 - [seo-programmatic](seo-programmatic/SKILL.md) — Programmatic SEO planning and analysis for pages generated at scale from data sources.
 - [seo-schema](seo-schema/SKILL.md) — Detect, validate, and generate Schema.org structured data.
 - [seo-sitemap](seo-sitemap/SKILL.md) — Analyze existing XML sitemaps or generate new ones with industry templates.
-- [nextjs-image-seo](nextjs-image-seo/SKILL.md) — Use when optimising images in a Next.js / React codebase for SEO or accessibility — adding priority to above-fold next/image components, applying aria-hidden to decora…
 
 ## Video (entry: `video-director`)
 - [video-director](video-director/SKILL.md) — The 15+ year Creative Director persona that owns brief intake, composition selection, and narrative POV for every…
@@ -73,9 +68,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [video-use](video-use/SKILL.md) — Edit any video by conversation. Transcribe, cut, color grade, generate overlay animations, burn subtitles — for talking…
 - [faceless-video](faceless-video/SKILL.md) — Produce a faceless YouTube-style video (hand-drawn doodle / simple-illustration channels like Zen, Nick Invest)…
 - [brand-video](brand-video/SKILL.md) — Produce one or many consistent, on-brand faceless marketing videos end-to-end from a topic — script → ElevenLabs…
-- [notebooklm-overlay](notebooklm-overlay/SKILL.md) — Apply the locked-in Unite-Group editorial overlay system to any NotebookLM-generated video (Video Overview output…
 - [heygen-director](heygen-director/SKILL.md) — HeyGen specialist agent — owns avatar / talking-head / spokesperson video via the HyperFrames-by-HeyGen MCP, with a…
-- [decision-room-production](decision-room-production/SKILL.md) — Production bible for RestoreAssist "Decision Room" episodes — cinematic Remotion compositions at senior production house quality.
 - [sda-video](sda-video/SKILL.md) — The SDA short-form video chain as one timed run: Margot presents (HeyGen avatar, ElevenLabs voice), Blender renders 3D inserts, Artlist supplies music, and the SDA evidence gate decides release.
 
 ## Remotion
@@ -95,7 +88,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [remotion-render-pipeline](remotion-render-pipeline/SKILL.md) — Final step. Synthesises ElevenLabs voiceover for each scene, runs `npx tsx render/render.ts` to produce an MP4…
 
 ## Design & UI
-- [impeccable](impeccable/SKILL.md) — Frontend design skill (pbakaus/impeccable v3.9.1): 23 `/impeccable` sub-commands (init, craft, shape, audit, critique, polish, bolder, quieter, animate, live…), 46 deterministic anti-pattern detector rules, live browser variant iteration. Third-party; provenance in SKILL.md. Supersedes design-audit's 24-rule detector.
+- [impeccable](impeccable/SKILL.md) — Frontend design skill (pbakaus/impeccable v3.9.1): 23 `/impeccable` sub-commands (init, craft, shape, audit, critique, polish, bolder, quieter, animate, live…), 46 deterministic anti-pattern detector rules, live browser variant iteration. Third-party; provenance in SKILL.md. Includes the Nexus component audit rubric.
 - [creative-director](creative-director/SKILL.md) — Use when someone asks to build, design, make, create, or generate any deliverable from a short prompt — a deck, web page, report, poster, campaign, brand look, prototype — especially when underspecified. Grills the gaps, routes to specialists, runs a polish gate.
 - [image-reference-research](image-reference-research/SKILL.md) — Build a rights-aware industry image REFERENCE library (research only — never republish) to design ORIGINAL images from. Query-expanded discovery via Exa/Firecrawl/Apify.
 - [swiftui-liquid-glass](swiftui-liquid-glass/SKILL.md) — iOS 26+ Liquid Glass in SwiftUI: build, convert and review glass surfaces. Third-party (FloWritesCode/fwc-swiftui-skills @ c2454e69, MIT), reviewed 17/09/2026: Markdown only, no scripts.
@@ -104,7 +97,6 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [design-system](design-system/SKILL.md) — Design stack orchestrator for Pi-CEO. Routes UI work to the correct specialist skill (design-intelligence…
 - [design-intelligence](design-intelligence/SKILL.md) — Master design context skill. Reads/writes DESIGN.md, references 66 brand archetypes from getdesign.md…
 - [design-board](design-board/SKILL.md) — Five-persona deliberation skill for brand design — 15+ years of typography, layout, colour, motion, and 3D expertise.
-- [design-audit](design-audit/SKILL.md) — Design quality auditor. Detects 24 anti-patterns in UI code (impeccable patterns), critiques visual hierarchy and UX…
 - [design-iterate](design-iterate/SKILL.md) — Iteration loop driver for brand design. Calls design-board to generate N variants, renders each at three breakpoints…
 - [design-approve](design-approve/SKILL.md) — Labelling + cache step. Once the user approves a variant in design-iterate, this skill writes the canonical brand spec…
 - [design-canvas-html](design-canvas-html/SKILL.md) — Generates a self-contained `{slug}.html` preview file that demonstrates a brand's full design system (palette + WCAG…
@@ -120,8 +112,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 
 ## Plaud (recordings — read `plaud-shared` first)
 - [plaud-shared](plaud-shared/SKILL.md) — First read before any Plaud operation. Auth flow, error handling, output conventions, token refresh.
-- [plaud-browse](plaud-browse/SKILL.md) — Browse, list, or paginate through Plaud recordings.
-- [plaud-find](plaud-find/SKILL.md) — Find a specific Plaud recording by name keyword, date range, or topic.
+- [plaud-find](plaud-find/SKILL.md) — Browse recent recordings, paginate the library or find a meeting by keyword, date or topic.
 - [plaud-read](plaud-read/SKILL.md) — Read the transcript, AI summary, notes, or download audio for a specific Plaud recording.
 - [plaud-digest](plaud-digest/SKILL.md) — Summarize multiple Plaud recordings into a digest.
 - [plaud-followup](plaud-followup/SKILL.md) — Turn a Plaud recording into a follow-up email, thank-you note, action-item list, SOAP note, or meeting brief.
@@ -299,7 +290,6 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 
 ## CI / Deployment Curators
 - [curator-deployment](curator-deployment/SKILL.md) — Use when deploying services, merging PRs, configuring CI pipelines, or setting up tunnel/process launchers.
-- [curator-deployment-unknown](curator-deployment-unknown/SKILL.md) — Use when hitting deployment failures in GitHub Actions dependency-review, Vercel rootDirectory config after a monorepo…
 - [curator-security](curator-security/SKILL.md) — Prevents the three recurring security failures distilled from portfolio incidents across dr-nrpg, synthex, ccw-crm, and…
 - [curator-scheduled-tasks](curator-scheduled-tasks/SKILL.md) — Use when authoring, debugging, or reviewing scheduled tasks that run via the Claude Code scheduled-tasks MCP — covers…
 - [mac-mini-external-storage](mac-mini-external-storage/SKILL.md) — Mac Mini only: models, caches, worktrees, TMP, Docker, HuggingFace must live on `/Volumes/Storage Unit`, never Macintosh HD.
@@ -314,7 +304,6 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [supabase-write-gate](supabase-write-gate/SKILL.md) — Fail-closed PreToolUse gate on Supabase MCP writes.
 - [use-railway](use-railway/SKILL.md) — Operate Railway infrastructure: create projects, provision services and databases, manage object storage buckets, deploy code, configure environments and variables, ma…
 - [restoreassist-app-store-phase](restoreassist-app-store-phase/SKILL.md) — Use when working on any App Store or Google Play submission task for RestoreAssist — enrollment, certificates, store listings, testing tracks, or release submission
-- [restoreassist-scheduled-tasks](restoreassist-scheduled-tasks/SKILL.md) — Use when creating, editing, or fixing scheduled tasks on claude.ai/code/scheduled for RestoreAssist cron endpoints
 - [nexus-connector-doctor](nexus-connector-doctor/SKILL.md) — Use when a Unite-Group Nexus app (Unite-Hub / Command Centre, RestoreAssist, Synthex, etc.) shows connector/env/auth symptoms — "No API key found in request", a login/…
 
 ## Engineering Conventions & Runtime
@@ -363,16 +352,14 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [apify-research-connector](apify-research-connector/SKILL.md) — Use Apify as a credential-gated data adapter for web/social/SERP/marketplace/competitor research with compliance and provenance controls — the paid Apify route card (explicit-cost gate) reached by `image-reference-research` and other research skills.
 - [firecrawl](firecrawl/SKILL.md) — Web scraping, search, crawling, and page interaction via the Firecrawl CLI.
 - [firecrawl-agent](firecrawl-agent/SKILL.md) — AI-powered autonomous data extraction that navigates complex sites and returns structured JSON.
-- [firecrawl-browser](firecrawl-browser/SKILL.md) — DEPRECATED — use scrape + interact instead.
 - [firecrawl-crawl](firecrawl-crawl/SKILL.md) — Bulk extract content from an entire website or site section.
 - [firecrawl-download](firecrawl-download/SKILL.md) — Download an entire website as local files — markdown, screenshots, or multiple formats per page.
 - [firecrawl-map](firecrawl-map/SKILL.md) — Discover and list all URLs on a website, with optional search filtering.
-- [firecrawl-scrape](firecrawl-scrape/SKILL.md) — Extract clean markdown from any URL, including JavaScript-rendered SPAs.
+- [firecrawl-scrape](firecrawl-scrape/SKILL.md) — Extract Markdown from URLs and interact with pages that require clicks, forms or pagination.
 - [firecrawl-search](firecrawl-search/SKILL.md) — Web search with full page content extraction.
 - [agent-browser](agent-browser/SKILL.md) — Browser automation CLI for AI agents.
 - [graphify](graphify/SKILL.md) — Use for any question about a codebase, its architecture, file relationships, or project content — especially when graphify-out/ exists, where the question should be tr…
 - [linear-sync](linear-sync/SKILL.md) — Turn audit and review findings into Linear issues in the right project, and define how builder agents pull work from Linear and keep building until the backlog is empty.
-- [linear-computer-use](linear-computer-use/SKILL.md) — Use Chrome browser to interact with Linear visually — read the board, pick up tasks assigned by board members, implement them autonomously.
 - [find-skills](find-skills/SKILL.md) — Helps users discover and install agent skills when they ask questions like "how do I do X", "find a skill for X", "is there a skill that can...", or express interest i…
 
 ## Knowledge & Research

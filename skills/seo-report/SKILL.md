@@ -1,7 +1,8 @@
 ---
 name: seo-report
-description: Generate a markdown SEO report deliverable from a saved DataForSEO-powered audit. Produces a client-ready markdown document with executive summary, scores, key findings, prioritized actions, and supporting data tables — ready to send to a client. Use when the user asks to turn a saved DataForSEO-powered SEO audit (the domain-audit.json from /seo audit) into a client-ready markdown report, including phrases like "SEO report", "write up the audit", or "client deliverable", with an executive summary, scores, prioritized actions and data tables.
+description: Generate a client-ready Markdown or printable PDF SEO report from a saved DataForSEO audit. Use when asked for an SEO report, a PDF, an audit write-up or a client deliverable with scores, key findings, prioritised actions and supporting tables.
 allowed-tools:
+  - Bash
   - Read
   - Write
 ---
@@ -41,12 +42,11 @@ When they reply:
 
 ---
 
-# SEO Markdown Report Skill
+# SEO Audit Report
 
 > **Powered by:** Reads the audit JSON produced by `/seo audit`, which is built from live [DataForSEO API](https://dataforseo.com) data. No additional API calls — pure formatting step.
 
-Reads `~/.claude/skills/seo/output/<domain>-audit.json` and produces a
-markdown report at `~/.claude/skills/seo/output/<domain>-report.md`.
+Check for `~/.claude/skills/seo/output/<domain>-audit.json`. If missing, ask the user to run `/seo audit <domain>` first. Write Markdown to `~/.claude/skills/seo/output/<domain>-report.md` or use the PDF workflow below for printable output.
 
 ## Structure
 
@@ -101,3 +101,19 @@ time of audit.
 - Recommendations are specific actions, not categories
   - ✅ "Rewrite the title tag on /pricing to lead with 'Pricing — [Brand]'"
   - ❌ "Improve title tags"
+
+## PDF report
+
+For `/seo report-pdf <domain>`, run the [ReportLab generator](../seo/scripts/generate_pdf_report.py) against the same saved audit.
+
+```bash
+~/.claude/skills/seo/scripts/generate_pdf_report.py \
+    --input ~/.claude/skills/seo/output/<domain>-audit.json \
+    --output ~/.claude/skills/seo/output/<domain>-report.pdf
+```
+
+Check the cover score cards (Overall, Keywords, Technical, Authority), executive summary, key metrics, colour-coded prioritised action plan, top keyword opportunities (volume, CPC, difficulty, position) and competitive landscape. Skip sections with missing data so partial audits still render a valid PDF.
+
+For client branding, adjust fonts and colour constants at the top of the generator. Defaults are `BRAND_PRIMARY = colors.HexColor("#1f4e79")` and `BRAND_ACCENT = colors.HexColor("#2e8b57")`. Print the absolute output path on success. On macOS offer to run `open ~/.claude/skills/seo/output/<domain>-report.pdf`.
+
+Merged from seo-report-pdf (15/12/2026) — saved-audit prerequisite, printable ReportLab workflow, partial audits, branding and delivery.

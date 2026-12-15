@@ -30,6 +30,9 @@ import discovery_sweep as sweep  # noqa: E402
 import independent_review as runner  # noqa: E402
 import pr_release_gate as gate  # noqa: E402
 
+# These cases are about lint and type-check; the test step (UNI-4023) has its own suite,
+# test_review_tests_first.py, so each run here records that skip.
+LINT_ONLY = ("--skip-tests", "lint/type-check fixture; tests covered by test_review_tests_first")
 BRIEF = "Review this.\nFAILURE-PATH INVENTORY: not applicable - test fixture"
 
 FAKE_NPM = """#!/bin/sh
@@ -114,7 +117,7 @@ class _Case(unittest.TestCase):
             self.out.unlink()
         argv = ["independent_review.py", "--brief", str(self.brief), "--repo", str(self.repo),
                 "--base", self.base, "--head", self.head, "--out", str(self.out),
-                "--skip-discovery", "test fixture", *extra]
+                "--skip-discovery", "test fixture", *LINT_ONLY, *extra]
         buf = io.StringIO()
         with patch.object(sys, "argv", argv), patch.object(runner, "SCOPE_PATHS", []), \
                 patch.object(runner, "LANES", [("stub", lane)]), \
@@ -266,7 +269,7 @@ class SweepChecksOnce(_Case):
 
         argv = ["--brief", str(self.brief), "--base", self.base, "--head", self.head,
                 "--repo", str(self.repo), "--out-dir", str(self.root / "sweep"),
-                "--timeout", "7"]
+                "--timeout", "7", *LINT_ONLY]
         buf = io.StringIO()
         with patch.object(runner, "LANES", [("codex", None), ("cursor", None)]), \
                 patch.object(sweep, "_launch", launch), contextlib.redirect_stdout(buf):

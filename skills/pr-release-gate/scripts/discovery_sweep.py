@@ -17,7 +17,8 @@ worktree would collide), with a hard time limit, writing <out-dir>/<job>.json. O
 runs once per model in lane_registry usage_policy.allowed_models. Then:
 
   <out-dir>/discovery-findings.json   every finding, tagged with its lane, grouped
-  ~/.local/state/pr-release-gate/discovery/<merge-base>__<branch>.json   the record
+  ~/.local/state/pr-release-gate/discovery/<merge-base>__<branch>__<sweep-id>.json
+                                      the record: a new file per sweep, never rewritten
                                       (PR_GATE_DISCOVERY_DIR overrides the folder)
 
 An unavailable lane is reported, not fatal. Exit 0 when at least one lane produced a
@@ -76,7 +77,7 @@ def _slug(job_id: str) -> str:
 def _launch(cmd: list[str], env: dict, cwd: Path, timeout: float, log: Path) -> tuple[int | None, str]:
     """Run one lane with a hard time limit. Returns (exit code or None on timeout, tail).
     The child gets its own process group so a timeout kills the codex/cursor grandchild too."""
-    with open(log, "w") as fh:
+    with open(log, "w", encoding="utf-8") as fh:
         proc = subprocess.Popen(cmd, cwd=str(cwd), env=env, stdout=fh, stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL, text=True, start_new_session=True)
         try:
@@ -138,7 +139,8 @@ def run_job(job: dict, args, repo: Path, out_dir: Path, scratch: Path) -> dict:
                "--head", args.head, "--repo", str(wt), "--out", str(out),
                # main() ran the precheck once on the candidate; each detached lane worktree
                # has no node_modules, and re-provisioning it per lane would cost minutes each.
-               "--skip-static-check", args.lane_static_skip]
+               "--skip-static-check", args.lane_static_skip,
+               "--skip-tests", args.lane_test_skip]
         env = {**os.environ, **job["env"]}
         code, tail = _launch(cmd, env, wt, args.timeout, log)
     finally:
@@ -278,10 +280,12 @@ def main(argv: list[str] | None = None) -> int:
                          "see independent_review.py --static-check")
     ap.add_argument("--skip-static-check", metavar="REASON",
                     help="run no lint/type-check first; the reason goes into every report")
+    ir.add_test_precheck_args(ap)
     args = ap.parse_args(argv)
     if args.skip_static_check is not None and (not args.skip_static_check.strip()
                                                or args.static_check):
         ap.error("--skip-static-check needs a non-empty reason and no --static-check")
+    tests = ir.tests_spec(ap, args)
 
     # The brief check runs ONCE, here, through independent_review's own function, before
     # any lane starts. 20/11/2026: a brief every lane refused launched four lanes, each
@@ -301,16 +305,21 @@ def main(argv: list[str] | None = None) -> int:
             return 3
         setattr(args, flag, sha)
 
-    # UNI-3540: once, on the candidate, before any worktree or lane exists.
-    precheck, refusal = ir.run_static_precheck(repo, args.head, args.static_check,
-                                               args.skip_static_check)
+    # UNI-3540 / UNI-4023: lint, type-check and the affected tests, once, on the candidate,
+    # before any worktree or lane exists.
+    precheck, test_precheck, refusal = ir.run_review_prechecks(
+        repo, args.base, args.head, args.static_check, args.skip_static_check, tests)
     if refusal:
-        print("REFUSING TO START: the receipt's own lint/type-check does not pass on this "
-              f"head, so no lane was launched.\n  {refusal}")
+        print("REFUSING TO START: the receipt's own lint, type-check or tests do not pass on "
+              f"this head, so no lane was launched.\n  {refusal}")
         return 3
     args.lane_static_skip = f"discovery_sweep checked once at {args.head}: " + (
         ", ".join(precheck["commands"]) if "commands" in precheck
         else precheck.get("skipped") or precheck.get("not_applicable", ""))
+    args.lane_test_skip = (
+        f"discovery_sweep tested once at {args.head}: {test_precheck['command']}"
+        if "command" in test_precheck
+        else f"discovery_sweep skipped tests at {args.head}: {test_precheck.get('skipped', '')}")
 
     jobs = plan_jobs(args.lane)
     if not jobs:
@@ -338,7 +347,7 @@ def main(argv: list[str] | None = None) -> int:
 
     merged = merge(results, args.base, args.head)
     findings_path = out_dir / FINDINGS_NAME
-    findings_path.write_text(json.dumps(merged, indent=2))
+    findings_path.write_text(json.dumps(merged, indent=2), encoding="utf-8")
     print(summary(merged))
     print(f"[findings] {findings_path}")
 

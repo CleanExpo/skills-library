@@ -51,6 +51,5 @@ firecrawl agent "get feature list" --urls "<url>" --wait -o .firecrawl/features.
 
 ## See also
 
-- [firecrawl-scrape](../firecrawl-scrape/SKILL.md) — simpler single-page extraction
-- [firecrawl-browser](../firecrawl-browser/SKILL.md) — scrape + interact for manual page interaction (more control)
+- [firecrawl-scrape](../firecrawl-scrape/SKILL.md) — single-page extraction and manual control with `interact`
 - [firecrawl-crawl](../firecrawl-crawl/SKILL.md) — bulk extraction without AI

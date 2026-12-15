@@ -14,6 +14,20 @@ import json
 import re
 import sys
 import unicodedata
+from pathlib import Path
+
+
+def _load_repo_paths():
+    """Path identity has one owner (repo_paths.py); load it beside this file."""
+    import importlib.util
+    path = Path(__file__).resolve().parent / "repo_paths.py"
+    spec = importlib.util.spec_from_file_location("repo_paths_for_" + __name__, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+repo_paths = _load_repo_paths()
 
 
 def _canon(s: str) -> str:
@@ -96,6 +110,35 @@ def _unquote(tok: str) -> str:
     return tok
 
 
+def read_exact(path) -> str:
+    """A diff or report file as git wrote it: strict UTF-8, no newline translation.
+
+    The one reader B2 and this command share. Text mode turned a lone CR inside a
+    line into a line break, and a locale encoding misread UTF-8 (review 15/12/2026).
+    A file that is not UTF-8 raises; it is never guessed at.
+    """
+    return Path(path).read_bytes().decode("utf-8")
+
+
+def lf_lines(text: str) -> list[str]:
+    """Git records end at LF and nowhere else. str.splitlines also breaks at CR, VT,
+    FF, U+0085, U+2028 and others, which made the tail of a REMOVED line look like a
+    new added line (review 15/12/2026, P1)."""
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines
+
+
+def _side_path(raw: str) -> str | None:
+    """The path on a `--- ` or `+++ ` line, or None for /dev/null. Git ends the name
+    with a tab when it holds a space; the whole rest of the line is the name."""
+    raw = raw[:-1] if raw.endswith("\t") else raw
+    if raw == "/dev/null":
+        return None
+    return re.sub(r"^[ab]/", "", _unquote(raw))
+
+
 def _header_paths(line: str) -> list[str]:
     """Extract the paths named by any `diff ...` header, quoted or not.
 
@@ -111,10 +154,22 @@ def _header_paths(line: str) -> list[str]:
         return [_unquote(raw)] if raw else []
     if not line.startswith("diff --git "):
         return []
+    rest = line[len("diff --git "):]
+    if '"' not in rest:
+        # Git leaves a path with spaces unquoted, so splitting on whitespace named the
+        # wrong file: `a/new copy.py b/new copy.py` became `copy.py` (review 15/12/2026,
+        # P1). Without a rename both sides are the same path, which fixes its length.
+        half = (len(rest) - 5) // 2
+        name = rest[2:2 + half]
+        if half > 0 and rest == f"a/{name} b/{name}":
+            return [name, name]
+        toks = rest.split(" ")
+        # Anything else with a space is ambiguous; the ---/+++ lines name it exactly.
+        return [re.sub(r"^[ab]/", "", t) for t in toks] if len(toks) == 2 else []
     # Tokenise the remainder into quoted or bare paths.
-    toks = re.findall(r'"(?:[^"\\]|\\.)*"|\S+', line[len("diff --git "):])
+    toks = re.findall(r'"(?:[^"\\]|\\.)*"|\S+', rest)
     paths = [re.sub(r"^[ab]/", "", _unquote(t)) for t in toks]
-    return paths if len(paths) >= 2 else []
+    return paths if len(paths) == 2 else []
 
 
 def diff_index(diff_text: str) -> dict[str, list[str]]:
@@ -136,7 +191,7 @@ def diff_index(diff_text: str) -> dict[str, list[str]]:
     files: dict[str, list[str]] = {}
     current: list[str] | None = None
     markers = 0  # marker columns in the current hunk; 0 == not inside a hunk
-    for line in diff_text.splitlines():
+    for line in lf_lines(diff_text):
         if line.startswith("diff "):
             paths = _header_paths(line)
             if paths:
@@ -149,6 +204,14 @@ def diff_index(diff_text: str) -> dict[str, list[str]]:
                 # false-ACCEPT direction for a rejection tool.
                 current = None
             markers = 0
+            continue
+        if not markers and line.startswith(("--- ", "+++ ")):
+            # Header block only (before the first hunk): the exact path of each side.
+            path = _side_path(line[4:])
+            if path is not None:
+                files.setdefault(path, [])
+                if line.startswith("+++ "):
+                    current = files[path]  # the post-image path
             continue
         if current is None:
             continue
@@ -273,54 +336,52 @@ def anchors(quoted: str, lines: list[str]) -> bool:
 
 
 def resolve(path: str, files: dict[str, list[str]]) -> list[str] | None:
-    """Map a reviewer's file path onto a path in the diff, or None.
+    """The diff lines of exactly the file the reviewer named, or None.
 
-    Tolerates a leading `a/` or `b/` and a path the model SHORTENED to a unique suffix
-    of a real one. It does not tolerate the reverse. `stripped.endswith("/" + k)` used
-    to accept a reviewer path merely because a real path was a suffix of it, so
-    `not-a-real-tree/skills/.../verify_reviewer_citations.py` resolved to the real file
-    and a genuine line anchored under an invented path (review 2026-08-09, P1) — which
-    is the wrong-file false-accept this verifier exists to reject, arrived at from the
-    other end. Shortening a path is a plausible model abbreviation; lengthening one is
-    a claim about a tree that does not exist.
+    Exact, through repo_paths, the one owner of path identity. Every tolerance this
+    used to have merged distinct files: an invented prefix resolved to a real file
+    (review 2026-08-09), and trimming the name made ` one.py` and `one.py` one file
+    (review 15/12/2026, UNI-3950-D7-01). The `a/`/`b/` and shortened-suffix
+    allowances went with them: a reviewer names the path it was given.
     """
-    if path in files:
-        return files[path]
-    stripped = re.sub(r"^[ab]/", "", path)
-    if stripped in files:
-        return files[stripped]
-    matches = [v for k, v in files.items() if k.endswith("/" + stripped)]
-    return matches[0] if len(matches) == 1 else None
+    for key, lines in files.items():
+        if repo_paths.same_path(key, path):
+            return lines
+    return None
 
 
-def main() -> int:
-    report = json.load(open(sys.argv[1], encoding="utf-8"))
-    files = diff_index(open(sys.argv[2], encoding="utf-8", errors="replace").read())
+# The field a blocking finding cites its diff line in. B2 states it to its reviewer
+# from here, so the instruction and this check cannot name different fields.
+QUOTED_FIELD = "quoted_line"
 
+
+def unanchored(report: dict, diff_text: str) -> list[tuple]:
+    """(index, severity, path, why) for every blocking finding not anchored to the diff.
+    The one owner of the rule: main() and b2_review both call it."""
+    files = diff_index(diff_text)
     findings = report.get("blocking_findings") or []
-    if not findings:
-        print("No blocking findings to anchor.")
-        return 0
-
     unanchored = []
     for i, f in enumerate(findings, 1):
-        path = (f.get("file") or "").strip()
+        path = f.get("file")
+        if not isinstance(path, str):
+            unanchored.append((i, f.get("severity", "?"), repr(path), "file is not a path string"))
+            continue
         # Pass the RAW quote to anchors(); it decides which normalisation each check
         # gets. Normalising here once and reusing that value for both is what let a
         # collapsed line reach the exact-match hatch.
-        raw = f.get("quoted_line") or ""
+        raw = f.get(QUOTED_FIELD) or ""
         quoted = norm(raw)
         sev = f.get("severity", "?")
         lines = resolve(path, files)
 
         if not quoted:
-            unanchored.append((i, sev, path, "no quoted_line supplied"))
+            unanchored.append((i, sev, path, f"no {QUOTED_FIELD} supplied"))
             continue
         if lines is None:
             unanchored.append((i, sev, path, "file does not appear in the diff"))
             continue
         if anchors(raw, lines):
-            print(f"  ANCHORED   [{sev}] {path}: {quoted[:70]}")
+            continue
         elif not _is_specific(quoted):
             unanchored.append((i, sev, path,
                                "quoted_line is a single character and matches no line "
@@ -332,11 +393,33 @@ def main() -> int:
                                "whole line, which always anchors"))
         else:
             unanchored.append((i, sev, path, "quoted_line is absent from that file's diff"))
+    return unanchored
 
-    if unanchored:
+
+def main() -> int:
+    report = json.load(open(sys.argv[1], encoding="utf-8"))
+    try:
+        diff_text = read_exact(sys.argv[2])
+    except UnicodeDecodeError:
+        print("REJECTED: the diff is not UTF-8, so no citation can be checked against it.")
+        return 2
+
+    findings = report.get("blocking_findings") or []
+    if not findings:
+        print("No blocking findings to anchor.")
+        return 0
+
+    missing = unanchored(report, diff_text)
+    failed = {i for i, *_ in missing}
+    for i, f in enumerate(findings, 1):
+        if i not in failed:
+            print(f"  ANCHORED   [{f.get('severity', '?')}] {f.get('file')}: "
+                  f"{norm(f.get(QUOTED_FIELD) or '')[:70]}")
+
+    if missing:
         print()
-        print(f"REJECTED {len(unanchored)} of {len(findings)} blocking finding(s) as unanchored:")
-        for i, sev, path, why in unanchored:
+        print(f"REJECTED {len(missing)} of {len(findings)} blocking finding(s) as unanchored:")
+        for i, sev, path, why in missing:
             print(f"  #{i} [{sev}] {path} — {why}")
         return 2
 

@@ -59,7 +59,7 @@ When presenting recordings to the user:
 
 | User intent | Skill to follow |
 |---|---|
-| "List / show / browse my recordings" | `plaud-browse` |
+| "List / show / browse my recordings" | `plaud-find` (browse by recency) |
 | "Find the meeting about X" / "from Monday" | `plaud-find` |
 | "Show transcript / summary / audio" | `plaud-read` |
 | "Weekly digest" / "what did I have this month" | `plaud-digest` |

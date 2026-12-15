@@ -1,6 +1,6 @@
 ---
 name: firecrawl-scrape
-description: Extract clean markdown from any URL, including JavaScript-rendered SPAs. Use this skill whenever the user provides a URL and wants its content, says "scrape", "grab", "fetch", "pull", "get the page", "extract from this URL", or "read this webpage". Handles JS-rendered pages, multiple concurrent URLs, and returns LLM-optimized markdown. Use this instead of WebFetch for any webpage content extraction.
+description: Extract clean Markdown from URLs, including JavaScript-rendered SPAs and concurrent pages. Use when asked to scrape, fetch, grab, pull, get or read a webpage, or when a plain scrape fails. Use it to interact with a page through forms, buttons, logins, pagination, infinite scroll or multi-step flows. Prefer this to WebFetch.
 allowed-tools:
   - Bash(firecrawl *)
   - Bash(npx firecrawl *)
@@ -60,8 +60,29 @@ firecrawl scrape "https://example.com/pricing" --query "What is the enterprise p
 - Always quote URLs — shell interprets `?` and `&` as special characters.
 - Naming convention: `.firecrawl/{site}-{path}.md`
 
+## Interact after scraping
+
+- Last resort in the [workflow escalation pattern](../firecrawl/SKILL.md): search → scrape → map → crawl → **interact**
+
+The `browser` command is deprecated. Use `interact` for content that still needs a click, login, form, scroll or multi-step navigation. Always use `search` for web searches.
+
+```bash
+firecrawl scrape "<url>"
+firecrawl interact --prompt "Click Show more and extract the pricing table" -o .firecrawl/prices.md
+firecrawl interact --code "agent-browser snapshot -i" --language bash
+firecrawl interact --code "agent-browser click @e5" --language bash
+firecrawl interact stop
+```
+
+- A prior scrape is required. Its ID is saved automatically. The latest scrape is the default. For parallel pages, pass the corresponding `--scrape-id <id>` on each call.
+- Choose either `--prompt <text>` or `--code <code>` with `--language bash|python|node`. Use `--timeout <seconds>` (default 30, maximum 300) and `-o, --output <path>` as needed.
+- For a returning visit, use the same `--profile my-app` on each scrape to retain cookies and localStorage. Add `--no-save-changes` on a read-only reconnect to leave profile state unchanged.
+- Stop each session when finished to release resources.
+
 ## See also
 
 - [firecrawl-search](../firecrawl-search/SKILL.md) — find pages when you don't have a URL
-- [firecrawl-browser](../firecrawl-browser/SKILL.md) — when scrape can't get the content, use `interact` to click, fill forms, etc.
+- [firecrawl-agent](../firecrawl-agent/SKILL.md) — AI extraction with less manual control
 - [firecrawl-download](../firecrawl-download/SKILL.md) — bulk download an entire site to local files
+
+Merged from firecrawl-browser (15/12/2026) — interaction triggers, commands, timeouts, profiles and session cleanup.

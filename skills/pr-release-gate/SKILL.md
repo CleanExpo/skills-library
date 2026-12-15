@@ -77,8 +77,9 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    GitHub's checks on the head are red or pending.
 
 4. **Independent review, discovery first** ([how](references/discovery-first.md)): lanes sweep
-   in parallel, fix all, ONE verdict round. Lint and type-check pass first
-   (`--static-check`) or no lane runs. Fresh context, never the implementing agent or
+   in parallel, fix all, ONE verdict round. Lint, type-check (`--static-check`) and the
+   tests the change can affect (`--heavy-lock`, the same strings `issue --affected-tests`
+   takes, or a recorded `--skip-tests`) pass first or no lane runs. Fresh context, never the implementing agent or
    its subagents. **Subscription accounts only, never API keys** (founder,
    26/10/2026: "We are using Accounts not API calls"). Pick in this order:
 
@@ -158,8 +159,8 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    same checks alone, for a wrapper that must lock for another reason. The tree check is
    exact: any `git status --porcelain` entry refuses, including `.claude/done/ACTIVE.json`.
    Each `--test` command runs under `bash -o pipefail`, so a failing stage of a pipeline
-   fails the command (RA-7254). A `--test` that cannot fail (empty, `true`, `:`, `exit 0`)
-   is refused before any wait and again on every `verify` (RA-7255).
+   fails the command (RA-7254); on Windows that is Git Bash, never cmd.exe or WSL
+   (UNI-4022). A `--test` that cannot fail (empty, `true`, `:`, `exit 0`) is refused before any wait and again on every `verify` (RA-7255).
 
    **`issue` also tests the branch merged with current main**, because GitHub's pull_request
    run does (skills-library #289 passed locally and failed on GitHub, 24/11/2026). It fetches
@@ -253,6 +254,15 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
 
    **Waiting on CI:** run `scripts/ci_wait.py` in the background, never `gh run watch` or a
    hand-made poll loop; rules in [`references/ci-wait.md`](references/ci-wait.md).
+   A check that is red by design until Phill acts (RestoreAssist's "Migration applied on
+   production") is declared by the repository in `.github/pr-release-gate-founder-steps.json`
+   as exact `{"workflow", "check", "marker"}` steps, read from the default branch. The red is
+   excused only when the check carries the marker: an annotation title the check writes only when
+   it is red for the designed reason, so a check that broke at checkout stays FAILED. Then
+   `ci_wait.py` keeps waiting on the other checks and ends `CI_WAIT_FOUNDER_STEP` (exit 4) instead
+   of FAILED, and
+   `pr_merge_ready.py` names it as `founder step: ...`. Neither ever calls such a head green or
+   ready; report it as the founder's named step.
 
    Run each release action as one direct command with the tool working directory set to the
    target repository. Do not chain `cd`, `pushd`, conditionals, pipes, newlines or multiple

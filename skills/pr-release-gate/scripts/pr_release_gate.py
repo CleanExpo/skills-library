@@ -2214,7 +2214,7 @@ def pre_push_branches(path: str | Path) -> list[str]:
     skipped; refs outside refs/heads/* are not branches. A line that is not four fields
     (two hex shas, a refs/ destination) is unreadable and refuses, never "nothing to check"."""
     names = []
-    for line in Path(path).read_text().splitlines():
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
         parts = line.split()
@@ -2234,7 +2234,7 @@ def pre_push_refs(path: str | Path, remote: str) -> list[str] | None:
     not four fields."""
     if not pushes_to_origin(Path.cwd(), [remote]):
         return None
-    fields = [line.split() for line in Path(path).read_text().splitlines() if line.strip()]
+    fields = [line.split() for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
     return [parts[2] for parts in fields if set(parts[1]) != {"0"}]
 
 
@@ -2242,7 +2242,7 @@ def pre_push_commits(path: str | Path) -> list[str]:
     """The commit-ish of every ref git's pre-push hook says will be published (deletions
     skipped). Same line grammar as pre_push_branches; an unreadable line refuses."""
     shas = []
-    for line in Path(path).read_text().splitlines():
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
         parts = line.split()
@@ -2331,15 +2331,30 @@ def parse_time(value: str, label: str) -> datetime:
     return parsed
 
 
+def _repo_paths():
+    """Path identity has one owner (repo_paths.py, UNI-3950); loaded beside this file."""
+    spec = importlib.util.spec_from_file_location(
+        "repo_paths_for_gate", Path(__file__).resolve().parent / "repo_paths.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def changed_files(root: Path, base: str, head: str) -> set[str]:
     """The two-dot changed set, by the SAME definition has_content_delta uses.
 
     Computed here rather than read from the report: a ledger the report also
     supplies its own denominator for is the seven-dimensions bug again.
+
+    NUL-delimited and exact (UNI-3950): the text listing was stripped as a whole and
+    line by line, which turned ` one.py` into `one.py`, and C-quoted non-ASCII names.
     """
     merge_base = run_git("merge-base", base, head, cwd=root)
-    return {p for p in run_git("diff", "--name-only", merge_base, head,
-                               cwd=root).splitlines() if p.strip()}
+    proc = subprocess.run(["git", "diff", "--name-only", "-z", merge_base, head],
+                          cwd=root, capture_output=True, check=False)
+    if proc.returncode:
+        raise RuntimeError(proc.stderr.decode("utf-8", "replace").strip() or "git command failed")
+    return set(_repo_paths().nul_paths(proc.stdout))
 
 
 def check_review_checklist(review: dict) -> None:
@@ -2490,7 +2505,8 @@ def check_review_coverage(review: dict, changed: set[str]) -> list[str]:
     coverage = review.get("coverage")
     if not isinstance(coverage, dict):
         raise ValueError("schema 2 review has no `coverage` object")
-    reviewed = [str(p) for p in (coverage.get("reviewed") or [])]
+    paths = _repo_paths()
+    reviewed = [paths.path_key(p) for p in (coverage.get("reviewed") or [])]
     skipped = coverage.get("not_reviewed") or []
     if not isinstance(skipped, list):
         raise ValueError("`coverage.not_reviewed` must be a list")
@@ -2499,14 +2515,15 @@ def check_review_coverage(review: dict, changed: set[str]) -> list[str]:
     for entry in skipped:
         if not isinstance(entry, dict):
             raise ValueError(f"not_reviewed entry is not an object: {entry!r}")
-        path = str(entry.get("path", "")).strip()
+        path = paths.path_key(entry.get("path", ""))
         if not path:
             raise ValueError("a not_reviewed entry has no path")
         if not str(entry.get("reason", "")).strip():
             raise ValueError(f"not_reviewed {path!r} carries no reason")
         skipped_paths.append(path)
 
-    reviewed_set = {p.strip() for p in reviewed if p.strip()}
+    # Exact keys (repo_paths): a name with stray whitespace is another path, not this one.
+    reviewed_set = {p for p in reviewed if p}
     if changed and not reviewed_set:
         # RA-7255: every changed file in `not_reviewed` is a report that read nothing. A
         # count of zero is the one ratio that needs no threshold: a lockfile-heavy diff
@@ -2696,6 +2713,19 @@ def clean_test_env() -> dict:
             if k not in GIT_REDIRECT_VARS and not k.startswith("GIT_CONFIG_")}
 
 
+# Variables that change WHAT an install installs. CI's install step carries none of them, so a
+# shell that exports one (NODE_ENV=production made `npm ci` skip every devDependency on the PC,
+# 14/12/2026, UNI-4000) would provision an environment the checks then fail against. Every
+# provisioning command takes this environment (the install, prisma generate, linked builds, and
+# the review copy's install in independent_review). --test commands keep the ambient one, as before.
+INSTALL_ENV_DROP = ("NODE_ENV",)
+
+
+def provision_env() -> dict:
+    """clean_test_env() minus the variables in INSTALL_ENV_DROP: the environment for provisioning."""
+    return {k: v for k, v in clean_test_env().items() if k not in INSTALL_ENV_DROP}
+
+
 def default_sigint() -> None:
     """preexec_fn: start the child with SIGINT at its default, as a GitHub runner does.
 
@@ -2724,17 +2754,36 @@ def sigint_kwargs() -> dict:
     return {"preexec_fn": default_sigint}
 
 
-def pipefail_argv(command: str) -> list[str] | None:
-    """The argv that runs one --test command with `pipefail`, or None where there is no bash.
+def _host_bash():
+    """scripts/host_bash.py, the one owner of how a bash command runs on Windows. Loaded by its
+    absolute sibling path under a private name, for the reason given in _stdin_bytes."""
+    path = Path(__file__).resolve().parent / "host_bash.py"
+    spec = importlib.util.spec_from_file_location("host_bash_for_gate", path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader
+    spec.loader.exec_module(module)
+    return module
+
+
+def pipefail_argv(command: str) -> list[str]:
+    """The argv that runs one --test command with `pipefail`.
 
     RA-7254: `shell=True` is `/bin/sh -c`, and a pipeline's exit status there is the LAST
     stage's, so `false | cat` passed and a receipt could bind an exit code 0 to a check that
     had failed. `bash -o pipefail` makes any failing stage fail the command. bash is named,
-    not assumed: a POSIX host without it refuses rather than quietly running the old way.
-    Windows keeps `shell=True` (cmd.exe has no pipefail; the estate's Windows hosts run
-    their checks through WSL, which is POSIX)."""
-    if os.name != "posix":
-        return None
+    not assumed: a host without it refuses rather than quietly running the old way.
+
+    UNI-4022: Windows used to keep `shell=True`, which is cmd.exe. It cannot read the POSIX
+    quoting of the command `--affected-tests` records, so no receipt could be issued there,
+    and with no pipefail it passed `false | cat`. It now runs the same bash line through Git
+    Bash, so a --test command means the same thing on every host."""
+    if os.name == "nt":
+        helper = _host_bash()
+        bash = helper.windows_bash()
+        if not bash:
+            raise ValueError("Git Bash is required to run a --test command on Windows (UNI-4022); "
+                             "none was found, so the command was not run. Install Git for Windows")
+        return [bash, "-o", "pipefail", "-c", helper.windows_command_word(command)]
     bash = shutil.which("bash") or ("/bin/bash" if os.access("/bin/bash", os.X_OK) else "")
     if not bash:
         raise ValueError("bash is required to run a --test command with pipefail (RA-7254); "
@@ -2791,15 +2840,12 @@ def run_tests(root: Path, tests: list[dict], heavy_lock: dict | None = None) -> 
         print(f"PR release gate: running {command}", flush=True)
         argv = pipefail_argv(command)
         if heavy_lock:
-            if not argv:
-                raise ValueError("a re-run under the heavy lock needs bash; none was found")
             argv = [*heavy_lock_prefix(str(heavy_lock["path"]), float(heavy_lock["timeout"])),
                     *argv]
         env = clean_test_env()
         if heavy_lock:
             env[_affected_module().HELD_ENV] = str(Path(str(heavy_lock["path"])).expanduser())
-        result = subprocess.run(argv if argv else command, cwd=root, shell=argv is None,
-                                env=env, **sigint_kwargs())
+        result = subprocess.run(argv, cwd=root, env=env, **sigint_kwargs())
         if heavy_lock and result.returncode == HEAVY_LOCK_BUSY_EXIT:
             raise ValueError(f"timed out waiting for the heavy lock {heavy_lock['path']}; "
                              f"no test ran: {command}")
@@ -3174,7 +3220,7 @@ def provision(root: Path) -> None:
     steps = provision_steps(root)
     for cwd, command in steps:
         print(f"PR release gate: provisioning `{command}` in {cwd}", flush=True)
-        result = subprocess.run(command, cwd=cwd, shell=True, env=clean_test_env(),
+        result = subprocess.run(command, cwd=cwd, shell=True, env=provision_env(),
                                 **sigint_kwargs())
         if result.returncode:
             raise ValueError(f"provisioning failed ({result.returncode}): `{command}` in {cwd}")
@@ -3565,7 +3611,7 @@ def advisory_mirror_failures(root: Path, data: dict) -> list[list[str]]:
             raise ValueError(f"{wf} on the base branch is not marked advisory")
         # The job itself must exist on the base branch with the same check names, so a PR
         # cannot move a blocking job into a marked workflow or rename one to escape the policy.
-        base_wf, head_wf = yaml.safe_load(base_text), yaml.safe_load((root / path).read_text())
+        base_wf, head_wf = yaml.safe_load(base_text), yaml.safe_load((root / path).read_text(encoding="utf-8"))
         base_names = job_check_names(base_wf if isinstance(base_wf, dict) else {}, job_id)
         head_names = job_check_names(head_wf if isinstance(head_wf, dict) else {}, job_id)
         if base_names != head_names:
@@ -3879,7 +3925,7 @@ def check_mirror_result(mirror: dict, head: str) -> None:
         raise ValueError("receipt has no ci-mirror PASS (every GitHub PR check run locally); re-issue it")
     if hashlib.sha256(path.read_bytes()).hexdigest() != mirror.get("report_sha256"):
         raise ValueError("ci-mirror report changed after the receipt was issued")
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8"))
     if data.get("head_sha") == head and data.get("verdict") == "FAIL" and mirror.get("verdict") == ADVISORY_PASS:
         # GitHub's policy, the base branch's marker and the workflow's jobs were judged at issue
         # time under ADVISORY_RULE. Here the report is judged again by the same owner, and the
@@ -3902,7 +3948,10 @@ def remote_checks_problems(command: str, cwd: str) -> list[str]:
     proc = subprocess.run(args, cwd=cwd, capture_output=True, text=True)
     if proc.returncode != 0:
         return [f"could not read the PR's GitHub checks: {proc.stderr.strip()[:200]}"]
-    data = json.loads(proc.stdout)
+    try:
+        data = _merge_ready_module().strict_json(proc.stdout)
+    except ValueError:
+        return ["GitHub's answer for the PR's checks is not single-meaning JSON; refusing"]
     local_head = run_git("rev-parse", "HEAD", cwd=Path(cwd))
     problems = [] if data.get("headRefOid") == local_head else [
         f"PR head {str(data.get('headRefOid', ''))[:12]} is not local HEAD {local_head[:12]}"]
@@ -3921,7 +3970,7 @@ def _gh_api(path: str, cwd: str) -> object:
     proc = subprocess.run(["gh", "api", path], cwd=cwd, capture_output=True, text=True)
     if proc.returncode != 0:
         raise ValueError(f"could not read GitHub ({path}): {proc.stderr.strip()[:200]}")
-    return json.loads(proc.stdout)
+    return _merge_ready_module().strict_json(proc.stdout)
 
 
 DISPATCH_DECLARATION = Path(".github") / "pr-release-gate-dispatch"
@@ -4083,7 +4132,7 @@ def start_full_suite(root: Path, repo: str, branch: str, head: str, base: str, r
     for name in to_start:
         _dispatch_workflow(repo, name, branch, root)
         memory.mkdir(parents=True, exist_ok=True)
-        marks[name].write_text(datetime.now(timezone.utc).isoformat() + "\n")
+        marks[name].write_text(datetime.now(timezone.utc).isoformat() + "\n", encoding="utf-8")
         print(f"PR release gate: started {name} on {branch} ({head[:12]}) so GitHub runs the "
               "declared full suite on this head", flush=True)
     deadline = _clock() + max(0.0, wait)
@@ -4129,23 +4178,24 @@ def _merge_ready_module():
     return module
 
 
-def without_superseded_runs(runs: list, workflows) -> list:
+def without_superseded_runs(runs: list, workflows, head: str) -> list:
     """Drop the finished non-green check runs a later-triggered green run of the same check and
     workflow replaced, on this head. The rule is pr_merge_ready.superseded (the one owner, also
-    used by ci_wait); this only attaches the workflow facts it needs, the way read_checks does.
+    used by ci_wait); the workflow facts come from pr_merge_ready.workflow_of, the one join
+    owner, so a suite that two workflow runs carry joins nothing here either.
 
     Why: 28/11/2026. A duplicate dispatch left a cancelled run beside its green replacement.
     GitHub and pr_merge_ready read the head as green; this gate judged every run and refused,
     so the two tools disagreed about one commit. An unreadable workflow list attaches nothing,
     and a run with no known workflow is never superseded: unknown keeps the refusal."""
-    listed = workflows.get("workflow_runs") if isinstance(workflows, dict) else None
-    by_suite = {}
-    for w in listed if isinstance(listed, list) else []:
-        if isinstance(w, dict) and {"check_suite_id", "workflow_id", "created_at"} <= w.keys():
-            by_suite[w["check_suite_id"]] = {"id": w["workflow_id"], "created_at": w["created_at"]}
-    annotated = [dict(r, workflow=by_suite.get((r.get("check_suite") or {}).get("id")))
-                 for r in runs]
     module = _merge_ready_module()
+    try:  # only valid check runs and a complete, valid workflow page join anything; otherwise every run is judged as it is
+        module.checked_check_runs(runs, head)  # one check-run id described twice has no single reading
+        listed = module.checked_workflow_runs(module.page(workflows, "workflow_runs", head), head)
+    except module.UNREADABLE:
+        return list(runs)  # nothing is superseded: every run is judged as it is
+    owners = module.suite_owners(listed)
+    annotated = [dict(r, workflow=module.workflow_of(r, owners)) for r in runs]
     return [original for original, run in zip(runs, annotated)
             if not (run.get("status") == "completed"
                     and str(run.get("conclusion") or "").lower() not in module.GREEN
@@ -4229,7 +4279,7 @@ def head_github_problems(head: str, cwd: str, api=_gh_api) -> list[str]:
         workflows = api(f"repos/{{owner}}/{{repo}}/actions/runs?head_sha={head}&per_page=100", cwd)
     except Exception:  # noqa: BLE001 - unread workflows supersede nothing; every run is judged
         workflows = None
-    runs = without_superseded_runs(runs, workflows)
+    runs = without_superseded_runs(runs, workflows, head)
     # The diagnosis: at most two entries whatever the repository declares, and always first,
     # because the callers print only the first eight problems.
     diagnosis, problems = [], []
@@ -4490,7 +4540,7 @@ def issue_after_preflight(args: argparse.Namespace, found: dict) -> int:
                                  "timeout": float(getattr(args, "lock_timeout", 14400.0))}
     receipt["signature"] = sign(receipt)
     target = receipt_path(root)
-    target.write_text(json.dumps(receipt, indent=2) + "\n")
+    target.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     target.chmod(0o600)
     # No receipt without a ledger line: a receipt that is pushable but absent from the
     # history is the silent gap the ledger exists to close (RA-7876). So ANY failure after
@@ -4661,7 +4711,7 @@ def verify_receipt(root: Path | None = None, rerun_tests: bool = True,
     target = receipt_path(root)
     if not target.exists():
         raise ValueError("missing exact-SHA PR release receipt")
-    receipt = json.loads(target.read_text())
+    receipt = json.loads(target.read_text(encoding="utf-8"))
     signature = receipt.pop("signature", "")
     if not signature or not hmac.compare_digest(signature, sign(receipt)):
         raise ValueError("receipt signature is missing or invalid")
@@ -4716,7 +4766,7 @@ def announce_pass(head: str, receipt: dict) -> None:
 
 def log_human_override(command: str) -> None:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
-    with (STATE_DIR / "overrides.jsonl").open("a") as handle:
+    with (STATE_DIR / "overrides.jsonl").open("a", encoding="utf-8") as handle:
         handle.write(json.dumps({
             "at": datetime.now(timezone.utc).isoformat(), "cwd": os.getcwd(),
             "command_sha256": hashlib.sha256(command.encode()).hexdigest(),
@@ -5528,7 +5578,7 @@ def write_receipt(root: Path, receipt: dict) -> Path:
     receipt["signature"] = sign(receipt)
     target = receipt_path(root)
     temp = target.with_name(target.name + ".tmp")
-    temp.write_text(json.dumps(receipt, indent=2) + "\n")
+    temp.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     temp.chmod(0o600)
     os.replace(temp, target)
     return target
@@ -5676,7 +5726,7 @@ def take_main_refuse_receipted(root: Path, head: str) -> None:
     if not path.exists():
         return
     try:
-        named = json.loads(path.read_text())["head_sha"]
+        named = json.loads(path.read_text(encoding="utf-8"))["head_sha"]
         if not isinstance(named, str) or not SHA40.fullmatch(named):
             raise ValueError(f"its head_sha names no commit: {named!r:.60}")
     except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -5926,14 +5976,14 @@ def _publication_api(path: str, root: Path) -> object:
         # required checks, from an inaccessible repository. A generic 404/403 is not
         # evidence that no required checks exist.
         if path.endswith("/protection/required_status_checks"):
-            try:
-                body = json.loads(cp.stdout)
+            try:  # one meaning only: a repeated "message" key must not choose "not protected"
+                body = _merge_ready_module().strict_json(cp.stdout)
             except (ValueError, TypeError):
                 body = {}
             if body.get("message") in ("Branch not protected", "Required status checks not enabled"):
                 return {"contexts": [], "checks": []}
         raise ValueError(f"could not read publication prerequisite {path}: {cp.stderr.strip()[:200]}")
-    return json.loads(cp.stdout)
+    return _merge_ready_module().strict_json(cp.stdout)
 
 
 def publication_identity(root: Path) -> tuple[str, str, str, str, str]:
@@ -6038,7 +6088,7 @@ def publication_checks(root: Path, repo: str, head: str) -> tuple[list[dict], li
         workflows = _publication_api(f"repos/{repo}/actions/runs?head_sha={head}&per_page=100", root)
     except Exception:  # noqa: BLE001 - unread workflows supersede nothing; every run is judged
         workflows = None
-    return without_superseded_runs(runs, workflows), statuses
+    return without_superseded_runs(runs, workflows, head), statuses
 
 
 class MissingRequiredCheck(ValueError):

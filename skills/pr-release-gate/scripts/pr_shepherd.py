@@ -211,11 +211,11 @@ def main():
 
     STATE.mkdir(parents=True, exist_ok=True)
     asked_file = STATE / f"{a.repo.replace('/', '__')}-rebase-asked.json"
-    asked = json.loads(asked_file.read_text()) if asked_file.is_file() else {}
+    asked = json.loads(asked_file.read_text(encoding="utf-8")) if asked_file.is_file() else {}
     cards_file = STATE / f"{a.repo.replace('/', '__')}-receipt-cards.json"
-    carded = json.loads(cards_file.read_text()) if cards_file.is_file() else {}
+    carded = json.loads(cards_file.read_text(encoding="utf-8")) if cards_file.is_file() else {}
     merge_file = STATE / f"{a.repo.replace('/', '__')}-merge-cards.json"
-    merge_cards = json.loads(merge_file.read_text()) if merge_file.is_file() else {}
+    merge_cards = json.loads(merge_file.read_text(encoding="utf-8")) if merge_file.is_file() else {}
 
     def save_merge_cards():
         state_write.write_atomic(merge_file, json.dumps(merge_cards, indent=1).encode())
@@ -338,9 +338,9 @@ def main():
             if held:
                 carded.pop(n)
 
-    asked_file.write_text(json.dumps(asked, indent=1))
+    asked_file.write_text(json.dumps(asked, indent=1), encoding="utf-8")
     if not a.dry_run:
-        cards_file.write_text(json.dumps(carded, indent=1))
+        cards_file.write_text(json.dumps(carded, indent=1), encoding="utf-8")
     for n, h, t, need, action in rows:
         print(f"#{n} {h} {t}\n    -> {need}" + (f"\n    done: {action}" if action else ""))
     if unreadable:

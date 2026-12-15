@@ -19,7 +19,7 @@ metadata:
 
 ## Steps
 
-1. **Identify the recording.** If the user didn't name one, hand off to `plaud-find` or `plaud-browse`.
+1. **Identify the recording.** If the user didn't name one, hand off to `plaud-find` for search or browsing.
 2. **Fetch source content.**
    - `get_note` first — usually enough for summaries and action items.
    - `get_transcript` only if the artifact needs verbatim quotes (e.g., legal memo) or speaker attribution (e.g., SOAP).

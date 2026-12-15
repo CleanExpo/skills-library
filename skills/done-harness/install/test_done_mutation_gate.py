@@ -44,6 +44,8 @@ def preflight_rc(tool, tool_input, cwd):
 
 def darwin_temp():
     """The per-user temp dir the runner uses; None off macOS."""
+    if sys.platform != "darwin":  # getconf is not on every PATH off macOS
+        return None
     p = subprocess.run(["getconf", "DARWIN_USER_TEMP_DIR"], capture_output=True, text=True)
     return os.path.realpath(p.stdout.strip()) if p.returncode == 0 and p.stdout.strip() else None
 

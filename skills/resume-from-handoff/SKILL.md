@@ -137,7 +137,9 @@ Parse the handoff and extract:
 - Scope (outcome, spec path, Done work id, criteria and results, next stage and owner; absent in
   older handoffs). Read the spec it names. When this branch has no locked contract, Phase 4
   starts by opening one that carries these criteria forward: their old results are leads, never
-  proof. A Phase 2 check the Done gate refuses is `NOT CHECKED` until then; run it first.
+  proof. When it has a planning lock (`donectl status` shows `contract_kind` `spec`) and the next
+  stage is the build, Phase 4 starts with `donectl revise` instead, carrying the same criteria. A
+  Phase 2 check the Done gate refuses is `NOT CHECKED` until then; run it first.
 
 If the input is not a recognisable handoff, say so and stop.
 

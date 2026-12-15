@@ -245,7 +245,8 @@ class B2Controls(unittest.TestCase):
         argv = ["independent_review.py", "--brief", str(brief), "--repo", str(repo),
                 "--base", base, "--head", head, "--out", str(self.root / "result.json"),
                 "--lane", "claude", "--b2-evidence", str(self.root / "manifest.json"),
-                "--implementation-agent", "codex", "--skip-discovery", "synthetic routing fixture"]
+                "--implementation-agent", "codex", "--skip-discovery", "synthetic routing fixture",
+                "--skip-tests", "test fixture: the test step has its own suite (test_review_tests_first)"]
         fallback = Mock(side_effect=AssertionError("automatic fallback was called"))
         with patch.object(sys, "argv", argv), patch.object(legacy, "SCOPE_PATHS", []), \
              patch.object(legacy, "LANES", [("codex", fallback)]), \

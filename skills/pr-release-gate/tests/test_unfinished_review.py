@@ -98,7 +98,8 @@ class StaleReportTests(unittest.TestCase):
         runner.LANES = [("codex", lane)]
         sys.argv = ["independent_review.py", "--brief", str(brief), "--base", sha,
                     "--head", sha, "--repo", str(root), "--out", str(out),
-                    "--skip-discovery", "test fixture: leftover-report rule under test"]
+                    "--skip-discovery", "test fixture: leftover-report rule under test",
+                    "--skip-tests", "test fixture: the test step has its own suite (test_review_tests_first)"]
         try:
             rc = runner.main()
         finally:

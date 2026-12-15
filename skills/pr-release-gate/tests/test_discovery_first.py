@@ -118,7 +118,8 @@ class VerdictNeedsDiscoveryTests(_RepoCase):
             return True, "stub report"
 
         argv = ["independent_review.py", "--brief", str(self.brief), "--repo", str(self.repo),
-                "--base", self.base, "--head", self.head, "--out", str(self.out), *extra]
+                "--base", self.base, "--head", self.head, "--out", str(self.out),
+                "--skip-tests", "test fixture: the test step has its own suite (test_review_tests_first)", *extra]
         buf = io.StringIO()
         with patch.object(sys, "argv", argv), patch.object(runner, "SCOPE_PATHS", []), \
                 patch.object(runner, "LANES", [("stub", lane)]), \
@@ -831,7 +832,8 @@ class SweepTests(_RepoCase):
 
     def run_sweep(self, reports, mark="discover"):
         argv = ["--brief", str(self.brief), "--base", self.base, "--head", self.head,
-                "--repo", str(self.repo), "--out-dir", str(self.out_dir), "--timeout", "7"]
+                "--repo", str(self.repo), "--out-dir", str(self.out_dir), "--timeout", "7",
+                "--skip-tests", "test fixture: the test step has its own suite (test_review_tests_first)"]
         buf = io.StringIO()
         with patch.object(sweep, "_launch", self.fake_launch(reports, mark)), \
                 contextlib.redirect_stdout(buf):

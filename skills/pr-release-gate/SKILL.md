@@ -77,8 +77,9 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    GitHub's checks on the head are red or pending.
 
 4. **Independent review, discovery first** ([how](references/discovery-first.md)): lanes sweep
-   in parallel, fix all, ONE verdict round. Lint and type-check pass first
-   (`--static-check`) or no lane runs. Fresh context, never the implementing agent or
+   in parallel, fix all, ONE verdict round. Lint, type-check (`--static-check`) and the
+   tests the change can affect (`--heavy-lock`, the same strings `issue --affected-tests`
+   takes, or a recorded `--skip-tests`) pass first or no lane runs. Fresh context, never the implementing agent or
    its subagents. **Subscription accounts only, never API keys** (founder,
    26/10/2026: "We are using Accounts not API calls"). Pick in this order:
 

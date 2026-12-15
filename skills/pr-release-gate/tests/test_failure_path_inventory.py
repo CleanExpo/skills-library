@@ -132,7 +132,8 @@ class SweepChecksBriefFirstTests(unittest.TestCase):
         with self.ctx.redirect_stdout(buf):
             code = self.ds.main(["--brief", str(brief), "--base", "HEAD~1", "--head", "HEAD",
                                  "--repo", str(self.repo), "--out-dir", str(self.d / "out"),
-                                 "--lane", self.ds.ir.LANES[0][0]])
+                                 "--lane", self.ds.ir.LANES[0][0],
+                                 "--skip-tests", "test fixture: the test step has its own suite (test_review_tests_first)"])
         return code, buf.getvalue()
 
     def test_bad_brief_exits_3_with_the_fix_and_starts_no_lane(self):

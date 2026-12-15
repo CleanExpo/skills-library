@@ -3,6 +3,7 @@
 ## Contents
 - [The method](#the-method)
 - [Static precheck: lint and type-check before any lane (UNI-3540)](#static-precheck-lint-and-type-check-before-any-lane-uni-3540)
+- [Test precheck: the affected tests before any lane (UNI-4023)](#test-precheck-the-affected-tests-before-any-lane-uni-4023)
 - [Discover reports are never release evidence](#discover-reports-are-never-release-evidence)
 
 ## The method
@@ -27,7 +28,8 @@ surfaced the next instance of the same defect class. The default is now:
 
    ```bash
    python3 ~/.claude/skills/pr-release-gate/scripts/discovery_sweep.py \
-     --brief <brief.md> --base <sha> --head <sha> --repo <worktree> --out-dir <dir>
+     --brief <brief.md> --base <sha> --head <sha> --repo <worktree> --out-dir <dir> \
+     --heavy-lock <the repo's heavy-lock file>
    ```
 
    Every routed lane (OpenRouter once per model in `usage_policy.allowed_models`) runs
@@ -97,7 +99,7 @@ On 23/11/2026 the CARSI GP-759 builder spent three Codex rounds on commits that 
 refused in seconds because `npm run lint` failed. Now both `discovery_sweep.py` (once, on
 the candidate) and `independent_review.py` (both modes) run the repository's lint and
 type-check through `issue`'s own provision + run path before any lane, and exit 3 naming
-the failing command. No test suite runs at this step.
+the failing command. The affected tests run in the same step, after these (next section).
 
 - **Which commands.** `--static-check '<cmd>'` (repeatable): the same strings you will give
   `issue --test`. Without it, the `type-check` (or `typecheck`) and `lint` scripts the root
@@ -110,6 +112,32 @@ the failing command. No test suite runs at this step.
   files on disk.
 - `--skip-static-check "<reason>"` runs nothing and writes the reason into the report as
   `"static_precheck": {"skipped": ...}`; the sweep passes it to each lane with its own result.
+
+## Test precheck: the affected tests before any lane (UNI-4023)
+
+On 14/12/2026 Unite-Group PR 1485 spent a whole Codex verdict round (round 4, FAIL) on a
+head whose own `legal-parity.test.tsx` was already red; a one-second test run would have
+shown the same finding. Both runners now also run the tests the change can affect, in the
+same step and the same provisioned worktree, after lint and type-check, and exit 3 with no
+lane launched when one fails.
+
+- **The command is `issue`'s.** It is built by `pr_release_gate.affected_tests_command`, the
+  function `issue --affected-tests` uses: `affected_tests.py run --base B --head H
+  --heavy-lock L ...` ([affected-tests.md](affected-tests.md)). So the review start and the
+  receipt select the same tests, and a full-suite fallback holds the same heavy lock.
+- **Options, the same strings `issue` takes:** `--heavy-lock <file>` (required unless
+  skipped), `--full-command '<cmd>'`, `--lock-timeout <s>`. Without `--heavy-lock` or
+  `--skip-tests` the runner refuses with exit 3 and names both flags.
+- `--skip-tests "<reason>"` runs no test and writes `"test_precheck": {"skipped": ...}`
+  into the report. It cannot be combined with `--heavy-lock` or `--full-command`.
+- The report carries `"test_precheck": {"command", "mode", "reason", "files", "head_sha"}`.
+- `discovery_sweep.py` runs it once on the candidate and passes each lane
+  `--skip-tests "discovery_sweep tested once at <head>: <command>"`.
+- `bot_receipt.py`: the general lane passes its heavy lock to the sweep and the verdict
+  round; the pin-only lane records a skip (its `issue` binds only check-diff).
+- Named cost: the affected tests now run at the sweep, at the verdict round and again in
+  `issue`. In a repo whose full suite GitHub proves that is the affected set only; in a repo
+  with no declared full-suite check it is the full suite under the heavy lock each time.
 
 ## Discover reports are never release evidence
 

@@ -72,8 +72,11 @@ load `skills/pr-release-gate/SKILL.md` and satisfy it. In outline:
    The runner tries every credentialled lane and stops at the first valid SHA-bound report:
    ```bash
    python3 skills/pr-release-gate/scripts/independent_review.py \
-     --brief <brief> --base <FULL sha> --head <FULL sha> --repo <path> --out <report.json>
+     --brief <brief> --base <FULL sha> --head <FULL sha> --repo <path> --out <report.json> \
+     --heavy-lock <the repo's heavy-lock file>
    ```
+   It runs lint, type-check and the tests the change can affect before any lane, and refuses
+   if one fails; `--skip-tests "<reason>"` records a skip instead of `--heavy-lock`.
    **Pass full 40-character SHAs.** The report is validated by exact string compare, so a
    short `--head` rejects a valid report — and the rejection used to be reported as a
    vendor outage.

@@ -40,6 +40,8 @@ import uuid
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "hooks", "lib"))
 import hook_entry  # noqa: E402  the one home rule (UNI-3643)
+sys.path.insert(1, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "pr-release-gate", "scripts"))
+import clean_env  # noqa: E402  the one owner of a child's minimal environment (UNI-3754)
 
 MARKER = "skill-usage-telemetry"
 EVENTS = ("PostToolUse", "PostToolUseFailure", "SessionStart")
@@ -202,8 +204,12 @@ def print_hook_diff(before, after):
 def run_hook(hook, event, session_id):
     payload = json.dumps({"hook_event_name": event, "session_id": session_id, "cwd": home()})
     node = shutil.which("node") or "node"
+    # An allow-listed env, never just HOME and PATH: on Windows Node aborts at start-up
+    # without SYSTEMROOT (exit 134, "Assertion failed: ncrypto::CSPRNG"), so every probe
+    # failed and the installer refused on the PC (20 tests red, 15/12/2026).
+    env = {**clean_env.minimal_env(os.environ), "HOME": home()}
     r = subprocess.run([node, hook], input=payload, text=True, capture_output=True, timeout=PROBE_LIMIT_S,
-                       env={"HOME": home(), "PATH": os.environ.get("PATH", "")})
+                       env=env)
     return r.returncode == 0
 
 

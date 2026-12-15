@@ -42,6 +42,14 @@ GUARDED = (
 
 # Search roots. Depth-limited so this stays fast on a large home directory.
 ROOTS = [Path.home(), Path.home() / "Developer"]
+
+# The repair is issued relative to a pinned directory descriptor (dir_fd), so a swapped
+# ancestor cannot move it off the scan surface. Windows has no dir_fd and no O_DIRECTORY:
+# there the repair cannot be confined, so it is refused with a note and nothing is written.
+# Before this check the script crashed on Windows (AttributeError: O_DIRECTORY).
+CONFINED_IO = (hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NOFOLLOW")
+               and os.open in os.supports_dir_fd and os.rename in os.supports_dir_fd
+               and os.unlink in os.supports_dir_fd)
 MAX_DEPTH = 3
 
 
@@ -215,6 +223,11 @@ def repair(path):
     # scans; writing beyond it is not a repair, it is an unannounced edit.
     if not _within_scan_roots(target):
         print(f"note: {path} resolves outside the scan roots ({target}); left untouched")
+        return 0
+
+    if not CONFINED_IO:
+        print(f"note: {target} was not checked or repaired: this platform cannot pin a "
+              f"directory (no dir_fd); left untouched. The guarded form is: {GUARDED}")
         return 0
 
     # Pin the parent DIRECTORY, not its name. Everything below is issued relative to

@@ -59,7 +59,6 @@ from __future__ import annotations
 
 import argparse
 import difflib
-import fcntl
 import json
 import os
 import re
@@ -73,11 +72,13 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 import board_outbox  # noqa: E402
+sys.path.append(str(SCRIPTS.parents[2] / "hooks" / "lib"))
+import file_lock  # noqa: E402  the one cross-platform lock
 
 GATE = SCRIPTS / "pr_release_gate.py"
 REVIEW = SCRIPTS / "independent_review.py"
 DISCOVERY = SCRIPTS / "discovery_sweep.py"
-STATE = Path.home() / ".local/state/pr-shepherd/bot-receipt"
+STATE = board_outbox.state_dir() / "bot-receipt"  # board_outbox owns the state folder rule
 CARD_OWNER = "MacBook lead"  # the board's label for who runs the gate by hand
 # Where the disposable review worktrees go. BOT_RECEIPT_WORKTREES wins; else the MacBook's
 # documented external-SSD root (also scanned by receipt_autopublish) when it is writable;
@@ -697,8 +698,10 @@ def attempt(repo: str, local: str, number: int, head: str, branch: str, title: s
         return "done-before", done
     lock = open(STATE / "lock", "w", encoding="utf-8")
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        held = file_lock.try_lock(lock)
     except OSError:
+        held = False
+    if not held:
         return "skipped", "another bot lane run holds the lock"
     try:
         # Read the stored row again now the lock is held: a run that finished while this
@@ -773,7 +776,7 @@ def attempt(repo: str, local: str, number: int, head: str, branch: str, title: s
             status, text = "done", f"Bot lane published the receipt on head {head[:12]}."
         return result, f"{reason}; {record(key, head, result, reason, repo, number, status, text, cap_version)}"
     finally:
-        fcntl.flock(lock, fcntl.LOCK_UN)
+        file_lock.unlock(lock)
         lock.close()
 
 

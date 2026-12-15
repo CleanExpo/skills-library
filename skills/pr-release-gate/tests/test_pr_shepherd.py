@@ -33,6 +33,10 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
 WRAPPER = SCRIPTS / "pr_shepherd_all.sh"
+sys.path.insert(0, str(ROOT.parents[1] / "hooks" / "lib"))
+import file_mode  # noqa: E402  what a chmod reads back as on this OS
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import gate_layout  # noqa: E402  copies scripts with hooks/lib beside them
 
 
 def load(name):
@@ -300,7 +304,7 @@ class OutboxTest(HomeCase):
     def test_outbox_file_is_private(self):
         with mock.patch.object(self.ob, "_push", return_value=(False, "down")):
             self.ob.send_ok(self.card())
-        self.assertEqual(stat.S_IMODE(os.stat(self.ob.outbox_path()).st_mode), 0o600)
+        self.assertEqual(file_mode.of(self.ob.outbox_path()), file_mode.effective(0o600))
 
     def test_outbox_bot_receipt_cards_go_through_the_outbox(self):
         bot = load("bot_receipt")
@@ -880,11 +884,13 @@ class MergeReadyCardTest(ShepherdCase):
 FAKE_SHEPHERD_OK = "import sys\nprint('main ok')\nsys.exit(0)\n"
 
 
+@unittest.skipIf(os.name == "nt", "pr_shepherd_all.sh is the macOS launch agent's bash wrapper, and "
+                 "these tests need /bin/bash and POSIX folder permissions; NOT run on Windows "
+                 "(covered on macOS CI)")
 class WrapperTest(HomeCase):
     def setUp(self):
         super().setUp()
-        self.scripts = self.home / "scripts"
-        shutil.copytree(SCRIPTS, self.scripts, ignore=shutil.ignore_patterns("__pycache__", "*.bak*"))
+        self.scripts = gate_layout.copy_gate_scripts(self.home)
 
     def run_wrapper(self, repos="CleanExpo/A:/nowhere CleanExpo/B:/nowhere", extra=None):
         self.tmp = self.home / "tmp"

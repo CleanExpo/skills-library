@@ -48,10 +48,40 @@ def _stub_claude(tmp: Path, body: str) -> dict:
     return dict(os.environ, PATH=f"{binn}{os.pathsep}{os.environ['PATH']}")
 
 
+# Windows starts a program only from a file with an executable ending (claude.exe), so the
+# extensionless stub above is invisible there and the REAL claude on PATH answered instead:
+# a live model call per test, timing out at 5 s (6 of 13 failed on the PC, 15/12/2026).
+# On Windows the reviewer therefore runs inside this boot, which hands any `claude` call to
+# the stub found on the test's PATH, run by this Python. With no stub on PATH it raises
+# FileNotFoundError, exactly as a missing binary does: it can never reach a real claude.
+# macOS and Linux run reviewer.py directly, so the stub is exec'd as a real program there.
+WINDOWS_BOOT = """
+import os, runpy, subprocess, sys
+real_run = subprocess.run
+def stub_run(args, *a, **kw):
+    if args and args[0] == "claude":
+        for d in kw.get("env", os.environ)["PATH"].split(os.pathsep):
+            stub = os.path.join(d, "claude")
+            if d and os.path.isfile(stub):
+                return real_run([sys.executable, stub, *args[1:]], *a, **kw)
+        raise FileNotFoundError(2, "no claude stub on PATH", "claude")
+    return real_run(args, *a, **kw)
+subprocess.run = stub_run
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+
+def _reviewer_cmd() -> list[str]:
+    if os.name == "nt":
+        return [sys.executable, "-c", WINDOWS_BOOT, str(REVIEWER)]
+    return [sys.executable, str(REVIEWER)]
+
+
 def _run(env: dict, draft: str = "a draft long enough to be reviewed", role: str = "qa-lead",
          timeout: str = "5") -> dict:
     r = subprocess.run(
-        [sys.executable, str(REVIEWER), "--role", role, "--timeout", timeout],
+        [*_reviewer_cmd(), "--role", role, "--timeout", timeout],
         input=draft, capture_output=True, text=True, env=env, timeout=HANG,
     )
     assert r.stdout.strip(), f"reviewer emitted nothing. stderr={r.stderr[:300]}"
@@ -140,7 +170,7 @@ def t6_unknown_role(tmp: Path) -> None:
     """An unrecognised role -> NO (argparse rejects it before review())."""
     env = _stub_claude(tmp, "print('irrelevant')")
     r = subprocess.run(
-        [sys.executable, str(REVIEWER), "--role", "not-a-role"],
+        [*_reviewer_cmd(), "--role", "not-a-role"],
         input="draft", capture_output=True, text=True, env=env, timeout=HANG,
     )
     assert r.returncode != 0, "T6: unknown role was accepted — reviewer would run an empty prompt"

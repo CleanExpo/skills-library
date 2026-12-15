@@ -27,6 +27,7 @@ SCRIPTS = TESTS.parent / "scripts"
 JOBS_LOCK = TESTS.parents[1] / "guardian" / "scripts" / "jobs_lock.py"
 sys.path.insert(0, str(TESTS))
 import strict_main  # noqa: E402
+import gate_layout  # noqa: E402  copies scripts with hooks/lib beside them
 
 # 2026-01-02T03:04:05Z, planted on the PAUSE file so the logged time cannot be "now".
 PAUSED_AT = 1767323045
@@ -50,8 +51,7 @@ class HomeCase(unittest.TestCase):
 class PauseTest(HomeCase):
     def setUp(self):
         super().setUp()
-        self.scripts = self.home / "scripts"
-        shutil.copytree(SCRIPTS, self.scripts, ignore=shutil.ignore_patterns("__pycache__", "*.bak*"))
+        self.scripts = gate_layout.copy_gate_scripts(self.home)
         # Stands in for the shepherd, which also holds the inline bot lane: it leaves a
         # marker per repo it was started for.
         (self.scripts / "pr_shepherd.py").write_text(MARKER_SHEPHERD)

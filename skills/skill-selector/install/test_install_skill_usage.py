@@ -19,6 +19,9 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "..", "hooks", "lib"))
 from hook_entry import home_env  # noqa: E402
+import file_mode  # noqa: E402  what a chmod reads back as on this OS
+sys.path.insert(1, os.path.join(HERE, "..", "..", "pr-release-gate", "scripts"))
+import clean_env  # noqa: E402  the one owner of a child's minimal environment
 INSTALLER =os.path.join(HERE, "install_skill_usage.py")
 HOOK_SRC = os.path.normpath(os.path.join(HERE, "..", "hooks", "skill_usage.mjs"))
 ENV_CANARY = "CANARY_env_value_z9"
@@ -26,6 +29,12 @@ ENV_CANARY = "CANARY_env_value_z9"
 # remains, a harness limit above the installer's own 90 s one: only a stuck process reaches it.
 HANG = 300  # seconds
 THIRD_PARTY = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo third-party"}]}
+# These tests replace `claude` or `node` with a /bin/sh script that the installer starts
+# directly. Windows starts only real executables (WinError 193 for a script), and a
+# never-ending stub behind a .cmd wrapper would outlive the installer's kill and hang it.
+# So on Windows they do not run: reported as SKIPPED, which is not a pass. macOS CI runs them.
+POSIX_STUBS = unittest.skipIf(os.name == "nt", "needs a /bin/sh stub the OS can start directly; "
+                              "Windows cannot, so this was NOT run here (covered on macOS CI)")
 
 
 def load():
@@ -57,7 +66,9 @@ class Fixture(unittest.TestCase):
         shutil.rmtree(self.home, ignore_errors=True)
 
     def run_cli(self, *args, env_extra=None, timeout=HANG):
-        env = {**home_env(self.home), "PATH": os.environ.get("PATH", "")}
+        # The same allow-list the installer gives Node: HOME and PATH alone start no process on
+        # Windows, which needs SYSTEMROOT and its friends.
+        env = {**clean_env.minimal_env(os.environ), **home_env(self.home)}
         env.update(env_extra or {})
         return subprocess.run([sys.executable, INSTALLER, *args], capture_output=True, text=True, env=env,
                               timeout=timeout)
@@ -91,7 +102,7 @@ class TestInstaller(Fixture):
                          {k: v for k, v in before.items() if k != "hooks"})
         self.assertNotIn("PostToolUseFailure", final["hooks"])
         self.assertNotIn("SessionStart", final["hooks"])
-        self.assertEqual(stat.S_IMODE(os.stat(self.settings).st_mode), 0o600)
+        self.assertEqual(file_mode.of(self.settings), file_mode.effective(0o600))
 
     def test_apply_twice_is_one_entry_per_event(self):
         self.assertEqual(self.run_cli("--apply").returncode, 0)
@@ -165,6 +176,7 @@ class TestInstaller(Fixture):
         os.chmod(p, 0o755)
         return p
 
+    @POSIX_STUBS
     def test_default_check_makes_no_model_call(self):
         flag = os.path.join(self.home, "model-called")
         stub = self.stub(f'touch "{flag}"; echo "{{}}"')
@@ -177,6 +189,7 @@ class TestInstaller(Fixture):
         r = self.run_cli("--check", "--live", env_extra={"SKILL_USAGE_CLAUDE": stub})
         self.assertTrue(os.path.exists(flag), "positive control: --live does call the model")
 
+    @POSIX_STUBS
     def test_live_check_times_out_with_exit_2(self):
         self.run_cli("--apply")
         # The stub never ends by itself, so an installer that came back at all was stopped by its
@@ -320,7 +333,10 @@ class TestRed(Fixture):
         suffix = _re.compile(r'^"[^"]+" "[^"]*' + _re.escape(os.sep + self.mod.HOOK_REL) + r'" # '
                              + _re.escape(self.mod.MARKER) + r"$")
         self.mod.owns = lambda h: isinstance(h, dict) and bool(suffix.match(str(h.get("command", ""))))
-        cmd = '"/usr/bin/node" "/tmp/foreign/skills/skill-selector/hooks/skill_usage.mjs" # skill-usage-telemetry'
+        # The foreign path is written with this OS's separator, as the suffix rule expects, so the
+        # mutant really does match it on Windows too (a "/" path never matched there).
+        foreign_hook = os.sep.join(["", "tmp", "foreign", self.mod.HOOK_REL])
+        cmd = f'"/usr/bin/node" "{foreign_hook}" # {self.mod.MARKER}'
         foreign = {"matcher": "Skill", "hooks": [{"type": "command", "command": cmd}]}
         d = self.data()
         d["hooks"]["PostToolUse"].append(foreign)
@@ -351,6 +367,7 @@ class TestRed(Fixture):
         self.assertNotIn(THIRD_PARTY, (self.data().get("hooks") or {}).get("PostToolUse", []))
 
 
+@POSIX_STUBS
 class TestSlowProbe(Fixture):
     """UNI-3769: a probe that does not finish ends in a clear refusal or failure, never a traceback.
 

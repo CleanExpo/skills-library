@@ -69,8 +69,9 @@ run. If you abandon the resume early, release the claim (see session-handoff). I
 with `--session <id>`, pass the same `--session <id>` to every renew and release. The claim
 file is the one write allowed before Phase 3 ends.
 
-Claims need macOS or Linux (fcntl locking and hard links); on anything else exit 3 means run
-the resume from a Mac or Linux machine. Machines sharing handoffs must keep their clocks in
+Claims run on macOS, Linux and Windows (the shared lock in `hooks/lib/file_lock.py`; hard
+links, which NTFS has). On Windows a symbolic link swapped in between the check and the open
+is not caught, as Windows has no O_NOFOLLOW. Machines sharing handoffs must keep their clocks in
 sync (NTP): a claim written by a clock more than five minutes ahead is refused with exit 3, and
 another session may take over only five minutes after the expiry (exit 2 until then). A session
 paused longer than the expiry must run `acquire` again before continuing; it then starts a new

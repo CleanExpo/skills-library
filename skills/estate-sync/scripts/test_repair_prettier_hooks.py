@@ -140,6 +140,30 @@ def t4_idempotent() -> None:
         assert before == after, "t4: re-run rewrote an already-guarded file"
 
 
+class NotRun(Exception):
+    """A test that could not run here. main() reports it SKIPPED and the suite exits 1."""
+
+
+def _windows_safe_bash() -> str | None:
+    """The bash t5 runs. On Windows a system-only PATH finds C:\\Windows\\System32\\bash.exe,
+    the WSL bash, which runs inside Linux and cannot see the Windows temp folder, so the fake
+    npx never runs and t5 fails for the wrong reason. There, use the Git Bash that ships
+    beside git, and never the WSL one."""
+    if os.name != "nt":
+        return shutil.which("bash")
+    git = shutil.which("git")
+    if git:
+        for rel in ("bin/bash.exe", "usr/bin/bash.exe"):
+            candidate = Path(git).resolve().parents[1] / rel
+            if candidate.is_file():
+                return str(candidate)
+    found = shutil.which("bash")
+    system32 = Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32"
+    if found and Path(found).resolve().parent != system32.resolve():
+        return found
+    return None
+
+
 def t5_guard_actually_suppresses_invocation() -> None:
     """THE REAL TEST. Run both variants in a shell and see if prettier is called.
 
@@ -147,8 +171,10 @@ def t5_guard_actually_suppresses_invocation() -> None:
     directory) and one case that must keep working (a real file). A guard that
     also suppressed the file case would be a silent regression, not a fix.
     """
-    bash = shutil.which("bash")
-    assert bash, "t5: no bash on PATH — cannot test shell semantics, refusing to pass"
+    bash = _windows_safe_bash()
+    if not bash:
+        # Not run, so reported SKIPPED; the suite still exits 1, so it never reads as a pass.
+        raise NotRun("no usable bash on this machine, so shell semantics were not tested")
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -784,6 +810,37 @@ TESTS = [
 ]
 
 
+def t22_without_confined_io_the_repair_refuses_and_writes_nothing() -> None:
+    """Where the platform has no dir_fd (Windows) the repair cannot be confined, so it must
+    refuse, leave the file byte-identical and create nothing. Runs on every OS: on POSIX the
+    flag is switched off for the test. Before this the script crashed on Windows."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "hooks.json"
+        path.write_text(json.dumps(hooks_doc(UNGUARDED), indent=2))
+        before = path.read_bytes()
+        original = R.CONFINED_IO
+        R.CONFINED_IO = False
+        try:
+            with scan_root(tmp):
+                changed = R.repair(path)
+        finally:
+            R.CONFINED_IO = original
+        assert changed == 0, f"t22: reported {changed} repair(s) with no confined IO"
+        assert path.read_bytes() == before, "t22: the file changed although the repair refused"
+        assert sorted(p.name for p in Path(tmp).iterdir()) == ["hooks.json"], \
+            "t22: the refused repair left a file behind"
+
+
+TESTS.append(t22_without_confined_io_the_repair_refuses_and_writes_nothing)
+
+# These need the confined write path (dir_fd), which Windows does not have. There they do
+# not run: reported as SKIPPED, and a skip is not a pass, so the suite still exits 1.
+NEEDS_CONFINED_IO = {t.__name__ for t in TESTS} - {
+    "t1_detects_the_defect", "t2_does_not_flag_the_innocent",
+    "t5_guard_actually_suppresses_invocation", "t7_bootstrap_actually_invokes_it",
+    "t22_without_confined_io_the_repair_refuses_and_writes_nothing"}
+
+
 def main() -> int:
     # Declare TMPDIR as the scan surface for the whole suite. repair() refuses to
     # write outside ROOTS, and every fixture here lives under TMPDIR (not $HOME), so
@@ -792,17 +849,28 @@ def main() -> int:
     # that need the boundary to FIRE set their own roots via scan_root().
     R.ROOTS = [Path(tempfile.gettempdir())]
 
-    failures = []
+    failures, skipped = [], []
     for t in TESTS:
+        if not R.CONFINED_IO and t.__name__ in NEEDS_CONFINED_IO:
+            print(f"SKIP  {t.__name__}: needs dir_fd, which this platform lacks")
+            skipped.append(t.__name__)
+            continue
         try:
             t()
             print(f"PASS  {t.__name__}")
+        except NotRun as e:
+            print(f"SKIP  {t.__name__}: {e}")
+            skipped.append(t.__name__)
         except AssertionError as e:
             print(f"FAIL  {t.__name__}: {e}")
             failures.append(t.__name__)
     n = len(TESTS)
-    print(f"\n{n - len(failures)}/{n} passed")
-    return 1 if failures else 0
+    ran = n - len(skipped)
+    print(f"\n{ran - len(failures)}/{ran} passed"
+          + (f", {len(skipped)} SKIPPED (did not run)" if skipped else ""))
+    if skipped:
+        print("  A skip is NOT a pass: run this suite on macOS or Linux to cover them.")
+    return 1 if failures or skipped else 0
 
 
 if __name__ == "__main__":

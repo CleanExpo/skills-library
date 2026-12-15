@@ -677,6 +677,8 @@
     "hooks/lib/hook_block_events.py": "shared writer of one constants-only block event per refusal (state/hook-blocks), called by the release gate and the database gate at the moment they refuse",
     "hooks/lib/tool_call.py": "shared rule for which tools the write gates see and what a call carries (UNI-3634)",
     "hooks/lib/hook_entry.py": "shared rule installers use to decide a hook entry is installed, and the one home-folder rule (UNI-3643)",
+    "hooks/lib/file_lock.py": "shared cross-platform file lock (UNI-4019)",
+    "hooks/lib/file_mode.py": "shared rule for the file modes a system can store, used by tests (UNI-4019)",
     "hooks/phone/_common.py": "library for the phone hooks",
     "hooks/phone/tier_classifier.py": "library for the phone gate",
     "hooks/phone/check_phone_gate_active.py": "operator report tool",

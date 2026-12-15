@@ -55,7 +55,10 @@ import pr_merge_ready  # noqa: E402
 import state_write  # noqa: E402
 
 GATE = Path(__file__).resolve().with_name("pr_release_gate.py")  # same copy as this file (UNI-3944)
-STATE = Path.home() / ".local/state/pr-shepherd"
+# board_outbox owns where the shepherd state lives (HOME, as pr_shepherd_all.sh uses).
+# Path.home() ignores HOME on Windows, so a test that moved HOME still wrote here into
+# the real profile, and state from one test leaked into the next.
+STATE = board_outbox.state_dir()
 RECEIPT = "nexus/release-receipt"
 OK = {"SUCCESS", "NEUTRAL", "SKIPPED"}
 

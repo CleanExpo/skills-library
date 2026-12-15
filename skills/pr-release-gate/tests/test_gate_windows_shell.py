@@ -8,7 +8,7 @@ affected_tests.py started a bare `bash`, which on Windows can be the WSL launche
 CATCHES: a quoted command that does not run; a failed pipeline stage that passes; a command
 whose text is changed on its way into Git Bash (Windows programs re-read their command line:
 `exit${IFS}3` arrived as `exit$IFS3` and passed); a bash.exe that is not Git for Windows, by
-whatever path it is named, or one named by a relative PATH entry; a missing Git Bash read as
+whatever path it is named; a bash.exe the checked project supplies through PATH; a missing Git Bash read as
 anything but a refusal; a gate script that starts a bare `bash` again.
 MISSES: a bare `bash` built any way other than a list literal (named limit). The finder's
 rules run on every system (it takes its environment and file check as arguments); the
@@ -40,8 +40,8 @@ def load(name: str, file: str):
 gate = load("gate_windows_shell_gate", "pr_release_gate.py")
 affected = load("gate_windows_shell_affected", "affected_tests.py")
 
-GIT = "C:\\Program Files\\Git"
-OTHER = "D:\\Tools\\Git"
+PF = "C:\\Program Files"
+GIT = PF + "\\Git"
 
 
 def install(root: str) -> list[str]:
@@ -49,38 +49,46 @@ def install(root: str) -> list[str]:
 
 
 class Finder(unittest.TestCase):
-    def find(self, path: str, present: list[str], **env: str):
+    def find(self, present: list[str], **env: str):
         helper = load("gate_windows_shell_finder", "host_bash.py")
         have = {p.lower() for p in present}
-        return helper.windows_bash({"PATH": path, **env}, lambda p: p.lower() in have)
+        return helper.windows_bash(env, lambda p: p.lower() in have)
 
-    def test_every_git_folder_on_path_leads_to_the_one_bash(self):
-        # bin\bash.exe puts Git's own tools on PATH; usr\bin\bash.exe does not, so
-        # `false | cat` there failed for want of cat.
-        for folder in (r"\cmd", r"\bin", r"\usr\bin", r"\mingw64\bin", "\\CMD\\"):
+    def test_each_place_git_installs_itself_is_searched(self):
+        for name, value, root in (
+                ("ProgramFiles", r"E:\PF", r"E:\PF\Git"),
+                ("ProgramW6432", r"E:\PF", r"E:\PF\Git"),
+                ("ProgramFiles(x86)", r"E:\PF86", r"E:\PF86\Git"),
+                ("LOCALAPPDATA", r"C:\Users\A B\AppData\Local",
+                 r"C:\Users\A B\AppData\Local\Programs\Git")):
+            with self.subTest(name=name):
+                self.assertEqual(self.find(install(root), **{name: value}), root + r"\bin\bash.exe")
+
+    def test_an_environment_without_program_files_still_finds_git(self):
+        # clean_env.py passes no ProgramFiles on, and the gate's suites run through it.
+        self.assertEqual(self.find(install(GIT)), GIT + r"\bin\bash.exe")
+
+    def test_nothing_on_path_can_supply_the_bash(self):
+        # Review of ff32d4bd: an activated .venv\\Scripts on PATH led to the checked project's own
+        # bin\\bash.exe. System32 and WindowsApps hold the WSL launcher.
+        project = r"C:\work\project"
+        for folder in (project + r"\.venv\Scripts", project + r"\node_modules\.bin", project + r"\bin",
+                       project + r"\usr\bin", project, ".", "", r"C:\Windows\System32",
+                       r"C:\WINDOW~1\SYSTEM~1", r"C:\cygwin64\bin"):
             with self.subTest(folder=folder):
-                self.assertEqual(self.find(OTHER + folder, install(OTHER)),
-                                 OTHER + r"\bin\bash.exe")
+                there = install(project) + [folder + r"\bash.exe"] + install(folder)
+                self.assertIsNone(self.find(there, PATH=folder))
+                self.assertEqual(self.find(there + install(GIT), PATH=folder, ProgramFiles=PF),
+                                 GIT + r"\bin\bash.exe")
 
-    def test_a_bash_that_is_not_git_for_windows_is_passed_over(self):
-        # System32 and WindowsApps hold the WSL launcher; a short name spells the same folder.
-        for folder in (r"C:\Windows\System32", r"C:\WINDOW~1\SYSTEM~1", r"C:\Windows\SysWOW64",
-                       r"C:\Users\A B\AppData\Local\Microsoft\WindowsApps", r"C:\cygwin64\bin"):
-            with self.subTest(folder=folder):
-                there = [folder + r"\bash.exe"]
-                self.assertIsNone(self.find(folder, there))
-                self.assertEqual(self.find(folder, there + install(GIT)), GIT + r"\bin\bash.exe")
+    def test_a_folder_without_a_full_path_is_not_searched(self):
+        for value in ("", ".", "tools", r"\tools", "C:tools"):
+            with self.subTest(value=value):
+                self.assertIsNone(self.find(install(value + r"\Git") + install("Git"),
+                                            ProgramFiles=value))
 
-    def test_a_relative_or_empty_path_entry_is_never_searched(self):
-        # The gate runs inside the repository it checks: a Git folder there must not be found.
-        have = [f for root in ("", ".", "tools", r"\tools", "C:tools") for f in install(root)]
-        for path in ("", ".", r"tools\bin", r"\tools\bin", r"C:tools\bin", r".\bin", ";;"):
-            with self.subTest(path=path):
-                self.assertIsNone(self.find(path, have + ["bash.exe", r"bin\bash.exe"]))
-
-    def test_program_files_is_read_from_the_environment(self):
-        self.assertEqual(self.find("", install(r"E:\PF\Git"), ProgramFiles=r"E:\PF"),
-                         r"E:\PF\Git\bin\bash.exe")
+    def test_a_bash_with_no_git_beside_it_is_not_git_for_windows(self):
+        self.assertIsNone(self.find([GIT + r"\bin\bash.exe"], ProgramFiles=PF))
 
 
 class GateOnWindows(unittest.TestCase):

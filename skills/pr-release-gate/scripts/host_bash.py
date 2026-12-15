@@ -12,28 +12,26 @@ from typing import Callable, Mapping
 
 def windows_bash(environ: Mapping[str, str] | None = None,
                  is_file: Callable[[str], bool] = os.path.isfile) -> str | None:
-    """`<Git>\\bin\\bash.exe` of a Git for Windows install, from PATH and then Program Files,
-    or None. The caller refuses on None.
+    """bin\\bash.exe of Git for Windows, from the folders its installer uses, or None. The
+    caller refuses on None.
 
-    It looks for the install (cmd\\git.exe beside bin\\bash.exe), not for a bash.exe: a bare
-    `bash` on Windows can be the WSL launcher in System32 or WindowsApps, which runs the command
-    inside Linux, where this machine's C: paths and programs do not exist. bin\\bash.exe is the
-    one that also puts Git's own tools (cat, grep) on PATH.
+    PATH is never read. The gate runs inside the repository it checks, and that project's own
+    tool folders (.venv\\Scripts, node_modules\\.bin) are often on PATH, so PATH would let the
+    project supply the bash that judges it. A bare `bash` can also be the WSL launcher, which
+    runs the command inside Linux, where this machine's C: paths do not exist. Named limit: a
+    Git installed anywhere else is not found, and the run is refused.
 
-    Only a PATH entry with a drive or share and a full path is used: the gate runs inside the
-    repository it checks, so a relative entry would let that repository supply the bash."""
+    bin\\bash.exe, not usr\\bin\\bash.exe: only the first puts Git's own tools on PATH."""
     env = os.environ if environ is None else environ
-    roots = []
-    for entry in env.get("PATH", "").split(";"):
-        folder = entry.strip().strip('"')
-        drive, rest = ntpath.splitdrive(folder)
-        if drive and rest.startswith(("\\", "/")):
-            parent = ntpath.dirname(ntpath.normpath(folder))  # <Git>\cmd, <Git>\bin
-            roots += [parent, ntpath.dirname(parent)]         # <Git>\usr\bin, <Git>\mingw64\bin
-    roots += [ntpath.join(env.get(name) or default, "Git") for name, default in
-              (("ProgramFiles", r"C:\Program Files"),
-               ("ProgramFiles(x86)", r"C:\Program Files (x86)"))]
-    for root in roots:
+    # The default is for an environment that passes no ProgramFiles on, as clean_env.py's does.
+    for base, below in ((env.get("ProgramFiles") or r"C:\Program Files", "Git"),
+                        (env.get("ProgramW6432") or "", "Git"),
+                        (env.get("ProgramFiles(x86)") or r"C:\Program Files (x86)", "Git"),
+                        (env.get("LOCALAPPDATA") or "", r"Programs\Git")):
+        drive, rest = ntpath.splitdrive(base)
+        if not drive or not rest.startswith(("\\", "/")):
+            continue  # a relative folder would be looked up inside the repository being checked
+        root = ntpath.join(base, below)
         bash = ntpath.join(root, "bin", "bash.exe")
         if is_file(bash) and is_file(ntpath.join(root, "cmd", "git.exe")):
             return bash

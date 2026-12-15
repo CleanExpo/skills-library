@@ -63,6 +63,12 @@ def _fixture(root: Path, head_suite: str) -> tuple[Path, str, str]:
     return repo, base, _git(repo, "rev-parse", "HEAD")
 
 
+# These run the real issue command, whose full-suite plan takes the heavy lock. Windows has no
+# lockf or flock, so the gate refuses there before any test starts (named limit, UNI-4022).
+needs_heavy_lock = unittest.skipIf(
+    os.name == "nt", "no lockf or flock on Windows: a full-suite run refuses before it starts")
+
+
 class _Case(unittest.TestCase):
     HEAD_SUITE = GREEN
 
@@ -155,6 +161,7 @@ class _Case(unittest.TestCase):
 class RedTestRefusesBeforeAnyLane(_Case):
     HEAD_SUITE = RED
 
+    @needs_heavy_lock
     def test_review_with_a_failing_test_calls_no_lane(self):
         code, output = self.run_review(*self._test_args())
         self.assertEqual(self.lane_calls, [], f"a lane ran on a head with a red test:\n{output}")
@@ -172,6 +179,7 @@ class RedTestRefusesBeforeAnyLane(_Case):
 
 
 class GreenTestProceeds(_Case):
+    @needs_heavy_lock
     def test_review_runs_the_issue_command_then_the_lane_and_records_it(self):
         code, output = self.run_review(*self._test_args())
         self.assertEqual(code, 0, output)
@@ -183,6 +191,7 @@ class GreenTestProceeds(_Case):
         self.assertEqual(stamp["mode"], "full")
         self.assertEqual(stamp["head_sha"], self.head)
 
+    @needs_heavy_lock
     def test_sweep_runs_the_tests_once_then_tells_each_lane_they_ran(self):
         code, output, seen = self.run_sweep(*self._test_args())
         self.assertEqual(code, 2, output)  # the stub lane produced no report

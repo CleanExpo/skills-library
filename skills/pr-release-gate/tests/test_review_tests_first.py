@@ -69,8 +69,17 @@ class _Case(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name).resolve()
+        # Every path this suite puts into a shell command sits under a folder with a space:
+        # the repo, the lock and the interpreter (a link to this one). An unquoted path then
+        # fails on every machine, not only on those whose checkout or Python path happens to
+        # need quoting (UNI-4023 review rounds on 9364b0cf and ab614394).
+        self.root = Path(tmp.name).resolve() / "has space"
+        self.root.mkdir()
         self.repo, self.base, self.head = _fixture(self.root, self.HEAD_SUITE)
+        py_dir = self.root / "py dir"
+        py_dir.mkdir()
+        self.python = py_dir / "python3"
+        self.python.symlink_to(sys.executable)
         env = patch.dict(os.environ, {"PR_GATE_DISCOVERY_DIR": str(self.root / "discovery")})
         env.start()
         self.addCleanup(env.stop)
@@ -79,13 +88,14 @@ class _Case(unittest.TestCase):
         self.brief.write_text(BRIEF)
         self.out = self.root / "out.json"
         self.lock = str(self.root / "heavy.lock")
-        self.full = f"{sys.executable} suite.py"
+        self.full = shlex.join([str(self.python), "suite.py"])
         self.lane_calls: list[str] = []
 
     def assert_issue_command(self, command: str) -> None:
         """Parsed, never matched as text: shlex.quote adds quotes only when the checkout path
         needs them (a path with a space), so a substring check passes on one machine and
         fails on another."""
+        self.assertIn(" ", self.full, "the fixture must put a space in the command's paths")
         words = shlex.split(command)
         self.assertEqual(Path(words[1]).name, "affected_tests.py", command)
         self.assertEqual(words[2], "run", command)
@@ -95,7 +105,7 @@ class _Case(unittest.TestCase):
         self.assertEqual(options.get("--heavy-lock"), self.lock, command)
         self.assertEqual(options.get("--full-command"), self.full, command)
 
-    def test_args(self) -> list[str]:
+    def _test_args(self) -> list[str]:
         return ["--heavy-lock", self.lock, "--full-command", self.full, "--lock-timeout", "30"]
 
     def run_review(self, *extra: str) -> tuple[int, str]:
@@ -146,7 +156,7 @@ class RedTestRefusesBeforeAnyLane(_Case):
     HEAD_SUITE = RED
 
     def test_review_with_a_failing_test_calls_no_lane(self):
-        code, output = self.run_review(*self.test_args())
+        code, output = self.run_review(*self._test_args())
         self.assertEqual(self.lane_calls, [], f"a lane ran on a head with a red test:\n{output}")
         self.assertEqual(code, 3, output)
         self.assertIn("REFUSING TO START", output)
@@ -155,7 +165,7 @@ class RedTestRefusesBeforeAnyLane(_Case):
         self.assertFalse(self.out.exists())
 
     def test_sweep_with_a_failing_test_launches_no_lane(self):
-        code, output, launched = self.run_sweep(*self.test_args())
+        code, output, launched = self.run_sweep(*self._test_args())
         self.assertEqual(launched, [], f"a lane was launched on a red head:\n{output}")
         self.assertEqual(code, 3, output)
         self.assertIn("REFUSING TO START", output)
@@ -163,7 +173,7 @@ class RedTestRefusesBeforeAnyLane(_Case):
 
 class GreenTestProceeds(_Case):
     def test_review_runs_the_issue_command_then_the_lane_and_records_it(self):
-        code, output = self.run_review(*self.test_args())
+        code, output = self.run_review(*self._test_args())
         self.assertEqual(code, 0, output)
         self.assertEqual(self.lane_calls, [self.head])
         stamp = json.loads(self.out.read_text())["test_precheck"]
@@ -174,7 +184,7 @@ class GreenTestProceeds(_Case):
         self.assertEqual(stamp["head_sha"], self.head)
 
     def test_sweep_runs_the_tests_once_then_tells_each_lane_they_ran(self):
-        code, output, seen = self.run_sweep(*self.test_args())
+        code, output, seen = self.run_sweep(*self._test_args())
         self.assertEqual(code, 2, output)  # the stub lane produced no report
         self.assertEqual(len(seen), 1, output)
         prefix = f"discovery_sweep tested once at {self.head}: "
@@ -205,11 +215,19 @@ class RecordedSkip(_Case):
         self.assertEqual(json.loads(self.out.read_text())["test_precheck"],
                          {"skipped": "docs-only change"})
 
+    def test_a_skipped_sweep_tells_each_lane_it_skipped_not_that_it_tested(self):
+        code, output, seen = self.run_sweep("--skip-tests", "docs-only change")
+        self.assertEqual((code, len(seen)), (2, 1), output)
+        self.assertEqual(seen[0], f"discovery_sweep skipped tests at {self.head}: docs-only change")
+
     def test_skip_needs_a_reason_and_excludes_the_test_options(self):
         code, _ = self.run_review("--skip-tests", "  ")
         self.assertEqual((code, self.lane_calls), (2, []))
         code, _ = self.run_review("--skip-tests", "x", "--heavy-lock", self.lock)
         self.assertEqual((code, self.lane_calls), (2, []))
+        for flag in ("--heavy-lock", "--full-command"):
+            code, _ = self.run_review("--skip-tests", "x", flag, "")
+            self.assertEqual((code, self.lane_calls), (2, []), flag)
 
 
 if __name__ == "__main__":

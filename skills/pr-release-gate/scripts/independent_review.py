@@ -2697,7 +2697,7 @@ def tests_spec(ap: argparse.ArgumentParser, args: argparse.Namespace) -> dict:
     if args.skip_tests is not None:
         if not args.skip_tests.strip():
             ap.error("--skip-tests needs a non-empty reason")
-        if args.heavy_lock or args.full_command:
+        if args.heavy_lock is not None or args.full_command is not None:
             ap.error("--skip-tests cannot be combined with --heavy-lock or --full-command")
         return {"skip": args.skip_tests}
     return {"heavy_lock": args.heavy_lock, "full_command": args.full_command,
@@ -2884,7 +2884,7 @@ def main() -> int:
               "come back for one verdict round:")
         print(f"  python3 {Path(__file__).resolve().parent / 'discovery_sweep.py'} "
               f"--brief {args.brief} --base {args.base} --head {args.head} "
-              f"--repo {workdir} --out-dir <dir>")
+              f"--repo {workdir} --out-dir <dir> --heavy-lock <the repo's heavy-lock file>")
         print('Or, when a sweep genuinely does not apply, pass --skip-discovery "<reason>"; '
               "the reason is written into the report.")
         return 3

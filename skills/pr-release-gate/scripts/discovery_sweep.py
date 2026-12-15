@@ -316,8 +316,10 @@ def main(argv: list[str] | None = None) -> int:
     args.lane_static_skip = f"discovery_sweep checked once at {args.head}: " + (
         ", ".join(precheck["commands"]) if "commands" in precheck
         else precheck.get("skipped") or precheck.get("not_applicable", ""))
-    args.lane_test_skip = f"discovery_sweep tested once at {args.head}: " + (
-        test_precheck.get("command") or test_precheck.get("skipped", ""))
+    args.lane_test_skip = (
+        f"discovery_sweep tested once at {args.head}: {test_precheck['command']}"
+        if "command" in test_precheck
+        else f"discovery_sweep skipped tests at {args.head}: {test_precheck.get('skipped', '')}")
 
     jobs = plan_jobs(args.lane)
     if not jobs:

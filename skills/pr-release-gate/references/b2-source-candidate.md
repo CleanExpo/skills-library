@@ -346,3 +346,30 @@ handling, and any difference is another (unknown) path. The citation checker's
 allowances for an `a/`/`b/` prefix and a shortened path went with it. B2 also
 writes the patch with `--text --no-textconv`, so a candidate's `* -diff`
 attribute cannot turn it into a binary patch that no citation can anchor to.
+
+PR 438 (merged 15/12/2026 as 74bedaab) carried two holes that two review bots found and
+live probes confirmed. Phill approved fixing both ("Yes, fix both"):
+
+- **A CLAUDE.md above the reviewer's folder.** The CLI loads every CLAUDE.md in the
+  folders above its working folder, even with `--setting-sources project`. The empty
+  folder sat in the shared system temp folder, and the candidate's own tests run as the
+  same user before the lane starts, so they could write one there and steer the
+  verdict. Live probe with the real CLI: a planted file returned its marker word, and
+  the control returned NONE. The fix:
+  - `reviewer_env()` sets `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` for the auth probe and the
+    review. The docs say it prevents loading any CLAUDE.md memory files
+    (code.claude.com/docs/en/env-vars).
+  - The reviewer starts in `review/`, a 0700 folder inside a fresh 0700 parent this run
+    made.
+  - The run refuses with no verdict when any folder above that holds a CLAUDE.md,
+    CLAUDE.local.md, AGENTS.md or .claude/CLAUDE.md.
+  - The same live probe returned NONE with `reviewer_env()`.
+- **A hidden submodule pointer change.** `ignore = all` in the candidate's own
+  `.gitmodules`, or `diff.ignoreSubmodules` in Git config, removed a changed submodule
+  pointer from B2's changed list, its patch and the recorder's changed set together.
+  The change could then ship with nobody shown it. The fix:
+  - `repo_paths.git_diff` is now the one owner of those `git diff` arguments, and it
+    always passes `--ignore-submodules=none`.
+  - B2's list and patch call it, and so do the recorder's `changed_files` and
+    `has_content_delta`.
+  - B2 then refuses the pointer as "not a file".

@@ -567,6 +567,24 @@ def admit(stream, exit_code, evidence, base, head, session, primary, changed, wo
         return None, "unreadable/unknown native event or report evidence"
 
 
+# Files the CLI loads as instructions from the folders above its working folder
+# (code.claude.com/docs/en/memory). CLAUDE_CODE_DISABLE_CLAUDE_MDS stops the CLAUDE.md
+# ones; a run refuses to start below any of them regardless.
+INSTRUCTION_FILES = ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".claude/CLAUDE.md")
+
+
+def reviewer_env():
+    """The whole environment the CLI gets, for the auth probe and the review alike."""
+    env = {k: os.environ[k] for k in ("HOME", "USER", "LOGNAME", "PATH", "LANG", "LC_ALL", "TMPDIR")
+           if k in os.environ}
+    # No CLAUDE.md of any kind reaches the reviewer: user, project, parent-folder or auto
+    # memory. Documented: "Set to `1` to prevent loading any CLAUDE.md memory files"
+    # (code.claude.com/docs/en/env-vars). A CLAUDE.md in a parent of the empty folder was
+    # loaded as project instructions (live probe, PR 438 thread, 15/12/2026).
+    env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = "1"
+    return env
+
+
 def command(exe, session):
     # Project settings only, and run() starts the process in an empty folder outside
     # any Git tree, so there is no project: neither the account's personal and local
@@ -624,17 +642,17 @@ def prepare(root, run_dir, evidence, base, head, brief, session):
     if problem:
         raise ValueError(problem)
     import verify_reviewer_citations
-    changed = verify_reviewer_citations.repo_paths.nul_paths(
-        _git(root, "diff", "--no-renames", "--name-only", "-z", base, head))
+    paths = verify_reviewer_citations.repo_paths
+    changed = paths.nul_paths(_git(root, *paths.git_diff("--no-renames", "--name-only", "-z", base, head)))
     if not changed:
         raise ValueError("no changed files")
     # The candidate's own .gitattributes must not shape the patch: `* -diff` turned every
     # file into a binary patch, so no blocking finding could ever anchor (review
     # 15/12/2026). --text shows every file as text (a file that is not UTF-8 is refused
     # below, as its source copy always was); no textconv, no external diff.
-    diff_text = _git(root, "diff", "--no-renames", "--no-ext-diff", "--text", "--no-textconv",
-                     "--src-prefix=a/", "--dst-prefix=b/",
-                     "--binary", "--full-index", base, head).decode("utf-8")
+    diff_text = _git(root, *paths.git_diff("--no-renames", "--no-ext-diff", "--text", "--no-textconv",
+                                           "--src-prefix=a/", "--dst-prefix=b/",
+                                           "--binary", "--full-index", base, head)).decode("utf-8")
     # The NUL-delimited list is the authority on which paths changed; the patch must
     # name exactly those, or a citation could anchor under the wrong file.
     if set(verify_reviewer_citations.diff_index(diff_text)) != set(changed):
@@ -752,7 +770,8 @@ def run(brief, root, out, base, head, evidence_path, primary):
         return False, "B2 output folder missing or unwritable: " + type(exc).__name__
     session = str(uuid.uuid4())
     workdir = None
-    env = {k: os.environ[k] for k in ("HOME", "USER", "LOGNAME", "PATH", "LANG", "LC_ALL", "TMPDIR") if k in os.environ}
+    env = reviewer_env()
+    private = None
     try:
         evidence = _json(Path(evidence_path).read_bytes().decode("utf-8"))
         changed, prompt = prepare(root, run_dir, evidence, base, head, brief, session)
@@ -763,10 +782,17 @@ def run(brief, root, out, base, head, evidence_path, primary):
         # An empty folder of its own, outside the candidate and outside any Git tree:
         # started in the candidate, the CLI would load its .claude settings, hooks,
         # CLAUDE.md and AGENTS.md, so candidate content could steer its own review.
-        workdir = Path(tempfile.mkdtemp(prefix="b2-review-")).resolve()
+        # The folder sits inside a fresh 0700 parent this run made, so nothing else can
+        # write beside it, and the run refuses when any folder above it already holds an
+        # instruction file the CLI would load: the candidate's own tests run as this user
+        # before the lane and can write to the shared temp folder.
+        private = Path(tempfile.mkdtemp(prefix="b2-review-")).resolve()
+        workdir = private / "review"
+        workdir.mkdir(mode=0o700)
         if any((folder / ".git").exists() for folder in (workdir, *workdir.parents)):
-            workdir.rmdir()
             return False, "B2 review folder is inside a Git tree: no verdict"
+        if any((folder / name).exists() for folder in workdir.parents for name in INSTRUCTION_FILES):
+            return False, "B2 review folder has an instruction file above it: no verdict"
         with (run_dir / "events.jsonl").open("wb") as stdout, (run_dir / "stderr.txt").open("wb") as stderr:
             proc = subprocess.Popen(command(exe, session), cwd=workdir, env=env, stdin=subprocess.PIPE,
                                     stdout=stdout, stderr=stderr, start_new_session=True)
@@ -827,8 +853,9 @@ def run(brief, root, out, base, head, evidence_path, primary):
     finally:
         # On every path the review folder goes if it is empty. A folder the reviewer
         # wrote into stays for inspection; that run is already "no verdict".
-        if workdir is not None:
-            try:
-                workdir.rmdir()
-            except OSError:
-                pass
+        for folder in (workdir, private):
+            if folder is not None:
+                try:
+                    folder.rmdir()
+                except OSError:
+                    pass

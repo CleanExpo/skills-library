@@ -164,7 +164,7 @@ class RunnerHalfTests(Base):
         out = self.root / "main-out" / "report.json"
         argv = ["independent_review.py", "--brief", str(brief), "--base", self.head, "--head", self.head,
                 "--repo", str(self.repo), "--out", str(out), "--lane", "codex",
-                "--skip-discovery", "test", "--skip-static-check", "test"]
+                "--skip-discovery", "test", "--skip-static-check", "test", "--skip-tests", "test"]
         env = {"FAKE_CODEX_MODE": "silent", "FAKE_CODEX_LOG": str(self.log)}
         buf = io.StringIO()
         with mock.patch.dict(os.environ, env), mock.patch.object(sys, "argv", argv), \

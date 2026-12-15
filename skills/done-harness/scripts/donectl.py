@@ -346,6 +346,16 @@ def status(cwd=None):
         st["reasons"].append("contract bytes changed since lock - digest mismatch")
         return st
 
+    # A lock only proves the bytes were agreed, not that today's rules accept them. A
+    # contract locked by an older donectl (object recipes) crashed every reader here;
+    # it is refused as INVALID instead, fail closed (UNI-4034).
+    shape = _criteria_problems(contract.get("criteria"))
+    if shape:
+        st["contract_status"] = "INVALID"
+        st["reasons"].append("locked contract is malformed: %s - use `revise` to open a "
+                             "corrected version" % shape)
+        return st
+
     pins_now = recipe_pins(root, wdir, contract)
     pin_problem = _pin_problem(lock, pins_now)
     if pin_problem:
@@ -2250,7 +2260,11 @@ def _evidence_log(work_id, head, cid, out):
 
 
 def _c_recipe(c):
-    return (c.get("recipe") or "").strip()
+    # A non-string recipe (the object form older contracts carry) is not a command. Say
+    # so as "no recipe" rather than crash: status() refuses such a contract as INVALID
+    # before anything runs it (UNI-4034).
+    r = c.get("recipe")
+    return r.strip() if isinstance(r, str) else ""
 
 
 def _c_oracle(c):
@@ -2358,6 +2372,11 @@ def _lock(cwd=None):
                              "never overwrites a lock - use `revise` to open a new version"
                              % work_id, "work_id": work_id}, 1
         if existing.get("contract_digest") == digest(contract):
+            shape = _criteria_problems(contract.get("criteria"))
+            if shape:
+                return {"error": "this locked contract is malformed (%s); `lock` never "
+                                 "re-freezes it - use `revise` to open a corrected version"
+                                 % shape, "work_id": work_id}, 1
             # Same contract bytes, but the verifier it runs may have moved since: saying
             # "nothing to do" here would bless the edit by omission.
             now = recipe_pins(root, wdir, contract)
@@ -2395,6 +2414,11 @@ def _lock(cwd=None):
     if len(set(ids)) != len(ids):
         return {"error": "criterion ids must be unique; evidence is keyed by id",
                 "work_id": work_id}, 2
+    # One owner for the criterion rules: anything `criteria put` would refuse (a hand-edited
+    # object recipe, say) is refused here too (UNI-4034).
+    shape = _criteria_problems(criteria)
+    if shape:
+        return {"error": shape, "work_id": work_id}, 2
 
     lk = {"schema": SCHEMA, "work_id": work_id,
           "contract_digest": digest(contract),

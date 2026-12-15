@@ -133,9 +133,13 @@ def test_a_legacy_lock_with_a_bad_timeout_fails_closed(repo):
     json.dump(lk, open(os.path.join(wdir, "lock.json"), "w"), indent=2)
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "legacy lock")
+    # UNI-4034: status now re-applies the criterion rules to a locked contract, so this is
+    # refused as INVALID before any recipe runs (stricter than the per-criterion FAIL it
+    # used to get). It still never passes and never reaches subprocess without a limit.
     out, rc = donectl.verify()
-    assert rc != 0 and out["verification_status"] == "FAIL", out
-    assert out["matrix"][0]["exit_code"] != 0 and "timeout" in out["matrix"][0]["reason"]
+    assert rc != 0 and out["verification_status"] == "BLOCKED", out
+    assert out["contract_status"] == "INVALID" and "matrix" not in out, out
+    assert any("timeout" in r for r in out["reasons"]), out
 
 
 def test_lock_refuses_duplicate_ids(repo):

@@ -36,7 +36,7 @@
 
 upstream pi-dev-ops https://github.com/CleanExpo/Pi-Dev-Ops 3fd68952a5616d53c8efaae67ec11de181da0eb1
 
-# ---- vendored: 119 skills, 168 files, 0.8 MB ------------------------------------
+# ---- vendored: 118 skills, 175 files, 0.8 MB ------------------------------------
 vendor skills/afk-agent skills/afk-agent
 vendor skills/agent-expert skills/agent-expert
 vendor skills/agent-workflow skills/agent-workflow
@@ -67,7 +67,6 @@ vendor skills/daily-6-pager skills/daily-6-pager
 vendor skills/define-spec skills/define-spec
 vendor skills/deployment skills/deployment
 vendor skills/design-approve skills/design-approve
-vendor skills/design-audit skills/design-audit
 vendor skills/design-board skills/design-board
 vendor skills/design-canvas-html skills/design-canvas-html
 vendor skills/design-family-coherence skills/design-family-coherence

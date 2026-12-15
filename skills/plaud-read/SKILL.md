@@ -15,7 +15,7 @@ metadata:
 
 - User names a specific recording (by name or ID) and wants to read its content.
 - User asks for "transcript", "summary", "action items", "audio", "who said what", or a structured extraction ("action items, decisions, attendees").
-- If the user did **not** specify a recording, hand off to `plaud-find` (by topic) or `plaud-browse` (by recency) first.
+- If the user did **not** specify a recording, hand off to `plaud-find` (by topic or recency) first.
 
 ## Tool selection matrix
 

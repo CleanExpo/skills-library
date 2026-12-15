@@ -17,8 +17,8 @@ the first nine skills retired:
      top-level folder, the bug that file's own comments record eleven times.
 
 The archived set is read from archive/skills/, so a later retirement is covered without editing
-this file. FLOOR keeps the first nine names, so an emptied or moved archive fails here instead
-of turning every other check vacuous. Every check also runs once against a planted defect in a
+this file. FLOOR keeps the first nine names and the six batch-one retirements, so an emptied
+or moved archive fails here. Every check also runs once against a planted defect in a
 temporary tree (the test_*_fires cases), so none of them can be green because it is blind.
 """
 import os
@@ -35,7 +35,8 @@ ROOT = Path(__file__).resolve().parents[1]
 # one of the forms it reports.
 FLOOR = tuple("curator-deployment-unknown decision-room-production linear-computer-use "
               "nextjs-image-seo notebooklm-overlay restoreassist-chrome-youtube "
-              "restoreassist-scheduled-tasks seo-compare seo-content-gap".split())
+              "restoreassist-scheduled-tasks seo-compare seo-content-gap "
+              "firecrawl-browser seo-page seo-report-pdf plaud-browse design-audit".split())
 TEXT = re.compile(r"\.(md|py|mjs|js|ts|json|jsonl|ya?ml|toml|sh|ps1|txt)$|(^|/)[^./]+$")
 
 
@@ -63,7 +64,7 @@ def tracked(root):
 
 
 def mention_findings(root, names):
-    """(findings, files read). A tracked text file outside archive/ that still names a retired
+    """(findings, files read). A tracked, non-historical text file that still names a retired
     skill: as a path (skills/<n>, ~/.claude/skills/<n>), as a quoted or backticked name, or,
     in skills/README.md, as the catalogue link (<n>/SKILL.md)."""
     if not names:
@@ -74,7 +75,7 @@ def mention_findings(root, names):
     link = re.compile(rf"\]\((?:\./)?({alt})/")
     findings, read = [], 0
     for rel in tracked(root):
-        if rel.startswith("archive/") or not TEXT.search(rel):
+        if rel.startswith(("archive/", "docs/session-handoffs/")) or not TEXT.search(rel):
             continue
         try:
             text = (root / rel).read_text(encoding="utf-8")
@@ -82,6 +83,10 @@ def mention_findings(root, names):
             continue
         read += 1
         forms = [path, quoted] + ([link] if rel == "skills/README.md" else [])
+        # Two pinned PDO skills warn against fallback, one across a line break.
+        # Mask only the quoted name in that warning. Keep line numbers and other calls.
+        if rel in {"skills/design-system/SKILL.md", "skills/ui-ux-pro-max/SKILL.md"}:
+            text = re.sub(r"(do not fall back to\s+the deprecated )`(design-audit)`\.", r"\1\2.", text)
         for no, line in enumerate(text.splitlines(), 1):
             for rx in forms:
                 for m in rx.finditer(line):
@@ -192,6 +197,7 @@ class PlantedDefects(unittest.TestCase):
     def test_mention_check_fires_and_spares_near_misses(self):
         plant(self.root, {
             "archive/skills/old/SKILL.md": "skills/old is me\n",
+            "docs/session-handoffs/history.md": "skills/old/SKILL.md was moved",
             "skills/HOMES.json": '{"homes": {"old": "library"}}\n',
             "skills/README.md": "- [old](old/SKILL.md) - gone\n",
             "skills/index.md": "| retired thing | `old` |\n",
@@ -204,6 +210,19 @@ class PlantedDefects(unittest.TestCase):
         where = sorted({f.split(": ")[1].split(":")[0] for f in findings})
         self.assertEqual(where, ["scripts/test-manifest.txt", "skills/HOMES.json",
                                  "skills/README.md", "skills/caller/SKILL.md", "skills/index.md"])
+
+    def test_pinned_warning_does_not_hide_a_real_referral(self):
+        name = "design-" + "audit"
+        inline = "skills/design-system/SKILL.md"
+        wrapped = "skills/ui-ux-pro-max/SKILL.md"
+        warning = f"do not fall back to the deprecated `{name}`."
+        plant(self.root, {
+            inline: f"{warning} Run `{name}` now.",
+            wrapped: warning.replace("to the", "to\nthe") + f"\nUse `{name}`.",
+        })
+        findings, _ = mention_findings(self.root, {name})
+        self.assertEqual(sorted(findings), [f"{name}: {inline}:1 still names it",
+                                            f"{name}: {wrapped}:3 still names it"])
 
     def test_ignore_check_fires(self):
         plant(self.root, {".gitignore": "*\n", "archive/skills/old/SKILL.md": "x\n"})

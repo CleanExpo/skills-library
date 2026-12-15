@@ -473,6 +473,85 @@ def mode_session_start(d, data):
                                 "additionalContext": "\n".join(lines)}})
 
 
+_GIT_FLAGS = ("--no-pager", "--no-optional-locks", "--no-replace-objects", "-p", "--bare")
+_MESSAGE_SHORT = re.compile(r"-[A-Za-z]*m")   # -m, -am, -sm: the next word is the message
+
+
+def _plain_words(cmd):
+    """The command as shell segments of (start, end, value) words, or None.
+
+    Only the plain shape is read: no double quote, no backslash, balanced single quotes. Anything
+    else returns None and the caller judges the whole text."""
+    if '"' in cmd or "\\" in cmd or cmd.count("'") % 2:
+        return None
+    segments, cur, i, n = [[]], None, 0, len(cmd)
+
+    def close():
+        nonlocal cur
+        if cur is not None:
+            segments[-1].append((cur[0], cur[1], "".join(cur[2])))
+        cur = None
+
+    while i < n:
+        ch = cmd[i]
+        if ch == "'":
+            j = cmd.index("'", i + 1)
+            cur = cur or [i, i, []]
+            cur[2].append(cmd[i + 1:j])
+            i = cur[1] = j + 1
+            continue
+        # Text outside single quotes that the shell runs (a substitution, a backtick span, a process
+        # substitution) is not a word this reader can blank: the whole text is judged instead.
+        if ch == "`" or (ch in "$<>" and cmd[i + 1:i + 2] == "("):
+            return None
+        if ch in " \t\r<>":
+            close()
+        elif ch in "&|;\n()":
+            close()
+            segments.append([])
+        else:
+            cur = cur or [i, i, []]
+            cur[2].append(ch)
+            cur[1] = i + 1
+        i += 1
+    close()
+    return segments
+
+
+def _without_commit_messages(cmd):
+    """`cmd` with the message of each `git commit` / `git tag` emptied, because a message is text
+    and bash runs nothing inside the single quotes around it (UNI-3584).
+
+    Only the value of -m / -am / --message of a segment whose program is git and whose subcommand
+    is commit or tag (after any -C, -c or plain global flag), is blanked, and only when the segment
+    holds exactly one message; the estate gate lets no other form through. A single-quoted span
+    anywhere else, such as the script of `sh -c '...'` or an alias value, is code a child shell
+    runs and stays in the text. Any shape this reader does not judge is returned whole."""
+    segments = _plain_words(cmd)
+    if segments is None:
+        return cmd
+    spans = []
+    for words in segments:
+        vals = [w[2] for w in words]
+        k = 0
+        while k < len(vals) and re.match(r"[A-Za-z_][A-Za-z0-9_]*=", vals[k]):
+            k += 1
+        if k >= len(vals) or os.path.basename(vals[k].replace("\\", "/")).lower() not in ("git", "git.exe"):
+            continue
+        k += 1
+        while k < len(vals) and (vals[k] in ("-C", "-c") or vals[k] in _GIT_FLAGS):
+            k += 2 if vals[k] in ("-C", "-c") else 1
+        if k >= len(vals) or vals[k] not in ("commit", "tag"):
+            continue
+        found = [idx + 1 for idx in range(k + 1, len(vals) - 1)
+                 if vals[idx] == "--message" or _MESSAGE_SHORT.fullmatch(vals[idx])]
+        if len(found) == 1:   # the estate gate judges a second message whole, so this does too
+            spans.append((words[found[0]][0], words[found[0]][1], "''"))
+    for begin, stop, text in sorted(spans, reverse=True):
+        cmd = cmd[:begin] + text + cmd[stop:]
+    return cmd
+
+
 def mode_pre_bash(d, data):
     ti = data.get("tool_input") or {}
     cmd = ti.get("command") or ""
@@ -482,7 +561,7 @@ def mode_pre_bash(d, data):
     session = data.get("session_id") or ""
 
     # Known-bad shape: shell substitution around git/gh. The estate gate rejects this.
-    if re.search(r"(\$\(|`)", cmd) and re.search(r"\b(git|gh)\b", cmd):
+    if re.search(r"(\$\(|`)", _without_commit_messages(cmd)) and re.search(r"\b(git|gh)\b", cmd):
         out({"hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",

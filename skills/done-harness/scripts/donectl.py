@@ -2919,6 +2919,15 @@ def _verify(cwd=None, only=None):
                 blockers.append("the agreed contract, lock or active work item changed "
                                 "while recipes ran (now %s, %s) - nothing is proven"
                                 % (now.get("contract_status"), now.get("work_id")))
+            # The tree was measured before waiting for this lock; an edit or commit can
+            # land in that wait. Measure again here, where nothing else may publish
+            # (review r3).
+            still = identity(cwd)
+            if still.get("head") != head or _product_dirt(still) != 0:
+                vstatus, cev = "BLOCKED", "UNPROVEN"
+                blockers.append("the tree moved while verify waited to publish (HEAD %s -> %s, "
+                                "or new dirt) - evidence does not bind to one revision"
+                                % ((head or "?")[:9], (still.get("head") or "?")[:9]))
         return _publish_verify(wdir, work_id, head, vstatus, cev, product_dirty, matrix,
                                blockers, contract)
     finally:

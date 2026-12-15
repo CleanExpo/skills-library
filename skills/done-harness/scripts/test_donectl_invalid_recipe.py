@@ -330,6 +330,52 @@ def test_a_revise_mid_run_cannot_pass(repo):
     assert rc == 1 and out["verification_status"] == "BLOCKED", out
 
 
+def _verify_with_tree_change_during_lock_wait(repo, change):
+    # Review r3 P1: verify measured HEAD and dirt, then waited for the writer lock to
+    # publish. A change landing in that wait was not seen. Simulate it deterministically:
+    # make the change the moment _verify asks for the lock, then let it take the lock.
+    product = os.path.join(repo, "product.txt")
+    open(product, "w").write("one\n")
+    _draft([{"id": "C1", "text": "one", "recipe": "true"}])
+    out, rc = donectl.lock()
+    assert rc == 0, out
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "contract")
+    real = donectl._contract_lock
+
+    def change_then_lock(cwd=None):
+        if sys._getframe(1).f_code.co_name == "_verify":
+            change(repo, product)
+        return real(cwd)
+
+    donectl._contract_lock = change_then_lock
+    try:
+        return donectl.verify()
+    finally:
+        donectl._contract_lock = real
+
+
+def test_an_edit_during_the_publish_lock_wait_cannot_pass(repo):
+    def edit(repo, product):
+        open(product, "w").write("two\n")
+    out, rc = _verify_with_tree_change_during_lock_wait(repo, edit)
+    assert rc == 1 and out["verification_status"] == "BLOCKED", out
+
+
+def test_a_commit_during_the_publish_lock_wait_cannot_pass(repo):
+    def commit(repo, product):
+        open(product, "w").write("two\n")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "moved")
+    out, rc = _verify_with_tree_change_during_lock_wait(repo, commit)
+    assert rc == 1 and out["verification_status"] == "BLOCKED", out
+
+
+def test_control_no_change_during_the_publish_lock_wait_passes(repo):
+    out, rc = _verify_with_tree_change_during_lock_wait(repo, lambda r, p: None)
+    assert rc == 0 and out["verification_status"] == "PASS", out
+
+
 def test_explain_does_not_crash(repo):
     legacy_locked(repo)
     out, rc = donectl.explain()

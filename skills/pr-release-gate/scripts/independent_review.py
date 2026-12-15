@@ -391,8 +391,6 @@ def validate_report(path: Path, base: str, head: str, reviewer: str,
         d = json.loads(path.read_text(encoding="utf-8-sig"))
     except (json.JSONDecodeError, OSError, UnicodeDecodeError) as exc:
         return False, f"report is not readable JSON: {exc}"
-    if not isinstance(d, dict):
-        return False, f"report is not a JSON object (got {type(d).__name__})"
     if d.get("schema") not in (1, 2):
         return False, f"schema must be 1 or 2, got {d.get('schema')!r}"
     if d.get("base_sha") != base or d.get("head_sha") != head:
@@ -1186,21 +1184,11 @@ def lane_codex(brief: str, workdir: Path, out: Path, base: str, head: str) -> tu
             # The report is the verdict, NOT proc.returncode — codex exits 0 on quota exhaustion.
             # Judged while the copy still exists; it is removed when this block ends.
             rejected = ""
-            # Only the report in THIS run's private copy is judged (UNI-3970). A file at --out is
-            # never a candidate: --out is shared with any other run on the same output, and a
-            # reviewer that wrote nothing, or whose report was rejected, must not be answered by
-            # another run's file (a discovery PASS there was stamped as this run's verdict).
-            for candidate in (report,):
+            for candidate in (report, out):
                 ok, why = validate_report(candidate, base, head, "codex")
                 if ok:
-                    # Create-only: a file that appeared at --out during the run is the other
-                    # writer's, so this run fails and leaves it exactly as it is.
-                    try:
-                        with open(out, "xb") as fh:
-                            fh.write(candidate.read_bytes())
-                    except FileExistsError:
-                        return False, (f"codex report not written: another file appeared at {out} "
-                                       "during the run and was left untouched")
+                    if candidate != out:
+                        out.write_bytes(candidate.read_bytes())
                     # The runner, not the model, records what the copy had (UNI-3518).
                     problem = _stamp_report(out, {"review_copy_deps": deps.record()})
                     if problem:

@@ -1,6 +1,6 @@
 ---
 name: tandem
-description: "Runs one /spm job with GPT-6.3 Astra (Codex, including Persistent mode) and Claude as two independent engineers: blind plans, one builder, the other model tries to break it, finished only on evidence. Use when /spm takes on substantial builds, migrations, stubborn bugs and risky changes, or when Phill says tandem, god mode, boil the ocean, use Astra, both models, or 10-15 moves ahead. Not for one-line answers or micro-specs."
+description: "Runs one /spm job with GPT-6.3 Astra (Codex, including Persistent mode) and Claude as two independent engineers: blind plans, one builder, the other model tries to break it, finished only on evidence. Use when /spm takes on substantial builds, migrations, stubborn bugs and risky changes, or when Phill says tandem, god mode, boil the ocean, use Astra, two models, or 10-15 moves ahead. Not for one-line answers or micro-specs."
 allowed-tools: Read, Grep, Glob, Bash, Write, Edit, Agent, SendMessage, Skill
 ---
 

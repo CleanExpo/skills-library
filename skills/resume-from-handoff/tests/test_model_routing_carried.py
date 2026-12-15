@@ -100,9 +100,10 @@ class HandoffCarriesRouting(unittest.TestCase):
         self.text = prose(self.lines)
         self.active = [l.rstrip() for l, f in self.lines if not f]
 
-    def test_required_output_lists_model_routing_then_quality_check(self):
+    def test_required_output_lists_model_routing_then_scope_then_quality_check(self):
         self.assertIn("10. Model routing (required; see below)", self.active)
-        self.assertIn("11. Handoff quality check (a handoff with no Model routing section is INCOMPLETE)",
+        self.assertTrue(any(l.startswith("11. Scope (required):") for l in self.active))
+        self.assertIn("12. Handoff quality check (a handoff with no Model routing or Scope section is INCOMPLETE)",
                       self.active)
 
     def test_table_has_task_model_effort_reason_start_columns(self):

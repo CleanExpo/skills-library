@@ -171,6 +171,7 @@ def identity(cwd=None):
     # it missed dirt elsewhere in the repository (3-vendor audit, 02/10/2026).
     rc, v = git(["status", "--porcelain", "--untracked-files=all",
                  "--", ".", ":(exclude).claude/done"], out.get("git_root") or cwd)
+    out["dirty_product_measured"] = rc == 0
     if rc == 0:
         out["dirty_count_product"] = len([ln for ln in v.splitlines() if ln.strip()])
     else:
@@ -357,6 +358,14 @@ def status(cwd=None):
         st["reasons"].append(legacy)
 
     st["contract_status"] = "LOCKED"
+    if lock.get("kind") == "spec":
+        st["contract_kind"] = "spec"
+        now_dirt = _measured_dirt(ident)
+        if now_dirt is None:
+            st["planning_shell_closed"] = ("git could not count the changed product files, so this "
+                                           "planning lock fails closed; retry when `git status` works. ")
+        elif now_dirt > (lock.get("product_dirt") or 0):
+            st["planning_shell_closed"] = "product files changed since this planning lock. "
 
     # delivery_status describes the world, not a revision, so it always carries.
     if wstate.get("delivery_status"):
@@ -1120,7 +1129,22 @@ def preflight(tool_name: str, payload: dict, cwd=None):
     if st["contract_status"] != "LOCKED":
         res.update(reason=f"no locked contract (state={st['contract_status']}): "
                           + "; ".join(st["reasons"][:2] or ["contract absent"])
-                          + ". " + DONECTL_ALONE_HINT)
+                          + ". " + (NEXT_STEP_HINT + " " if st["contract_status"] == "ABSENT" else "")
+                          + DONECTL_ALONE_HINT)
+        return res
+
+    # A planning lock is not a build lock (UNI-4030). It used to answer ALLOW to every
+    # product edit, so /spm's "no spec, no build" was prose. Planning needs a shell (tier
+    # script, engineering gate, review lanes), and a shell classifier is a losing arms race,
+    # so the shell stays open until product files have actually changed since the lock.
+    if st.get("contract_kind") == "spec":
+        if tool_name not in ("Bash", "PowerShell"):
+            res.update(reason=SPEC_LOCK_REASON)
+            return res
+        if st.get("planning_shell_closed"):
+            res.update(reason=st["planning_shell_closed"] + SPEC_LOCK_REASON)
+            return res
+        res.update(decision="ALLOW", reason="planning lock: shell open while product files are unchanged")
         return res
 
     res.update(decision="ALLOW", reason="locked contract in force for this identity")
@@ -1282,6 +1306,12 @@ BOOTSTRAP_MARKER = "BOOTSTRAP.json"
 # special ends it), so `donectl init ... 2>&1 | tail -3` is refused with the very message
 # that asked for it, and the agent cannot see why. UNI-3915, 12/12/2026: several turns
 # lost in a fresh Pi-Dev-Ops worktree. Text only: this widens nothing the gate allows.
+# Shown at the first refused edit: the one point every session passes (UNI-4030).
+NEXT_STEP_HINT = ("New request: call the spm skill; it sizes the work and opens this contract. "
+                  "Continuing: carry the Scope section of the handoff into it.")
+SPEC_LOCK_REASON = ("this is a planning lock: it covers the plan under .claude/done only. To "
+                    "build, run donectl.py with python: `revise \"<what done means>\"`, then add the "
+                    "plan's acceptance criteria, then `lock`")
 DONECTL_ALONE_HINT = ("Run each donectl command alone on its line: no pipe (|), no "
                       "redirect (> or 2>&1), no `;`, `&&` or `$(...)`. A donectl call "
                       "with anything else on the line is refused with this same message")
@@ -1986,6 +2016,12 @@ def _product_dirt(ident):
     return 1
 
 
+def _measured_dirt(ident):
+    """Product dirt as git reported it, or None. Never the whole-tree fallback: that counts the
+    gate's own files, so a planning lock would start with a baseline that hides a product edit."""
+    return ident.get("dirty_count_product") if ident.get("dirty_product_measured") else None
+
+
 class ActiveConflict(Exception):
     """This identity's active contract cannot be named with certainty. Fails closed.
 
@@ -2130,6 +2166,11 @@ def _fresh_state():
     return {"schema": SCHEMA, "criterion_evidence": "UNPROVEN",
             "verification_status": "NOT_RUN", "delivery_status": "NOT_STARTED",
             "verified_head": None, "updated_at_utc": utc()}
+
+
+def _is_spec_goal(goal):
+    """`spec: <slug>` is how /spm names a planning contract (skills/spm/SKILL.md step 1)."""
+    return isinstance(goal, str) and goal.strip().lower().startswith("spec:")
 
 
 def _new_work(root, ident, goal, supersedes=None, version=1):
@@ -2403,6 +2444,11 @@ def _lock(cwd=None):
           "locked_at_utc": utc(),
           "criteria_count": len(criteria),
           "recipe_pins": recipe_pins(root, wdir, contract)}
+    # Decided here, from the goal, and kept in the lock: a draft opened by an older donectl is
+    # covered, and a lock written before this rule carries no kind, so it behaves as it always did.
+    if _is_spec_goal(contract.get("goal")):
+        lk["kind"] = "spec"
+        lk["product_dirt"] = _measured_dirt(ident) or 0
     _write_json(os.path.join(wdir, "lock.json"), lk)
     return {"schema": SCHEMA, "work_id": work_id, "contract_status": "LOCKED",
             "baseline_head": lk["baseline_head"], "contract_digest": lk["contract_digest"],

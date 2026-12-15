@@ -1,6 +1,6 @@
 ---
 name: session-handoff
-description: "Durable session handoff before stopping, switching terminals, opening a PR, handing work to another agent, or resuming later. Gates the tree green via scripts/handoff-loop.sh, classifies the session SHIPPED / READY-TO-SHIP / WIP-BLOCKED against a Definition of Done, and refuses to present unfinished work as a clean stop. Writes a durable report and healthcheck log with the exact pickup point; the '1' of the 1-2 combo with /resume-from-handoff."
+description: "Durable session handoff before stopping, switching terminals, opening a PR, handing work to another agent, or resuming later. Gates the tree green via scripts/handoff-loop.sh, classifies the session SHIPPED / MERGED, NOT LIVE / PR OPEN / READY-TO-SHIP / WIP-BLOCKED against a Definition of Done, and refuses to present unfinished work as a clean stop. Writes a durable report and healthcheck log with the exact pickup point; the '1' of the 1-2 combo with /resume-from-handoff."
 owner_role: Tier-Architect (end-of-session handoff; gate-then-report)
 status: active
 automation: manual
@@ -44,10 +44,13 @@ is never a route to green.
 ## Phase 0.5 — Definition of Done & ship classification (before writing the report)
 
 Phase 0 proves the tree *green*; Phase 0.5 proves the session *finished* — a green tree can hide
-half-done, uncommitted, or never-shipped work. Never let an unfinished session pass as a clean
+half-done, uncommitted, or never-shipped work (on 12/07/2026 an open PR was reported SHIPPED). Never let an unfinished session pass as a clean
 stop. Classify into exactly one state and record it in §1:
 
-- **SHIPPED** — committed, pushed, PR open/merged on a green tip. Record the PR URL in §3.
+- **SHIPPED** — live where its user meets it, seen this session at the released revision. For work
+  with nothing to deploy (docs, a library), merged on the default branch. Record what you saw in §3.
+- **MERGED, NOT LIVE** — on the default branch, not yet seen live. Name who deploys or checks it.
+- **PR OPEN** — pushed, PR on a green tip. Record the URL and who merges it. Not shipped.
 - **READY-TO-SHIP** — complete + green but no PR yet. Do not silently stop: run the `merge-gate`
   pre-open checklist, then make §8's `First command` the exact `gh pr create`. session-handoff
   does **not** open it — opening a PR here ≈ merging it (see `merge-gate`).
@@ -59,7 +62,9 @@ Definition-of-Done (answer each from a this-session tool result; any "no" forbid
 1. Every task/goal the session set out to do is done, or explicitly deferred in §7 with an owner.
 2. Tests actually ran green (Phase 0 exit 0) — not just types compiling; cite the log path.
 3. `git status` clean and `git stash list` empty — nothing uncommitted belongs in the change.
-4. Work is PR'd (SHIPPED) or carries the exact ready-to-open command (READY-TO-SHIP).
+4. The state matches the evidence: a live check, or the merge commit when nothing deploys (SHIPPED);
+   a merge commit (MERGED, NOT LIVE); a PR URL (PR OPEN); the exact ready-to-open command
+   (READY-TO-SHIP).
 5. Any user-visible change has a demonstrable outcome (RA-1109), not just HTTP 200 / green CI.
 
 For READY-TO-SHIP, the handed-off `gh pr create` is only safe when all `merge-gate` Iron-Law
@@ -89,7 +94,7 @@ git diff --name-only
 it) AND print it. Use this structure (see `.session-handoff/report-template.md`); cite the
 Phase 0 log path in §5/§6:
 
-1. Summary of what was done (attempted / completed / partial / not touched) + the Phase 0.5 state (SHIPPED / READY-TO-SHIP / WIP-BLOCKED) and one-line Definition-of-Done result
+1. Summary of what was done (attempted / completed / partial / not touched) + the Phase 0.5 state (SHIPPED / MERGED, NOT LIVE / PR OPEN / READY-TO-SHIP / WIP-BLOCKED) and one-line Definition-of-Done result
 2. Where it started (request, branch, files, problem, constraints; `Unknown from available context` if unclear)
 3. Decisions locked + what shipped (separate decisions from implementation; if nothing committed/pushed, say `Nothing shipped yet. Current work is local/session-only.`)
 4. Key files (table; Status ∈ Created / Modified / Deleted / Read-only inspected / Needs review / Deferred / Unknown)
@@ -99,7 +104,10 @@ Phase 0 log path in §5/§6:
 8. Pick up here (`Start here` steps, `Do not redo`, and an explicit `First command to run`)
 9. Risk notes (unverified assumptions, failed commands, stale context, secrets/env gaps)
 10. Model routing (required; see below)
-11. Handoff quality check (a handoff with no Model routing section is INCOMPLETE)
+11. Scope (required): the outcome in Phill's own words; the spec path, or `none`; the Done work id
+   and each acceptance criterion with its result; the next stage and who owns it. The next session
+   builds from this, so a criterion left out here is lost.
+12. Handoff quality check (a handoff with no Model routing or Scope section is INCOMPLETE)
 
 **Model routing (founder, 14/12/2026, UNI-3982).** A resumed session reads the handoff, not
 the conversation, so a routing rule that is not written here is lost and the next session

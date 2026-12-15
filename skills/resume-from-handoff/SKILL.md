@@ -134,6 +134,10 @@ Parse the handoff and extract:
 - Pick up here (start-here steps, do-not-redo list, first command to run)
 - Risk notes
 - Model routing (task, model, effort, reason, start; absent in handoffs written before 14/12/2026)
+- Scope (outcome, spec path, Done work id, criteria and results, next stage and owner; absent in
+  older handoffs). Read the spec it names. When this branch has no locked contract, Phase 4
+  starts by opening one that carries these criteria forward: their old results are leads, never
+  proof. A Phase 2 check the Done gate refuses is `NOT CHECKED` until then; run it first.
 
 If the input is not a recognisable handoff, say so and stop.
 

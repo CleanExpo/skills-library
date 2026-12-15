@@ -58,7 +58,7 @@ CHALLENGE = obj(
                         result={"type": "string", "enum": ["passed", "failed", "could-not-run"]})),
     files_reviewed=many(TEXT), findings=many(FINDING), not_checked=many(TEXT))
 # Files that usually judge the work. lock refuses to leave one unprotected by accident.
-JUDGES = re.compile(r"(^|/)(tests?|__tests__|e2e|spec)/|(^|/)(test_[^/]+|conftest)\.py$|\.(test|spec)\.[cm]?[jt]sx?$|"
+JUDGES = re.compile(r"(^|/)(tests?|__tests__|e2e|spec)/|(^|/)(test_[^/]+|[^/]+_test|conftest)\.py$|\.(test|spec)\.[cm]?[jt]sx?$|"
                     r"^\.github/workflows/|(^|/)(jest|vitest|playwright|cypress|eslint)\.config\.|"
                     r"(^|/)(\.eslintrc[^/]*|pytest\.ini|tox\.ini|setup\.cfg|pyproject\.toml|package\.json|tsconfig[^/]*\.json)$")
 CLAUDE_BUILD = obj(builder={"type": "string", "enum": ["claude"]}, sessions=many(TEXT))
@@ -85,6 +85,8 @@ def validate(value, schema, where):
     elif kind == "number":
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise missing(f"{where}: expected a number")
+        if not 0 <= value < 1e6:  # NaN fails this too
+            raise missing(f"{where}: not a possible time")
     elif not isinstance(value, str) or not value.strip():
         raise missing(f"{where}: empty or not text")
     if "enum" in schema and value not in schema["enum"]:
@@ -474,8 +476,8 @@ def cmd_lock(a):
         if (earlier["root"], earlier["branch"]) != (str(root), branch):
             raise failed("this run folder belongs to another worktree; use one folder per deliverable")
         if set(earlier["protect"]) - set(a.protect) or set(a.leave_open) - set(earlier["leave_open"]) \
-                or set(earlier["allow_new"]) - set(a.allow_new) or moved_goalposts(root, earlier):
-            raise failed("a relock cannot drop protection or accept changed protected files")
+                or set(earlier["allow_new"]) != set(a.allow_new) or moved_goalposts(root, earlier):
+            raise failed("a relock cannot drop protection, change --allow-new or accept changed protected files")
         if (earlier["screen"] and not locked["screen"]) or (earlier["risk"] == "high" and a.risk != "high"):
             raise failed("a relock cannot lower the risk or drop the screen check")
         # Tests added since the first lock stay "new", so a later weakening still has to be explained.
@@ -567,12 +569,14 @@ def diff_files(repo, base, at):
 
 
 def faults(data):
-    """Everything in one attack that says the work is wrong, each with an id tied to its full content."""
+    """Everything in one attack or look that says the work is wrong, each with an id tied to its full content."""
     found = blocking(data)
     found += [{"severity": "P1", "what": f"requirement {r['id']} broken: {r['how']}"}
-              for r in data["requirements"] if r["status"] == "broken"]
+              for r in data.get("requirements", []) if r["status"] == "broken"]
     found += [{"severity": "P1", "what": f"check failed: {c['what']}: {c['observed']}"}
-              for c in data["checks_run"] if c["result"] == "failed"]
+              for c in data.get("checks_run", []) if c["result"] == "failed"]
+    if data.get("outcome") == "broken":
+        found.append({"severity": "P1", "what": f"the screen does not do what was asked: {data['summary']}"})
     return [{**f, "id": "F-" + hashlib.sha256(json.dumps(f, sort_keys=True).encode()).hexdigest()[:10]} for f in found]
 
 
@@ -631,7 +635,7 @@ def cmd_challenge(a):
         "product could realistically meet; a fault that needs absurd values is P2."
         f"\n\nREQUIREMENT IDS\n\n{criteria}\n\nCHANGED FILES\n\n" + "\n".join(files)
         + "\n\nSPEC\n\n" + locked["spec"])
-    (a.run / "finish.json").unlink(missing_ok=True)
+    retire_pass(a.run)
     attempt = next_free(a.run, "challenge-astra")
     log = a.run / f"{attempt}.log"
     with scratch("attack") as tmp:
@@ -652,10 +656,14 @@ def settled_ids(ledger, at, lock):
     return {r["covers"] for r in ledger if r["kind"] == "unchecked" and (r["head"], r["lock"]) == (at, lock)}
 
 
+def numbered(run, stem):
+    """Every report of one kind, oldest first."""
+    return sorted(run.glob(f"{stem}*.json"), key=lambda p: int((re.search(r"-(\d+)$", p.stem) or [0, 0])[1]))
+
+
 def latest_attack(run, rival, base, at, lock):
     """The newest report for this exact commit and lock, else the newest there is, so the error names it."""
-    order = lambda p: int((re.search(r"-(\d+)$", p.stem) or [0, 0])[1])
-    found = [(p.name, load(p)) for p in sorted(run.glob(f"challenge-{rival}*.json"), key=order)]
+    found = [(p.name, load(p)) for p in numbered(run, f"challenge-{rival}")]
     if not found:
         raise missing(f"challenge-{rival}.json does not exist")
     current = [f for f in found if (f[1].get("base"), f[1].get("head"), f[1].get("lock")) == (base, at, lock)]
@@ -665,6 +673,18 @@ def latest_attack(run, rival, base, at, lock):
 def evidence(run):
     files = sorted(p for g in ("challenge-*.json", "look-*.json", "build-*.json", "ledger.json") for p in run.glob(g))
     return hashlib.sha256("".join(p.name + digest(p) for p in files).encode()).hexdigest()
+
+
+def retire_pass(run):
+    """A pass is only ever the latest answer, so an old one goes first. Only tandem's own file is removed."""
+    old = run / "finish.json"
+    if not old.exists():
+        return
+    data = load(old)
+    if not (run / "plan-seal.json").is_file() or not isinstance(data, dict) \
+            or not {"evidence", "head", "lock", "built_by"} <= set(data):
+        raise missing(f"{old} was not written by tandem, so it was left alone; check --run is the right folder")
+    old.unlink()
 
 
 def next_free(run, stem):
@@ -698,6 +718,9 @@ def cmd_look(a):
         raise missing(f"cannot read the recording's length: {probe.stderr.strip()[:200]}")
     count = min(45, max(2, math.ceil(seconds * 2)))
     step = seconds / count
+    retire_pass(a.run)
+    clip, attempt = digest(a.video), next_free(a.run, "look-astra")
+    log = a.run / f"{attempt}.log"
     with scratch("look") as tmp:
         cut = subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(a.video), "-vf",
                               f"fps=1/{step:.6f}:round=down:start_time=0,scale=640:-2,tile=3x3:padding=6:color=white",
@@ -712,18 +735,19 @@ def cmd_look(a):
                   "as a first-time user would, then answer the question. Report only what is visible, with "
                   "its second. P0: data, money or access. P1: the task cannot be completed or the screen "
                   "misleads. P2: the rest. outcome: holds only if the frames show the expected result. Do not run commands.\n\nQUESTION\n\n" + a.ask)
-        text, session, tokens = astra(prompt, tmp, a.run / "astra-look.log", "medium", "read-only",
+        text, session, tokens = astra(prompt, tmp, log, "medium", "read-only",
                                       a.minutes, LOOK, sheets)
     data = parsed(text, LOOK, "Astra's look")
-    log = a.run / "astra-look.log"
-    data.update(lock=locked["id"], head=at, question=a.ask, video=str(a.video.resolve()), video_digest=digest(a.video),
+    if digest(a.video) != clip:
+        raise failed("the recording changed while Astra was looking; look again")
+    data.update(lock=locked["id"], head=at, question=a.ask, video=str(a.video.resolve()), video_digest=clip,
                 log=log.name, log_digest=digest(log), frame_every_seconds=round(step, 2),
                 session=session, tokens=tokens, limits="timed frames only: no sound, no fast flicker; trusts you that the app was running this commit")
-    save(a.run / "look-astra.json", data)
-    if blocking(data):
-        raise failed(f"{len(blocking(data))} blocking visual finding(s) in look-astra.json")
+    save(a.run / f"{attempt}.json", data)  # every look is kept
+    if faults(data):
+        raise failed(f"{attempt}.json has {len(faults(data))} blocking fault(s): {describe(faults(data))}")
     if data["outcome"] != "holds":
-        raise Stop(1 if data["outcome"] == "broken" else 2, f"visual outcome: {data['outcome']}. {data['summary']}")
+        raise missing(f"visual outcome: {data['outcome']}. {data['summary']}")
     return {"summary": data["summary"], "findings": data["findings"], "limits": data["limits"]}
 
 
@@ -738,6 +762,8 @@ def check_ledger(run):
         name = str(row.get("id") or f"line {i + 1}") if isinstance(row, dict) else f"line {i + 1}"
         if not isinstance(row, dict) or row.get("kind") not in ("disagreement", "shared-assumption", "defect", "unchecked", "test-change", "dismissed"):
             raise missing(f"ledger {name}: unknown kind")
+        if not isinstance(row.get("id"), str) or not row["id"].strip():
+            raise missing(f"ledger {name}: needs an id")
         if name in seen:
             raise missing(f"ledger {name}: duplicate id")
         seen.add(name)
@@ -849,7 +875,7 @@ def cmd_adopt(a):
 
 
 def cmd_finish(a):
-    (a.run / "finish.json").unlink(missing_ok=True)  # a pass is only ever the latest answer
+    retire_pass(a.run)
     weighed = evidence(a.run)
     locked, ledger = locked_run(a), check_ledger(a.run)
     if changes(a.repo):
@@ -889,15 +915,22 @@ def cmd_finish(a):
         raise missing(f"tests added during this job were later edited or removed: {', '.join(rewritten)}. Show they are "
                       "not weaker and add a 'test-change' ledger line for this commit")
     if locked["screen"]:
-        data = load(a.run / "look-astra.json")
-        validate(data, LOOK, "look-astra.json")
-        from_log(a.run, data, "look-astra.json")
-        if (data.get("head"), data.get("lock")) != (at, locked["id"]):
+        looks = [(p.name, load(p)) for p in numbered(a.run, "look-astra")]
+        if not looks:
+            raise missing("look-astra.json does not exist")
+        looks = [x for x in looks if (x[1].get("head"), x[1].get("lock")) == (at, locked["id"])]
+        if not looks:
             raise missing("the screen recording is for another commit or lock; record and look again")
+        for name, data in looks:  # looking again never clears a fault
+            validate(data, LOOK, name)
+            left = standing_faults(data, ledger, at, locked["id"])
+            if left:
+                raise failed(f"{name} has {len(left)} unresolved fault(s) on this commit: {describe(left)}")
+        from_log(a.run, data, name)
         if not Path(data["video"]).is_file() or digest(data["video"]) != data["video_digest"]:
             raise missing("the screen recording is gone or was replaced")
-        if blocking(data) or data["outcome"] != "holds":
-            raise failed(f"look-astra.json: outcome {data['outcome']}, {len(blocking(data))} blocking finding(s)")
+        if data["outcome"] != "holds":
+            raise failed(f"{name}: outcome {data['outcome']}")
     proof = donectl(a.repo, "verify")
     if (proof.get("verification_status"), proof.get("criterion_evidence")) != ("PASS", "PROVEN"):
         bad = [f"{m.get('id')}: {str(m.get('output_tail') or m.get('result') or 'no output').strip()[-160:]}"

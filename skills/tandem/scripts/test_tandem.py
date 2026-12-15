@@ -187,6 +187,26 @@ class Tandem(unittest.TestCase):
         self.put("proposal-claude.json", {**PLAN, "approach": "copied from the other engineer after the blind plans were sealed"})
         self.lock(1, "changed after")
 
+    def test_a_file_tandem_did_not_write_is_never_deleted(self):
+        other = self.tmp / "other"; other.mkdir()
+        for text in ('{"mine": 1}', "not json", "[]"):
+            (other / "finish.json").write_text(text)
+            run, self.run_dir = self.run_dir, other
+            self.finish(2, "finish.json"); self.run_dir = run
+            self.assertEqual((other / "finish.json").read_text(), text)
+        self.ready(); self.claude_builds()
+        (self.run_dir / "finish.json").write_text('{"mine": 1}')
+        self.attack(CLEAN, 2, "left alone"); self.finish(2, "left alone")
+        self.assertEqual((self.run_dir / "finish.json").read_text(), '{"mine": 1}')
+
+    def test_small_gaps_found_by_astra(self):
+        sys.path.insert(0, str(HERE))
+        import tandem
+        self.assertTrue(tandem.JUDGES.search("pkg/foo_test.py"))
+        self.plan(); self.put("ledger.json", [{k: v for k, v in ROW.items() if k != "id"}]); self.lock(2, "needs an id")
+        self.put("ledger.json", [ROW]); self.lock(extra=("--allow-new", "tests/test_*.py"))
+        self.lock(1, "allow-new", extra=("--allow-new", "tests/test_*.py", "--allow-new", "tests/*.txt"))
+
     def test_run_folder_must_be_outside_the_repo(self):
         self.run_dir = self.repo
         self.run_it("finish", code=1, has="outside the repository")
@@ -415,8 +435,16 @@ class Tandem(unittest.TestCase):
         subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=red:s=320x240:d=3", str(clip)], check=True)
         ok = {"outcome": "holds", "findings": [], "summary": "s", "not_checked": []}
         look = lambda ans, code: self.run_it("look", "--video", str(clip), "--ask", "q", code=code, STUB_ANSWER=json.dumps(ans))
-        look({**ok, "findings": [{"at_second": 1, "what": "w", "severity": "P1"}]}, 1); self.finish(1, "look-astra")
+        look({**ok, "findings": [{"at_second": 1, "what": "w", "severity": "P1"}]}, 1); self.finish(1, "look-astra-1")
+        first = [(self.run_dir / f"look-astra-1.{x}").read_bytes() for x in ("json", "log")]
+        look(ok, 0); self.finish(1, "look-astra-1")  # looking again does not clear a fault
+        self.assertEqual(first, [(self.run_dir / f"look-astra-1.{x}").read_bytes() for x in ("json", "log")])
+        fault = re.search(r"F-[0-9a-f]{10}", json.dumps(self.finish(1)))[0]
+        self.put("ledger.json", [ROW, {"id": "L1", "kind": "dismissed", "topic": "t", "status": "resolved", "decision": "d",
+                 "evidence": "e", "covers": fault, "head": self.git("rev-parse", "HEAD"), "lock": self.lock_id}])
+        self.finish()
         look({**ok, "outcome": "not-checked"}, 2); self.finish(1, "not-checked")
+        look({**ok, "findings": [{"at_second": -1, "what": "w", "severity": "P2"}]}, 2)
         look(ok, 0); self.finish()
         os.utime(clip, (1, 1)); look(ok, 1); os.utime(clip)
         clip.write_bytes(b"swapped"); self.finish(2, "replaced")

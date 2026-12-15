@@ -21,7 +21,7 @@ You write these in the run folder `D`. `tandem.py` validates them and writes the
 | `disagreement`, `shared-assumption` | none |
 | `defect` | `regression_test`: test path, or `none: <reason>` |
 | `unchecked` | `covers`: the criterion id the attacker could not test; `head` and `lock`: the commit and lock you proved it on; `evidence`: your own proof. New commit or lock, new proof |
-| `dismissed` | `covers`: the fault's `F-...` id as the script printed it; `head`, `lock`; `evidence`: what you ran that shows it is wrong or unrealistic. P0 also needs `"approved_by": "Phill"`, only after he has said yes. Finish lists every one for the report |
+| `dismissed` | `covers`: the fault's `F-...` id, from an attack or a look, as the script printed it; `head`, `lock`; `evidence`: what you ran that shows it is wrong or unrealistic. P0 also needs `"approved_by": "Phill"`, only after he has said yes. Finish lists every one for the report |
 | `test-change` | `covers`: path of a test added during this job and later edited or removed; `head`; `evidence`: why it is not weaker |
 
 **build-claude.json** (a later repair by another session adds `build-claude-2.json`; never replace one) - `{"builder": "claude", "sessions": ["<every Claude session that changed the code>"]}`. If Claude

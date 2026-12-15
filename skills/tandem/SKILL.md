@@ -49,7 +49,7 @@ Exit 0 = proven, 1 = shown to fail, 2 = evidence missing. Only 0 moves on. File 
 8. **Fix and remember.** Confirm each finding before acting; one that is wrong or unrealistic is set
    aside in the ledger with your proof, never ignored. Every real defect gets a ledger line
    naming the regression test that now catches it, and an `incident-memory` record. Commit, attack
-   again. Re-running an attack never clears a fault; fixing it or proving it wrong does. A changed
+   again. Re-running an attack or a look never clears a fault; fixing it or proving it wrong does. A changed
    spec or contract means lock again, which retires earlier attacks. When the attempt or
    review-round limits in CLAUDE.md are reached: stop this deliverable, name the blocker, continue others.
 9. **Finish.** `T finish --run D --repo R` must exit 0. Several deliverables: plan once, copy the five

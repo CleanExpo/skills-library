@@ -1186,11 +1186,21 @@ def lane_codex(brief: str, workdir: Path, out: Path, base: str, head: str) -> tu
             # The report is the verdict, NOT proc.returncode — codex exits 0 on quota exhaustion.
             # Judged while the copy still exists; it is removed when this block ends.
             rejected = ""
-            for candidate in (report, out):
+            # Only the report in THIS run's private copy is judged (UNI-3970). A file at --out is
+            # never a candidate: --out is shared with any other run on the same output, and a
+            # reviewer that wrote nothing, or whose report was rejected, must not be answered by
+            # another run's file (a discovery PASS there was stamped as this run's verdict).
+            for candidate in (report,):
                 ok, why = validate_report(candidate, base, head, "codex")
                 if ok:
-                    if candidate != out:
-                        out.write_bytes(candidate.read_bytes())
+                    # Create-only: a file that appeared at --out during the run is the other
+                    # writer's, so this run fails and leaves it exactly as it is.
+                    try:
+                        with open(out, "xb") as fh:
+                            fh.write(candidate.read_bytes())
+                    except FileExistsError:
+                        return False, (f"codex report not written: another file appeared at {out} "
+                                       "during the run and was left untouched")
                     # The runner, not the model, records what the copy had (UNI-3518).
                     problem = _stamp_report(out, {"review_copy_deps": deps.record()})
                     if problem:

@@ -62,6 +62,14 @@ FAKE = """import json, os, subprocess, sys
 mode = os.environ["FAKE_CODEX_MODE"]
 brief = sys.stdin.buffer.read().decode("utf-8", "replace")
 open(os.environ["FAKE_CODEX_LOG"], "w").write(json.dumps({{"brief": brief, "env": os.environ.get("SOT_REVIEWER_RUN")}}))
+def valid_report(head, **extra):
+    return dict({{"schema": 2, "base_sha": {base!r}, "head_sha": head, "reviewer_agent": "codex",
+                 "verdict": "FAIL", "blocking_findings": [{{"id": "F1", "title": "x", "file": "a.txt",
+                 "severity": "P1", "class": "x", "evidence": "x"}}]}}, **extra)
+if os.environ.get("FAKE_WINNER"):
+    # another run on the same --out finishing first (a discovery run): a report the contract accepts
+    wh = [l.split(": ", 1)[1] for l in brief.splitlines() if l.startswith("head_sha: ")][-1]
+    json.dump(valid_report(wh, other_run=True), open(os.environ["FAKE_WINNER"], "w"))
 if mode in ("silent", "msg"):
     if mode == "msg" or os.environ.get("FAKE_MSG"):
         argv = sys.argv
@@ -187,6 +195,50 @@ class RunnerHalfTests(Base):
         self.assertIn("NO LANE PRODUCED A VALID REPORT", buf.getvalue())
         self.assertIn("left no report at the repository root", buf.getvalue())
         self.assertFalse(out.exists())
+
+
+class SharedOutIsNeverThisRunsReportTests(Base):
+    """UNI-3970 round 1 (P1): a file at --out belongs to whoever wrote it. The lane judges only the
+    report in its own copy, and publishes it create-only, so it can neither adopt nor replace another
+    run's report."""
+
+    def winner_env(self):
+        self.extra_env = {"FAKE_WINNER": str(self.out)}
+
+    def other_run_bytes(self):
+        return self.out.read_bytes()
+
+    def test_a_silent_reviewer_is_not_answered_by_another_runs_report_at_out(self):
+        self.winner_env()
+        ok, why = self.run_lane("silent")
+        self.assertFalse(ok, why)
+        self.assertIn("left no report at the repository root", why)
+        self.assertTrue(json.loads(self.other_run_bytes())["other_run"])
+        self.assertNotIn("review_copy_deps", json.loads(self.other_run_bytes()))   # never stamped as ours
+
+    def test_a_rejected_report_is_not_answered_by_another_runs_report_at_out(self):
+        self.winner_env()
+        for mode in ("array", "null", "empty"):
+            if self.out.exists():
+                self.out.unlink()
+            ok, why = self.run_lane(mode)
+            self.assertFalse(ok, mode)
+            self.assertIn("report written but rejected", why)
+            self.assertNotIn("review_copy_deps", json.loads(self.other_run_bytes()), mode)
+
+    def test_a_valid_report_never_replaces_a_file_that_appeared_at_out(self):
+        self.winner_env()
+        ok, why = self.run_lane("fail")
+        self.assertFalse(ok, why)
+        self.assertIn("another file appeared", why)
+        data = json.loads(self.other_run_bytes())
+        self.assertTrue(data["other_run"])
+        self.assertNotIn("review_copy_deps", data)
+
+    def test_with_no_other_writer_the_valid_report_is_published(self):
+        ok, why = self.run_lane("fail")
+        self.assertTrue(ok, why)
+        self.assertIn("review_copy_deps", json.loads(self.out.read_text()))
 
 
 class HookHalfTests(Base):

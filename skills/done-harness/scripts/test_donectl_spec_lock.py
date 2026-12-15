@@ -193,6 +193,26 @@ def test_a_relative_path_is_judged_where_the_tool_writes_it(repo):
         assert p.returncode == 0, p.stderr
 
 
+def test_another_project_gets_the_same_answer_however_the_path_is_written(repo):
+    """Phill, 15/12/2026: a plan file in any project may be written; its product code may not."""
+    root = os.getcwd()
+    other = os.path.join(os.path.dirname(os.path.realpath(root)), "other-project")
+    subprocess.run(["git", "init", "-q", other], check=True)
+    p = subprocess.run([sys.executable, os.path.abspath(donectl.__file__), "init", "--authorised-by", "test"],
+                       cwd=other, capture_output=True, text=True)
+    assert p.returncode == 0, p.stdout + p.stderr
+    lock("spec: timetable fix")
+    up = os.path.relpath(other, os.path.realpath(root))
+    for tool in EDIT_TOOLS:
+        for base in (up, other):
+            for process_cwd in (root, donectl.done_root(donectl.identity()), tempfile.gettempdir()):
+                plan = _hook(tool, os.path.join(base, ".claude", "done", "plan.md"), root, process_cwd)
+                assert plan.returncode == 0, (tool, base, process_cwd, plan.stderr)
+                for product in ("product.ts", os.path.join(".claude", "done", "..", "..", "product.ts")):
+                    p = _hook(tool, os.path.join(base, product), root, process_cwd)
+                    assert p.returncode == 2, (tool, base, process_cwd, product)
+
+
 def test_the_hook_message_fits_the_state(repo):
     root = os.getcwd()
     p = _hook("Edit", os.path.join(root, "product.ts"), root, root)

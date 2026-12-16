@@ -39,10 +39,11 @@ Referenced by `video-colorist` and `video-sound-designer` for native editing app
 On Windows the default `delivery_mode: "background"` never moves the real mouse or
 raises a window. It works through UI Automation and PostMessage. Keep it that way:
 
-- App scope first: act only in apps the request names or plainly needs. Before
-  reading or acting in any other app, including one added mid-task, get Phill's
-  one-line yes for that app (on macOS, `request_access` per app). A screenshot
-  of a window is reading it.
+- Per-app approval first, for every target app, before any read or action:
+  Phill approves each app explicitly, either by naming it in his request or by
+  a one-line yes for it. Never infer an app as "needed" in place of that
+  approval. Re-ask mid-task if a new app is needed. On macOS this is
+  `request_access` per app. A screenshot of a window counts as reading it.
 - Then read before acting: `list_apps`, `list_windows`, `get_window_state`
   (returns an element list and a screenshot) on the approved apps only.
 - Click with `element_index` + `window_id` from the last `get_window_state`, not

@@ -39,8 +39,12 @@ Referenced by `video-colorist` and `video-sound-designer` for native editing app
 On Windows the default `delivery_mode: "background"` never moves the real mouse or
 raises a window. It works through UI Automation and PostMessage. Keep it that way:
 
-- Read first: `list_apps`, `list_windows`, `get_window_state` (returns an element
-  list and a screenshot).
+- App scope first: act only in apps the request names or plainly needs. Before
+  reading or acting in any other app, including one added mid-task, get Phill's
+  one-line yes for that app (on macOS, `request_access` per app). A screenshot
+  of a window is reading it.
+- Then read before acting: `list_apps`, `list_windows`, `get_window_state`
+  (returns an element list and a screenshot) on the approved apps only.
 - Click with `element_index` + `window_id` from the last `get_window_state`, not
   pixel coordinates. Type with `type_text` or `set_value`.
 - Do NOT use these while Phill may be at the PC, because they take the
@@ -72,6 +76,8 @@ If a call errors with a tier violation, follow the alternative the error names.
 - Never execute a trade, send money or start a transfer, including in
   accounting apps (categorising and reports are fine).
 - Never click a web link inside a native app; open it in `claude-in-chrome`
-  and treat links from emails or unknown senders as suspicious.
+  instead. Treat links from emails, messages or unknown-sender documents as
+  suspicious, and confirm any unfamiliar destination with Phill before
+  following it, in any browser, Chrome included.
 - Final Send, Publish or permanent Delete gets a one-line yes from Phill.
   Routine work in between does not.

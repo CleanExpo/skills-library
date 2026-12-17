@@ -10,9 +10,9 @@ Read on demand when selecting a workflow; keep routing descriptions concise. Int
 | Intent / trigger phrase | Skill |
 |---|---|
 | `git push` / `gh pr create\|ready\|merge` / opening or updating any PR | `pr-release-gate` (auto-merge threat, checks, conflicts: `merge-gate`) |
-| "catch up" / "catch me up" / "where is this at" / "is this still needed" on an old PR, branch or thread | `catch-up` |
+| "catch up" / "catch me up" / "where is this at" / "is this still needed" · back into an old PR, branch or thread | `catch-up` |
 | "modernize" / "rebase this PR" / "update this old PR" / "is this PR still worth it" | `modernize` |
-| "full stop" / "full send" (as an instruction) · take a task to a PR ready for Phill, never merged | `full-stop` |
+| "full stop" / "full send" · take a task to a draft PR ready for Phill, never merged | `full-stop` |
 | "file a PR" / "open a PR" / write the PR description · "take over" / finish someone else's PR, branch or thread | `file-pr` · `takeover` |
 | "babysit" / "watch this PR" / "monitor CI on the PR" · comment or reply on a PR on Phill's behalf | `babysit-pr` · `leaving-pr-comments` |
 | "spec" / "blueprint" / hand work between Grok, Claude Code and Codex | `multi-model-pipeline` |

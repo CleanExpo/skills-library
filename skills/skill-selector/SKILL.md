@@ -47,8 +47,8 @@ Skip a phase only when its output already exists (an accepted brief, an approved
 | 4 Bar | What does "good" beat? | `gauntlet-loop` (named exemplar) · `gauntlet-ship` (launch: a production gate per item) |
 | 5 Build | Make it, test first | `superpowers:test-driven-development` · UI: `mobbin-ui-patterns` then `impeccable` · bugs: `superpowers:systematic-debugging` |
 | 6 Prove | Can each check fail, and is the claim true? | `control-design` (before a check exists) · `proof-discipline` (before any "green/done") |
-| 7 Review + release | Independent eyes, receipt, draft PR | `pr-release-gate` (its runner picks the reviewer lane) · repo gates: `ci-quality-parity` (RestoreAssist) · go-live: `/readiness-architect` |
-| 8 Done / handoff | Is it provably done, or where does it stop? | Done gate (`rules/done-gate.md`, `donectl`) · `session-handoff` · `/resume-from-handoff` |
+| 7 Review + release | Independent eyes, receipt, draft PR | `pr-release-gate` (its runner picks the reviewer lane) · `full-stop` (task to a draft PR, never merged) · `babysit-pr` · repo gates: `ci-quality-parity` (RestoreAssist) · go-live: `/readiness-architect` |
+| 8 Done / handoff | Is it provably done, or where does it stop? | Done gate (`rules/done-gate.md`, `donectl`) · `session-handoff` · `/resume-from-handoff` · `catch-up` (one old PR, branch or thread) |
 
 Order disputes resolve to this table: `/readiness-architect` is a release-phase check, not a step
 before the build; `capture-intent` and `/waterline` are alternative front doors to the same

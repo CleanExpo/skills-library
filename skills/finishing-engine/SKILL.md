@@ -47,6 +47,15 @@ Phill's own keys under the existing spend caps (JEV: CLAUDE.md standing exceptio
 
 Every answer becomes one row matching `references/label-schema-v0.json`.
 
+- `scripts/redact.py text|json|image` strips names (named fields and "Client: ..." labels),
+  AU/NZ addresses, phones, emails, claim/policy/job references, ABN/NZBN, and rounds GPS to
+  suburb level. Images: refused unless `--faces-checked`; EXIF (GPS, owner) is always stripped.
+  An unlabelled name inside free text is not caught: review notes before they enter the set.
+- `scripts/label_log.py add|stats` appends validated rows to
+  `~/.unite-group/finishing-engine/labels.jsonl` (env `FINISHING_ENGINE_LABELS`), refuses
+  unredacted, non-local, unknown-question, wrong-option and duplicate rows, assigns the split
+  by job, and `stats` lists every (question, answer) pair still under 15 rows.
+
 1. **Redact before anything else.** Names, addresses, phone numbers, emails, claim and policy
    numbers and faces are removed from the input before it is stored or sent to any model.
    `pii_redacted` must be `true`; an unredacted row is never written.
@@ -69,4 +78,5 @@ held-out jobs. Evidence: arXiv 2610.17205, 2611.21393, 2612.08250.
 ## Check
 
 `python3 scripts/check_bank.py` validates the bank and the schema rules above; run it after any
-edit to either file.
+edit to either file. `redact.py --self-test` and `label_log.py --self-test` prove each tool
+fails on a leak or a bad row.

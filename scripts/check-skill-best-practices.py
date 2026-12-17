@@ -46,7 +46,7 @@ RESERVED_OK = {"claude", "claude-runtime", "claude-max-runtime", "sync-claude-se
 EXTERNAL = {"swiftui-liquid-glass", "swiftui-iphone-duo", "impeccable", "playwright-cli", "archify",
             "agent-browser", "reticle-verify", "domain-modeling", "grill-with-docs", "grilling",
             "prototype", "setup-matt-pocock-skills", "_gstack-command", "deprecated",
-            "react-best-practices", "skybridge"}
+            "react-best-practices", "skybridge", "gemini-api-dev", "gemini-live-api-dev"}
 VENDORED_DIRS = {"library", "vendor", "vendored", "node_modules", "third_party", "assets",
                  "templates", "harness"}
 WHEN = re.compile(r"\b(use when|use whenever|use for|use if|use before|use after|use this|use it|"

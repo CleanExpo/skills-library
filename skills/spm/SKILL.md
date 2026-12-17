@@ -61,8 +61,8 @@ engine; `/spm` decides.
 2. Per phase, search: `skill_shelf.mjs find "<the task in plain words>"`, then load `active`
    skills with the Skill tool and `checkout <name>` for `vault` ones. The shelf writes a checkout
    ledger, so in a repo with a `.claude/done/` tree it needs the spec-work contract from workflow
-   step 1; before that, search read-only with `grep -n -i '<verb>'` over `~/.claude/skills/`
-   `index.md`/`README.md`, or read `registry.json` there (live only; match `triggers`, prefer `entry_point` in this `phase`).
+   step 1; before that, search read-only with `grep -n -i '<verb>' ~/.claude/skills/index.md ~/.claude/skills/README.md`,
+   or read `~/.claude/skills/registry.json` (live only; match `triggers`, prefer `entry_point` in this `phase`).
    More than 5 skills for one phase means two tasks: split.
 3. Set each skill's mode: `effort` (high for teaching, judging, security; default otherwise),
    inline or forked (`context: fork` for heavy bodies and source reading), and an output style

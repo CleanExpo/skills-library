@@ -99,6 +99,7 @@ import glob as _glob
 import json
 import os
 import re
+import struct
 import shlex
 import sys
 import threading
@@ -911,20 +912,124 @@ def _exists_as(p: Path, kind: str) -> bool:
         return False
 
 
-def holds_live_credentials(path: Path) -> str | None:
+# COMPILED PROGRAMS ARE NOT CONFIG FILES (UNI-4056). The content scan below reads a file as text.
+# A vendor CLI that must recognise its own token formats carries them as strings (the GitHub CLI
+# holds `gho_` patterns, so a grep of it was refused as a live credential on 17/12/2026), and a
+# 329 MB program was refused as "too large to scan" when an ssh command merely named it. Both
+# are one kind: a program was judged as if it were a settings file. A Mach-O or ELF executable
+# is a program; grep prints only "Binary file matches" for it, and nothing is emitted as text.
+#
+# The test is the file's own header, read and checked, never its name or its mode bits, and a
+# magic number alone does not count: Java class files share the fat Mach-O magic, and a text file
+# that merely starts with the four bytes must still be scanned. Named limit: a file built to start
+# with a valid executable header and carry a credential after it reads as a program. This gate
+# stops accidents, not an agent that sets out to evade it (see the threat model above), and the
+# only way to place such a file is to have had the credential already.
+_MACHO_THIN = {b"\xfe\xed\xfa\xce": (">", 28), b"\xfe\xed\xfa\xcf": (">", 32),
+               b"\xce\xfa\xed\xfe": ("<", 28), b"\xcf\xfa\xed\xfe": ("<", 32)}
+# executable, preload executable, dylib, bundle, dylib stub, dSYM, kext
+_MACHO_PROGRAM_TYPES = frozenset({2, 6, 7, 8, 9, 10, 11})
+
+
+# Largest header any check needs: a fat table of the most slices (16) in the wide form (32 bytes each)
+# after its 8-byte start. Derived from the same numbers _macho_fat accepts, so they cannot drift apart.
+_FAT_MAX_SLICES, _FAT_WIDE_ENTRY = 16, 32
+_HEADER_READ = 8 + _FAT_MAX_SLICES * _FAT_WIDE_ENTRY
+
+
+def _macho_thin(head: bytes, size: int) -> bool:
+    spec = _MACHO_THIN.get(head[:4])
+    if spec is None or len(head) < spec[1]:
+        return False
+    order, header_size = spec
+    filetype, ncmds, sizeofcmds = struct.unpack(order + "III", head[12:24])
+    return (filetype in _MACHO_PROGRAM_TYPES and 1 <= ncmds <= 4096
+            and ncmds * 8 <= sizeofcmds and header_size + sizeofcmds <= size)
+
+
+def _macho_fat(fh, head: bytes, size: int) -> bool:
+    if head[:4] not in (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf") or len(head) < 8:
+        return False
+    wide = head[3] == 0xBF
+    count = struct.unpack(">I", head[4:8])[0]
+    step = _FAT_WIDE_ENTRY if wide else 20
+    if not 1 <= count <= _FAT_MAX_SLICES or len(head) < 8 + count * step:
+        return False
+    for n in range(count):
+        entry = head[8 + n * step: 8 + (n + 1) * step]
+        if wide:
+            offset, length = struct.unpack(">QQ", entry[8:24])
+        else:
+            offset, length = struct.unpack(">II", entry[8:16])
+        if length < 32 or offset + length > size:
+            return False
+        fh.seek(offset)
+        inner = fh.read(64)
+        if not _macho_thin(inner, length):
+            return False
+    return True
+
+
+def _elf(head: bytes, size: int) -> bool:
+    if len(head) < 64 or head[:4] != b"\x7fELF" or head[4] not in (1, 2) or head[5] not in (1, 2) \
+            or head[6] != 1:
+        return False
+    order = "<" if head[5] == 1 else ">"
+    kind, = struct.unpack(order + "H", head[16:18])
+    version, = struct.unpack(order + "I", head[20:24])
+    if kind not in (2, 3) or version != 1:
+        return False
+    if head[4] == 2:
+        phoff, shoff = struct.unpack(order + "QQ", head[32:48])
+        ehsize, = struct.unpack(order + "H", head[52:54])
+        want = 64
+    else:
+        phoff, shoff = struct.unpack(order + "II", head[28:36])
+        ehsize, = struct.unpack(order + "H", head[40:42])
+        want = 52
+    return bool(ehsize == want and phoff < size and shoff < size and (phoff or shoff))
+
+
+def is_compiled_program(path: Path) -> bool:
+    """True when the file's own header says it is a Mach-O or ELF executable, library or bundle.
+
+    Reads at most a few kilobytes whatever the file's size; a read error is not a program.
+    """
+    try:
+        size = path.stat().st_size
+        if size < 32:
+            return False
+        with path.open("rb") as fh:
+            head = fh.read(_HEADER_READ)
+            return _macho_thin(head, size) or _macho_fat(fh, head, size) or _elf(head, size)
+    except (OSError, ValueError, struct.error):
+        return False
+
+
+def holds_live_credentials(path: Path, remote: bool = False) -> str | None:
     """Return why this file is a credential store, or None.
 
     Content only. The filename is never consulted, which is what stops a sibling
     reader walking through and what keeps the gate off a memo about secrets.
+
+    `remote` is True for a path that sits inside the text an ssh command sends to another
+    host. The file named there is the REMOTE one; this machine's file of the same name is
+    only a coincidence. A real credential here is still refused (the same-named file is
+    likely the same store), but "too large to scan" says nothing about a file that is not
+    the one being read, so it is not a reason to refuse (UNI-4056).
     """
     try:
         if not path.is_file():
+            return None
+        if is_compiled_program(path):
             return None
         # A credential store is small. Skipping the big ones keeps this gate off the
         # critical path of ordinary commands -- it runs on EVERY Bash call, so its own
         # latency is a cost the founder pays all day.
         size = path.stat().st_size
         if size > MAX_FILE_BYTES:
+            if remote:
+                return None   # a local file that is not the one the remote command reads
             # Returning None here CLEARED the file: a token after a 5 MB pad exited 0
             # (review of 1d17806). Too large to scan is unknown, and unknown blocks.
             return f"is {size} bytes, too large to scan, so it cannot be cleared"
@@ -1672,10 +1777,36 @@ def _in_folder(token: str, folder: Path | None) -> list[Path]:
 
 
 @functools.lru_cache(maxsize=None)
-def _file_verdict(path: Path) -> str | None:
+def _file_verdict(path: Path, remote: bool = False) -> str | None:
     """holds_live_credentials, read once per command: both readings name the same files,
     and a hook that runs out of time refuses ordinary work. bash_reason clears it."""
-    return holds_live_credentials(path)
+    return holds_live_credentials(path, remote)
+
+
+# ssh options that take their value as the next word (or attached: -p22, -oKey=Value)
+_SSH_VALUE_OPTIONS = frozenset("BbcDEeFIiJLlmOoPpQRSWw")
+
+
+def _ssh_remote_start(tokens: list[str]) -> int | None:
+    """Index of the first word of the command ssh sends to the remote host, or None when the
+    host cannot be found. ssh's own options and the host come before it. Judged conservatively:
+    if the host is not found, every word is read as before."""
+    i = 1
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "--":
+            return i + 2 if i + 1 < len(tokens) else None
+        if tok.startswith("-") and len(tok) > 1:
+            cluster = tok[1:]
+            for n, letter in enumerate(cluster):
+                if letter in _SSH_VALUE_OPTIONS:
+                    if n == len(cluster) - 1:
+                        i += 1   # the value is the next word
+                    break
+            i += 1
+            continue
+        return i + 1   # tokens[i] is the host
+    return None
 
 
 def file_reason(segment_tokens: list[str], whole_command: str,
@@ -1697,9 +1828,11 @@ def file_reason(segment_tokens: list[str], whole_command: str,
     # /dev/null, so they keep the full reading and the cap.
     if name in NON_EMITTING and name not in {"diff", "cmp"}:
         return None
+    remote_from = _ssh_remote_start(segment_tokens) if name == "ssh" else None
     for i, tok in enumerate(segment_tokens[1:], 1):
+        remote_word = remote_from is not None and i >= remote_from
         for path in _expand(tok, bases) + _in_folder(tok, here):
-            why = _file_verdict(path)
+            why = _file_verdict(path, remote_word)
             if not why:
                 continue
             if i in handed_over:

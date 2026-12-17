@@ -337,6 +337,13 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [browser-routing](browser-routing/SKILL.md) — Use when a task needs a browser — automating a web flow, reviewing or improving UI, debugging a page, recording…
 - [chrome-browser](chrome-browser/SKILL.md) — Use when the user asks to browse, click, navigate, fill a form, screenshot, or read content from a live website via the claude-in-chrome MCP tools.
 - [playwright-cli](playwright-cli/SKILL.md) — Microsoft's Playwright CLI skill (vendored @ `74354ec`, v0.1.21): headless automation, test generation, tracing, video evidence. In-memory sessions only; routed from `index.md` (the vendored `browser-routing` copy is pinned to Pi-Dev-Ops and cannot name it).
+- [catch-up](catch-up/SKILL.md) — tstack (adapted @ `b4260d8`, MIT): back into an old PR, branch or thread in 15 seconds; checks live GitHub, then DROP (park as superseded, clean up by handle) or CONTINUE (modernize + four-line summary). /spm runs it on earlier work.
+- [modernize](modernize/SKILL.md) — tstack (adapted): bring an old PR current by merging the base (never force-push) and decide MODERNIZE, REWORK or CLOSE (a recommendation to Phill).
+- [full-stop](full-stop/SKILL.md) — tstack (adapted `full-stop` + `full-send`): task to a PR ready for Phill — prove, review and receipt via pr-release-gate, file, watch to green — never merges.
+- [file-pr](file-pr/SKILL.md) — tstack (adapted): problem-first PR body with Verification and model attribution, opened as a draft through pr-release-gate.
+- [takeover](takeover/SKILL.md) — tstack (adapted): finish someone else's PR, branch or thread on a new branch, keep their credit, never touch the original without Phill.
+- [babysit-pr](babysit-pr/SKILL.md) — tstack (adapted; `scripts/pr-wait` vendored unchanged): one event-driven watcher per PR through CI and bots; readiness only from pr_merge_ready.py; never merges.
+- [leaving-pr-comments](leaving-pr-comments/SKILL.md) — tstack (adapted): robot-marked attribution note on every comment an agent posts for Phill, conclusion first.
 - [archify](archify/SKILL.md) — tt-a1i/archify (vendored @ `9e35d2b`, MIT): validated architecture, workflow, sequence, data-flow and lifecycle diagrams as standalone interactive HTML; reads repo evidence or Mermaid. Update check removed; tracked by `skill-watch`.
 - [gs-office-hours](gs-office-hours/SKILL.md) — gstack (adapted @ `b9706f3`, MIT): YC-style forcing questions that turn an idea into a design doc before any code. Hands off to the gs-plan reviews.
 - [gs-plan-ceo-review](gs-plan-ceo-review/SKILL.md) — gstack (adapted): founder-mode plan review in 4 scope modes (expand, selective, hold, reduce).

@@ -21,6 +21,8 @@ quotes the standard it came from.
 `references/question-bank-v0.json`: 51 typed questions (yes/no, choice, score) by element type:
 inspection_report, moisture_reading_photo, moisture_reading_record, room, scope, form.
 
+Every source a question may cite (IICRC, building, electrical, plumbing, HVAC, indoor air, WHS, CARSI) is listed in `references/standards-register-v0.json`; check it with `scripts/check_register.py`.
+
 - `clauseRef` is copied verbatim from RestoreAssist's standards mapping, or `null` where no
   clause is mapped yet. Never invent a clause; a `null` is an open gap to fill from the
   standards documents, not a licence to guess.

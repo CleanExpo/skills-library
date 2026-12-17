@@ -1,0 +1,53 @@
+{
+  "_note": "Primary sources only. A blog post ABOUT a release is a lead; the vendor's own page is the evidence. Each run checks every lane; a lane that cannot be read is reported as 'could not check', never as quiet. Edit this list by PR; add a lane when Phill starts using a new tool.",
+  "updated": "2026-12-18",
+  "lanes": [
+    {"id": "anthropic", "kind": "model-vendor", "urls": [
+      "https://www.anthropic.com/news",
+      "https://claude.com/blog",
+      "https://docs.claude.com/en/release-notes/overview",
+      "https://code.claude.com/docs/en/changelog",
+      "https://www.anthropic.com/research",
+      "https://alignment.anthropic.com/"]},
+    {"id": "openai", "kind": "model-vendor", "urls": [
+      "https://openai.com/news/",
+      "https://platform.openai.com/docs/changelog",
+      "https://developers.openai.com/codex/changelog"]},
+    {"id": "google-gemini-deepmind", "kind": "model-vendor", "urls": [
+      "https://blog.google/technology/google-deepmind/",
+      "https://deepmind.google/discover/blog/",
+      "https://ai.google.dev/gemini-api/docs/changelog",
+      "https://cloud.google.com/vertex-ai/generative-ai/docs/release-notes"]},
+    {"id": "deepseek", "kind": "model-vendor", "urls": [
+      "https://api-docs.deepseek.com/news/news",
+      "https://huggingface.co/deepseek-ai"]},
+    {"id": "open-weights", "kind": "model-vendor", "urls": [
+      "https://huggingface.co/Qwen",
+      "https://mistral.ai/news",
+      "https://ai.meta.com/blog/",
+      "https://huggingface.co/google",
+      "https://huggingface.co/openai"]},
+    {"id": "typesafe-jev", "kind": "decision-model", "urls": ["https://api.typesafe.ai"]},
+    {"id": "higgsfield", "kind": "tool", "urls": ["https://higgsfield.ai/blog"]},
+    {"id": "artlist", "kind": "tool", "urls": ["https://artlist.io/blog/"]},
+    {"id": "supabase", "kind": "tool", "urls": ["https://supabase.com/changelog"]},
+    {"id": "digitalocean", "kind": "tool", "urls": ["https://docs.digitalocean.com/release-notes/"]},
+    {"id": "vercel", "kind": "tool", "urls": ["https://vercel.com/changelog"]},
+    {"id": "firecrawl", "kind": "tool", "urls": ["https://www.firecrawl.dev/changelog"]},
+    {"id": "linear", "kind": "tool", "urls": ["https://linear.app/changelog"]},
+    {"id": "github", "kind": "tool", "urls": ["https://github.blog/changelog/"]},
+    {"id": "stripe", "kind": "tool", "urls": ["https://docs.stripe.com/changelog"]},
+    {"id": "xero", "kind": "tool", "urls": ["https://developer.xero.com/changelog"]},
+    {"id": "nextjs-prisma", "kind": "stack", "urls": [
+      "https://nextjs.org/blog",
+      "https://www.prisma.io/changelog"]}
+  ],
+  "systems": {
+    "RestoreAssist": "job system and CRM for AU/NZ restorers: capture, evidence, sketch, reports, invoices, Xero, BYOK AI, Margot voice",
+    "Colosseum": "neutral evidence engine for mould and indoor-air jobs: sample provenance, integrity checks, uncertainty, open export",
+    "CARSI": "restoration training and IICRC CEC courses",
+    "Synthex": "internal marketing agency: campaigns, content, media (Higgsfield, Artlist)",
+    "Pi-Dev-Ops": "the agent estate: skills library, SPM, review lanes, scheduled agents across three machines",
+    "Lucas": "white-label CRM for RackVant (racking inspections), built on RestoreAssist"
+  }
+}

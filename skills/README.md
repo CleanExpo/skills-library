@@ -365,6 +365,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [wiki-ingest](wiki-ingest/SKILL.md) — Ingest current session learnings into the Brain-1 wiki at ~/2nd Brain/2nd Brain/Wiki/.
 - [wiki-growth](wiki-growth/SKILL.md) — Senior-review-board audit of the 2nd Brain vault — challenge shortlisted ideas, assign dispositions, route survivors to…
 - [wiki-lint](wiki-lint/SKILL.md) — Weekly health check for the Brain-1 wiki.
+- [frontier-radar](frontier-radar/SKILL.md) — Always-on release radar: vendor primary sources (Anthropic, OpenAI, Google/Gemini/DeepMind, DeepSeek, open weights, the estate's tools) collected into one inbox, scored against RestoreAssist/Colosseum/CARSI/Synthex/Pi-Dev-Ops/Lucas, filed as proposals; one digest only when something clears the bar. Expiring claims, told-log, learns from Phill's replies. Built 18/12/2026.
 - [daily-intel-brief](daily-intel-brief/SKILL.md) — Morning breadth sweep: GitHub trending (3 windows via gh api), X + web headlines (Exa-first fallback ladder), YouTube momentum ranked by views-vs-subs, into one dated vault brief with ≤3 deeper-look handoffs (`deep-loop`/`nlm-skill`). Raw linked signal over analysis; failed lanes reported, never padded.
 - [wiki-query](wiki-query/SKILL.md) — Query the Brain-1 wiki before hitting external research.
 - [source-ingest](source-ingest/SKILL.md) — Capture real, credible data from authoritative sites into the 2nd-Brain vault Sources/ library so it can be cited by…

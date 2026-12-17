@@ -13,6 +13,7 @@ Read on demand when selecting a workflow; keep routing descriptions concise. Int
 | "spec" / "blueprint" / hand work between Grok, Claude Code and Codex | `multi-model-pipeline` |
 | "quality checks failed" / "PR is unstable" / "green locally red in CI" / before any RestoreAssist push | `ci-quality-parity` |
 | before any mutation-capable project work · before claiming done, fixed, deployed or complete · "donectl" / Done contract | `done-harness` |
+| "what's new in AI" / "check the model drops" / "anything we should adopt" / the scheduled frontier-radar task / a reply to a radar digest | `frontier-radar` |
 | "what's in my email" / "clean up my inbox" / "anything I need to answer" / the scheduled mail-overseer task | `mail-overseer` |
 | "run the goal loop" / "Run the Nexus goal loop" / "keep going on the Nexus goal" / "what is the next gap" / "rehearse the whole client journey" · keep building toward a registered goal (Nexus client portal) | `goal-loop` |
 | "run the proving ground" / "simulate customers" / "open the Simulation Lab" / "what should we test next" / "is it proven" · prove a product on the real commit and rank what to fix or prove next | `proving-ground` |

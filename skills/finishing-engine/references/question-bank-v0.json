@@ -1,0 +1,690 @@
+[
+  {
+    "id": "PHO-01",
+    "element_type": "moisture_reading_photo",
+    "question": "Is the meter's screen legible in the photo (no glare, blur or obstruction)?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": null,
+    "source": "lib/nir-field-reality-spec.ts (bright sunlight field condition)",
+    "evidence_needed": "meter photo"
+  },
+  {
+    "id": "PHO-02",
+    "element_type": "moisture_reading_photo",
+    "question": "Is the meter's make or model visible in the photo?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": null,
+    "source": "prisma/schema.prisma:2711-2712 (MoistureReading.deviceVendor/deviceModel)",
+    "evidence_needed": "meter photo"
+  },
+  {
+    "id": "PHO-03",
+    "element_type": "moisture_reading_photo",
+    "question": "Is a numeric reading value visible on the meter screen?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": "S500:2021 §10",
+    "source": "lib/nir-standards-mapping.ts:30 (moistureContent)",
+    "evidence_needed": "meter photo"
+  },
+  {
+    "id": "PHO-04",
+    "element_type": "moisture_reading_photo",
+    "question": "Which unit does the meter screen show?",
+    "type": "choice",
+    "options": [
+      "PERCENT_MC",
+      "WME",
+      "RH",
+      "CELSIUS",
+      "not visible"
+    ],
+    "clauseRef": "S500:2021 §10",
+    "source": "prisma/schema.prisma:2710 (MoistureReading.unit)",
+    "evidence_needed": "meter photo"
+  },
+  {
+    "id": "PHO-05",
+    "element_type": "moisture_reading_photo",
+    "question": "Which meter type is shown?",
+    "type": "choice",
+    "options": [
+      "pin",
+      "non_invasive",
+      "hygrometer",
+      "infrared",
+      "not identifiable"
+    ],
+    "clauseRef": null,
+    "source": "lib/iicrc-dry-standards.ts:115 (METER_TYPES)",
+    "evidence_needed": "meter photo"
+  },
+  {
+    "id": "PHO-06",
+    "element_type": "moisture_reading_photo",
+    "question": "Is the material being measured visible in the photo (meter placement on the surface)?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": "S500:2021 §9.2.5",
+    "source": "lib/nir-standards-mapping.ts:145-150 (photoDocumentation: moisture meter placement coverage)",
+    "evidence_needed": "meter photo"
+  },
+  {
+    "id": "PHO-07",
+    "element_type": "moisture_reading_photo",
+    "question": "Which material is being measured?",
+    "type": "choice",
+    "options": [
+      "drywall",
+      "wood",
+      "carpet",
+      "concrete",
+      "other",
+      "not identifiable"
+    ],
+    "clauseRef": "S500:2021 §10",
+    "source": "lib/evidence/metadata-fields.ts:106-110 (surfaceType, SURFACE_TYPES)",
+    "evidence_needed": "meter photo"
+  },
+  {
+    "id": "PHO-08",
+    "element_type": "moisture_reading_photo",
+    "question": "Does the photo carry a capture timestamp?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": "S500:2021 §9.2.5",
+    "source": "lib/nir-standards-mapping.ts:147 (auto-timestamp on every photo)",
+    "evidence_needed": "meter photo + EXIF/record JSON"
+  },
+  {
+    "id": "PHO-09",
+    "element_type": "moisture_reading_photo",
+    "question": "Does the photo carry a GPS geotag?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": "S500:2021 §9.2.5",
+    "source": "lib/nir-standards-mapping.ts:148 (GPS geotag on every photo)",
+    "evidence_needed": "meter photo + EXIF/record JSON"
+  },
+  {
+    "id": "PHO-10",
+    "element_type": "moisture_reading_photo",
+    "question": "Does the extracted reading value match the value entered on the record?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": "S500:2021 §10",
+    "source": "prisma/schema.prisma:2702 (moistureLevel) vs photo",
+    "evidence_needed": "meter photo + record JSON"
+  },
+  {
+    "id": "REC-01",
+    "element_type": "moisture_reading_record",
+    "question": "Does the reading record a specific location (findable again)?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": null,
+    "source": "lib/evidence/metadata-fields.ts:97-104 (location required)",
+    "evidence_needed": "record JSON"
+  },
+  {
+    "id": "REC-02",
+    "element_type": "moisture_reading_record",
+    "question": "Does the reading record the material measured?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": "S500:2021 §10",
+    "source": "lib/evidence/metadata-fields.ts:106-110",
+    "evidence_needed": "record JSON"
+  },
+  {
+    "id": "REC-03",
+    "element_type": "moisture_reading_record",
+    "question": "Does the reading record surface or subsurface depth?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": null,
+    "source": "lib/evidence/metadata-fields.ts:121-126 (depth required)",
+    "evidence_needed": "record JSON"
+  },
+  {
+    "id": "REC-04",
+    "element_type": "moisture_reading_record",
+    "question": "Does the reading record its unit?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": "S500:2021 §10",
+    "source": "lib/live-teacher/tools/check-room-gaps.ts:99 (readingUnit)",
+    "evidence_needed": "record JSON"
+  },
+  {
+    "id": "REC-05",
+    "element_type": "moisture_reading_record",
+    "question": "Does the reading name the meter (vendor or model)?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": null,
+    "source": "lib/live-teacher/tools/check-room-gaps.ts:107 (readingMeter)",
+    "evidence_needed": "record JSON"
+  },
+  {
+    "id": "REC-06",
+    "element_type": "moisture_reading_record",
+    "question": "Where does this reading sit against the material's drying goal?",
+    "type": "choice",
+    "options": [
+      "WITHIN GOAL",
+      "MONITORING",
+      "ABOVE GOAL",
+      "REFERENCE"
+    ],
+    "clauseRef": "S500:2021 §10",
+    "source": "lib/iicrc-dry-standards.ts:324 (MoistureRowStatus)",
+    "evidence_needed": "record JSON + reference readings"
+  },
+  {
+    "id": "REC-07",
+    "element_type": "moisture_reading_record",
+    "question": "Is the reading tied to a room on the floor plan?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": null,
+    "source": "prisma/schema.prisma:2743 (sketchRoomId)",
+    "evidence_needed": "record JSON"
+  },
+  {
+    "id": "ROO-01",
+    "element_type": "room",
+    "question": "Does the room have at least one valid moisture reading?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": "S500:2021 §10",
+    "source": "lib/live-teacher/tools/check-room-gaps.ts:91",
+    "evidence_needed": "record JSON"
+  },
+  {
+    "id": "ROO-02",
+    "element_type": "room",
+    "question": "Does the room record its flooring material?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": null,
+    "source": "lib/live-teacher/tools/check-room-gaps.ts:117",
+    "evidence_needed": "record JSON"
+  },
+  {
+    "id": "ROO-03",
+    "element_type": "room",
+    "question": "Does the room record a measured affected area?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": null,
+    "source": "lib/live-teacher/tools/check-room-gaps.ts:126",
+    "evidence_needed": "record JSON"
+  },
+  {
+    "id": "ROO-04",
+    "element_type": "room",
+    "question": "Does the room record its water category?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": "S500:2021 §10.4.1",
+    "source": "lib/live-teacher/tools/check-room-gaps.ts:135",
+    "evidence_needed": "record JSON"
+  },
+  {
+    "id": "ROO-05",
+    "element_type": "room",
+    "question": "What is the room's drying status?",
+    "type": "choice",
+    "options": [
+      "unknown",
+      "wet",
+      "drying",
+      "dry"
+    ],
+    "clauseRef": null,
+    "source": "prisma/schema.prisma:7440 (SketchRoom.dryingStatus)",
+    "evidence_needed": "record JSON + readings"
+  },
+  {
+    "id": "ROO-06",
+    "element_type": "room",
+    "question": "Is the room's affected area photographed?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": "S500:2021 §9.2.5",
+    "source": "lib/nir-standards-mapping.ts:150 (coverage: affected areas)",
+    "evidence_needed": "photos + record JSON"
+  },
+  {
+    "id": "INS-01",
+    "element_type": "inspection_report",
+    "question": "Is the property address verified?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": null,
+    "source": "lib/nir-verification-checklist.ts:151",
+    "evidence_needed": "PDF report"
+  },
+  {
+    "id": "INS-02",
+    "element_type": "inspection_report",
+    "question": "Are environmental conditions recorded (temperature and relative humidity)?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": "S500:2021 §5",
+    "source": "lib/nir-verification-checklist.ts:165-176",
+    "evidence_needed": "PDF report"
+  },
+  {
+    "id": "INS-03",
+    "element_type": "inspection_report",
+    "question": "Are the affected areas photographed?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": "S500:2021 §9.2.5",
+    "source": "lib/nir-verification-checklist.ts:189-200",
+    "evidence_needed": "PDF report"
+  },
+  {
+    "id": "INS-04",
+    "element_type": "inspection_report",
+    "question": "Are moisture readings taken and their locations documented?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": "S500:2021 §10",
+    "source": "lib/nir-verification-checklist.ts:210-222",
+    "evidence_needed": "PDF report"
+  },
+  {
+    "id": "INS-05",
+    "element_type": "inspection_report",
+    "question": "Is the water category and class classification justified?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": "S500:2021 §10.4.1",
+    "source": "lib/nir-verification-checklist.ts:241-262",
+    "evidence_needed": "PDF report"
+  },
+  {
+    "id": "INS-06",
+    "element_type": "inspection_report",
+    "question": "Which water category does the report state?",
+    "type": "choice",
+    "options": [
+      "Category 1",
+      "Category 2",
+      "Category 3",
+      "not stated"
+    ],
+    "clauseRef": "S500:2021 §10.4.1",
+    "source": "lib/nir-standards-mapping.ts:63-90 (waterCategory definitions)",
+    "evidence_needed": "PDF report"
+  },
+  {
+    "id": "INS-07",
+    "element_type": "inspection_report",
+    "question": "Which water class does the report state?",
+    "type": "choice",
+    "options": [
+      "Class 1",
+      "Class 2",
+      "Class 3",
+      "Class 4",
+      "not stated"
+    ],
+    "clauseRef": "S500:2021 §10.4.3",
+    "source": "lib/nir-standards-mapping.ts:98-130 (waterClass definitions)",
+    "evidence_needed": "PDF report"
+  },
+  {
+    "id": "INS-08",
+    "element_type": "inspection_report",
+    "question": "Are building code requirements identified for the jurisdiction?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": null,
+    "source": "lib/nir-verification-checklist.ts:271",
+    "evidence_needed": "PDF report"
+  },
+  {
+    "id": "INS-09",
+    "element_type": "inspection_report",
+    "question": "Are the scope items appropriate for the classification?",
+    "type": "score",
+    "options": [
+      "not appropriate",
+      "partly",
+      "appropriate"
+    ],
+    "clauseRef": "S500:2021 §10.4.3",
+    "source": "lib/nir-verification-checklist.ts:284-296",
+    "evidence_needed": "PDF report"
+  },
+  {
+    "id": "INS-10",
+    "element_type": "inspection_report",
+    "question": "Is a cost estimate generated from the scope and classification?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": null,
+    "source": "lib/nir-verification-checklist.ts:310",
+    "evidence_needed": "PDF report"
+  },
+  {
+    "id": "INS-11",
+    "element_type": "inspection_report",
+    "question": "Are standards cited for all applicable fields?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": null,
+    "source": "lib/nir-verification-checklist.ts:327",
+    "evidence_needed": "PDF report"
+  },
+  {
+    "id": "INS-12",
+    "element_type": "inspection_report",
+    "question": "Is the drying timeline realistic for the classification?",
+    "type": "score",
+    "options": [
+      "unrealistic",
+      "borderline",
+      "realistic"
+    ],
+    "clauseRef": "S500:2021 §5",
+    "source": "lib/nir-verification-checklist.ts:348-353",
+    "evidence_needed": "PDF report"
+  },
+  {
+    "id": "INS-13",
+    "element_type": "inspection_report",
+    "question": "Is the drying equipment specified and appropriate for the class?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": "S500:2021 §6",
+    "source": "lib/nir-verification-checklist.ts:368-379",
+    "evidence_needed": "PDF report"
+  },
+  {
+    "id": "INS-14",
+    "element_type": "inspection_report",
+    "question": "Is the report completed and signed by the technician?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": null,
+    "source": "lib/nir-verification-checklist.ts:390",
+    "evidence_needed": "PDF report"
+  },
+  {
+    "id": "INS-15",
+    "element_type": "inspection_report",
+    "question": "Has the source of the water been stopped (make-safe)?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": "S500:2021 §10.6",
+    "source": "lib/live-teacher/tools/check-report-gaps.ts:104 (standardCite(\"S500\",\"10.6\"))",
+    "evidence_needed": "PDF report or record JSON"
+  },
+  {
+    "id": "INS-16",
+    "element_type": "inspection_report",
+    "question": "Does the report record a reference (unaffected) reading for each material?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": "S500:2021 §10",
+    "source": "prisma/schema.prisma:2716-2720 (isBaseline)",
+    "evidence_needed": "PDF report or record JSON"
+  },
+  {
+    "id": "INS-17",
+    "element_type": "inspection_report",
+    "question": "Are all critical fields present (address, water category, affected area, at least one photo)?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": null,
+    "source": "lib/nir-field-reality-spec.ts:155-163 (tieredCompletion.critical)",
+    "evidence_needed": "PDF report or record JSON"
+  },
+  {
+    "id": "SCO-01",
+    "element_type": "scope",
+    "question": "Does the scope include standing-water extraction where water is present?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": "IICRC S500:2021 §12.3.3",
+    "source": "lib/iicrc-checklists.ts:51",
+    "evidence_needed": "scope JSON"
+  },
+  {
+    "id": "SCO-02",
+    "element_type": "scope",
+    "question": "Does the scope include daily moisture monitoring?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": "IICRC S500:2021 §12.5.7",
+    "source": "lib/iicrc-checklists.ts:65",
+    "evidence_needed": "scope JSON"
+  },
+  {
+    "id": "SCO-03",
+    "element_type": "scope",
+    "question": "Does the scope include psychrometric recording (temperature, RH, GPP)?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": "IICRC S500:2021 §5",
+    "source": "lib/iicrc-checklists.ts:79",
+    "evidence_needed": "scope JSON"
+  },
+  {
+    "id": "SCO-04",
+    "element_type": "scope",
+    "question": "For Category 2 or 3, does the scope include contaminated-water remediation?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": "IICRC S500:2021 §7.3",
+    "source": "lib/iicrc-checklists.ts:132",
+    "evidence_needed": "scope JSON"
+  },
+  {
+    "id": "SCO-05",
+    "element_type": "scope",
+    "question": "For Category 3, does the scope include containment?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": "IICRC S500:2021 §12.3.2",
+    "source": "lib/iicrc-checklists.ts:223",
+    "evidence_needed": "scope JSON"
+  },
+  {
+    "id": "SCO-06",
+    "element_type": "scope",
+    "question": "For Category 3, does the scope include clearance testing?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": "IICRC S500:2021 §12.1",
+    "source": "lib/iicrc-checklists.ts:237",
+    "evidence_needed": "scope JSON"
+  },
+  {
+    "id": "FOR-01",
+    "element_type": "form",
+    "question": "Does every field have a visible label?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": null,
+    "source": "Finishing Engine form checklist (no standard mapped)",
+    "evidence_needed": "screenshot"
+  },
+  {
+    "id": "FOR-02",
+    "element_type": "form",
+    "question": "Is there one clear submit button?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": null,
+    "source": "Finishing Engine form checklist (no standard mapped)",
+    "evidence_needed": "screenshot"
+  },
+  {
+    "id": "FOR-03",
+    "element_type": "form",
+    "question": "Are the critical fields reachable one-handed on a 6-inch phone screen?",
+    "type": "yes_no",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "clauseRef": null,
+    "source": "lib/nir-field-reality-spec.ts (thumb_reach_zone)",
+    "evidence_needed": "phone screenshot"
+  },
+  {
+    "id": "FOR-04",
+    "element_type": "form",
+    "question": "Is a sync status visible on screen?",
+    "type": "choice",
+    "options": [
+      "SYNCED",
+      "PENDING_SYNC",
+      "SYNC_CONFLICT",
+      "OFFLINE",
+      "not visible"
+    ],
+    "clauseRef": null,
+    "source": "lib/nir-field-reality-spec.ts:36-40 (syncStatusIndicator)",
+    "evidence_needed": "screenshot"
+  },
+  {
+    "id": "FOR-05",
+    "element_type": "form",
+    "question": "Is the screen readable in bright sunlight (contrast)?",
+    "type": "score",
+    "options": [
+      "poor",
+      "fair",
+      "good"
+    ],
+    "clauseRef": null,
+    "source": "lib/nir-field-reality-spec.ts (bright sunlight field condition)",
+    "evidence_needed": "screenshot"
+  }
+]

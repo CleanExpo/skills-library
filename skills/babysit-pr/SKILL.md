@@ -38,10 +38,10 @@ rate limit, use REST (`gh api repos/<o>/<r>/pulls/<n>` and `.../commits/<sha>/ch
 ## Base branch and readiness
 
 - `git fetch` and check the base before calling anything ready. If the branch is behind,
-  dirty, or new base commits touch its files, bring it current with `modernize` (merge, never
-  force-push).
+  dirty, or new base commits touch its files, bring it current with `modernize` (the gate's
+  update-branch path, never a local merge or force-push).
 - "Ready" is decided only by `pr_merge_ready.py` (quote its `PR_MERGE_READY` line) and, before
-  any bot readies a PR or tells Phill about it, `surface_gate.py` (`SURFACE_OK` only).
+  any bot tells Phill a PR is ready, `surface_gate.py` (`SURFACE_OK` only).
 - If another PR makes this one obsolete, stop watching, report it, and put it on Phill's
   "close these" list.
 - Never merge. Stop watching and report that the PR is ready or what blocks it.

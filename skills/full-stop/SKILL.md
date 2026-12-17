@@ -1,6 +1,6 @@
 ---
 name: full-stop
-description: "Takes a task end to end to a PR that is ready for Phill to merge, and never merges it: finish the change, prove it, file it, independent review and receipt through pr-release-gate, watch it to green, hand off. Use when Phill says \"full stop\" or \"full send\" as an instruction about a task (not as emphasis at the end of a sentence)."
+description: "Takes a task end to end to a PR that is ready for Phill to ready and merge, and never does either: finish the change, prove it, file it, independent review and receipt through pr-release-gate, watch it to green, hand off. Use when Phill says \"full stop\" or \"full send\" as an instruction about a task (not as emphasis at the end of a sentence)."
 ---
 
 # Full Stop
@@ -20,7 +20,7 @@ Phill's (human merge only), so **"full send" runs this skill too**.
 - Merge, enable auto-merge, join a merge queue, push to the default branch, or delegate any
   of those. Turn off auto-merge if it is on.
 - Force-push, `--no-verify`, or any gate override.
-- Ready a draft except through `pr-release-gate`'s surface gate (`SURFACE_OK`).
+- Ready a draft. No agent merges or readies a PR (pr-release-gate R2); readying is Phill's.
 
 ## Steps
 
@@ -42,7 +42,7 @@ Phill's (human merge only), so **"full send" runs this skill too**.
 
 If Phill questions or disagrees with an open PR, first convert it to draft
 (`gh pr ready --undo`) and prefix the title `WIP:`, then investigate. Keep it that way until
-resolved; then remove `WIP:` and let the gate decide readiness again. If it is already merged
+resolved; then remove `WIP:` and hand back to Phill with the `pr_merge_ready.py` line. If it is already merged
 or closed, stop and report.
 
 ## Blocked

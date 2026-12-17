@@ -2,7 +2,7 @@
 
 Adapted from t3dotgg/tstack @ b4260d8 (MIT). Upstream skill: `full-stop (and full-send, which this estate maps to full-stop)` (commit b4260d887cf22bd26617cdf86847138577d46414).
 
-Changes: never merges and never readies outside pr-release-gate's surface gate; 'full send' runs full-stop because human merge is a founder rule; review lane from lane_registry; a stated trigger only, not end-of-sentence emphasis.
+Changes: never merges and never readies a PR (pr-release-gate R2); 'full send' runs full-stop because human merge is a founder rule; review lane from lane_registry; a stated trigger only, not end-of-sentence emphasis.
 
 ## Upstream license
 

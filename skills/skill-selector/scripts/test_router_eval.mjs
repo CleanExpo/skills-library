@@ -20,6 +20,10 @@ function homeOver(skillsDir) {
   fs.mkdirSync(path.join(home, ".claude"), { recursive: true });
   fs.symlinkSync(skillsDir, path.join(home, ".claude/skills"));
   fs.mkdirSync(path.join(home, ".claude/skill-vault"));
+  // The synced shelf (18/12/2026 top-50 cull): shelved skills stay findable, so paraphrases
+  // for them still land, as `shelf` results.
+  const shelf = path.resolve(skillsDir, "../skills-shelf");
+  if (fs.existsSync(shelf)) fs.symlinkSync(shelf, path.join(home, ".claude/skills-shelf"));
   return home;
 }
 
@@ -96,7 +100,11 @@ const PARAPHRASES = [
   ["which skills do I need for this task", ["skill-selector"]],
   ["hand off before I stop for the day", ["session-handoff"]],
   ["write the landing page copy", ["nexus-copywriter"]],
-  ["set up a cron job for claude", ["curator-scheduled-tasks"]],
+  // 18/12/2026: the cron paraphrase left with curator-scheduled-tasks (shelved in the top-50 cut).
+  ["research the competitive landscape for this market", ["nexus-research"]],
+  // Shelf control (18/12/2026): a shelved skill must stay findable. Fails if `find` stops
+  // reading ~/.claude/skills-shelf (watched red against the pre-shelf skill_shelf.mjs).
+  ["build a programmatic SEO page set from a data source", ["seo-programmatic"]],
   ["use both machines for this build", ["fleet-compute"]],
   ["will this check fire when the defect is present", ["control-design"]],
   // Added 18/10/2026 with the /spm skill loadout: the learn lane and the writing gate.
@@ -130,9 +138,10 @@ test("H1 router eval: every index.md row is findable by its own phrase, and para
   const absent = routed.filter((n) => !fs.existsSync(path.join(REPO_SKILLS, n, "SKILL.md")));
   assert.deepEqual(absent, [], `index.md routes to skills that are not in this checkout: ${absent.join(", ")}`);
   const phrased = rows.filter((r) => r.phrase);
-  // Floor, not target: 59 on 29/09/2026 after index.md was cut to 60 lines. It proves the
-  // parser still reads the table; the one-for-one count above is the exact check.
-  assert.ok(phrased.length >= 50, `expected 50+ router entries with a spoken phrase, got ${phrased.length}`);
+  // Floor, not target: 59 on 29/09/2026 after index.md was cut to 60 lines; 40 on 18/12/2026
+  // after the router was cut to the top 50 skills. It proves the parser still reads the
+  // table; the one-for-one count above is the exact check.
+  assert.ok(phrased.length >= 35, `expected 35+ router entries with a spoken phrase, got ${phrased.length}`);
   // Positive control: the parser and the tool must be able to return a hit at all.
   const control = find(home, phrased[0].phrase);
   assert.ok(control.length > 0, `positive control returned nothing for "${phrased[0].phrase}"`);
@@ -155,9 +164,8 @@ test("H2 entry-point pin: a query equal to a router phrase returns its entry poi
   // One-word phrases that sub-skills outranked on 18/09/2026, the ceo-board phrase, and
   // "GEO", which sits in the second group of the seo row and must pin that group's name.
   for (const [q, want] of [["SEO", "seo"], ["campaign", "marketing-orchestrator"], ["help me decide", "ceo-board"], ["GEO", "geo-optimization"],
-    ["SwiftUI", "swiftui-liquid-glass"], ["Liquid Glass", "swiftui-liquid-glass"],
-    // Core review r6: the exact Learn-lane phrases must pin teach, not a neighbour in the same row.
-    ["teach me", "teach"], ["/teach", "teach"]]) {
+    // 18/12/2026: SwiftUI and teach left the router in the top-50 cut; these pin routed rows.
+    ["prove it", "proving-ground"], ["/unslop", "unslop"]]) {
     const rows = findRows(home, q);
     assert.equal(rows[0]?.name, want, `"${q}" should pin ${want} first, got [${rows.map((r) => r.name).join(", ")}]`);
     assert.equal(rows[0].pinned, true, `"${q}": the first row must be marked pinned`);

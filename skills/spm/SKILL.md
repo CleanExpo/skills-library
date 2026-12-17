@@ -59,7 +59,8 @@ engine; `/spm` decides.
 1. Name the phase(s) the task crosses (skill-selector's 8-phase table). Pull only the current
    phase's skills; the next phase's load when it starts.
 2. Per phase, search: `skill_shelf.mjs find "<the task in plain words>"`, then load `active`
-   skills with the Skill tool and `checkout <name>` for `vault` ones. The shelf writes a checkout
+   skills with the Skill tool and `checkout <name>` for `vault` or `shelf` ones (the top 50 are
+   active; everything else sits on the synced shelf at `~/.claude/skills-shelf/`). The shelf writes a checkout
    ledger, so in a repo with a `.claude/done/` tree it needs the spec-work contract from workflow
    step 1; before that, search read-only with
    `grep -n -i '<verb>' ~/.claude/skills/index.md ~/.claude/skills/README.md`.
@@ -69,7 +70,8 @@ engine; `/spm` decides.
    when it changes the work (`Learning` for hands-on coding drills).
 4. Any output a person reads (lesson, copy, PR body, report) gets the canonical writing gate,
    `unslop`, plus the project's own stage where one exists (CARSI courses: `humanizer`).
-5. Record the loadout in spec §17 (skill · phase · mode · why). On handoff or Done, check in
+5. State the loadout as an ordered chain before running it, one line: `1 grill-me → 2 spm spec →
+   3 gauntlet-loop → 4 pr-release-gate`. Record it in spec §17 (skill · phase · mode · why). On handoff or Done, check in
    each skill this run checked out, by name: `skill_shelf.mjs checkin <name>`. Never `--all`:
    it also unlinks checkouts other sessions are using.
 

@@ -63,8 +63,8 @@ run  hooks/test_stuck_alert.py
 run  hooks/test_stop_verify_git.py
 run  hooks/lib/test_block_log.py
 run  hooks/lib/test_hook_block_events.py
-run  skills-shelf/hook-block-report/tests/test_block_log_summary.py
-run  skills-shelf/hook-block-report/tests/test_block_event_golden.py
+run  skills/hook-block-report/tests/test_block_log_summary.py
+run  skills/hook-block-report/tests/test_block_event_golden.py
 run  hooks/lib/test_hook_entry.py
 run  hooks/lib/test_installer_home.py
 run  hooks/lib/test_file_lock.py

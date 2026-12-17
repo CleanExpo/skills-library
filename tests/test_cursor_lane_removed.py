@@ -83,7 +83,7 @@ class CursorLaneRemovedTests(unittest.TestCase):
 
     def test_other_skills_do_not_offer_cursor_in_the_review_lane_order(self):
         for rel, offering in (
-                ("skills/multi-model-pipeline/SKILL.md", "Codex, then Cursor"),
+                ("skills-shelf/multi-model-pipeline/SKILL.md", "Codex, then Cursor"),
                 ("skills/spm/SKILL.md", "Codex/Cursor first")):
             text = (ROOT / rel).read_text()
             self.assertIn("independent review", text)  # positive control: right file

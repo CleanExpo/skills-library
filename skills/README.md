@@ -5,7 +5,7 @@ updated: 2026-12-18
 
 # Skills Catalog — Full Inventory
 
-**18/12/2026 cull:** the 50 routed skills, plus the engine-room skills that hooks, scripts and CLAUDE.md depend on, stay here. 273 more sit on the synced shelf at `~/.claude/skills-shelf/` and cost no context: `node ~/.claude/skills/skill-selector/scripts/skill_shelf.mjs find "<task>"` searches them, `checkout <name>` links one in for a task.
+**18/12/2026 cull:** the 50 routed skills, plus the engine-room skills that hooks, scripts and CLAUDE.md depend on, stay here. 272 more sit on the synced shelf at `~/.claude/skills-shelf/` and cost no context: `node ~/.claude/skills/skill-selector/scripts/skill_shelf.mjs find "<task>"` searches them, `checkout <name>` links one in for a task.
 
 Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line per active skill (regenerated 2026-07-06, re-filed 2026-07-14, reconciled against the skill dirs 2026-09-24). Read on demand — never @include into global CLAUDE.md. Router with trigger phrases: [index.md](index.md). External connections: [library/connections.md](library/connections.md).
 

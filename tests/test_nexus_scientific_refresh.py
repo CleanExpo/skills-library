@@ -1,4 +1,4 @@
-"""skills/nexus-scientific/refresh.sh changes library/ only when every step passed (UNI-3837).
+"""skills-shelf/nexus-scientific/refresh.sh changes library/ only when every step passed (UNI-3837).
 
 It used to delete library/, vendor upstream into place and check afterwards, so a failed
 run left unchecked files in the working tree. It now builds and checks a staged copy, then
@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SKILL = ROOT / "skills" / "nexus-scientific"
+SKILL = ROOT / "skills-shelf" / "nexus-scientific"
 UPSTREAM_URL = "https://github.com/K-Dense-AI/scientific-agent-skills.git"
 SWAP_MARKER = "# ---- swap"
 

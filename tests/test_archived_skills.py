@@ -85,7 +85,7 @@ def mention_findings(root, names):
         forms = [path, quoted] + ([link] if rel == "skills/README.md" else [])
         # Two pinned PDO skills warn against fallback, one across a line break.
         # Mask only the quoted name in that warning. Keep line numbers and other calls.
-        if rel in {"skills/design-system/SKILL.md", "skills/ui-ux-pro-max/SKILL.md"}:
+        if rel in {"skills-shelf/design-system/SKILL.md", "skills-shelf/ui-ux-pro-max/SKILL.md"}:
             text = re.sub(r"(do not fall back to\s+the deprecated )`(design-audit)`\.", r"\1\2.", text)
         for no, line in enumerate(text.splitlines(), 1):
             for rx in forms:
@@ -213,8 +213,8 @@ class PlantedDefects(unittest.TestCase):
 
     def test_pinned_warning_does_not_hide_a_real_referral(self):
         name = "design-" + "audit"
-        inline = "skills/design-system/SKILL.md"
-        wrapped = "skills/ui-ux-pro-max/SKILL.md"
+        inline = "skills-shelf/design-system/SKILL.md"
+        wrapped = "skills-shelf/ui-ux-pro-max/SKILL.md"
         warning = f"do not fall back to the deprecated `{name}`."
         plant(self.root, {
             inline: f"{warning} Run `{name}` now.",

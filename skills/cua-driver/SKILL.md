@@ -67,8 +67,19 @@ raises a window. It works through UI Automation and PostMessage. Keep it that wa
 
 macOS needs Accessibility and Screen Recording granted to CuaDriver
 (`cua-driver permissions grant`; Phill clicks the system dialogs). Apps are granted
-at a tier: browsers read-only, terminals and IDEs click-only, everything else full.
-If a call errors with a tier violation, follow the alternative the error names.
+at a tier shown in the approval dialog:
+
+- **Browsers**: "read". Visible, but clicks and typing are blocked. Read what is on
+  screen only; hand navigation and typing to `claude-in-chrome`.
+- **Terminals and IDEs** (Terminal, iTerm, VS Code, JetBrains): "click". Visible and
+  left-clickable only: no typing, key presses, right-click, modifier-clicks or
+  drag-and-drop. Click a Run button; do not type into the editor. Use the `Bash`
+  tool for shell commands instead.
+- **Everything else** (DaVinci Resolve, Pro Tools, Logic, Finder, Maps, Notes,
+  Photos, System Settings): "full". No restrictions.
+
+If a tool call errors with a tier violation, the error names the tier and the
+correct alternative: follow it rather than retrying the same call.
 
 ## Hard limits (every machine; "stop asking" does not lift these)
 

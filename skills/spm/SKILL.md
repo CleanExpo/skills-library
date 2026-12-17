@@ -97,7 +97,7 @@ the defaults, and read his newest pick back before building on any of them.
    on it exits 0; `donectl lock`) and note the `work_id` it prints. It lets the tier script, the
    shelf and the engineering gate run; step 10 replaces it with the build contract.
 2. **Recon, read-only.** `git branch/status/log/diff`, the relevant source, tests, schemas, CI, open
-   PRs and tickets. Unobserved state stays `unknown`. Substantial or risky build: load `tandem` now.
+   PRs and tickets. Unobserved state stays `unknown`. Earlier PRs, branches or threads on this task: run `catch-up` on each first (drop or continue, never rebuild). Substantial or risky build: load `tandem` now.
 3. **Search before you build.** By capability, not by the name you'd invent: repo grep, the
    2nd Brain (`nexus-recall` / known-fact lookup), `skills/index.md`, CLAUDE.md registries
    (e.g. Unite-Group §AI providers). Quote the search terms in §6.
@@ -142,7 +142,7 @@ the defaults, and read his newest pick back before building on any of them.
     only when the request already authorises implementation ("build", "fix", "ship it"). A plan-only
     request ("plan this", "spec it") stops at the spec and offers the build. At APPROVE EXPERIMENT, build
     only the named local experiment. Protected actions are queued for Phill in **one batch** (or a signed
-    standing mandate where one exists) — never asked one at a time.
+    standing mandate where one exists) — never asked one at a time. The PR leg runs `full-stop` (`file-pr` → `pr-release-gate` → `babysit-pr`, never merges); someone else's PR: `takeover`.
 13. **Post-build review** (`references/post-build-review.md`): `crew-reviewer`, `crew-security` and
     `eng-performance` read the built diff in parallel; re-run each high finding's proof yourself. A
     pre-check only: it never replaces the pr-release-gate independent review lane.

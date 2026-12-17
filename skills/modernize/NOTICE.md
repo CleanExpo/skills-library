@@ -2,7 +2,7 @@
 
 Adapted from t3dotgg/tstack @ b4260d8 (MIT). Upstream skill: `modernize` (commit b4260d887cf22bd26617cdf86847138577d46414).
 
-Changes: no rebase-and-force-push: the branch is updated with a normal merge of the base (or a new branch and superseding PR when the design must change); CLOSE is a recommendation to Phill, never an action.
+Changes: no rebase-and-force-push and no local merge: the branch is updated with gh pr update-branch + resign-after-update per pr-release-gate (or a new branch and superseding PR when the design must change); CLOSE is a recommendation to Phill, never an action.
 
 ## Upstream license
 

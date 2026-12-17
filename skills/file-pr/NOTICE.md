@@ -2,7 +2,7 @@
 
 Adapted from t3dotgg/tstack @ b4260d8 (MIT). Upstream skill: `file-pr` (commit b4260d887cf22bd26617cdf86847138577d46414).
 
-Changes: PRs open as drafts under pr-release-gate (readying and merging stay with the release gate and Phill); body adds this estate's Grounded and Verification lines and AU English; REST fallback kept.
+Changes: PRs open as drafts after GitHub runs the pushed SHA green (readying and merging are Phill's); body adds this estate's Grounded and Verification lines and AU English; REST fallback kept.
 
 ## Upstream license
 

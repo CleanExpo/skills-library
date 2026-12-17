@@ -13,8 +13,8 @@ that does should be explained in the time it takes to read four lines.
 ## What a catch-up request authorises
 
 - Fetching, reading and checking any PR, branch, issue or board card for this work.
-- Updating this work's own branch by **merging** the latest base into it (normal commit).
-  Never rebase and force-push: the founder rule bans force pushes for agents.
+- Bringing this work's own PR current the gate's way (`modernize`: `gh pr update-branch`, then
+  `resign-after-update`). Never a local merge-and-push, never rebase-and-force-push.
 - Editing this work's own PR body to mark it superseded, and posting one handoff comment on
   a teammate's PR (format: `leaving-pr-comments`).
 - Closing this work's own board cards and stopping processes this work started.
@@ -55,11 +55,11 @@ needed or the call is borderline.
 
 1. **Modernize** with the [`modernize`](../modernize/SKILL.md) skill: check what changed on
    the base since this work began (changed APIs, moved or deleted paths, newer invariants). A
-   clean merge does not prove the work still fits. If the goal holds but the design no longer
+   clean update does not prove the work still fits. If the goal holds but the design no longer
    fits, stop and name the smallest credible rework instead of pushing.
 2. **Summary** in plain English, no commit logs or diff play-by-play:
    - **What this is:** one sentence on the problem and why it still matters.
-   - **Where it's at:** PR link, what's built, merge-with-base result, live CI and review
+   - **Where it's at:** PR link, what's built, update-from-base result, live CI and review
      state (`pr_merge_ready.py` line when a PR exists).
    - **What's left:** one to three bullets of real blockers or remaining work.
    - **Next step:** one action or one decision, recommendation first.

@@ -41,7 +41,8 @@ AU English in prose.
 
 ## Filing
 
-- Open as a **draft**. Readying and merging follow `pr-release-gate` (surface gate) and Phill.
+- Open as a **draft**, after GitHub has run the pushed SHA green (pr-release-gate step 7). No
+  agent readies or merges a PR; that is Phill's.
 - If `gh pr create` fails on the GraphQL limit, use REST:
   `gh api repos/<owner>/<repo>/pulls -f title=... -f head=... -f base=... -F body=@<file> -F draft=true`.
 - If watching was asked for, continue with `babysit-pr`. Post no follow-up comment unless it

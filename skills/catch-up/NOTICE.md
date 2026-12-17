@@ -2,7 +2,7 @@
 
 Adapted from t3dotgg/tstack @ b4260d8 (MIT). Upstream skill: `catch-up` (commit b4260d887cf22bd26617cdf86847138577d46414).
 
-Changes: never force-push (modernize by merging the base into the branch); a DROP never closes a PR on its own authority — it marks the PR superseded and queues the close for Phill unless his request names that PR for closing; T3 Code thread calls replaced with this estate's board, handoff and receipt steps; second-vendor lane comes from lane_registry.
+Changes: never force-push and never a local merge-and-push (bring PRs current with gh pr update-branch + resign-after-update, per pr-release-gate); a DROP never closes a PR on its own authority — it marks the PR superseded and queues the close for Phill unless his request names that PR for closing; T3 Code thread calls replaced with this estate's board, handoff and receipt steps; second-vendor lane comes from lane_registry.
 
 ## Upstream license
 

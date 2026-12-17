@@ -277,6 +277,15 @@ jobs:
       - name: Every listed skill has a description under the cap and a name it answers to
         run: python3 scripts/check-skill-listing.py
 
+      # SKILL REGISTRY. skills/registry.json is the one machine-readable list /spm reads to
+      # pull skills by route (status, triggers, phase, home). It is generated; a live skill
+      # missing from it, a deprecated skill still listed live, or any drift fails here.
+      - name: Skill registry self-test (prove the check can fail)
+        run: python3 scripts/build-skill-registry.py --self-test
+
+      - name: Skill registry matches the skill folders
+        run: python3 scripts/build-skill-registry.py
+
       # AUTHORING RULES. Anthropic's skill authoring best practices: a third-person
       # description that says what the skill does and when to use it (<= 1024 chars, no XML),
       # no reserved words in the name, body under 500 lines, references one level deep and a

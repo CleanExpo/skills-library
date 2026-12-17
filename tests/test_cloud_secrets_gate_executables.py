@@ -24,9 +24,11 @@ file that only begins with an executable's magic bytes, a Java class and a large
 hold the same token-shaped value, or that cannot be scanned, are still refused.
 Run against the gate as it was before the fix (GATE_PATH=<old gate>), the PERMIT cases fail.
 """
+import atexit
 import json
 import os
 import shlex
+import shutil
 import struct
 import subprocess
 import sys
@@ -39,6 +41,7 @@ from hook_entry import home_env  # noqa: E402
 GATE = os.environ.get("GATE_PATH") or os.path.join(
     os.path.dirname(HERE), "hooks", "PreToolUse", "cloud_secrets_gate.py")
 TMP = tempfile.mkdtemp(prefix="gate-executables-")
+atexit.register(shutil.rmtree, TMP, ignore_errors=True)   # the suite removes its own tree, pass or fail
 HOMEDIR = os.path.join(TMP, "home")
 WORK = os.path.join(TMP, "work")
 BIN = os.path.join(HOMEDIR, ".local", "bin")
@@ -66,10 +69,10 @@ def macho_header(filetype=2, ncmds=1, sizeofcmds=24):
     return head + struct.pack("<II", 0x1B, 24) + b"\0" * 16
 
 
-def elf_header():
-    """A real 64-bit little-endian ELF header plus one empty program header."""
+def elf_header(kind=3):
+    """A real 64-bit little-endian ELF header plus one empty program header (kind 3: shared/PIE; 4: core dump)."""
     ident = b"\x7fELF" + bytes([2, 1, 1, 0]) + b"\0" * 8
-    rest = struct.pack("<HHIQQQIHHHHHH", 3, 183, 1, 0, 64, 0, 0, 64, 56, 1, 64, 0, 0)
+    rest = struct.pack("<HHIQQQIHHHHHH", kind, 183, 1, 0, 64, 0, 0, 64, 56, 1, 64, 0, 0)
     return ident + rest + b"\0" * 56
 
 
@@ -80,6 +83,24 @@ def fat_macho():
     return table.ljust(offset, b"\0") + inner
 
 
+def fat_wide(slices):
+    """A 64-bit-offset fat Mach-O with `slices` thin programs; 16 slices need a 520-byte table."""
+    thin = macho_header() + b"\0" * 64
+    table = b"\xca\xfe\xba\xbf" + struct.pack(">I", slices)
+    offset = 4096
+    body = b""
+    for _ in range(slices):
+        table += struct.pack(">IIQQII", 0x0100000C, 0, offset + len(body), len(thin), 14, 0)
+        body += thin
+    return table.ljust(offset, b"\0") + body + b"\0" * 64 + b"compiled-in pattern: " + TOKEN.encode() + b"\n"
+
+
+def fat_overrun():
+    """A fat header whose one slice claims bytes beyond the end of the file."""
+    table = b"\xca\xfe\xba\xbe" + struct.pack(">I", 1) + struct.pack(">IIIII", 0x0100000C, 0, 4096, 1000000, 14)
+    return table.ljust(4096, b"\0") + macho_header() + b"\0" * 64 + b"compiled-in pattern: " + TOKEN.encode() + b"\n"
+
+
 def with_token(head, gap=2048):
     return head + b"\0" * gap + b"compiled-in pattern: " + TOKEN.encode() + b"\n"
 
@@ -88,6 +109,10 @@ def with_token(head, gap=2048):
 GH = write(os.path.join(BIN, "gh"), with_token(macho_header()))
 ELF = write(os.path.join(BIN, "elfprog"), with_token(elf_header()))
 FAT = write(os.path.join(BIN, "fatprog"), fat_macho())
+FAT16 = write(os.path.join(BIN, "fat16"), fat_wide(16))
+FAT_OVERRUN = write(os.path.join(WORK, "fatoverrun.dat"), fat_overrun())
+CORE = write(os.path.join(WORK, "core.dat"), with_token(elf_header(4)))       # a core dump holds process memory
+FAT17 = write(os.path.join(WORK, "fat17.dat"), fat_wide(17))      # more slices than any real program has
 CLAUDE = write(os.path.join(BIN, "claude"), macho_header(), OVER)       # (b): a 65 MiB program
 # files that must still be refused
 TEXT = write(os.path.join(WORK, "notes.txt"), b"personal access note\n" + TOKEN.encode() + b"\n")
@@ -98,6 +123,7 @@ BAD_TYPE = write(os.path.join(WORK, "badtype.dat"), with_token(macho_header(file
 JAVA = write(os.path.join(WORK, "Thing.class"), b"\xca\xfe\xba\xbe\x00\x00\x00\x34" + b"\0" * 64 + TOKEN.encode())
 ELF_MAGIC_ONLY = write(os.path.join(WORK, "elfmagic.dat"), b"\x7fELF" + b" pasted " + TOKEN.encode() + b"\n")
 BIGTEXT = write(os.path.join(WORK, "bigtext.log"), b"plain text log\n", OVER)  # 65 MiB, not a program
+PLAIN = write(os.path.join(WORK, "plain.txt"), b"nothing of interest\n")
 HOMETEXT = write(os.path.join(HOMEDIR, "creds.txt"), b"token " + TOKEN.encode() + b"\n")
 
 
@@ -118,6 +144,7 @@ CASES = [
     (PERMIT, "", "(a) grep -a of the binary (the strings are program text, not config)", "Bash", f"grep -a gho_ {q(GH)}"),
     (PERMIT, "", "(a) ELF program", "Bash", f"grep -c gho_ {q(ELF)}"),
     (PERMIT, "", "(a) fat Mach-O program", "Bash", f"grep -c gho_ {q(FAT)}"),
+    (PERMIT, "", "(a) wide fat Mach-O with the most slices (16)", "Bash", f"grep -c gho_ {q(FAT16)}"),
     (PERMIT, "", "(a) the Read tool on a program", "Read", GH),
     # --- (b) a program too large to scan, and a path in an ssh command's remote text ---------
     (PERMIT, "", "(b) grep of a 65 MiB program", "Bash", f"grep -c x {q(CLAUDE)}"),
@@ -136,6 +163,9 @@ CASES = [
     (BLOCK, "gho_", "Mach-O header with an impossible file type", "Bash", f"grep -a x {q(BAD_TYPE)}"),
     (BLOCK, "gho_", "Java class file (shares the fat Mach-O magic)", "Bash", f"grep -a x {q(JAVA)}"),
     (BLOCK, "gho_", "file that only begins with the ELF magic", "Bash", f"grep -a x {q(ELF_MAGIC_ONLY)}"),
+    (BLOCK, "gho_", "fat table claiming 17 slices", "Bash", f"grep -a x {q(FAT17)}"),
+    (BLOCK, "gho_", "fat slice that runs past the end of the file", "Bash", f"grep -a x {q(FAT_OVERRUN)}"),
+    (BLOCK, "gho_", "ELF core dump (type 4, process memory)", "Bash", f"grep -a x {q(CORE)}"),
     (BLOCK, "gho_", "the Read tool on the text file", "Read", TEXT),
     (BLOCK, "too large to scan", "big text file read locally", "Bash", f"cat {q(BIGTEXT)}"),
     (BLOCK, "too large to scan", "big text file searched locally", "Bash", f"grep x {q(BIGTEXT)}"),
@@ -146,9 +176,26 @@ CASES = [
     (BLOCK, "gho_", "ssh, a local file fed by redirect", "Bash", f"ssh mini 'cat' < {q(TEXT)}"),
     (BLOCK, "gho_", "ssh, a local file named before the host (an ssh option)", "Bash",
      f"ssh -F {q(TEXT)} mini true"),
+    (BLOCK, "too large to scan", "ssh, a big local file as the value of a second option", "Bash",
+     f"ssh -i {q(PLAIN)} -F {q(BIGTEXT)} mini true"),
+    (BLOCK, "too large to scan", "ssh, a big local file fed by redirect", "Bash", f"ssh mini 'cat' < {q(BIGTEXT)}"),
 ]
 
+# the classifier answers a plain True or False for every supported format (review: _elf returned an int)
+import importlib.util  # noqa: E402
+_spec = importlib.util.spec_from_file_location("gate_under_test", GATE)
+_gate = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_gate)
 fails = 0
+if hasattr(_gate, "is_compiled_program"):
+    from pathlib import Path  # noqa: E402
+    for label, path, want in (("core dump", CORE, False), ("fat overrun", FAT_OVERRUN, False), ("Mach-O", GH, True), ("ELF", ELF, True), ("fat", FAT, True), ("wide fat", FAT16, True),
+                              ("text", TEXT, False), ("blob", BLOB, False), ("Java class", JAVA, False),
+                              ("17-slice fat", FAT17, False)):
+        got = _gate.is_compiled_program(Path(path))
+        if got is not want:
+            fails += 1
+            print(f"FAIL is_compiled_program({label}) returned {got!r}, want {want!r}")
 for want, fragment, label, tool, target in CASES:
     code, text = run(target) if tool == "Bash" else run("", tool=tool, file_path=target)
     shown = target.replace(TMP, "<tmp>")
@@ -159,5 +206,5 @@ for want, fragment, label, tool, target in CASES:
         fails += 1
         print(f"FAIL {label}: refused, but not for the expected reason {fragment!r}: {text.strip()[:160]!r}")
 
-print(f"{len(CASES) - fails}/{len(CASES)} passed")
+print(f"{len(CASES)} gate cases run, {fails} failures")
 sys.exit(1 if fails else 0)

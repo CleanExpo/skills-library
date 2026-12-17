@@ -931,6 +931,12 @@ _MACHO_THIN = {b"\xfe\xed\xfa\xce": (">", 28), b"\xfe\xed\xfa\xcf": (">", 32),
 _MACHO_PROGRAM_TYPES = frozenset({2, 6, 7, 8, 9, 10, 11})
 
 
+# Largest header any check needs: a fat table of the most slices (16) in the wide form (32 bytes each)
+# after its 8-byte start. Derived from the same numbers _macho_fat accepts, so they cannot drift apart.
+_FAT_MAX_SLICES, _FAT_WIDE_ENTRY = 16, 32
+_HEADER_READ = 8 + _FAT_MAX_SLICES * _FAT_WIDE_ENTRY
+
+
 def _macho_thin(head: bytes, size: int) -> bool:
     spec = _MACHO_THIN.get(head[:4])
     if spec is None or len(head) < spec[1]:
@@ -946,8 +952,8 @@ def _macho_fat(fh, head: bytes, size: int) -> bool:
         return False
     wide = head[3] == 0xBF
     count = struct.unpack(">I", head[4:8])[0]
-    step = 32 if wide else 20
-    if not 1 <= count <= 16 or len(head) < 8 + count * step:
+    step = _FAT_WIDE_ENTRY if wide else 20
+    if not 1 <= count <= _FAT_MAX_SLICES or len(head) < 8 + count * step:
         return False
     for n in range(count):
         entry = head[8 + n * step: 8 + (n + 1) * step]
@@ -981,7 +987,7 @@ def _elf(head: bytes, size: int) -> bool:
         phoff, shoff = struct.unpack(order + "II", head[28:36])
         ehsize, = struct.unpack(order + "H", head[40:42])
         want = 52
-    return ehsize == want and phoff < size and shoff < size and (phoff or shoff)
+    return bool(ehsize == want and phoff < size and shoff < size and (phoff or shoff))
 
 
 def is_compiled_program(path: Path) -> bool:
@@ -994,7 +1000,7 @@ def is_compiled_program(path: Path) -> bool:
         if size < 32:
             return False
         with path.open("rb") as fh:
-            head = fh.read(512)
+            head = fh.read(_HEADER_READ)
             return _macho_thin(head, size) or _macho_fat(fh, head, size) or _elf(head, size)
     except (OSError, ValueError, struct.error):
         return False
@@ -1799,9 +1805,6 @@ def _ssh_remote_start(tokens: list[str]) -> int | None:
                     break
             i += 1
             continue
-        if _REDIRECT_OP.fullmatch(tok):
-            i += 2
-            continue
         return i + 1   # tokens[i] is the host
     return None
 
@@ -1827,10 +1830,7 @@ def file_reason(segment_tokens: list[str], whole_command: str,
         return None
     remote_from = _ssh_remote_start(segment_tokens) if name == "ssh" else None
     for i, tok in enumerate(segment_tokens[1:], 1):
-        # A redirect operator and its target belong to this machine even in an ssh command.
-        remote_word = (remote_from is not None and i >= remote_from
-                       and not _REDIRECT_OP.fullmatch(tok)
-                       and not _REDIRECT_OP.fullmatch(segment_tokens[i - 1]))
+        remote_word = remote_from is not None and i >= remote_from
         for path in _expand(tok, bases) + _in_folder(tok, here):
             why = _file_verdict(path, remote_word)
             if not why:

@@ -128,12 +128,12 @@ class SealedPathProgramTests(unittest.TestCase):
         canary.parent.mkdir(parents=True)
         root = _repo_with_workflow(self.base / "repo", "true")
         ctx = SimpleNamespace(values={}, artifact_store=None)
-        for kind, plant in (("symlink", canary.symlink_to), ("hard link", canary.hardlink_to)):
+        for kind, plant in (("symlink", os.symlink), ("hard link", os.link)):
             with self.subTest(kind=kind):
                 canary.unlink(missing_ok=True)
                 victim.write_text("valuable\n")
                 victim.chmod(0o640)
-                plant(victim)
+                plant(victim, canary)
                 seal = mirror.account_seal(root, ctx)
                 self.assertEqual(victim.read_text(), "valuable\n")
                 self.assertEqual(victim.stat().st_mode & 0o777, 0o640)

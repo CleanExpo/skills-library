@@ -1,9 +1,13 @@
 ---
 name: cloudroom-router
-description: Run a board of written tickets through Cloudroom child threads, with this thread as a router that never does the work. Use for "router", "super agent", "hand these tickets out", "run the board", or when more than three parallel threads are getting hard to track.
+description: DEPRECATED 18/12/2026, replaced by t3-router. Runs a board of written tickets through Cloudroom child threads. Use only for Cloudroom threads that are already running, until the move to T3 Code is finished.
 ---
 
 # Cloudroom router (router + workers + watchdog)
+
+> **Deprecated 18/12/2026. Use [t3-router](../t3-router/SKILL.md) for new work.** This skill still
+> works and stays until Cloudroom is cancelled. Do not delete the folder: t3-router uses its
+> `scripts/board.py` and `references/`.
 
 Humans lose track past 3-5 parallel sessions, and a session that does the work itself is
 interrupted by every new message. So split the two jobs (pattern from the DeepSeek "super

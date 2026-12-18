@@ -1,6 +1,6 @@
 ---
 type: skill-catalog
-updated: 2026-12-15
+updated: 2026-12-18
 ---
 
 # Skills Catalog — Full Inventory
@@ -184,7 +184,8 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [cross-tool-flow](cross-tool-flow/SKILL.md) — Declarative YAML/JSON authoring surface over dispatcher-core.
 - [parallel-delegate](parallel-delegate/SKILL.md) — Split work across multiple Claude subagents running concurrently when a task has independent subtasks.
 - [persistent-subagents](persistent-subagents/SKILL.md) — Keep one warm, named specialist per domain and feed it via SendMessage resume; tiered context economy (T0 conserve / T1 maximize / T2 absorb), naming, retirement at ~300k, transcript fallback.
-- [cloudroom-router](cloudroom-router/SKILL.md) — Router thread that never does the work: turns requests into written tickets (prd.md + eval.md per ticket, one writer per file: the human approves, the router owns status), hands each ready ticket to its own Cloudroom child-thread worker, reviews results against eval.md, sends fixes back to the same worker, and escalates only decisions. A 10-minute Cloudroom Loop watchdog flags stalled, silent, finished-unreviewed, orphaned or failed workers. Cloudroom-native sibling of the harness-subagent skills above.
+- [t3-router](t3-router/SKILL.md) — Router thread that never does the work, on T3 Code: hands approved tickets to T3 Code worker threads, reviews against eval.md, sends fixes back, escalates only decisions. Replaces cloudroom-router and shares its ticket format and board.py.
+- [cloudroom-router](cloudroom-router/SKILL.md) — DEPRECATED 18/12/2026, use `t3-router`; kept until Cloudroom is cancelled. Router thread that never does the work: turns requests into written tickets (prd.md + eval.md per ticket, one writer per file: the human approves, the router owns status), hands each ready ticket to its own Cloudroom child-thread worker, reviews results against eval.md, sends fixes back to the same worker, and escalates only decisions. A 10-minute Cloudroom Loop watchdog flags stalled, silent, finished-unreviewed, orphaned or failed workers. Cloudroom-native sibling of the harness-subagent skills above.
 - [chrome-account-align](chrome-account-align/SKILL.md) — Deterministic Chrome/claude.ai account alignment: one pinned Chrome profile per machine matching the CLI account; aligner scripts (macOS zsh + Windows PowerShell); self-heal steps for "extension not connected".
 - [terminal-orchestrator](terminal-orchestrator/SKILL.md) — Safely manage long-running tmux-based dev workflows (build, test, watch, log tailing) on the local machine via a…
 - [specialist-council](specialist-council/SKILL.md) — AI Communication Intelligence layer — the bidirectional cross-specialist consultation protocol that makes specialist…

@@ -1,13 +1,13 @@
 {
- "_note": "Jev boundary for skills-library (UNI-4092). Only these files, at these hashes, may be sent to TypeSafe Jev, and only with these question templates. Answers are advisory and never clear or block an action. Refused by the boundary itself (not sent): skills/estate-watch/scripts/ew_common.py, tests/test_estate_watch.py, references/sources.md (sensitive-content screen).",
+ "_note": "Jev boundary for skills-library (UNI-4092). Only these files, at these hashes, may be sent to TypeSafe Jev, and only with these question templates. Answers are advisory and never clear or block an action. Refused by the boundary itself (not sent): skills/estate-watch/scripts/ew_common.py, references/sources.md (sensitive-content screen) and tests/test_estate_watch.py (over 32,000 bytes).",
  "files": {
-  "skills/estate-watch/SKILL.md": "9a9c58e881cd2699abf850fc4ec312ad0da941bb60595452610b41db5a73831d",
+  "skills/estate-watch/SKILL.md": "a3f2fd2d7e353e90b1c3ed8102b80560bd37679c3da6b06c5e49b2e361baee4a",
   "skills/estate-watch/install/install_estate_watch.py": "d9c9a43705ff1e2fca197150a0c9455a4254e94a03826946204c5c578cbd4ebf",
-  "skills/estate-watch/scripts/estate_watch.py": "59f3e02e4600b2b269a3226f151da1cf16ebf48c481b819fd1adf3b404959f22",
-  "skills/estate-watch/scripts/ew_decisions.py": "62951d008ecd2d2d86b0121f60f5bf6c1a2f761651904b95998e096fcd7f805c",
-  "skills/estate-watch/scripts/ew_keys.py": "5d64ec9afa342e6daca2dd22bef94fb4ac085624582df6e442f07d511470d48e",
-  "skills/estate-watch/scripts/ew_red.py": "c4ca3116bdd5fb74c96e805cbb53952bd23bc6815c0f85187f744eb02b5b986a",
-  "skills/estate-watch/tests/positive_control.py": "13265d51152c7c68aceed631b8ea9f64254d6b19cb21f741582868d538e4075d"
+  "skills/estate-watch/scripts/estate_watch.py": "fb326c448a0625dd51715d1e86d6a137ec1aad22b1997b3b2374af8fc283950d",
+  "skills/estate-watch/scripts/ew_decisions.py": "4783beee83c9883d9bfd8a18a96266f80b34f586d14c0f733ac4403e8d291879",
+  "skills/estate-watch/scripts/ew_keys.py": "2fd611e6fde047bdc0e18a68188f9a067659eb7741deb3f83f7ff4f185d835c2",
+  "skills/estate-watch/scripts/ew_red.py": "b51169834c4af19caa805d5b51d1c2fad7468eed512a494cf3301b668d790e5b",
+  "skills/estate-watch/tests/positive_control.py": "4865442026639ee2c5ec4d48463d0a56f4f9a62dec484020ef9001a93ca596eb"
  },
  "questions": {
   "leaks-command-output": {

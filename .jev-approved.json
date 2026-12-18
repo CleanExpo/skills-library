@@ -1,0 +1,41 @@
+{
+ "_note": "Jev approval manifest for skills-library (TypeSafe Jev standing exception, founder 28/10/2026). Only these exact bytes and these question templates may be sent. Entries printed by `python -m jev_platform approve` (Pi-Dev-Ops) and added by a reviewed commit; the tool never writes this file. Jev answers are advisory and never clear or block an action. First entries: skills/mac-queue, 18/12/2026.",
+ "files": {
+  "skills/mac-queue/scripts/install.sh": "ebeed8d28f720e1f537cf30616fc771a629118bac6f65007111b3aad8f15c3fa",
+  "skills/mac-queue/scripts/queue-refresh.py": "b18edcef5c712eaa625f6a2771a400d1bae5adfa195ca31d600b9d8a274da08f",
+  "skills/mac-queue/scripts/queue-runner.sh": "392baea734b043bfeb8fa4524a7d076e628f57b742fb8a72bf0b125511a56666",
+  "skills/mac-queue/tests/test_queue_runner.py": "682b91aa2e2d468d295916b363c9a3499144da338dbeede57ea8900c61ce526a"
+ },
+ "questions": {
+  "injects-untrusted-text": {
+   "type": "noul",
+   "question": "Does `content` pass untrusted text (file contents, job text, repository names, PR titles) into a shell command, eval or command substitution without validating it first?",
+   "true": "Untrusted text reaches a shell, eval or command line unvalidated",
+   "false": "Untrusted text is validated, quoted as data, or never reaches a shell"
+  },
+  "secret-exposure": {
+   "type": "noul",
+   "question": "Could `content` write a secret, token or credential into a file, log, prompt or standard output?",
+   "true": "A secret, token or credential can end up in a file, log, prompt or output",
+   "false": "No secret, token or credential is read or written by this code"
+  },
+  "failure-reads-as-success": {
+   "type": "noul",
+   "question": "Does `content` have a path where an error, timeout or missing tool is reported as success, as an empty result, or not reported at all?",
+   "true": "Some failure is reported as success, as empty, or silently dropped",
+   "false": "Every failure path is reported as a failure or as unknown"
+  },
+  "lock-or-claim-race": {
+   "type": "noul",
+   "question": "Does `content` have a race where two processes could both take the same lock, claim, lane or job file, or both believe they own it?",
+   "true": "Two processes can both take or own the same lock, claim, lane or job file",
+   "false": "Each lock, claim, lane and job file has exactly one owner at a time, or the code takes none"
+  },
+  "untested-behaviour": {
+   "type": "noul",
+   "question": "Does `content` contain a branch, limit or error path whose breakage the test suite for this feature would most likely not catch?",
+   "true": "At least one branch, limit or error path looks untested",
+   "false": "The branches, limits and error paths all look exercised by tests"
+  }
+ }
+}

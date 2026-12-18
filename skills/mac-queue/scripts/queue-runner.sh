@@ -10,7 +10,7 @@
 #   claims: ~/session-handoffs/queue/claims/<owner__name>.claim (one per repo a running job holds)
 #
 # Job header (optional, in the first 20 lines):
-#   NOT-BEFORE: 2026-12-22T08:40:00+10:00   job stays in the inbox until then (offset required)
+#   NOT-BEFORE: <ISO-8601 time with offset>  job stays in the inbox until then (example in SKILL.md)
 #   REPO: owner/name[, owner/name ...]       at most one running job per repo; no REPO line = the
 #                                            shared lane, which also runs one job at a time
 #

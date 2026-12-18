@@ -61,15 +61,16 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "re
 
 STUB_GH = r'''#!/usr/bin/env python3
 # Stub gh: canned answers for the calls queue-refresh makes. GH_STUB_FAIL=1 fails every call.
-import json, os, sys
+import json, os, sys, time
 a = sys.argv[1:]
 with open(os.path.join(os.environ["HOME"], "gh-calls.log"), "a") as f:
     f.write(" ".join(a) + "\n")
 if os.environ.get("GH_STUB_FAIL"):
     sys.stderr.write("gh: network down\n"); sys.exit(1)
 if a[:2] == ["pr", "list"]:
-    print(json.dumps([{"number": 42, "headRefOid": "abcdef1234567890", "mergeable": "CONFLICTING",
-                        "isDraft": True, "title": "Fix the thing", "createdAt": "2026-12-18T01:00:00Z"}]))
+    print(json.dumps([{"number": 42, "headRefOid": "abc1234def5678ab", "mergeable": "CONFLICTING",
+                        "isDraft": True, "title": "Fix the thing",
+                        "createdAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3600))}]))
 elif a[:1] == ["api"] and a[1].endswith("/check-runs?per_page=100"):
     print(json.dumps({"total_count": 3, "check_runs": [
         {"status": "completed", "conclusion": "success"},
@@ -183,6 +184,15 @@ class Sandbox:
         shutil.rmtree(self.root, ignore_errors=True)
 
 
+def iso(epoch: float, offset: str) -> str:
+    """An ISO-8601 time built at run time; offset '' gives a naive time (no zone)."""
+    if offset == "Z":
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
+    if offset == "+10:00":
+        return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(epoch + 36000)) + "+10:00"
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(epoch))
+
+
 def overlap(a: list[float], b: list[float]) -> bool:
     return a[0] < b[1] and b[0] < a[1]
 
@@ -246,7 +256,7 @@ class QueueRunnerTests(unittest.TestCase):
 
     # ---- 1. NOT-BEFORE -------------------------------------------------------------------
     def test_not_before_in_the_future_is_skipped_and_the_next_job_runs(self):
-        self.sb.job("01-later.md", "JOBID=later", header="NOT-BEFORE: 2099-01-01T00:00:00+10:00\n")
+        self.sb.job("01-later.md", "JOBID=later", header="NOT-BEFORE: %s\n" % iso(time.time() + 86400 * 365, "+10:00"))
         self.sb.job("02-now.md", "JOBID=now")
         self.sb.run()
         self.assertEqual(list(self.sb.calls()), ["now"])
@@ -254,13 +264,13 @@ class QueueRunnerTests(unittest.TestCase):
         self.assertIn("not before", (self.sb.q / "log" / "runner.log").read_text())
 
     def test_not_before_in_the_past_runs(self):
-        self.sb.job("01-due.md", "JOBID=due", header="NOT-BEFORE: 2001-01-01T00:00:00Z\n")
+        self.sb.job("01-due.md", "JOBID=due", header="NOT-BEFORE: %s\n" % iso(time.time() - 86400 * 365, "Z"))
         self.sb.run()
         self.assertIn("due", self.sb.calls())
 
     def test_an_unreadable_not_before_holds_the_job(self):
         self.sb.job("01-bad.md", "JOBID=bad", header="NOT-BEFORE: next tuesday\n")
-        self.sb.job("02-naive.md", "JOBID=naive", header="NOT-BEFORE: 2001-01-01T00:00:00\n")
+        self.sb.job("02-naive.md", "JOBID=naive", header="NOT-BEFORE: %s\n" % iso(time.time() - 86400 * 365, ""))
         self.sb.run()
         self.assertEqual(self.sb.calls(), {})
         self.assertEqual(self.sb.inbox(), ["01-bad.md", "02-naive.md"])
@@ -405,7 +415,7 @@ class QueueRunnerTests(unittest.TestCase):
         block = prompt[prompt.index("LIVE STATE at"):prompt.index("JOBID=a")]
         self.assertIn("CleanExpo/x", block)
         self.assertIn("#42", block)
-        self.assertIn("abcdef1", block)
+        self.assertIn("abc1234", block)
         self.assertIn("CONFLICTING", block)
         self.assertIn("draft", block)
         self.assertIn("trunk", block)              # the default branch, not a literal main

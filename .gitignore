@@ -15,6 +15,9 @@
 # so it loaded on no machine at all.
 !FABLE_PLAYBOOK.md
 !bootstrap.sh
+# TypeSafe Jev approval manifest: Jev reads it from the repo root at HEAD and sends nothing it
+# does not list (Pi-Dev-Ops skills/jev). Hidden by the deny-all until named here (18/12/2026).
+!.jev-approved.json
 # Estate rules. rules/done-gate.md is @imported by CLAUDE.md and is tracked ONLY because it
 # predates this deny-all — `git check-ignore` reports it ignored to this day. So rules/ had no
 # allowlist, and a NEW rules file was silently untrackable: added 23/09/2026 after

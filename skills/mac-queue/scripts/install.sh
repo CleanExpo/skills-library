@@ -101,6 +101,7 @@ elif (( plist_changed )); then
     print "RELOAD DEFERRED: the runner is running (it holds $Q/.supervisor.flock). Re-run this installer when the queue is idle."
   else
     launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+    zsystem flock -u $LOCK_FD            # unloaded, so nothing can start; the new runner needs this lock
     bootstrap reloaded
   fi
 else

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import math
 import os
 import subprocess
 import sys
@@ -28,7 +29,19 @@ CAP = 40
 MAX_REPOS = 8
 GH = os.environ.get("QUEUE_GH_BIN", "gh")
 T3 = Path(os.environ.get("QUEUE_T3_CACHES", Path.home() / ".t3" / "caches"))
-STALE_H = float(os.environ.get("QUEUE_T3_STALE_HOURS", "6"))
+
+
+def number(value) -> float | None:
+    """A finite number from a number or numeric text, else None."""
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        return None
+    return n if math.isfinite(n) else None
+
+
+STALE_H = number(os.environ.get("QUEUE_T3_STALE_HOURS", "6"))
+STALE_H = 6.0 if STALE_H is None or STALE_H < 0 else STALE_H
 NOTES = Path(os.environ.get("QUEUE_LANE_NOTES", Path.home() / "session-handoffs" / "queue" / "lane-notes.txt"))
 NOW = dt.datetime.now(dt.timezone.utc)
 
@@ -61,6 +74,16 @@ def gh_json(args: list[str]):
         return False, "unreadable reply"
 
 
+def shaped(read, *args, else_line: str) -> list[str]:
+    """Run one reader. Every reply and cache is someone else's data: if it has an unexpected shape, that
+    one source gets its "could not read" line and every other source is still shown."""
+    try:
+        got = read(*args)
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+        return [else_line]
+    return [got] if isinstance(got, str) else got
+
+
 # ---- lanes --------------------------------------------------------------------------------
 def t3_lane(label: str, fname: str) -> str:
     f = T3 / fname
@@ -82,11 +105,13 @@ def t3_lane(label: str, fname: str) -> str:
     checked = parse_iso(ul.get("checkedAt"))
     parts, out_until = [], None
     for w in wins:
-        used = w.get("usedPercent")
+        used = number(w.get("usedPercent"))
+        if used is None:
+            return f"{label}: UNKNOWN (unreadable usage percent in the T3 Code cache)"
         reset = parse_iso(w.get("resetsAt"))
-        if isinstance(used, (int, float)) and used >= 100 and reset and reset > NOW:
+        if used >= 100 and reset and reset > NOW:
             out_until = max(out_until, reset) if out_until else reset
-        parts.append(f"{used}% used ({w.get('label') or w.get('id')}{', resets ' + local(reset) if reset else ''})")
+        parts.append(f"{used:g}% used ({w.get('label') or w.get('id')}{', resets ' + local(reset) if reset else ''})")
     head = f"{label}: OUT until {local(out_until)}" if out_until else f"{label}: " + "; ".join(parts)
     if out_until:
         head += " [" + "; ".join(parts) + "]"
@@ -102,8 +127,8 @@ def t3_lane(label: str, fname: str) -> str:
 
 
 def lanes() -> list[str]:
-    rows = [t3_lane("Claude", "claudeAgent.json"), t3_lane("Codex", "codex.json"),
-            t3_lane("Cursor", "cursor.json")]
+    rows = [line for label, f in (("Claude", "claudeAgent.json"), ("Codex", "codex.json"), ("Cursor", "cursor.json"))
+            for line in shaped(t3_lane, label, f, else_line=f"{label}: UNKNOWN (unexpected T3 Code cache shape)")]
     # Hand-recorded notes: "<ISO expiry> | text". Shown labelled, hidden once expired.
     try:
         for raw in NOTES.read_text().split("\n"):
@@ -113,7 +138,7 @@ def lanes() -> list[str]:
             t = parse_iso(exp)
             if t and t > NOW:
                 rows.append(f"note (recorded by hand, not probed): {text[:120]}")
-    except OSError:
+    except (OSError, ValueError):
         pass
     return ["Review lanes (no model called): " + rows[0]] + ["  " + r for r in rows[1:]]
 
@@ -173,7 +198,7 @@ def main(argv: list[str]) -> int:
     if not repos:
         lines.append("Repos: none named (no REPO line); check any repo you touch yourself.")
     for r in repos[:MAX_REPOS]:
-        lines += repo_lines(r)
+        lines += shaped(repo_lines, r, else_line=f"{r}: UNAVAILABLE (unexpected gh reply); check it yourself before acting")
     if len(repos) > MAX_REPOS:
         lines.append(f"Not refreshed (over {MAX_REPOS} repos): {', '.join(repos[MAX_REPOS:])[:200]}")
     if len(lines) > CAP - 1:

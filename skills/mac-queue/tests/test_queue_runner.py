@@ -69,7 +69,10 @@ if m:
     time.sleep(float(m.group(1)))
 with open(calls, "a") as f:
     f.write("end %s %.3f\n" % (jid, time.time()))
-if "NOSTATUS" in prompt:
+m = re.search(r"RESULT<<(.*?)>>", prompt, re.S)
+if m:
+    result = m.group(1)
+elif "NOSTATUS" in prompt:
     result = "did the work but forgot the line"
 elif "REDSTATUS" in prompt:
     result = "STATUS: red | PRs: none | waiting on Phill: a decision"
@@ -223,7 +226,7 @@ def overlap(a: list[float], b: list[float]) -> bool:
     return a[0] < b[1] and b[0] < a[1]
 
 
-class QueueRunnerTests(unittest.TestCase):
+class Base(unittest.TestCase):
     def setUp(self) -> None:
         self.sb = Sandbox()
         self.addCleanup(self.sb.cleanup)
@@ -238,6 +241,12 @@ class QueueRunnerTests(unittest.TestCase):
         self._sleepers.append(p)
         return p.pid
 
+    def resumes(self) -> list[dict]:
+        p = self.sb.home / "resume-calls.log"
+        return [json.loads(l) for l in p.read_text().splitlines()] if p.exists() else []
+
+
+class QueueRunnerTests(Base):
     # ---- baseline behaviour (must keep working) ------------------------------------------
     def test_a_job_runs_and_writes_a_green_status_line(self):
         self.sb.job("01-a.md", "JOBID=a")
@@ -256,10 +265,6 @@ class QueueRunnerTests(unittest.TestCase):
         self.assertIn("red (no status line)", self.sb.status_lines()[0])
 
     # ---- a run that ended its turn while a background command was still going ---------------
-    def resumes(self) -> list[dict]:
-        p = self.sb.home / "resume-calls.log"
-        return [json.loads(l) for l in p.read_text().splitlines()] if p.exists() else []
-
     def test_a_run_that_ends_without_its_status_line_is_reopened_and_finishes(self):
         # 19/12/2026: jobs 15 and 14-tradehall started a review in the background, ended the turn
         # to wait for it, and `claude -p` exited; nobody read the review
@@ -685,6 +690,184 @@ class QueueRunnerTests(unittest.TestCase):
         plist = self.sb.home / "Library" / "LaunchAgents" / "com.unite.queue-runner.plist"
         self.assertTrue(plist.exists())
         self.assertIn(str(self.sb.home / "bin" / "queue-runner.sh"), plist.read_text())
+
+
+class Sweep1912(Base):
+    """One test per class of finding in the 19/12/2026 discovery sweep (Grok and Kimi)."""
+
+    def until(self, ok, seconds=15):
+        end = time.time() + seconds
+        while time.time() < end and not ok():
+            time.sleep(0.05)
+        self.assertTrue(ok(), "timed out waiting")
+
+    def one(self, body="JOBID=a", header="", **env):
+        """Run one job and return its STATUS line's state column."""
+        self.sb.job("01-a.md", body, header=header)
+        self.sb.run(**env)
+        lines = self.sb.status_lines()
+        self.assertEqual(len(lines), 1, lines)
+        return lines[0].split(" | ")[2]
+
+    # a job is never lost and never overlapped, however the supervisor stops
+    def test_a_stopped_supervisor_leaves_a_live_jobs_claim_and_lane_in_place(self):
+        self.sb.job("01-a.md", "JOBID=a SLEEP=4", header="REPO: o/x\n")
+        proc = self.sb.start()
+        self.until(lambda: "a" in self.sb.calls())
+        proc.terminate()
+        proc.wait(timeout=30)
+        self.assertTrue((self.sb.q / "claims/o__x.claim").exists(), "the live job lost its claim")
+        self.assertTrue((self.sb.q / "lanes/lane-1").exists(), "the live job lost its lane")
+        self.sb.job("02-b.md", "JOBID=b", header="REPO: o/x\n")
+        self.sb.run()
+        self.assertNotIn("b", self.sb.calls(), "a second job started on a repo still in use")
+        self.until(lambda: self.sb.status_lines())
+        time.sleep(0.5)
+        self.sb.run()
+        self.assertIn("b", self.sb.calls())
+        self.assertEqual([l.split(" | ")[1] for l in self.sb.status_lines()], ["01-a", "02-b"])
+
+    def test_a_supervisor_killed_just_after_taking_a_job_still_gets_it_reported(self):
+        _write_exec(self.sb.bin / "mv", '#!/bin/sh\n/bin/mv "$@"\ncase "$2" in */done/*) kill -9 $PPID;; esac\n')
+        self.sb.job("01-a.md", "JOBID=a")
+        self.sb.run()
+        (self.sb.bin / "mv").unlink()
+        self.sb.run()
+        self.assertIn("| 01-a | red (lost:", self.sb.status_lines()[0])
+
+    def test_a_job_that_never_left_the_inbox_is_run_not_reported_lost(self):
+        lane = self.sb.q / "lanes/lane-1"
+        lane.mkdir(parents=True)
+        for k, v in (("pid", "999999"), ("job", "01-a.md"), ("out", "x-01-a.json"), ("moved", str(self.sb.q / "done/x-01-a.md"))):
+            (lane / k).write_text(v)
+        self.assertEqual(self.one(), "green")
+
+    def test_a_lane_whose_pid_was_reused_is_reported_lost(self):
+        lane = self.sb.q / "lanes/lane-1"
+        lane.mkdir(parents=True)
+        for k, v in (("pid", str(self.sleeper())), ("start", "Mon Jan  1 00:00:00 2001"), ("job", "09-orphan.md"), ("out", "")):
+            (lane / k).write_text(v)
+        self.sb.run()
+        self.assertIn("| 09-orphan | red (lost:", self.sb.status_lines()[0])
+        self.assertFalse(lane.exists())
+
+    def test_claims_compare_the_process_not_its_spelling(self):
+        claims = self.sb.q / "claims"
+        claims.mkdir()
+        host = subprocess.run(["hostname", "-s"], capture_output=True, text=True).stdout.strip()
+        pid = self.sleeper()
+        for i, loc in enumerate(("C", "en_AU.UTF-8")):
+            start = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True,
+                                   env={"LC_ALL": loc, "PATH": "/bin:/usr/bin"}).stdout.strip()
+            (claims / f"o__live{i}.claim").write_text(f"pid={pid}\njob=x\nhost={host.swapcase()}\nlstart={start}\n")
+            self.sb.job(f"0{i}-live.md", f"JOBID=live{i}", header=f"REPO: o/live{i}\n")
+        (claims / "o__zero.claim").write_text(f"pid=0\njob=x\nhost={host}\nlstart=\n")
+        (claims / "o__dead.claim").write_text(f"pid=999999\njob=x\nhost={host.swapcase()}\nlstart=\n")
+        self.sb.job("03-zero.md", "JOBID=zero", header="REPO: o/zero\n")
+        self.sb.job("04-dead.md", "JOBID=dead", header="REPO: o/dead\n")
+        self.sb.run()
+        self.assertEqual(sorted(self.sb.calls()), ["dead", "zero"])
+
+    # the result is read exactly, or it is red
+    def test_only_an_exact_status_word_counts(self):
+        for text, want in (("STATUS: Red | PRs: none", "red"), ("  STATUS: red | PRs: none", "red"), ("STATUS: GREEN", "green"),
+                           ("STATUS: green| PRs: none", "green"), ("STATUS: green|red | PRs: none", "red (unrecognised status)"),
+                           ("STATUS: redacted | PRs: none", "red (unrecognised status)"), ("STATUS: greenish", "red (unrecognised status)")):
+            with self.subTest(text):
+                self.assertEqual(self.one(f"JOBID=a SESSION=s1 RESULT<<{text}>>"), want)
+                self.assertEqual(self.resumes(), [])
+                (self.sb.q / "STATUS.md").unlink()
+
+    def test_without_a_working_jq_nothing_starts(self):
+        _write_exec(self.sb.bin / "jq", "#!/bin/sh\nexit 127\n")
+        self.sb.job("01-a.md", "JOBID=a")
+        self.assertNotEqual(self.sb.run().returncode, 0)
+        self.assertEqual(self.sb.inbox(), ["01-a.md"])
+
+    def test_an_unreadable_result_says_so(self):
+        _write_exec(self.sb.bin / "jq", '#!/bin/sh\n[ "$1" = -n ] && exit 0\nexit 5\n')
+        self.assertEqual(self.one(), "red (could not read the result)")
+
+    def test_a_job_never_runs_outside_its_neutral_folder(self):
+        (self.sb.home / "session-handoffs/work").write_text("not a folder")
+        self.assertIn("red (no work folder", self.one())
+        self.assertEqual(self.sb.calls(), {})
+
+    # job files: headers, names and links
+    def test_repo_names_github_cannot_have_are_refused(self):
+        for repo in ("../secret", "o/..", "-x/y", "foo__bar/baz"):
+            with self.subTest(repo):
+                self.assertEqual(self.one(header=f"REPO: {repo}\n"), "red (invalid REPO line)")
+                (self.sb.q / "STATUS.md").unlink()
+        self.assertEqual(self.sb.calls(), {})
+
+    def test_a_header_too_far_down_is_refused_not_ignored(self):
+        pre = "line\n" * 20
+        for key in ("NOT-BEFORE: 2099-01-01T00:00:00+00:00", "REPO: o/x"):
+            with self.subTest(key):
+                self.assertIn("after line 20", self.one(header=pre + key + "\n"))
+                (self.sb.q / "STATUS.md").unlink()
+        self.assertEqual(self.sb.calls(), {})
+        self.assertEqual(self.one(header="REPO: o/x\n" + pre + "REPO: o/example\n"), "green")
+
+    def test_note_names_and_odd_names(self):
+        (self.sb.q / "PLAN-2026.md").write_text("JOBID=note\n")
+        (self.sb.q / "04-link.md").symlink_to(self.sb.home / "elsewhere.md")
+        self.sb.job("01-a | b.md", "JOBID=a")
+        self.sb.run()
+        self.assertEqual(list(self.sb.calls()), ["a"])
+        self.assertEqual(self.sb.status_lines()[0].split(" | ")[1:3], ["01-a - b", "green"])
+        self.assertIn("04-link.md", (self.sb.q / "log/runner.log").read_text())
+
+    def test_a_lower_case_status_file_is_never_a_job(self):
+        (self.sb.q / "status.md").write_text("old line JOBID=cased\n")
+        self.sb.run()
+        self.assertEqual(self.sb.calls(), {})
+        self.assertTrue((self.sb.q / "status.md").exists())
+
+    def test_a_bad_number_setting_falls_back_to_the_default(self):
+        self.assertEqual(self.one(QUEUE_LANES="many", QUEUE_JOB_LIMIT_SECONDS="0", QUEUE_MAX_RESUMES="x"), "green")
+        self.assertIn("QUEUE_LANES", (self.sb.q / "log/runner.log").read_text())
+
+    # LIVE STATE survives any shape of input
+    def refresh(self, *repos, codex=None, gh=None, **env):
+        if codex is not None:
+            (self.sb.home / ".t3/caches/codex.json").write_text(json.dumps(codex))
+        if gh is not None:
+            _write_exec(self.sb.bin / "gh", "#!/bin/sh\necho '%s'\n" % gh)
+        r = subprocess.run([sys.executable, str(REFRESH), *repos], env=dict(self.sb.env, **env), capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("END LIVE STATE", r.stdout)
+        return r.stdout
+
+    def test_one_odd_reply_never_hides_the_rest(self):
+        for codex in ([], {"usageLimits": {"windows": ["bad"]}}, {"usageLimits": {"windows": 3}}, {"auth": "x"}):
+            out = self.refresh("o/x", codex=codex)
+            self.assertIn("Codex: UNKNOWN", out)
+            self.assertIn("o/x: default branch trunk", out)
+        for gh in ("[]", '"x"', "null", '{"default_branch": "main", "check_runs": 3}'):
+            self.assertIn("UNAVAILABLE", self.refresh("o/x", gh=gh))
+
+    def test_a_percent_stored_as_text_still_counts(self):
+        soon = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 9000))
+        win = lambda used: {"usageLimits": {"checkedAt": soon, "windows": [{"label": "Weekly", "usedPercent": used, "resetsAt": soon}]}}
+        self.assertIn("Codex: OUT until", self.refresh(codex=win("100")))
+        self.assertIn("Codex: UNKNOWN", self.refresh(codex=win("lots")))
+
+    def test_a_bad_stale_setting_falls_back(self):
+        for v in ("soon", "nan", "-1"):
+            self.refresh(QUEUE_T3_STALE_HOURS=v)
+
+    def test_the_reload_frees_the_lock_before_launchd_starts_the_runner(self):
+        _write_exec(self.sb.bin / "launchctl", """#!%s
+import fcntl, os, sys
+if sys.argv[1] == "bootstrap":
+    f = open(os.path.join(os.environ["HOME"], "session-handoffs/queue/.supervisor.flock"), "a")
+    fcntl.lockf(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+""" % sys.executable)
+        env = dict(self.sb.env, PATH=str(self.sb.bin) + ":/usr/bin:/bin:/usr/sbin:/sbin")
+        r = subprocess.run(["/bin/zsh", str(INSTALLER)], env=env, capture_output=True, text=True, timeout=60)
+        self.assertIn("reloaded:", r.stdout, r.stderr)
 
 
 if __name__ == "__main__":

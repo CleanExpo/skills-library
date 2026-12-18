@@ -4,7 +4,7 @@
 # Started by launchd every 10 minutes and at login (~/Library/LaunchAgents/com.unite.queue-runner.plist).
 #
 #   inbox:  ~/session-handoffs/queue/*.md    (oldest eligible job by modification time runs first;
-#           an all-capitals name such as DECISIONS.md is a note and is never run)
+#           a capitals-only name such as DECISIONS.md or PLAN-2026.md is a note and is never run)
 #   done:   ~/session-handoffs/queue/done/   (job file moved here, timestamped, before it runs)
 #   log:    ~/session-handoffs/queue/log/    (full JSON output + stderr per job; runner.log)
 #   status: ~/session-handoffs/queue/STATUS.md (one line per job, newest last; no line = red)
@@ -46,6 +46,10 @@ KILL_AFTER="${QUEUE_KILL_AFTER:-60}"
 MAX_RESUMES="${QUEUE_MAX_RESUMES:-3}"                 # see run_job: a turn that ended without its STATUS line
 RESUME_MIN_SECONDS="${QUEUE_RESUME_MIN_SECONDS:-120}"  # not reopened with less of the time limit left than this
 NLANES="${QUEUE_LANES:-3}"
+for v in LIMIT_SECONDS:10800:1 KILL_AFTER:60:1 MAX_RESUMES:3:0 RESUME_MIN_SECONDS:120:0 NLANES:3:1; do
+  n="${v%%:*}"; least="${v##*:}"; dflt="${${v#*:}%:*}"     # a setting that is not a whole number is never used
+  [[ "${(P)n}" == <-> ]] && (( ${(P)n} >= least )) || { BAD_SETTINGS="${BAD_SETTINGS-} $n='${(P)n}' (using $dflt)"; typeset "$n=$dflt"; }
+done
 POLL="${QUEUE_POLL_SECONDS:-20}"
 CLAUDE_BIN="${QUEUE_CLAUDE_BIN:-$HOME/.local/bin/claude}"
 REFRESH_BIN="${QUEUE_REFRESH_BIN:-$HOME/bin/queue-refresh}"
@@ -66,12 +70,28 @@ mkdir -p "$Q" "$DONE" "$LOG" "$WORK" "$CLAIMS" "$LANEDIR"
 RUNNER_LOG="$LOG/runner.log"
 note() { print -r -- "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$RUNNER_LOG"; }
 
-pid_alive() { [[ "$1" == <-> ]] && kill -0 "$1" 2>/dev/null; }
-proc_start() { ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//;s/ *$//'; }
+[[ -n "${BAD_SETTINGS-}" ]] && note "unusable QUEUE_LANES, limit or resume setting:$BAD_SETTINGS"
+
+# One rule for "is that process still the one we recorded", used by claims and lanes alike: the pid
+# is alive AND it started when we wrote down. ps prints the start in the reader's language, so it
+# is written in the C locale and compared in each spelling a claim on this Mac may carry.
+pid_alive() { [[ "$1" == <-> ]] && (( $1 > 1 )) && kill -0 "$1" 2>/dev/null; }
+proc_start() { LC_ALL="${2:-C}" ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//;s/ *$//'; }
+same_process() {        # pid recorded-start
+  local loc
+  pid_alive "$1" || return 1
+  [[ -z "$2" ]] && return 0
+  for loc in C "$LANG" en_US.UTF-8; do [[ "$2" == "$(proc_start "$1" "$loc")" ]] && return 0; done
+  return 1
+}
 kv() { sed -nE "s/^$2=(.*)$/\1/p" "$1" 2>/dev/null | head -1; }
 
 if [[ -z "$TIMEOUT_BIN" || ! -x "$TIMEOUT_BIN" ]]; then
   note "no usable timeout binary (${TIMEOUT_BIN:-none found}); refusing to run jobs without a time limit"
+  exit 1
+fi
+if ! jq -n 1 >/dev/null 2>&1; then
+  note "no working jq; refusing to run jobs whose result could not be read"
   exit 1
 fi
 
@@ -92,14 +112,9 @@ zsystem flock -t 0 -f SUP_FD "$SUP_LOCK" 2>/dev/null || exit 0
 print -r -- $$ > "$SUP_LOCK.pid"
 
 typeset -A W_NAME W_KEYS W_LANE W_OUT  # worker pid -> job name / claim keys / lane number / log name
-cleanup() {
-  local p k
-  for p in ${(k)W_NAME}; do
-    for k in ${=W_KEYS[$p]}; do [[ "$(kv "$CLAIMS/$k.claim" pid)" == "$p" ]] && rm -f "$CLAIMS/$k.claim"; done
-    rm -rf "$LANEDIR/lane-${W_LANE[$p]}"
-  done
-  rm -f "$SUP_LOCK.pid"
-}
+# Stopping the supervisor never frees a live job's repo or lane: both carry the WORKER's pid, stay on
+# disk, and are cleared (with a red line if it wrote no status) by whoever next finds it gone.
+cleanup() { (( ${#W_NAME} )) && reap; rm -f "$SUP_LOCK.pid"; }
 trap cleanup EXIT
 trap 'exit 143' INT TERM
 
@@ -146,7 +161,8 @@ parse_repos() {
   for r in ${(s:,:)line}; do
     r="${r## }"; r="${r%% }"; r="${r// /}"
     [[ -z "$r" ]] && continue
-    [[ "$r" =~ '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' ]] || return 1
+    # GitHub owners hold only letters, digits and hyphens, so owner__name cannot collide
+    [[ "$r" =~ '^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$' && "${r#*/}" != (.|..|-*) ]] || return 1
     REPOS+=("$r"); KEYS+=("${${r:l}/\//__}")
   done
   (( ${#REPOS} )) || return 1
@@ -158,8 +174,8 @@ claim_held() {          # key -> 0 if a live process (on this host) or another h
   local f="$CLAIMS/$1.claim" pid host start
   [[ -f "$f" ]] || return 1
   pid="$(kv "$f" pid)"; host="$(kv "$f" host)"; start="$(kv "$f" lstart)"
-  if [[ -n "$host" && "$host" != "$THIS_HOST" ]]; then return 0; fi
-  if pid_alive "$pid" && [[ -z "$start" || "$start" == "$(proc_start "$pid")" ]]; then return 0; fi
+  if [[ -n "$host" && "${host:l}" != "${THIS_HOST:l}" ]]; then return 0; fi
+  same_process "$pid" "$start" && return 0
   note "stale claim $1 (pid ${pid:-none}) removed"
   rm -f "$f"
   return 1
@@ -188,8 +204,11 @@ release_claims() { local pid="$1" k; shift; for k in "$@"; do [[ "$(kv "$CLAIMS/
 # Cross-machine view: one long-lived board card per host, claimed_by overwritten (never appended).
 board_sync() {
   [[ "$BOARD" == on && -x "$BOARD_CMD" ]] || return 0
-  local summary="" p st
+  local summary="" p st d
   for p in ${(k)W_NAME}; do summary+="${summary:+; }${W_REPOS[$p]} (${W_NAME[$p]%.md})"; done
+  for d in "$LANEDIR"/lane-*(N/); do     # a job an earlier supervisor left running
+    (( ${${(v)W_LANE}[(Ie)${d##*-}]} )) || summary+="${summary:+; }left running ($(lane "$d" job))"
+  done
   if [[ -n "$summary" ]]; then summary="queue-runner@$THIS_HOST: $summary"; st=doing; else st=parked; fi
   if [[ "$summary" == "$LAST_BOARD" ]] && (( $(date +%s) - LAST_BOARD_AT < BOARD_HEARTBEAT )); then return 0; fi
   if ! "$TIMEOUT_BIN" 25 "$BOARD_CMD" update --id "$BOARD_ID" --status "$st" --claimed-by "$summary" >/dev/null 2>>"$RUNNER_LOG"; then
@@ -224,7 +243,11 @@ END LIVE STATE"
     live="LIVE STATE: UNAVAILABLE ($REFRESH_BIN not installed; check GitHub yourself)
 END LIVE STATE"
   fi
-  cd "$WORK"
+  if ! cd "$WORK"; then                  # never start claude in some other folder: it would load its hooks
+    print -r -- "$(date '+%Y-%m-%d %H:%M') | ${name%.md} | red (no work folder at $WORK) | 0 min | PRs: none | waiting on Phill: nothing stated | log: ${out:t}" >> "$STATUS"
+    note "refused $name: cannot enter $WORK"
+    return
+  fi
   start=$(date +%s)
   "${CAFF[@]}" "$TIMEOUT_BIN" --kill-after="$KILL_AFTER" "$LIMIT_SECONDS" \
     "$CLAUDE_BIN" -p "$GUARD
@@ -240,7 +263,7 @@ $(cat "$moved")" --output-format json --permission-mode auto > "$out" 2>> "$err"
   while true; do
     result="$(jq -r '.result // empty' "$out" 2>/dev/null)"
     is_error="$(jq -r '.is_error // empty' "$out" 2>/dev/null)"
-    line="$(print -r -- "$result" | grep -E '^STATUS:' | tail -1)"
+    line="$(print -r -- "$result" | sed -nE 's/^[[:space:]]*(STATUS:.*)$/\1/p' | tail -1)"
     sid="$(jq -r '.session_id // empty' "$out" 2>/dev/null)"
     left=$(( LIMIT_SECONDS - ($(date +%s) - start) ))
     [[ $rc -eq 0 && "$is_error" != "true" && -n "$result" && -z "$line" && -n "$sid" ]] || break
@@ -256,14 +279,15 @@ $(cat "$moved")" --output-format json --permission-mode auto > "$out" 2>> "$err"
   if [[ $rc -eq 124 || $rc -eq 137 ]]; then
     if (( LIMIT_SECONDS % 3600 == 0 )); then state="red (stopped at the $(( LIMIT_SECONDS / 3600 ))-hour limit)"
     else state="red (stopped at the ${LIMIT_SECONDS}s limit)"; fi
-  elif [[ $rc -ne 0 || "$is_error" == "true" || -z "$result" ]]; then
+  elif [[ $rc -ne 0 || "$is_error" == "true" ]]; then
     state="red (exit $rc)"
+  elif [[ -z "$result" ]]; then
+    state="red (could not read the result)"
   elif [[ -z "$line" ]]; then
     state="red (no status line)"
-  elif [[ "$line" == *"STATUS: red"* ]]; then
-    state="red"
-  else
-    state="green"
+  else                                   # exactly the word green or red; anything else is red
+    state="$(print -r -- "${line:l}" | sed -nE 's/^status:[[:space:]]*(green|red)([[:space:]].*|\|[[:space:]].*)?$/\1/p')"
+    [[ -n "$state" ]] || state="red (unrecognised status)"
   fi
   prs="$(print -r -- "$result" | grep -oE 'https://github\.com/[^ )>]+/pull/[0-9]+' | sort -u | paste -sd, - )"
   waiting="$(print -r -- "$line" | sed -nE 's/.*waiting on Phill: *(.*)$/\1/p')"
@@ -272,8 +296,9 @@ $(cat "$moved")" --output-format json --permission-mode auto > "$out" 2>> "$err"
 }
 
 lost_check() {  # job-name out-file ; a job whose worker ended without its STATUS line is reported red
-  [[ -z "$2" ]] && return 0
-  grep -qF "| log: $2" "$STATUS" 2>/dev/null && return 0
+  [[ -z "$1$2" ]] && return 0
+  [[ -n "$2" ]] && grep -qF "| log: $2" "$STATUS" 2>/dev/null && return 0
+  set -- "${1:-unknown job}" "${2:-runner.log}"
   print -r -- "$(date '+%Y-%m-%d %H:%M') | ${1%.md} | red (lost: the worker ended without writing its status; see $2) | ? min | PRs: unknown | waiting on Phill: nothing stated | log: $2" >> "$STATUS"
   note "lost $1: no status line for $2; wrote a red line"
 }
@@ -285,24 +310,46 @@ red_line() {   # name reason ; for a job refused before it ran
 # ---- pick the oldest eligible job and start it in a free lane --------------------------
 free_lane() { local i; for i in {1..$NLANES}; do [[ -d "$LANEDIR/lane-$i" ]] || { print $i; return 0; }; done; return 1; }
 
+lane() { cat "$1/$2" 2>/dev/null; }       # lane-folder field
+
+# The lane folder is the job's record. It is written in full before the job file leaves the inbox,
+# so a supervisor that dies at any point leaves either the job in the inbox or a lane naming it.
+write_lane() {         # folder pid job out moved
+  print -r -- "$3" > "$1/job" && print -r -- "$4" > "$1/out" && print -r -- "$5" > "$1/moved" &&
+    print -r -- "$(proc_start "$2")" > "$1/start" && print -r -- "$2" > "$1/pid"
+}
+
 clear_stale_lanes() {
-  local d p
+  local d p moved
   for d in "$LANEDIR"/lane-*(N/); do
-    p="$(cat "$d/pid" 2>/dev/null)"
-    [[ -n "${W_NAME[$p]-}" ]] && continue
-    pid_alive "$p" && continue
-    lost_check "$(cat "$d/job" 2>/dev/null)" "$(cat "$d/out" 2>/dev/null)"
+    (( ${${(v)W_LANE}[(Ie)${d##*-}]} )) && continue          # one of ours: reap handles it
+    p="$(lane "$d" pid)"; moved="$(lane "$d" moved)"
+    same_process "$p" "$(lane "$d" start)" && continue
+    if [[ -n "$moved" && ! -e "$moved" ]]; then note "lane ${d:t} freed: its job never left the inbox"
+    else lost_check "$(lane "$d" job)" "$(lane "$d" out)"; fi
     rm -rf "$d"
   done
 }
 
+refuse() {             # file safe-name reason ; move it out of the inbox with a red line
+  mv "$1" "$DONE/$(date +%Y%m%d-%H%M%S)-$2" && red_line "$2" "$3"
+  note "refused $2: $3"
+}
+
+late_header() { sed -n '21,$p' "$1" | tr -d '\r' | grep -qE "^$2:"; }
+
 start_eligible() {     # starts at most one job; 0 if it started one
-  local f name nb ep repo_line k busy lane stamp moved wpid now
+  local f name nb ep repo_line k busy lane stamp moved wpid now d out
   (( ${#W_NAME} >= NLANES )) && return 1
   now=$(date +%s)
+  for f in "$Q"/*.md(N@); do            # moving a link would break it, so it is named, not run
+    [[ -z "${WARNED[${f:t}]-}" ]] && note "held ${f:t}: it is a symbolic link; put the job file itself in the inbox"
+    WARNED[${f:t}]=1
+  done
   for f in "$Q"/*.md(N.Om); do        # Om: oldest modification time first
-    name="${f:t}"
-    [[ "$name" =~ '^[A-Z_-]+[.]md$' ]] && continue   # notes (STATUS, DECISIONS, README), never jobs
+    name="${${f:t}//[|[:cntrl:]]/-}"    # the name goes into a one-line record split by |
+    # notes (STATUS, DECISIONS, PLAN-2026), never jobs; the disk ignores case, so status.md is STATUS.md
+    [[ "$name" =~ '^[A-Z][A-Z0-9_-]*[.]md$' || "${name:l}" == status.md ]] && continue
     nb="$(header "$f" NOT-BEFORE)"
     if [[ -n "$nb" ]]; then
       ep="$(iso_epoch "$nb")"
@@ -316,12 +363,10 @@ start_eligible() {     # starts at most one job; 0 if it started one
       fi
     fi
     repo_line="$(header "$f" REPO)"
-    if ! parse_repos "$repo_line"; then
-      stamp="$(date +%Y%m%d-%H%M%S)"
-      mv "$f" "$DONE/$stamp-$name" && red_line "$name" "invalid REPO line"
-      note "refused $name: invalid REPO line '$repo_line'"
-      continue
+    if { [[ -z "$nb" ]] && late_header "$f" NOT-BEFORE; } || { [[ -z "$repo_line" ]] && late_header "$f" REPO; }; then
+      refuse "$f" "$name" "a NOT-BEFORE or REPO line after line 20 would be ignored"; continue
     fi
+    if ! parse_repos "$repo_line"; then refuse "$f" "$name" "invalid REPO line"; continue; fi
     busy=0
     for k in $KEYS; do claim_held "$k" && { busy=1; break; }; done
     if (( busy )); then
@@ -331,17 +376,19 @@ start_eligible() {     # starts at most one job; 0 if it started one
     lane="$(free_lane)" || return 1
     write_claims $$ "$name" $KEYS || { release_claims $$ $KEYS; continue; }
     stamp="$(date +%Y%m%d-%H%M%S)"
-    moved="$DONE/$stamp-$name"
-    if ! mv "$f" "$moved"; then note "could not move $name"; release_claims $$ $KEYS; continue; fi
-    mkdir -p "$LANEDIR/lane-$lane"
-    note "start $name lane $lane repos ${REPOS[*]:-none (shared lane)} -> $stamp-${name%.md}.json"
-    ( trap - EXIT INT TERM; run_job "$moved" "$name" "$stamp" "${REPOS[@]}" ) &
+    moved="$DONE/$stamp-$name"; out="$stamp-${name%.md}.json"; d="$LANEDIR/lane-$lane"
+    if ! { mkdir "$d" && write_lane "$d" $$ "$name" "$out" "$moved"; }; then
+      note "could not write $d; $name stays in the inbox"; rm -rf "$d"; release_claims $$ $KEYS; return 1
+    fi
+    if ! mv "$f" "$moved"; then note "could not move $name"; rm -rf "$d"; release_claims $$ $KEYS; continue; fi
+    note "start $name lane $lane repos ${REPOS[*]:-none (shared lane)} -> $out"
+    # the worker puts its own pid on the lane and the claims before it does anything else
+    ( trap - EXIT INT TERM
+      write_claims "$sysparams[pid]" "$name" $KEYS
+      write_lane "$d" "$sysparams[pid]" "$name" "$out" "$moved"
+      run_job "$moved" "$name" "$stamp" "${REPOS[@]}" ) &
     wpid=$!
-    print -r -- "$wpid" > "$LANEDIR/lane-$lane/pid"
-    print -r -- "$name" > "$LANEDIR/lane-$lane/job"
-    print -r -- "$stamp-${name%.md}.json" > "$LANEDIR/lane-$lane/out"
-    W_OUT[$wpid]="$stamp-${name%.md}.json"
-    write_claims "$wpid" "$name" $KEYS
+    W_OUT[$wpid]="$out"
     W_NAME[$wpid]="$name"; W_KEYS[$wpid]="${KEYS[*]}"; W_LANE[$wpid]="$lane"
     W_REPOS[$wpid]="${${REPOS[*]}:-shared lane}"
     return 0
@@ -363,9 +410,9 @@ reap() {
 }
 
 typeset -A WARNED
-clear_stale_lanes
 while true; do
   reap
+  clear_stale_lanes
   while start_eligible; do :; done
   board_sync
   (( ${#W_NAME} == 0 )) && break

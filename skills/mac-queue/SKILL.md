@@ -29,8 +29,10 @@ REPO: CleanExpo/skills-library, CleanExpo/Pi-Dev-Ops   optional
 <the job, in plain words>
 ```
 
-- The header lines must be in the first 20 lines.
-- An all-capitals name (`STATUS.md`, `DECISIONS.md`, `README.md`) is a note. It is never run or moved.
+- The header lines must be in the first 20 lines. A header found only further down moves the job to
+  `done/` with a red line, because it would otherwise be ignored and the job run too early.
+- A capitals-only name (`STATUS.md`, `DECISIONS.md`, `PLAN-2026.md`) is a note. It is never run or moved.
+- Put the file itself in the inbox. A symbolic link is logged and left alone.
 - A NOT-BEFORE in the future leaves the job in the inbox, and the next eligible job runs instead.
 - A NOT-BEFORE the runner cannot read (no offset, not ISO-8601) holds the job and logs why. A bad
   time never runs a job early.
@@ -73,8 +75,8 @@ REPO: CleanExpo/skills-library, CleanExpo/Pi-Dev-Ops   optional
     `queue/lane-notes.txt` (`<ISO expiry> | text`) are shown labelled "recorded by hand, not
     probed" until they expire.
 - **Limits.** Each job gets `gtimeout --kill-after=60 10800` (3 hours) inside `caffeinate -i`.
-  The runner refuses to start without a timeout binary.
-- **Status.** One line per job. A missing STATUS line, a non-zero exit, `is_error: true` or the
+  The runner refuses to start without a timeout binary or a working `jq`.
+- **Status.** One line per job. Only the exact word `green` is green. A missing or unrecognised STATUS line, a non-zero exit, `is_error: true` or the
   time limit is red.
 - **Unfinished turns.** `claude -p` ends when the model ends its turn, even if the turn ended only
   to wait for a background command, whose result is then never read. On 19 Dec 2026 two jobs were
@@ -86,9 +88,10 @@ REPO: CleanExpo/skills-library, CleanExpo/Pi-Dev-Ops   optional
   `queue/.supervisor.flock`. The kernel releases it when the process dies, so there is no stale
   lock to clear and no race between two runners clearing one. The installer takes the same lock
   before it reloads launchd, so no job can start in between.
-- **Lost jobs.** If a worker ends without writing its STATUS line (killed, or the runner died
-  mid-job), the supervisor writes `red (lost: ...)` for it when it notices, or the next runner does
-  when it finds the job's lane left behind.
+- **Lost jobs.** The job's lane folder is written before the job leaves the inbox, and the worker puts
+  its own pid and start time on the lane and the claims. Stopping the supervisor never frees them while
+  the worker lives. If a worker ends without its STATUS line, the supervisor, or the next one to
+  start, writes `red (lost: ...)` and only then frees the lane.
 - **Private files.** The runner sets `umask 077`, so logs, STATUS and claims are readable by this
   user only.
 - **Legacy lock.** While the one-job runner this replaced still holds `.runner.lock` with a live
@@ -129,4 +132,7 @@ working on a repo, check its open PRs from the last 24 hours and newer files in
   20 to 75 s as Background. Never set it back. launchd reads the new value only on a reload, which
   the installer defers while a job runs. A deferred reload is remembered (`queue/.reload-pending`), so
   re-running the installer when the queue is idle completes it.
-- Claims are per host. Another machine sees them only through the board card.
+- Claims are per host. Another machine sees them only through the board card. A claim naming another host
+  is always respected, because this Mac cannot see whether that process is alive; delete it by hand.
+- LIVE STATE covers the first 8 repos of a REPO line and at most 40 lines; the rest are named as not
+  refreshed, and the job is still given their claims.

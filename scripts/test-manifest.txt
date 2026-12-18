@@ -125,6 +125,7 @@ run  skills/fleet-compute/scripts/test_fleet.py
 run  skills/handover-commands/scripts/test_check_handover_cmd.py
 run  skills/draft-guard/scripts/test_check_draft.py
 run  scripts/test_weekly_failure_review.py
+run  scripts/test_launchd_health.py
 run  skills/forge/tests/test_evidence_gate.py
 run  skills/guardian/tests/test_guardian_watcher.py
 skip skills/guardian/tests/test_install_guardian.py     # macOS only: installs launchd jobs into ~/Library; run by the Done contract on the Mini

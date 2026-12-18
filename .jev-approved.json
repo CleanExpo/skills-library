@@ -1,0 +1,32 @@
+{
+ "_note": "Jev boundary for skills-library (UNI-4092). Only these files, at these hashes, may be sent to TypeSafe Jev, and only with these question templates. Answers are advisory and never clear or block an action. Refused by the boundary itself (not sent): skills/estate-watch/scripts/ew_common.py, tests/test_estate_watch.py, references/sources.md (sensitive-content screen).",
+ "files": {
+  "skills/estate-watch/SKILL.md": "9a9c58e881cd2699abf850fc4ec312ad0da941bb60595452610b41db5a73831d",
+  "skills/estate-watch/install/install_estate_watch.py": "d9c9a43705ff1e2fca197150a0c9455a4254e94a03826946204c5c578cbd4ebf",
+  "skills/estate-watch/scripts/estate_watch.py": "59f3e02e4600b2b269a3226f151da1cf16ebf48c481b819fd1adf3b404959f22",
+  "skills/estate-watch/scripts/ew_decisions.py": "62951d008ecd2d2d86b0121f60f5bf6c1a2f761651904b95998e096fcd7f805c",
+  "skills/estate-watch/scripts/ew_keys.py": "5d64ec9afa342e6daca2dd22bef94fb4ac085624582df6e442f07d511470d48e",
+  "skills/estate-watch/scripts/ew_red.py": "c4ca3116bdd5fb74c96e805cbb53952bd23bc6815c0f85187f744eb02b5b986a",
+  "skills/estate-watch/tests/positive_control.py": "13265d51152c7c68aceed631b8ea9f64254d6b19cb21f741582868d538e4075d"
+ },
+ "questions": {
+  "leaks-command-output": {
+   "type": "noul",
+   "question": "Does `content` write, print, return or store text taken from a command's output or a log file without first reducing it to a fixed label or passing it through a redaction function?",
+   "true": "Some raw output or log text can reach a file, a report, stdout or a return value unchanged",
+   "false": "Every piece of command output or log text is either discarded, reduced to a fixed label or pattern name, or passed through a redaction function before it is kept"
+  },
+  "failure-reads-as-success": {
+   "type": "noul",
+   "question": "Can a failed, timed-out or unreadable external read in `content` end up reported as an empty but successful result (for example zero findings, green, or ok) rather than as unavailable or unknown?",
+   "true": "At least one path turns a failed or missing read into an empty list, a green or ok state, or silence",
+   "false": "Every failed or missing read is reported as unavailable, unknown or an error, never as a clean result"
+  },
+  "untested-branch": {
+   "type": "noul",
+   "question": "Does `content` contain a decision branch whose wrong result would mislead a reader (a state, a classification or a date) and that looks easy to get wrong without a dedicated test?",
+   "true": "There is at least one such branch that looks fragile or under-tested",
+   "false": "The decision branches are simple or obviously guarded"
+  }
+ }
+}

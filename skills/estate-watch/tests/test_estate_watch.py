@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline tests for estate_watch.py and install_estate_watch.py.
 
-Every external command goes through estate_watch.RUN, which these tests replace with a
+Every external command goes through ew_common.RUN, which these tests replace with a
 stub that answers from a table of fake GitHub replies. Nothing touches the network, the real
 ~/session-handoffs or the real LaunchAgents folder.
 
@@ -32,6 +32,7 @@ def _load(name, path):
 
 
 ew = _load("estate_watch", SKILL / "scripts" / "estate_watch.py")
+ewc = sys.modules["ew_common"]   # RUN and NOW live here; every report module calls them through it
 inst = _load("install_estate_watch", SKILL / "install" / "install_estate_watch.py")
 
 NOW = dt.datetime(2026, 12, 18, 8, 0, tzinfo=dt.timezone.utc)
@@ -123,21 +124,21 @@ def synthex_routes():
 
 class Base(unittest.TestCase):
     def setUp(self):
-        self._run, self._now = ew.RUN, ew.NOW
-        ew.NOW = lambda: NOW
+        self._run, self._now = ewc.RUN, ewc.NOW
+        ewc.NOW = lambda: NOW
 
     def tearDown(self):
-        ew.RUN, ew.NOW = self._run, self._now
+        ewc.RUN, ewc.NOW = self._run, self._now
 
 
 class RedMains(Base):
     def scan(self):
-        ew.RUN = Fake(synthex_routes())
+        ewc.RUN = Fake(synthex_routes())
         repos = ew.list_repos()
         return ew.red_mains(repos)["repos"][0]
 
     def test_lists_private_owned_repos_and_skips_archived_and_others(self):
-        ew.RUN = fake = Fake(synthex_routes())
+        ewc.RUN = fake = Fake(synthex_routes())
         repos = ew.list_repos()
         self.assertEqual([r["full_name"] for r in repos], ["CleanExpo/Synthex"])
         self.assertTrue(any("user/repos?affiliation=owner" in c[-1] for c in fake.calls))
@@ -178,7 +179,7 @@ class RedMains(Base):
         routes.insert(0, (r"check-suites/901/check-runs", {"check_runs": [
             {"id": 55, "conclusion": "failure"}, {"id": 56, "conclusion": "failure"}]}))
         routes.insert(0, (r"check-runs/5[56]/annotations", []))
-        ew.RUN = fake = Fake(routes)
+        ewc.RUN = fake = Fake(routes)
         r = ew.scan_repo(ew.list_repos()[0])
         f = {x["name"]: x for x in r["failing"]}["Weekly Audit"]
         self.assertEqual(f["trigger"], "schedule")
@@ -191,7 +192,7 @@ class RedMains(Base):
         self.assertNotIn("Lint", [x["name"] for x in self.scan()["failing"]])
 
     def test_walk_is_bounded_and_says_so(self):
-        ew.RUN = Fake([(r"workflows/1/runs", {"workflow_runs": [
+        ewc.RUN = Fake([(r"workflows/1/runs", {"workflow_runs": [
             run(1, 1, "X", "schedule", "failure", 5), run(2, 1, "X", "schedule", "failure", 9)]})])
         h = ew.workflow_history("o/r", 1, "main")
         self.assertTrue(h["bounded"])
@@ -210,7 +211,7 @@ class RedMains(Base):
             concl = "failure" if i < first_green else "success"
             routes.append((r"commits/s%d/check-runs\?" % i, {"check_runs": [{"conclusion": concl}]}))
         routes.append((r"commits/s\d+/check-runs\?", {"check_runs": []}))
-        ew.RUN = fake = Fake(routes)
+        ewc.RUN = fake = Fake(routes)
         h = ew.commit_history("o/r", "main", "Supabase Preview", "check")
         self.assertFalse(h["bounded"])
         oldest_red = max(i for i in range(first_green) if i % 7 != 3)
@@ -219,7 +220,7 @@ class RedMains(Base):
         self.assertLess(reads, 40, "galloping search, not one read per commit")
 
     def test_empty_repository_is_listed_apart_not_unavailable(self):
-        ew.RUN = Fake([(r"branches/main$", (1, "", "gh: Branch not found (HTTP 404)"))])
+        ewc.RUN = Fake([(r"branches/main$", (1, "", "gh: Branch not found (HTTP 404)"))])
         r = ew.scan_repo({"full_name": "CleanExpo/E", "default_branch": "main"})
         self.assertTrue(r.get("empty"))
         text = ew.render_red_mains({"repos": [r]}, {})
@@ -227,7 +228,7 @@ class RedMains(Base):
         self.assertIn("no default branch yet (1)", text)
 
     def test_undatable_failure_uses_its_own_time_as_lower_bound(self):
-        ew.RUN = Fake([
+        ewc.RUN = Fake([
             (r"branches/main$", {"commit": {"sha": "h", "commit": {"committer": {"date": ts(1)}}}}),
             (r"commits/h/check-runs\?filter", {"check_runs": []}),
             (r"commits/h/status$", {"statuses": [{"context": "Vercel", "state": "error",
@@ -241,7 +242,7 @@ class RedMains(Base):
         self.assertTrue(ew.red_over(f))
 
     def test_unreadable_repo_is_unavailable_not_green(self):
-        ew.RUN = Fake([])
+        ewc.RUN = Fake([])
         r = ew.scan_repo({"full_name": "CleanExpo/X", "default_branch": "main"})
         self.assertTrue(r["error"])
         text = ew.render_red_mains({"repos": [r]}, {})
@@ -249,7 +250,7 @@ class RedMains(Base):
         self.assertIn("0 green", text)
 
     def test_listing_failure_writes_unavailable_and_no_clean_claim(self):
-        ew.RUN = Fake([])
+        ewc.RUN = Fake([])
         d = ew.red_mains()
         self.assertTrue(d["error"])
         text = ew.render_red_mains(d, {})
@@ -307,7 +308,7 @@ class KeyHealth(Base):
     def test_missing_dead_and_log_text_never_kept(self):
         log = ("Run audit\n  LINEAR_API_KEY: ***\nurllib.error.HTTPError: HTTP Error 401: "
                "Unauthorized\ntoken=%s\nuser phill@example.com\n" % FAKE_VALUE)
-        ew.RUN = Fake([(r"actions/workflows/audit\.yml/runs", {"workflow_runs": [
+        ewc.RUN = Fake([(r"actions/workflows/audit\.yml/runs", {"workflow_runs": [
                            {"conclusion": "failure", "created_at": ts(5)}]}),
                        (r"actions/workflows/audit\.yml$", {"state": "active"})]
                       + self.routes(["LINEAR_API_KEY"]), {"gh run view": (0, log, "")})
@@ -335,7 +336,7 @@ class KeyHealth(Base):
                               "disabled"),
                              ((1, "", "gh: Not Found (HTTP 404)"), (1, "", "gh: Not Found (HTTP 404)"),
                               "disabled")):
-            ew.RUN = Fake([(r"actions/workflows/audit\.yml/runs",
+            ewc.RUN = Fake([(r"actions/workflows/audit\.yml/runs",
                             run if isinstance(run, tuple) else {"workflow_runs": run}),
                            (r"actions/workflows/audit\.yml$", wf)] + self.routes([]))
             res = ew.key_health_repo({"full_name": "CleanExpo/X", "default_branch": "main"},
@@ -349,7 +350,7 @@ class KeyHealth(Base):
 
     def test_listed_secret_is_never_missing_even_if_log_says_input_missing(self):
         log = "Run x\n  SUPABASE_ACCESS_TOKEN:\n  LINEAR_API_KEY: ***\nError: Input required and not supplied: token\n"
-        ew.RUN = Fake([(r"actions/workflows/audit\.yml/runs", {"workflow_runs": [
+        ewc.RUN = Fake([(r"actions/workflows/audit\.yml/runs", {"workflow_runs": [
                            {"conclusion": "failure", "created_at": ts(5)}]}),
                        (r"actions/workflows/audit\.yml$", {"state": "active"})]
                       + self.routes(["LINEAR_API_KEY"]), {"gh run view": (0, log, "")})
@@ -361,7 +362,7 @@ class KeyHealth(Base):
         self.assertIn("input_not_supplied", rows["SUPABASE_ACCESS_TOKEN"]["evidence"])
 
     def test_preview_environments_are_skipped(self):
-        ew.RUN = fake = Fake([(r"actions/secrets", {"secrets": [{"name": "A"}]}),
+        ewc.RUN = fake = Fake([(r"actions/secrets", {"secrets": [{"name": "A"}]}),
                               (r"environments\?", {"environments": [
                                   {"name": "production"}, {"name": "App / App-pr-12"}]}),
                               (r"environments/production/secrets", {"secrets": [{"name": "B"}]})])
@@ -370,22 +371,22 @@ class KeyHealth(Base):
         self.assertFalse(any("pr-12" in c[-1] for c in fake.calls))
 
     def test_budget_blocked_workflow_key_is_untested_not_ok(self):
-        ew.RUN = Fake(self.routes(["LINEAR_API_KEY", "SUPABASE_ACCESS_TOKEN"]))
+        ewc.RUN = Fake(self.routes(["LINEAR_API_KEY", "SUPABASE_ACCESS_TOKEN"]))
         res = ew.key_health_repo({"full_name": "CleanExpo/ATO", "default_branch": "main"},
                                  self.red("budget"))
         self.assertTrue(all(r["state"] == "unknown" for r in res["rows"]))
-        self.assertFalse(any(c[:3] == ["gh", "run", "view"] for c in ew.RUN.calls),
+        self.assertFalse(any(c[:3] == ["gh", "run", "view"] for c in ewc.RUN.calls),
                          "a job that never started has no log to read")
 
     def test_present_and_not_red_is_ok(self):
-        ew.RUN = Fake(self.routes(["LINEAR_API_KEY", "SUPABASE_ACCESS_TOKEN"]))
+        ewc.RUN = Fake(self.routes(["LINEAR_API_KEY", "SUPABASE_ACCESS_TOKEN"]))
         res = ew.key_health_repo({"full_name": "CleanExpo/X", "default_branch": "main"},
                                  {"failing": []})
         self.assertTrue(all(r["state"] == "ok" for r in res["rows"]))
 
     def test_secret_list_unreadable_is_unknown(self):
         routes = [r for r in self.routes([]) if "secrets" not in r[0]]
-        ew.RUN = Fake(routes)
+        ewc.RUN = Fake(routes)
         res = ew.key_health_repo({"full_name": "CleanExpo/X", "default_branch": "main"}, None)
         self.assertTrue(all(r["state"] == "unknown" for r in res["rows"]))
 
@@ -396,7 +397,7 @@ class KeyHealth(Base):
         self.assertEqual(ew.scan_logs("all good"), [])
 
     def test_cli_probe_keeps_state_only(self):
-        ew.RUN = Fake([], {"gh auth status": (0, "Logged in to github.com account x (" +
+        ewc.RUN = Fake([], {"gh auth status": (0, "Logged in to github.com account x (" +
                                               FAKE_VALUE + ")", ""),
                            "vercel whoami": (1, "", "Error: not logged in"),
                            "codex login status": (0, "Logged in using ChatGPT", "")})
@@ -427,7 +428,7 @@ class Decisions(Base):
         return s
 
     def test_answered_items_drop_and_unanswered_stay(self):
-        ew.RUN = Fake([], {"gh pr view": (0, json.dumps({"state": "MERGED"}), "")})
+        ewc.RUN = Fake([], {"gh pr view": (0, json.dumps({"state": "MERGED"}), "")})
         items, dropped = ew.build_decisions(self.seed(), self.RED, {}, [])
         self.assertEqual([i["id"] for i in items], ["budget", "supabase"])
         self.assertTrue(any("tradehall-16" in d for d in dropped))
@@ -437,14 +438,14 @@ class Decisions(Base):
         self.assertNotIn("budget", [i["id"] for i in items])
 
     def test_unreadable_resolution_keeps_item_and_says_so(self):
-        ew.RUN = Fake([], {"gh pr view": (1, "", "boom")})
+        ewc.RUN = Fake([], {"gh pr view": (1, "", "boom")})
         items, _ = ew.build_decisions(self.seed(), self.RED, {}, [])
         th = {i["id"]: i for i in items}["tradehall-16"]
         self.assertTrue(th["unreadable"])
         self.assertIn("could not re-check", ew.render_decisions(items, [], [], []))
 
     def test_cap_of_seven_and_green_prs_and_dead_keys_added(self):
-        ew.RUN = Fake([], {"gh pr view": (0, json.dumps({"state": "OPEN"}), "")})
+        ewc.RUN = Fake([], {"gh pr view": (0, json.dumps({"state": "OPEN"}), "")})
         kh = {"rows": [{"key": "K", "where": "Pi-Dev-Ops (a.yml)", "state": "dead", "who": "Phill (secret entry)"}]}
         prs = [{"repo": "CleanExpo/R", "number": 5, "title": "T", "url": "u"}]
         items, _ = ew.build_decisions(self.seed(), self.RED, kh, prs)
@@ -473,7 +474,7 @@ class Decisions(Base):
             merge = "CONFLICTING" if n == "3" else "MERGEABLE"
             return 0, json.dumps({"statusCheckRollup": roll, "isDraft": False, "state": "OPEN",
                                   "mergeable": merge}), ""
-        ew.RUN = fake
+        ewc.RUN = fake
         prs, err = ew.pr_waiting()
         self.assertIsNone(err)
         self.assertEqual([p["number"] for p in prs], [1])
@@ -483,7 +484,7 @@ class Decisions(Base):
         seed[0]["covers"] = ["actions budget"]
         self.assertTrue(ew.covered_note("GitHub Actions budget (Settings > Billing)", seed))
         self.assertFalse(ew.covered_note("Something new", seed))
-        ew.RUN = Fake([], {"gh pr view": (0, json.dumps({"state": "OPEN"}), "")})
+        ewc.RUN = Fake([], {"gh pr view": (0, json.dumps({"state": "OPEN"}), "")})
         items, dropped = ew.build_decisions(seed, self.RED, {}, [])
         self.assertEqual(len(items), 7)
         self.assertTrue(any(d.startswith("6 more not shown") for d in dropped), dropped)
@@ -492,7 +493,7 @@ class Decisions(Base):
         with tempfile.TemporaryDirectory() as d:
             Path(d, "handoff-20261218-1758-go2.md").write_text(
                 "# H\n## Waiting on Phill\n1. Actions budget.\n2. Merge #16.\n\n## 1% candidates\n- x\n")
-            ew.NOW = lambda: dt.datetime.now(dt.timezone.utc)
+            ewc.NOW = lambda: dt.datetime.now(dt.timezone.utc)
             self.assertEqual(ew.handoff_waiting(d), ["Actions budget.", "Merge #16."])
             q = Path(d, "STATUS.md")
             q.write_text("a | waiting on Phill: nothing | log\nb | waiting on Phill: merge #3 | log\n")
@@ -517,6 +518,10 @@ class Installer(unittest.TestCase):
             self.assertTrue(data["StandardOutPath"].endswith("session-handoffs/queue/log/estate-watch.log"))
             self.assertEqual(data["ProgramArguments"][-1], "all")
             self.assertTrue(Path(data["ProgramArguments"][1]).exists())
+            live = Path(data["ProgramArguments"][1]).parent
+            self.assertEqual(sorted(p.name for p in live.glob("*.py")), sorted(inst.MODULES))
+            self.assertEqual(sorted(inst.MODULES), sorted(
+                p.name for p in (SKILL / "scripts").glob("*.py")), "installer copies every module")
             self.assertEqual(list(plist.parent.glob("*.bak-estate-watch-*")), [])
             plist.write_text("old bytes")
             self.assertEqual(inst.main(["--home", home, "--no-load"]), 0)

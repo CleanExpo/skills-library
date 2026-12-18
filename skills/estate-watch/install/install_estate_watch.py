@@ -28,7 +28,8 @@ import time
 from xml.sax.saxutils import escape
 
 LABEL = "com.unite.estate-watch"
-SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts", "estate_watch.py")
+SRC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts")
+MODULES = ("estate_watch.py", "ew_common.py", "ew_red.py", "ew_keys.py", "ew_decisions.py")
 
 PLIST = """<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -99,15 +100,16 @@ def main(argv=None) -> int:
     ap.add_argument("--no-load", action="store_true")
     a = ap.parse_args(argv)
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    with open(SRC, "rb") as fh:
-        script = fh.read()
-    dest = os.path.join(a.home, "bin", "estate-watch", "estate_watch.py")
     plist = os.path.join(a.home, "Library", "LaunchAgents", LABEL + ".plist")
     os.makedirs(os.path.join(a.home, "session-handoffs", "queue", "log"), exist_ok=True)
-    r1 = put(dest, script, stamp)
-    os.chmod(dest, 0o755)
+    for name in MODULES:
+        with open(os.path.join(SRC_DIR, name), "rb") as fh:
+            data = fh.read()
+        dest = os.path.join(a.home, "bin", "estate-watch", name)
+        r = put(dest, data, stamp)
+        os.chmod(dest, 0o755 if name == "estate_watch.py" else 0o644)
+        print("script %s: %s" % (r, dest))
     r2 = put(plist, plist_text(a.home).encode(), stamp)
-    print("script %s: %s" % (r1, dest))
     print("plist %s: %s" % (r2, plist))
     if a.no_load:
         return 0

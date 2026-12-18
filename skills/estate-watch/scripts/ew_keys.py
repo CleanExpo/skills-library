@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import ew_common as c
 from ew_common import *  # noqa: F401,F403  constants and helpers shared by every report
 import base64
+from urllib.parse import quote
 
 # ---------------------------------------------------------------- key health
 
@@ -54,8 +55,9 @@ def repo_secret_names(full: str) -> Tuple[Optional[set], Optional[str]]:
                 or [] if "-pr-" not in e.get("name", "")][:10]
         for env in envs:
             try:
+                # names such as "app / production" hold a slash: encode it, or the path breaks
                 names |= {s["name"] for s in paged("repos/%s/environments/%s/secrets" % (
-                    full, env["name"].replace(" ", "%20")), "secrets", 2)}
+                    full, quote(env["name"], safe="")), "secrets", 2)}
             except Unavailable as e:
                 # a key could live in this environment: without its list, absence is unproven
                 return None, "environment %s secrets unreadable: %s" % (env.get("name"), e)

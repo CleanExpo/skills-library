@@ -62,6 +62,22 @@ ticket if found, else create one with the key in its body, then record
 `{"red-main:<repo>": "<ticket id>"}` in `linear-ledger.json`. The report shows the ticket id
 from the ledger, or "draft only".
 
+## Mission Control hook point (not wired yet)
+
+Neither Mission Control reader can pick these files up through configuration today (read
+18/12/2026):
+
+- The ops board (`ops_board.py` in the `ops-board` folder on the Mini Mini 2T SSD) reads two
+  hardcoded files from the SSD's own `session-handoffs` folder: `needs_you()` reads
+  `NEEDS-PHILL.md` and `tasks()` reads `TASKS.json`; `render()` calls both. It never reads the
+  home `session-handoffs` folder these reports are written to. Wiring is a code change: add
+  a reader for the three files beside `needs_you()` and call it in `render()`. It is not a
+  git checkout, so back the file up first.
+- The `mission-control` plugin's `fleet_status` reads only the server's mesh fleet API and
+  no files; showing these reports there needs a server route.
+
+Until one of those lands, read the three files directly.
+
 ## Install and test
 
 - `python3 install/install_estate_watch.py` copies the script to a live folder outside the repository (named in its docstring) and
@@ -69,7 +85,7 @@ from the ledger, or "draft only".
   log `~/session-handoffs/queue/log/estate-watch.log`), keeping `.bak-estate-watch-<ts>`
   copies of replaced bytes, then reloads the agent. `--no-load` writes only.
 - `python3 tests/test_estate_watch.py` runs offline; every command is stubbed.
-  `python3 tests/positive_control.py` re-introduces 20 known defects one at a time and
+  `python3 tests/positive_control.py` re-introduces 21 known defects one at a time and
   fails unless the suite catches every one.
 
 Sources and their read dates are in [references/sources.md](references/sources.md).

@@ -375,6 +375,14 @@ class KeyHealth(Base):
         self.assertEqual(rows["SUPABASE_ACCESS_TOKEN"]["state"], "missing")
         self.assertIn("input_not_supplied", rows["SUPABASE_ACCESS_TOKEN"]["evidence"])
 
+    def test_environment_name_with_a_slash_is_encoded(self):
+        ewc.RUN = Fake([(r"actions/secrets", {"secrets": []}),
+                        (r"environments\?", {"environments": [{"name": "app / production"}]}),
+                        (r"environments/app%20%2F%20production/secrets", {"secrets": [{"name": "K"}]})])
+        names, err = ew.repo_secret_names("o/r")
+        self.assertIsNone(err)
+        self.assertEqual(names, {"K"})
+
     def test_preview_environments_are_skipped(self):
         ewc.RUN = fake = Fake([(r"actions/secrets", {"secrets": [{"name": "A"}]}),
                               (r"environments\?", {"environments": [

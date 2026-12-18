@@ -60,6 +60,8 @@ M += [
      '        (lambda *a: None)("decisions-seed.json unreadable (%s): seeded items not shown"'),
     ("unreadable PR silently dropped", "scripts/ew_decisions.py",
      '    if unread:\n', '    if False:\n'),
+    ("environment name not URL-encoded", "scripts/ew_keys.py",
+     'quote(env["name"], safe="")', 'env["name"].replace(" ", "%20")'),
     ("lower bound for undatable failure dropped", "scripts/ew_red.py",
      'if f.get("red_since") is None and f.get("seen_at"):', 'if False:'),
 ]

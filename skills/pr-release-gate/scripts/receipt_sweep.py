@@ -202,9 +202,12 @@ def job_text(rows: list[dict], not_before: str, dig: str) -> str:
         "3. no-receipt: in merge order, check out the exact head in a worktree under "
         "/Volumes/Mini Mini 2T Storage/worktrees/<repo>/pr-<n>, run the local checks and the independent review "
         "as skills/pr-release-gate/SKILL.md says, issue the receipt; receipt_autopublish.py posts it. "
-        "RestoreAssist is the exception: its receipt comes only from CI, which runs for PRs into main on "
-        "open/push/reopen. A stacked PR gets one after its parent merges and GitHub re-targets it to main; "
-        "re-targeting alone does not trigger the review, so it needs a push from its owner.",
+        "This includes RestoreAssist: its CI review runs only for PRs into main (open/push/reopen), so a "
+        "stacked RestoreAssist PR gets its receipt from this Mac review (as #2939 did) or after it is re-targeted "
+        "to main and pushed.",
+        "0. Before step 2 the first time: `rerun --dry-run --max 1`. If it prints 'no ... run on this head' for a "
+        "PR whose receipt says 'Codex exited', the run lookup by head SHA does not match pull_request_target "
+        "runs: fix that first (UNVERIFIED on 18/12; GitHub API was exhausted).",
         "4. blocked: not a receipt problem. List them for their owner; do not re-run.",
         "5. Re-check each PR's head first: if it moved, the row is stale; run `receipt_sweep.py report`.",
         "",

@@ -29,16 +29,16 @@ MARKER = "pr-release-gate/install-receipt-autopublish.py"
 # launcher release_copy.py install puts here (UNI-3944), never from the live ~/.claude.
 LAUNCHER = HOME / ".claude-release" / "release_copy.py"
 JOBS = {
-    "receipt-autopublish": ("receipt_autopublish.py", [], {"StartInterval": 120, "RunAtLoad": True}),
+    "receipt-autopublish": ("receipt_autopublish.py", [], {"StartInterval": 120, "RunAtLoad": True}, "every 120s"),
     "receipt-sweep": ("receipt_sweep.py", ["queue", "--not-before", "next-morning"],
-                      {"StartCalendarInterval": {"Hour": 5, "Minute": 30}}),
+                      {"StartCalendarInterval": {"Hour": 5, "Minute": 30}}, "daily at 05:30"),
 }
 
 
 def use(name: str) -> None:
     """Point the installer at one job. Every safety rule below is shared by both."""
-    global NAME, LABEL, PLIST, SCRIPT, LOG, SCRIPT_SUFFIX, ARGS, SCHEDULE
-    script, ARGS, SCHEDULE = JOBS[name]
+    global NAME, LABEL, PLIST, SCRIPT, LOG, SCRIPT_SUFFIX, ARGS, SCHEDULE, WHEN
+    script, ARGS, SCHEDULE, WHEN = JOBS[name]
     NAME, LABEL = name, f"com.unitegroup.{name}"
     PLIST = HOME / "Library/LaunchAgents" / f"{LABEL}.plist"
     SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / script
@@ -59,7 +59,7 @@ def is_ours(path: Path) -> bool:
     if not (data.get("Label") == LABEL and data.get(MARKER_KEY) == MARKER and isinstance(args, list)):
         return False
     live = len(args) == 2 and str(args[1]).endswith(SCRIPT_SUFFIX)  # written before UNI-3944
-    copy = len(args) >= 4 and args[2] == "run" and args[3] == SCRIPT_SUFFIX
+    copy = len(args) >= 4 and args[2:] == ["run", SCRIPT_SUFFIX, *ARGS]
     return live or copy
 
 
@@ -147,7 +147,7 @@ def main() -> int:
             else:
                 print(f"{NAME}: restored and reloaded the previous plist")
         return 1
-    print(f"{NAME}: loaded {LABEL} ({SCHEDULE}), log {LOG}")
+    print(f"{NAME}: loaded {LABEL} ({WHEN}), log {LOG}")
     return 0
 
 

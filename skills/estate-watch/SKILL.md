@@ -69,7 +69,7 @@ from the ledger, or "draft only".
   log `~/session-handoffs/queue/log/estate-watch.log`), keeping `.bak-estate-watch-<ts>`
   copies of replaced bytes, then reloads the agent. `--no-load` writes only.
 - `python3 tests/test_estate_watch.py` runs offline; every command is stubbed.
-  `python3 tests/positive_control.py` re-introduces 16 known defects one at a time and
+  `python3 tests/positive_control.py` re-introduces 20 known defects one at a time and
   fails unless the suite catches every one.
 
 Sources and their read dates are in [references/sources.md](references/sources.md).

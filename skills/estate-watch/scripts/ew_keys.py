@@ -56,8 +56,9 @@ def repo_secret_names(full: str) -> Tuple[Optional[set], Optional[str]]:
             try:
                 names |= {s["name"] for s in paged("repos/%s/environments/%s/secrets" % (
                     full, env["name"].replace(" ", "%20")), "secrets", 2)}
-            except Unavailable:
-                pass
+            except Unavailable as e:
+                # a key could live in this environment: without its list, absence is unproven
+                return None, "environment %s secrets unreadable: %s" % (env.get("name"), e)
         return names, None
     except Unavailable as e:
         return None, str(e)

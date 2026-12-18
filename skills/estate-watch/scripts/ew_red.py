@@ -140,8 +140,9 @@ def scan_repo(repo: Dict[str, Any]) -> Dict[str, Any]:
         latest.setdefault(r.get("workflow_id"), r)
     try:
         wfs = paged("repos/%s/actions/workflows" % full, "workflows", 3)
-    except Unavailable:
+    except Unavailable as e:
         wfs = []
+        res["gaps"] = res.get("gaps", []) + ["workflow list unreadable: %s" % cell(e, 100)]
     for w in wfs:
         if w.get("state") != "active" or w.get("id") in latest:
             continue
@@ -149,6 +150,7 @@ def scan_repo(repo: Dict[str, Any]) -> Dict[str, Any]:
             one = api("repos/%s/actions/workflows/%s/runs?branch=%s&status=completed"
                       "&exclude_pull_requests=true&per_page=5" % (full, w["id"], branch))
         except Unavailable:
+            res["gaps"] = res.get("gaps", []) + ["runs of workflow %s unreadable" % w.get("id")]
             continue
         for r in one.get("workflow_runs") or []:
             if not str(r.get("event", "")).startswith("pull_request"):
@@ -325,7 +327,9 @@ def render_red_mains(data: Dict[str, Any], ledger: Dict[str, str]) -> str:
     bad = [r for r in repos if r["error"]]
     red = [r for r in repos if not r["error"] and r["failing"]]
     none = [r for r in repos if not r["error"] and not r["failing"] and r["checks"] == 0]
-    green = [r for r in repos if not r["error"] and not r["failing"] and r["checks"] > 0]
+    green = [r for r in repos if not r["error"] and not r["failing"] and r["checks"] > 0
+             and not r.get("gaps")]
+    partial = [r for r in repos if not r["error"] and not r["failing"] and r.get("gaps")]
     budget_only = [r for r in red if all(f["kind"] == "budget" for f in r["failing"])]
     out += ["Scanned %d repositories (%d more are empty): %d red (%d only because jobs never started: Actions "
             "budget), %d green, %d with no checks at all, %d UNAVAILABLE." % (
@@ -351,6 +355,9 @@ def render_red_mains(data: Dict[str, Any], ledger: Dict[str, str]) -> str:
         out.append("")
     out += ["## UNAVAILABLE (%d)" % len(bad), ""]
     out += ["- %s: %s" % (r["repo"], cell(r["error"], 200)) for r in bad] or ["None."]
+    if partial:
+        out += ["", "Not called green because part of the read failed:"]
+        out += ["- %s: %s" % (r["repo"], "; ".join(r["gaps"][:3])) for r in partial]
     out += ["", "## Green (%d)" % len(green), "", ", ".join(r["repo"].split("/")[1] for r in green)
             or "None.", "", "## No checks on HEAD and no workflow runs (%d)" % len(none), "",
             "Not evidence of health: nothing ran.", "",

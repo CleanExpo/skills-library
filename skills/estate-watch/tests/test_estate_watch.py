@@ -219,6 +219,20 @@ class RedMains(Base):
         reads = sum(1 for c in fake.calls if "check-runs" in c[-1])
         self.assertLess(reads, 40, "galloping search, not one read per commit")
 
+    def test_unreadable_workflow_list_is_not_called_green(self):
+        routes = [r for r in synthex_routes()]
+        routes.insert(0, (r"repos/CleanExpo/Synthex/actions/workflows\?", (1, "", "gh: HTTP 502")))
+        routes.insert(0, (r"commits/aaa/check-runs\?filter=latest", {"check_runs": []}))
+        routes.insert(0, (r"actions/runs\?branch=main", {"workflow_runs": [
+            run(5, 9, "Lint", "push", "success", 4, suite=40)]}))
+        ewc.RUN = Fake(routes)
+        r = ew.scan_repo(ew.list_repos()[0])
+        self.assertEqual(r["failing"], [])
+        self.assertTrue(r.get("gaps"))
+        text = ew.render_red_mains({"repos": [r]}, {})
+        self.assertIn("0 green", text)
+        self.assertIn("Not called green because part of the read failed", text)
+
     def test_empty_repository_is_listed_apart_not_unavailable(self):
         ewc.RUN = Fake([(r"branches/main$", (1, "", "gh: Branch not found (HTTP 404)"))])
         r = ew.scan_repo({"full_name": "CleanExpo/E", "default_branch": "main"})
@@ -384,6 +398,17 @@ class KeyHealth(Base):
                                  {"failing": []})
         self.assertTrue(all(r["state"] == "ok" for r in res["rows"]))
 
+    def test_unreadable_environment_secrets_make_absence_unknown(self):
+        routes = [(r"actions/secrets", {"secrets": []}),
+                  (r"environments\?", {"environments": [{"name": "production"}]}),
+                  (r"environments/production/secrets", (1, "", "gh: HTTP 403"))]
+        routes += [r for r in self.routes([]) if "secrets" not in r[0] and "environments" not in r[0]]
+        ewc.RUN = Fake(routes)
+        res = ew.key_health_repo({"full_name": "CleanExpo/X", "default_branch": "main"}, None)
+        self.assertTrue(res["rows"])
+        self.assertTrue(all(r["state"] == "unknown" for r in res["rows"]))
+        self.assertIn("environment production", res["rows"][0]["evidence"])
+
     def test_secret_list_unreadable_is_unknown(self):
         routes = [r for r in self.routes([]) if "secrets" not in r[0]]
         ewc.RUN = Fake(routes)
@@ -488,6 +513,34 @@ class Decisions(Base):
         items, dropped = ew.build_decisions(seed, self.RED, {}, [])
         self.assertEqual(len(items), 7)
         self.assertTrue(any(d.startswith("6 more not shown") for d in dropped), dropped)
+
+    def test_unreadable_pr_and_corrupt_seed_are_reported_not_silent(self):
+        search = json.dumps([{"number": 9, "repository": {"nameWithOwner": "CleanExpo/A"},
+                              "title": "a", "url": "u"}])
+
+        def fake(cmd, timeout=60):
+            return (0, search, "") if cmd[:3] == ["gh", "search", "prs"] else (1, "", "boom")
+        ewc.RUN = fake
+        prs, err = ew.pr_waiting()
+        self.assertEqual(prs, [])
+        self.assertIn("CleanExpo/A#9", err)
+        with tempfile.TemporaryDirectory() as d:
+            saved = (ew.STATE_DIR, ew.OUT_DIR, ew.pr_waiting, ew.queue_waiting, ew.handoff_waiting)
+            try:
+                ew.STATE_DIR, ew.OUT_DIR = d, d
+                ew.pr_waiting = lambda: ([], None)
+                ew.queue_waiting = ew.handoff_waiting = lambda: []
+                Path(d, "decisions-seed.json").write_text("{not json")
+                ew.cmd_decisions({"repos": [{"repo": "x", "error": None, "failing": []}]}, {})
+                text = Path(d, "DECISIONS.md").read_text()
+                self.assertIn("decisions-seed.json unreadable", text)
+                Path(d, "decisions-seed.json").unlink()
+                ew.cmd_decisions({"repos": [{"repo": "x", "error": None, "failing": []}]}, {})
+                self.assertNotIn("UNAVAILABLE", Path(d, "DECISIONS.md").read_text(),
+                                 "no seed file yet is a real empty state")
+            finally:
+                (ew.STATE_DIR, ew.OUT_DIR, ew.pr_waiting, ew.queue_waiting,
+                 ew.handoff_waiting) = saved
 
     def test_handoff_and_queue_waiting_lines(self):
         with tempfile.TemporaryDirectory() as d:

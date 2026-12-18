@@ -18,12 +18,13 @@ def pr_waiting(owner: str = OWNER) -> Tuple[List[Dict[str, Any]], Optional[str]]
                         "--draft=false", "--json", "number,repository,title,url", "--limit", "100"])
     if rc != 0:
         return [], "gh search prs: exit %s: %s" % (rc, cell(err, 120))
-    found = []
+    found, unread = [], []
     for p in json.loads(out or "[]")[:PR_CAP]:
         repo = (p.get("repository") or {}).get("nameWithOwner")
         rc, o, _ = c.RUN(["gh", "pr", "view", str(p["number"]), "-R", repo, "--json",
                         "statusCheckRollup,isDraft,state,mergeable"])
         if rc != 0:
+            unread.append("%s#%s" % (repo, p["number"]))
             continue
         v = json.loads(o or "{}")
         roll = v.get("statusCheckRollup") or []
@@ -35,6 +36,8 @@ def pr_waiting(owner: str = OWNER) -> Tuple[List[Dict[str, Any]], Optional[str]]
         if all(x in ("SUCCESS", "NEUTRAL", "SKIPPED") for x in res):
             found.append({"repo": repo, "number": p["number"], "title": p.get("title"),
                           "url": p.get("url"), "mergeable": v.get("mergeable")})
+    if unread:
+        return found, "gh pr view failed for %s" % ", ".join(unread)
     return found, None
 
 
@@ -42,8 +45,10 @@ def queue_waiting(path: str = QUEUE_STATUS) -> List[str]:
     try:
         with open(path, errors="replace") as fh:
             lines = fh.read().splitlines()
-    except OSError:
+    except FileNotFoundError:
         return []
+    except OSError as e:
+        return ["UNAVAILABLE: queue status unreadable (%s)" % e.__class__.__name__]
     out = []
     for ln in lines[-30:]:
         m = re.search(r"waiting on Phill:\s*([^|]+)", ln, re.I)

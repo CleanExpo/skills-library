@@ -92,13 +92,18 @@ def cmd_key_health(red: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
 def cmd_decisions(red=None, kh=None) -> None:
     red = red if red is not None else load_json("red-mains.json")
     kh = kh if kh is not None else load_json("key-health.json")
+    seed, unavailable = [], []
     try:
         with open(os.path.join(STATE_DIR, "decisions-seed.json")) as fh:
             seed = json.load(fh)
-    except (OSError, ValueError):
-        seed = []
+    except FileNotFoundError:
+        pass                                   # no seeded items yet is a real empty state
+    except (OSError, ValueError) as e:
+        unavailable.append("decisions-seed.json unreadable (%s): seeded items not shown"
+                           % e.__class__.__name__)
     prs, err = pr_waiting()
-    unavailable = [err] if err else []
+    if err:
+        unavailable.append(err)
     if not red.get("repos"):
         unavailable.append("red-mains data missing or unreadable")
     items, dropped = build_decisions(seed, red, kh, prs)

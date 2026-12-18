@@ -45,6 +45,11 @@ with open(os.path.join(home, "prompt-%s.txt" % jid), "w") as f:
     f.write(prompt)
 with open(calls, "a") as f:
     f.write("start %s %.3f\n" % (jid, time.time()))
+if "KILLWORKER" in prompt:
+    import subprocess, signal
+    gp = int(subprocess.run(["ps", "-o", "ppid=", "-p", str(os.getppid())], capture_output=True, text=True).stdout.strip())
+    os.kill(gp, signal.SIGKILL)
+    time.sleep(1)
 m = re.search(r"SLEEP=(\d+(?:\.\d+)?)", prompt)
 if m:
     time.sleep(float(m.group(1)))
@@ -67,7 +72,9 @@ with open(os.path.join(os.environ["HOME"], "gh-calls.log"), "a") as f:
     f.write(" ".join(a) + "\n")
 if os.environ.get("GH_STUB_FAIL"):
     sys.stderr.write("gh: network down\n"); sys.exit(1)
-if a[:2] == ["pr", "list"]:
+if a[:2] == ["pr", "list"] and os.environ.get("GH_STUB_EMPTY"):
+    print("[]")
+elif a[:2] == ["pr", "list"]:
     print(json.dumps([{"number": 42, "headRefOid": "abc1234def5678ab", "mergeable": "CONFLICTING",
                         "isDraft": True, "title": "Fix the thing",
                         "createdAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3600))}]))
@@ -328,14 +335,6 @@ class QueueRunnerTests(unittest.TestCase):
         self.assertIn("b", c)
         self.assertLess(c["b"][0], c["a"][1], "b should start while a is still running")
 
-    def test_a_live_supervisor_lock_means_a_second_runner_exits(self):
-        lock = self.sb.q / ".supervisor.lock"
-        lock.mkdir()
-        (lock / "pid").write_text(str(self.sleeper()))
-        self.sb.job("01-a.md", "JOBID=a")
-        self.sb.run()
-        self.assertEqual(self.sb.calls(), {})
-
     # ---- 2. claims -----------------------------------------------------------------------
     def test_a_claim_is_held_while_the_job_runs_and_released_after(self):
         self.sb.job("01-a.md", "JOBID=a SLEEP=2", header="REPO: CleanExpo/Skills-Library\n")
@@ -447,6 +446,96 @@ class QueueRunnerTests(unittest.TestCase):
         prompt = (self.sb.home / "prompt-a.txt").read_text()
         block = prompt[prompt.index("LIVE STATE at"):prompt.index("END LIVE STATE")]
         self.assertLessEqual(len(block.strip().split("\n")), 40)
+
+
+    # ---- hardening found by the Jev triage and confirmed by reading the code ---------------
+    def test_a_held_supervisor_flock_means_a_second_runner_exits(self):
+        lockfile = self.sb.q / ".supervisor.flock"
+        holder = subprocess.Popen([sys.executable, "-c",
+            "import fcntl,sys,time; f=open(sys.argv[1],'a'); fcntl.lockf(f, fcntl.LOCK_EX); print('held', flush=True); time.sleep(60)",
+            str(lockfile)], stdout=subprocess.PIPE, text=True)
+        self._sleepers.append(holder)
+        self.assertEqual(holder.stdout.readline().strip(), "held")
+        self.sb.job("01-a.md", "JOBID=a")
+        self.sb.run()
+        self.assertEqual(self.sb.calls(), {})
+        self.assertEqual(self.sb.inbox(), ["01-a.md"])
+
+    def test_two_runners_started_together_never_run_a_job_twice(self):
+        for n in "abc":
+            self.sb.job(f"0{n}.md", f"JOBID={n} SLEEP=1", header=f"REPO: o/{n}\n")
+        stale = self.sb.q / ".supervisor.lock"       # a stale lock every runner tries to clear at once
+        stale.mkdir()
+        (stale / "pid").write_text("999999")
+        os.utime(stale, (time.time() - 3600, time.time() - 3600))
+        procs = [self.sb.start() for _ in range(6)]
+        for p in procs:
+            p.wait(timeout=60)
+        starts = [l for l in (self.sb.home / "stub-calls.log").read_text().split("\n") if l.startswith("start")]
+        self.assertEqual(sorted(l.split()[1] for l in starts), ["a", "b", "c"], starts)
+
+    def test_a_worker_that_dies_without_a_status_line_is_reported_red(self):
+        self.sb.job("01-a.md", "JOBID=a KILLWORKER")
+        self.sb.run()
+        lines = self.sb.status_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("| 01-a | red (lost:", lines[0])
+        self.assertEqual(list((self.sb.q / "claims").glob("*.claim")), [])
+
+    def test_a_job_left_running_by_a_dead_runner_is_reported_red_on_the_next_start(self):
+        lane = self.sb.q / "lanes" / "lane-1"
+        lane.mkdir(parents=True)
+        (lane / "pid").write_text("999999")
+        (lane / "job").write_text("09-orphan.md")
+        (lane / "out").write_text("20261218-000000-09-orphan.json")
+        self.sb.run()
+        lines = self.sb.status_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("| 09-orphan | red (lost:", lines[0])
+        self.assertFalse(lane.exists())
+
+    def test_a_missing_timeout_binary_refuses_to_run(self):
+        self.sb.job("01-a.md", "JOBID=a")
+        r = self.sb.run(QUEUE_TIMEOUT_BIN="/nonexistent/gtimeout")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(self.sb.calls(), {})
+        self.assertEqual(self.sb.inbox(), ["01-a.md"])
+
+    def test_logs_status_and_claims_are_private_to_the_user(self):
+        self.sb.job("01-a.md", "JOBID=a SLEEP=1", header="REPO: o/x\n")
+        proc = self.sb.start()
+        claim = self.sb.q / "claims" / "o__x.claim"
+        deadline = time.time() + 10
+        while not claim.exists() and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(claim.exists())
+        self.assertEqual(claim.stat().st_mode & 0o077, 0, oct(claim.stat().st_mode))
+        proc.wait(timeout=60)
+        for f in (self.sb.q / "log").glob("*01-a*"):
+            self.assertEqual(f.stat().st_mode & 0o077, 0, (f, oct(f.stat().st_mode)))
+
+    def test_lane_notes_show_until_they_expire(self):
+        (self.sb.q / "lane-notes.txt").write_text(
+            "# comment\n%s | Cursor: out until later\n%s | Old: expired note\n"
+            % (iso(time.time() + 86400, "Z"), iso(time.time() - 86400, "Z")))
+        self.sb.job("01-a.md", "JOBID=a")
+        self.sb.run()
+        prompt = (self.sb.home / "prompt-a.txt").read_text()
+        self.assertIn("recorded by hand, not probed): Cursor: out until later", prompt)
+        self.assertNotIn("Old: expired note", prompt)
+
+    def test_an_empty_pr_list_says_none_and_names_its_source(self):
+        self.sb.job("01-a.md", "JOBID=a", header="REPO: o/empty\n")
+        self.sb.run(GH_STUB_EMPTY="1")
+        prompt = (self.sb.home / "prompt-a.txt").read_text()
+        self.assertIn("open PRs: none (gh answered with an empty list)", prompt)
+
+    def test_installer_fails_loudly_when_launchctl_fails(self):
+        _write_exec(self.sb.bin / "launchctl", "#!/bin/sh\nexit 5\n")
+        env = dict(self.sb.env, PATH=str(self.sb.bin) + ":/usr/bin:/bin:/usr/sbin:/sbin")
+        r = subprocess.run(["/bin/zsh", str(INSTALLER)], env=env, capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("FAILED", r.stdout + r.stderr)
 
     # ---- installer -----------------------------------------------------------------------
     def test_installer_keeps_the_prior_bytes_and_is_idempotent(self):

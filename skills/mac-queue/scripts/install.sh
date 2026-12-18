@@ -76,21 +76,29 @@ fi
 
 [[ -n "${QUEUE_INSTALL_NO_LAUNCHCTL:-}" ]] && { print "launchctl skipped (QUEUE_INSTALL_NO_LAUNCHCTL)"; exit 0; }
 
-busy=""
-for l in "$Q/.runner.lock" "$Q/.supervisor.lock"; do
-  p="$(cat "$l/pid" 2>/dev/null || true)"
-  [[ "$p" == <-> ]] && kill -0 "$p" 2>/dev/null && busy="$l (pid $p)"
-done
+bootstrap() {
+  if ! launchctl bootstrap "gui/$(id -u)" "$PLIST"; then
+    print "FAILED: launchctl bootstrap gui/$(id -u) $PLIST did not load $LABEL" >&2
+    exit 1
+  fi
+  print "$1: $LABEL"
+}
 loaded=0
 launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1 && loaded=1
 if (( loaded == 0 )); then
-  launchctl bootstrap "gui/$(id -u)" "$PLIST" && print "loaded: $LABEL"
+  bootstrap loaded
 elif (( plist_changed )); then
-  if [[ -n "$busy" ]]; then
-    print "RELOAD DEFERRED: a job is running ($busy). Re-run this installer when the queue is idle."
+  # Hold the runner's own supervisor lock while reloading, so no runner can start a job between
+  # this check and the bootout. A runner that already holds it means a job may be running.
+  zmodload zsh/system
+  legacy="$(cat "$Q/.runner.lock/pid" 2>/dev/null || true)"
+  if [[ "$legacy" == <-> ]] && kill -0 "$legacy" 2>/dev/null; then
+    print "RELOAD DEFERRED: the previous runner is running a job (pid $legacy). Re-run this installer when the queue is idle."
+  elif ! { : >> "$Q/.supervisor.flock"; zsystem flock -t 0 -f LOCK_FD "$Q/.supervisor.flock" 2>/dev/null; }; then
+    print "RELOAD DEFERRED: the runner is running (it holds $Q/.supervisor.flock). Re-run this installer when the queue is idle."
   else
     launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
-    launchctl bootstrap "gui/$(id -u)" "$PLIST" && print "reloaded: $LABEL"
+    bootstrap reloaded
   fi
 else
   print "launchd: $LABEL already loaded with this plist; the next tick runs the new script"

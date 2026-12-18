@@ -14,7 +14,8 @@
 #   REPO: owner/name[, owner/name ...]       at most one running job per repo; no REPO line = the
 #                                            shared lane, which also runs one job at a time
 #
-# One supervisor at a time (mkdir lock). launchd never starts a second copy while this one runs
+# One supervisor at a time: a kernel lock (zsystem flock, fcntl) on .supervisor.flock, released by the
+# kernel when the process dies, so there is no stale lock to clear and no clearing race. launchd never starts a second copy while this one runs
 # (launchd.plist(5): "If the job is running during an interval firing, that interval firing will
 # likewise be missed"), so this process stays alive, fills free lanes, re-scans the inbox every
 # QUEUE_POLL_SECONDS (drain loop) and exits only when nothing is running and nothing is eligible.
@@ -24,6 +25,8 @@
 # Never reads, prints or stores a secret. Jobs get keys from 1Password CLI / Keychain at run time.
 
 set -u
+umask 077                              # logs, STATUS, claims: readable by this user only
+zmodload zsh/system || exit 1
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 export LANG="en_AU.UTF-8"
 
@@ -34,7 +37,7 @@ STATUS="$Q/STATUS.md"
 CLAIMS="$Q/claims"
 LANEDIR="$Q/lanes"
 WORK="$HOME/session-handoffs/work"
-SUP_LOCK="$Q/.supervisor.lock"
+SUP_LOCK="$Q/.supervisor.flock"
 LEGACY_LOCK="$Q/.runner.lock"          # held by the one-job runner this replaced; respected, never taken
 LIMIT_SECONDS="${QUEUE_JOB_LIMIT_SECONDS:-10800}"   # 3 hours
 KILL_AFTER="${QUEUE_KILL_AFTER:-60}"
@@ -59,8 +62,8 @@ pid_alive() { [[ "$1" == <-> ]] && kill -0 "$1" 2>/dev/null; }
 proc_start() { ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//;s/ *$//'; }
 kv() { sed -nE "s/^$2=(.*)$/\1/p" "$1" 2>/dev/null | head -1; }
 
-if [[ -z "$TIMEOUT_BIN" ]]; then
-  note "no gtimeout or timeout on PATH; refusing to run jobs without a time limit"
+if [[ -z "$TIMEOUT_BIN" || ! -x "$TIMEOUT_BIN" ]]; then
+  note "no usable timeout binary (${TIMEOUT_BIN:-none found}); refusing to run jobs without a time limit"
   exit 1
 fi
 
@@ -75,25 +78,19 @@ if [[ -d "$LEGACY_LOCK" ]]; then
 fi
 
 # ---- one supervisor at a time ---------------------------------------------------------
-if ! mkdir "$SUP_LOCK" 2>/dev/null; then
-  holder="$(cat "$SUP_LOCK/pid" 2>/dev/null || true)"
-  if pid_alive "$holder"; then exit 0; fi
-  # an empty pid file younger than a minute is a supervisor that has not written it yet
-  if [[ -z "$holder" && -n "$(find "$SUP_LOCK" -maxdepth 0 -mmin -1 2>/dev/null)" ]]; then exit 0; fi
-  note "stale supervisor lock (pid ${holder:-none}) removed"
-  rm -f "$SUP_LOCK/pid"; rmdir "$SUP_LOCK" 2>/dev/null
-  mkdir "$SUP_LOCK" 2>/dev/null || exit 0
-fi
-print -r -- $$ > "$SUP_LOCK/pid"
+# The fd stays open for the life of this process; the lock is not inherited by the workers.
+: >> "$SUP_LOCK"                       # zsystem flock needs the file to exist
+zsystem flock -t 0 -f SUP_FD "$SUP_LOCK" 2>/dev/null || exit 0
+print -r -- $$ > "$SUP_LOCK.pid"
 
-typeset -A W_NAME W_KEYS W_LANE      # worker pid -> job name / claim keys / lane number
+typeset -A W_NAME W_KEYS W_LANE W_OUT  # worker pid -> job name / claim keys / lane number / log name
 cleanup() {
   local p k
   for p in ${(k)W_NAME}; do
     for k in ${=W_KEYS[$p]}; do [[ "$(kv "$CLAIMS/$k.claim" pid)" == "$p" ]] && rm -f "$CLAIMS/$k.claim"; done
     rm -rf "$LANEDIR/lane-${W_LANE[$p]}"
   done
-  rm -f "$SUP_LOCK/pid"; rmdir "$SUP_LOCK" 2>/dev/null
+  rm -f "$SUP_LOCK.pid"
 }
 trap cleanup EXIT
 trap 'exit 143' INT TERM
@@ -239,6 +236,13 @@ $(cat "$moved")" --output-format json --permission-mode auto > "$out" 2>> "$err"
   note "end $name rc=$rc state=$state"
 }
 
+lost_check() {  # job-name out-file ; a job whose worker ended without its STATUS line is reported red
+  [[ -z "$2" ]] && return 0
+  grep -qF "| log: $2" "$STATUS" 2>/dev/null && return 0
+  print -r -- "$(date '+%Y-%m-%d %H:%M') | ${1%.md} | red (lost: the worker ended without writing its status; see $2) | ? min | PRs: unknown | waiting on Phill: nothing stated | log: $2" >> "$STATUS"
+  note "lost $1: no status line for $2; wrote a red line"
+}
+
 red_line() {   # name reason ; for a job refused before it ran
   print -r -- "$(date '+%Y-%m-%d %H:%M') | ${1%.md} | red ($2) | 0 min | PRs: none | waiting on Phill: fix the job file | log: runner.log" >> "$STATUS"
 }
@@ -252,6 +256,7 @@ clear_stale_lanes() {
     p="$(cat "$d/pid" 2>/dev/null)"
     [[ -n "${W_NAME[$p]-}" ]] && continue
     pid_alive "$p" && continue
+    lost_check "$(cat "$d/job" 2>/dev/null)" "$(cat "$d/out" 2>/dev/null)"
     rm -rf "$d"
   done
 }
@@ -299,6 +304,8 @@ start_eligible() {     # starts at most one job; 0 if it started one
     wpid=$!
     print -r -- "$wpid" > "$LANEDIR/lane-$lane/pid"
     print -r -- "$name" > "$LANEDIR/lane-$lane/job"
+    print -r -- "$stamp-${name%.md}.json" > "$LANEDIR/lane-$lane/out"
+    W_OUT[$wpid]="$stamp-${name%.md}.json"
     write_claims "$wpid" "$name" $KEYS
     W_NAME[$wpid]="$name"; W_KEYS[$wpid]="${KEYS[*]}"; W_LANE[$wpid]="$lane"
     W_REPOS[$wpid]="${${REPOS[*]}:-shared lane}"
@@ -312,9 +319,10 @@ reap() {
   for p in ${(k)W_NAME}; do
     if ! pid_alive "$p"; then
       wait "$p" 2>/dev/null
+      lost_check "${W_NAME[$p]}" "${W_OUT[$p]-}"
       release_claims "$p" ${=W_KEYS[$p]}
       rm -rf "$LANEDIR/lane-${W_LANE[$p]}"
-      unset "W_NAME[$p]" "W_KEYS[$p]" "W_LANE[$p]" "W_REPOS[$p]"
+      unset "W_NAME[$p]" "W_KEYS[$p]" "W_LANE[$p]" "W_REPOS[$p]" "W_OUT[$p]"
     fi
   done
 }

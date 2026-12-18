@@ -68,6 +68,15 @@ REPO: CleanExpo/skills-library, CleanExpo/Pi-Dev-Ops   optional
   The runner refuses to start without a timeout binary.
 - **Status.** One line per job. A missing STATUS line, a non-zero exit, `is_error: true` or the
   time limit is red.
+- **Locks.** The supervisor holds a kernel lock (`zsystem flock`, fcntl) on
+  `queue/.supervisor.flock`. The kernel releases it when the process dies, so there is no stale
+  lock to clear and no race between two runners clearing one. The installer takes the same lock
+  before it reloads launchd, so no job can start in between.
+- **Lost jobs.** If a worker ends without writing its STATUS line (killed, or the runner died
+  mid-job), the supervisor writes `red (lost: ...)` for it when it notices, or the next runner does
+  when it finds the job's lane left behind.
+- **Private files.** The runner sets `umask 077`, so logs, STATUS and claims are readable by this
+  user only.
 - **Legacy lock.** While the one-job runner this replaced still holds `.runner.lock` with a live
   pid, the new runner starts nothing.
 

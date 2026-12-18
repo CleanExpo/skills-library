@@ -174,25 +174,44 @@ class Collect(unittest.TestCase):
 
     def test_success_head_is_dropped_and_failure_kept(self):
         prs = [{"number": 1, "title": "a", "headRefName": "a", "headRefOid": "a" * 40, "baseRefName": "main",
-                "isDraft": True},
+                "isDraft": True, "statusCheckRollup": [
+                    {"__typename": "StatusContext", "context": RS.CONTEXT, "state": "SUCCESS", "description": "PASS"}]},
                {"number": 2, "title": "b", "headRefName": "b", "headRefOid": "b" * 40, "baseRefName": "main",
-                "isDraft": True}]
-        statuses = {"a" * 40: [{"context": RS.CONTEXT, "state": "success", "description": "PASS"}],
-                    "b" * 40: [{"context": "other", "state": "success"},
-                               {"context": RS.CONTEXT, "state": "failure", "description": "Codex exited 1"}]}
+                "isDraft": True, "statusCheckRollup": [
+                    {"__typename": "CheckRun", "name": RS.CONTEXT, "conclusion": "SUCCESS"},
+                    {"__typename": "StatusContext", "context": RS.CONTEXT, "state": "FAILURE",
+                     "description": "Codex exited 1"}]},
+               {"number": 3, "title": "c", "headRefName": "c", "headRefOid": "c" * 40, "baseRefName": "main",
+                "isDraft": True, "statusCheckRollup": []}]
+        calls = []
 
         def fake(*args):
+            calls.append(args)
             if "protection/required_status_checks" in args[1]:
                 return {"contexts": [RS.CONTEXT]}
             if args[1].endswith("rules/branches/main"):
                 return []
             if args[0] == "pr":
                 return prs
-            sha = args[1].split("/commits/")[1].split("/")[0]
-            return statuses[sha]
+            raise AssertionError(f"per-PR call {args}: the receipt must come from the PR list")
         with mock.patch.object(RS, "gh_json", side_effect=fake):
             got = RS.collect(["CleanExpo/RestoreAssist"])
-        self.assertEqual([(r["number"], r["kind"]) for r in got], [(2, "review-did-not-run")])
+        self.assertEqual([(r["number"], r["kind"]) for r in got], [(2, "review-did-not-run"), (3, "no-receipt")])
+        self.assertEqual(len(calls), 3)
+
+    def test_missing_rollup_raises_not_absent(self):
+        pr = {"number": 4, "title": "d", "headRefName": "d", "headRefOid": "d" * 40, "baseRefName": "main",
+              "isDraft": True}
+
+        def fake(*args):
+            if "protection/required_status_checks" in args[1]:
+                return {"contexts": [RS.CONTEXT]}
+            if args[1].endswith("rules/branches/main"):
+                return []
+            return [pr]
+        with mock.patch.object(RS, "gh_json", side_effect=fake):
+            with self.assertRaises(RuntimeError):
+                RS.collect(["CleanExpo/RestoreAssist"])
 
     def test_unreadable_protection_raises_not_empty(self):
         def fake(*args):

@@ -82,16 +82,18 @@ def requires_receipt(repo: str) -> bool:
     return CONTEXT in found
 
 
-def receipt_status(repo: str, sha: str) -> tuple[str, str]:
-    """Newest receipt status on this exact SHA: (state, description); ("absent", "") if none."""
-    for page in range(1, 11):
-        batch = gh_json("api", f"repos/{repo}/commits/{sha}/statuses?per_page=100&page={page}")
-        for s in batch:
-            if s.get("context") == CONTEXT:
-                return s.get("state") or "unknown", s.get("description") or ""
-        if len(batch) < 100:
-            return "absent", ""
-    raise RuntimeError(f"{repo} {sha[:8]}: more than 1000 statuses; receipt state unknown")
+def receipt_status(pr: dict) -> tuple[str, str]:
+    """The receipt on the PR's head, read from the statusCheckRollup that came with the PR list
+    (GitHub keeps the newest status per context there): one API call per repo, not one per PR,
+    because every session on the account shares one hourly allowance (ci_wait.py).
+    (state lower-cased, description); ("absent", "") if none. A missing rollup raises."""
+    rollup = pr.get("statusCheckRollup")
+    if not isinstance(rollup, list):
+        raise RuntimeError(f"#{pr.get('number')}: no statusCheckRollup; receipt state unknown")
+    for s in rollup:
+        if isinstance(s, dict) and s.get("context") == CONTEXT:
+            return (s.get("state") or "unknown").lower(), s.get("description") or ""
+    return "absent", ""
 
 
 def kind_of(state: str, desc: str) -> str | None:
@@ -113,11 +115,11 @@ def collect(repos: list[str]) -> list[dict]:
         if repo.lower() in EXCLUDED or not requires_receipt(repo):
             continue
         prs = gh_json("pr", "list", "--repo", repo, "--state", "open", "--limit", str(PR_LIMIT),
-                      "--json", "number,title,headRefName,headRefOid,baseRefName,isDraft")
+                      "--json", "number,title,headRefName,headRefOid,baseRefName,isDraft,statusCheckRollup")
         if len(prs) >= PR_LIMIT:
             raise RuntimeError(f"{repo}: open PR list reached {PR_LIMIT}; may be incomplete")
         for pr in prs:
-            state, desc = receipt_status(repo, pr["headRefOid"])
+            state, desc = receipt_status(pr)
             kind = kind_of(state, desc)
             if kind:
                 rows.append({"repo": repo, "number": pr["number"], "title": pr["title"],

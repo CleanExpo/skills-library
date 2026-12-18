@@ -33,21 +33,9 @@
 # ---------------------------------------------------------------------------------
 
 # ---- MONOREPO-ROOT: exists upstream at Pi-Dev-Ops/scripts/, not inside the skill ----
-missing agent-expert scripts/scan_skill_lessons.py  # MONOREPO-ROOT: upstream at Pi-Dev-Ops/scripts/
-missing compound-development-loop scripts/idea_expansion.py  # MONOREPO-ROOT: upstream at Pi-Dev-Ops/scripts/
-missing compound-development-loop scripts/process_ideas_inbox.py  # MONOREPO-ROOT: sibling of idea_expansion.py
-missing compound-development-loop scripts/run_capability_loop.py  # MONOREPO-ROOT: sibling of idea_expansion.py
 missing control-readout scripts/check_provisioning.py  # MONOREPO-ROOT: upstream at Pi-Dev-Ops/scripts/
 missing control-scope scripts/prove-controls.sh  # MONOREPO-ROOT: upstream at Pi-Dev-Ops/scripts/
 missing credential-custody scripts/route-exercise.mjs  # MONOREPO-ROOT: upstream at Pi-Dev-Ops/scripts/
-missing deployment scripts/send_telegram.py  # MONOREPO-ROOT: upstream at Pi-Dev-Ops/scripts/
-missing dream scripts/secrets_check.py  # MONOREPO-ROOT: upstream at Pi-Dev-Ops/scripts/
-missing sandcastle-runner scripts/sandcastle-bootstrap.sh  # MONOREPO-ROOT: upstream at Pi-Dev-Ops/scripts/
-missing sandcastle-runner scripts/sandcastle_run.mts  # MONOREPO-ROOT: sibling of sandcastle-bootstrap.sh
-missing sync-claude-sessions scripts/secrets_check.py  # MONOREPO-ROOT: the same upstream file as dream/
-missing verify-test scripts/smoke_test.py  # MONOREPO-ROOT: upstream at Pi-Dev-Ops/scripts/
-missing weekly-enhancement-loop scripts/weekly_enhancement_loop.py  # MONOREPO-ROOT: upstream at Pi-Dev-Ops/scripts/
-missing weekly-enhancement-loop scripts/launchd/com.piceo.weekly-enhancement-loop.plist  # MONOREPO-ROOT: LaunchAgent plist, macOS-only, lives beside the script above
 
 # ---- GONE: not in Pi-Dev-Ops either; the reference was already stale upstream --------
 # These are not vendoring casualties. Searched CleanExpo/Pi-Dev-Ops @ fbe23f8c by filename
@@ -57,12 +45,10 @@ missing weekly-enhancement-loop scripts/launchd/com.piceo.weekly-enhancement-loo
 missing ci-quality-parity prompts/no-generic-emojis.md  # GONE: absent upstream too
 missing geo-optimization templates/page.llms.liquid  # GONE: absent upstream too; the llms.txt template this skill's own method depends on
 missing nexus-copywriter references/hook-craft.md  # GONE: absent upstream too
-missing seo-schema references/schema-types.md  # GONE: absent upstream too
 # supabase-write-gate's hooks/PreToolUse/supabase_write_gate.py was listed here as GONE
 # until d4009a35 landed the hook layer in this repo. It resolves now, so the line is
 # removed: check-skill-refs.py fails on a declaration that has quietly been fixed,
 # because a stale entry inflates the count of broken skills and hides real ones.
-missing vercel-env-puller scripts/refresh_env_manifest.py  # GONE: absent upstream too
 
 # ---- SIBLING-DIR: ../../ links into monorepo directories this repo does not have ----
 # remotion-studio/, app/server/, swarm/ and packages/brand-config/ all EXIST in
@@ -70,15 +56,3 @@ missing vercel-env-puller scripts/refresh_env_manifest.py  # GONE: absent upstre
 # Per the founder's decision on 31/08/2026: declare the gap, do not vendor. brand-config in
 # particular is a genuine single source of truth for brand voice, and duplicating an SSOT
 # is the divergence class CLAUDE.md warns about by name.
-offsite forward-planner ../../swarm/gap_detector.py  # SIBLING-DIR: Pi-Dev-Ops/swarm/ exists upstream
-offsite remotion-brand-codify ../../../../Synthex/packages/brand-config/src/brands/ra.ts  # SIBLING-DIR: CleanExpo/Synthex, the brand-voice SSOT
-offsite remotion-brand-codify ../../packages/brand-config/src/brands/ra.design.md  # SIBLING-DIR: Pi-Dev-Ops/packages/brand-config/ exists upstream
-offsite remotion-brand-codify ../../remotion-studio/src/brands/CONTRACT.md  # SIBLING-DIR: Pi-Dev-Ops/remotion-studio/ exists upstream
-offsite remotion-brand-codify ../../remotion-studio/src/design-systems/_library/  # SIBLING-DIR: the 140-school library design-board treats as mandatory to cite
-offsite remotion-composition-builder ../../remotion-studio/src/brands/CONTRACT.md  # SIBLING-DIR: same upstream file as remotion-brand-codify
-offsite remotion-composition-builder ../../remotion-studio/src/brands/loadDesign.ts  # SIBLING-DIR: Pi-Dev-Ops/remotion-studio/
-offsite remotion-composition-builder ../../remotion-studio/src/colour/index.ts  # SIBLING-DIR: Pi-Dev-Ops/remotion-studio/
-offsite remotion-composition-builder ../../remotion-studio/src/compositions/Explainer.tsx  # SIBLING-DIR: Pi-Dev-Ops/remotion-studio/
-offsite remotion-composition-builder ../../remotion-studio/src/design/index.ts  # SIBLING-DIR: Pi-Dev-Ops/remotion-studio/
-offsite remotion-composition-builder ../../remotion-studio/src/motion/index.ts  # SIBLING-DIR: Pi-Dev-Ops/remotion-studio/
-offsite remotion-motion-language ../../remotion-studio/src/motion/index.ts  # SIBLING-DIR: step 5 validates signatureEntry() against this file

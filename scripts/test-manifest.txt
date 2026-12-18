@@ -83,7 +83,6 @@ run  scripts/test_check_enforcement_wiring.py
 run  scripts/test_control_block_report.py
 run  scripts/test_run_estate_checks.py
 run  scripts/test_preflight.py
-run  skills/capture-intent/tests/test_stage_intent.py
 run  skills/upgrade-system/tests/test_repeat_rate.py
 run  skills/grill-me/tests/test_check_grill_sources.py
 run  skills/cloudroom-router/tests/test_board.py
@@ -132,7 +131,6 @@ run  skills/guardian/tests/test_jobs_lock.py
 run  skills/guardian/tests/test_live_claude_drift.py
 run  skills/guardian/tests/test_review_supersede.py
 run  hooks/PostToolUseFailure/test_lockout_handoff.py
-run  skills/gs-freeze/bin/test_check_freeze.py
 run  skills/orchestrator/tests/test_install.py
 run  skills/orchestrator/tests/test_orchestrator.py
 run  skills/orchestrator/tests/test_run_mutants.py
@@ -350,3 +348,7 @@ run  skills/slop-sweep/tests/test_slop_sweep.py
 run  skills/proving-ground/tests/test_lab.py
 run  skills/resume-from-handoff/tests/test_handoff_claim.py
 run  skills/resume-from-handoff/tests/test_model_routing_carried.py
+
+# Archived 19/12/2026 (UNI-4109): these skills no longer load, so their suites are not run.
+skip archive/skills/capture-intent/tests/test_stage_intent.py  # skill archived, unused in 588 sessions; restore the skill to run it again
+skip archive/skills/gs-freeze/bin/test_check_freeze.py  # skill archived, unused in 588 sessions; restore the skill to run it again

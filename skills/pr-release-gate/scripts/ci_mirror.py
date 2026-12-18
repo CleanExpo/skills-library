@@ -2926,9 +2926,20 @@ def account_seal(root: Path, ctx: "Ctx", environ: dict | None = None,
                     os.mkdir(os.path.join(home, *SEAL_EXEC_CANARY[:depth]))
                 except FileExistsError:
                     pass
-            with open(runner, "w", encoding="utf-8") as fh:
-                fh.write("#!/bin/sh\nexit 0\n")
-            os.chmod(runner, 0o700)
+            # A new file swapped into place, never the one already there: opening the fixed
+            # name wrote through any link left at it, into that link's target (Cursor review
+            # of 2f0fae35). Write-only, because a seal refuses the read mkstemp asks for. The
+            # swap also means a second mirror never runs a half-written canary.
+            fresh = f"{runner}.{os.getpid()}.{os.urandom(8).hex()}"
+            fd = os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o700)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    os.fchmod(fh.fileno(), 0o700)  # whatever the umask is
+                    fh.write("#!/bin/sh\nexit 0\n")
+                os.replace(fresh, runner)
+            except OSError:
+                os.unlink(fresh)
+                raise
         probe = subprocess.run([*prefix, sys.executable, "-I", "-c", SEAL_PROBE, checkout,
                                 runner, *canaries], cwd=checkout, capture_output=True,
                                text=True, timeout=60)

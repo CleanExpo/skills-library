@@ -119,6 +119,28 @@ class SealedPathProgramTests(unittest.TestCase):
         self.assertEqual(seal.status, "failed", seal.detail)
         self.assertIn("still runnable", seal.detail)
 
+    def test_the_canary_is_never_written_through_a_link(self):
+        # Cursor review of 2f0fae35 (19/12/2026), reproduced: the canary has a fixed name, and
+        # opening it for writing followed a link left there, so the seal emptied the link's
+        # target, wrote the canary's text in it and made it executable
+        victim = self.base / "victim.txt"
+        canary = self.home.joinpath(*mirror.SEAL_EXEC_CANARY)
+        canary.parent.mkdir(parents=True)
+        root = _repo_with_workflow(self.base / "repo", "true")
+        ctx = SimpleNamespace(values={}, artifact_store=None)
+        for kind, plant in (("symlink", canary.symlink_to), ("hard link", canary.hardlink_to)):
+            with self.subTest(kind=kind):
+                canary.unlink(missing_ok=True)
+                victim.write_text("valuable\n")
+                victim.chmod(0o640)
+                plant(victim)
+                seal = mirror.account_seal(root, ctx)
+                self.assertEqual(victim.read_text(), "valuable\n")
+                self.assertEqual(victim.stat().st_mode & 0o777, 0o640)
+                self.assertEqual(seal.status, "sealed", seal.detail)
+                self.assertFalse(canary.is_symlink())
+                self.assertEqual(os.listdir(canary.parent), [canary.name])  # nothing left behind
+
     def test_a_link_into_an_open_toolchain_still_runs_by_execve(self):
         # execution follows the read rules, so what the seal opens still runs
         tools = self.home / ".local" / "bin"

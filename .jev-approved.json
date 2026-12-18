@@ -1,13 +1,13 @@
 {
  "_note": "Jev boundary for skills-library (UNI-4092). Only these files, at these hashes, may be sent to TypeSafe Jev, and only with these question templates. Answers are advisory and never clear or block an action. Refused by the boundary itself (not sent): skills/estate-watch/scripts/ew_common.py, references/sources.md (sensitive-content screen) and tests/test_estate_watch.py (over 32,000 bytes).",
  "files": {
-  "skills/estate-watch/SKILL.md": "a3f2fd2d7e353e90b1c3ed8102b80560bd37679c3da6b06c5e49b2e361baee4a",
+  "skills/estate-watch/SKILL.md": "7b67a4affb58abb3935ff9f25a5c1174c3ef305c638bb4a2800f1ab55256288e",
   "skills/estate-watch/install/install_estate_watch.py": "d9c9a43705ff1e2fca197150a0c9455a4254e94a03826946204c5c578cbd4ebf",
   "skills/estate-watch/scripts/estate_watch.py": "fb326c448a0625dd51715d1e86d6a137ec1aad22b1997b3b2374af8fc283950d",
   "skills/estate-watch/scripts/ew_decisions.py": "4783beee83c9883d9bfd8a18a96266f80b34f586d14c0f733ac4403e8d291879",
-  "skills/estate-watch/scripts/ew_keys.py": "2fd611e6fde047bdc0e18a68188f9a067659eb7741deb3f83f7ff4f185d835c2",
+  "skills/estate-watch/scripts/ew_keys.py": "48c76485f2a23fa37adf10be40245a2b5e4cbd24bd9376119e04f2147bd30e55",
   "skills/estate-watch/scripts/ew_red.py": "b51169834c4af19caa805d5b51d1c2fad7468eed512a494cf3301b668d790e5b",
-  "skills/estate-watch/tests/positive_control.py": "4865442026639ee2c5ec4d48463d0a56f4f9a62dec484020ef9001a93ca596eb"
+  "skills/estate-watch/tests/positive_control.py": "a4b46bcd750106b69dac81b69cefbfcdac4660324566cfe7ef03e40ba25cb491"
  },
  "questions": {
   "leaks-command-output": {

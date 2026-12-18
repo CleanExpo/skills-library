@@ -51,10 +51,17 @@ REPO: CleanExpo/skills-library, CleanExpo/Pi-Dev-Ops   optional
 - **Cross-machine view.** One board card per host, `QUEUE-CLAIMS-<HOST>` on ops/jobs.json. It is
   written only through `~/.local/bin/board_card.py` (the jobs_lock writer protocol). `claimed_by`
   lists the live claims and is overwritten, never appended. Status is `doing` while a job runs and
-  `parked` when idle. It is the existing mechanism sessions already read at start
-  (`sot_hook.py board`). A card per job was rejected: `close` needs a pinned Done contract the
-  runner does not have, so per-job cards would pile up open. Board calls are time-limited (25 s)
-  and fail open. Local claims still hold if the board drive is missing.
+  `parked` when idle.
+  - Sessions on the same Mac see it in `sot_hook.py board` while it is `doing`, because the card
+    owner names the host. Other machines read it with `sot_hook.py show QUEUE-CLAIMS-<HOST>`.
+  - An unchanged card is rewritten only every 3 hours, as a heartbeat. `ops/stall_check.py`
+    flags any open card not updated for 4 hours, and launchd starts the runner every 10 minutes.
+  - A card per job was rejected: `close` needs a pinned Done contract the runner does not have,
+    so per-job cards would pile up open.
+  - Linear (pr-release-gate's claim record) was not used: it tracks one issue per piece of work,
+    not which repo a process holds right now.
+  - Board calls are time-limited (25 s) and fail open. Local claims still hold if the board drive
+    is missing.
 - **LIVE STATE.** Before each job, `queue-refresh` prints at most 40 lines, and they go above the
   job text. The block covers review-lane capacity and, for each repo, the default-branch check
   counts and open PRs (number, draft, head sha, mergeable, NEW<24h, title).

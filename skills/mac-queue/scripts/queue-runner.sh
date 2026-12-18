@@ -49,6 +49,10 @@ BOARD="${QUEUE_BOARD:-on}"
 BOARD_CMD="${QUEUE_BOARD_CMD:-$HOME/.local/bin/board_card.py}"
 THIS_HOST="$(hostname -s 2>/dev/null || print unknown)"
 BOARD_ID="QUEUE-CLAIMS-${THIS_HOST:u}"
+# An unchanged card is rewritten only as a heartbeat: ops/stall_check.py flags any open card not
+# updated for 4 hours, and launchd starts this runner every 10 minutes.
+BOARD_HEARTBEAT="${QUEUE_BOARD_HEARTBEAT_SECONDS:-10800}"
+BOARD_STAMP="$Q/.board-synced"
 TIMEOUT_BIN="${QUEUE_TIMEOUT_BIN:-}"
 [[ -z "$TIMEOUT_BIN" ]] && TIMEOUT_BIN="$(command -v gtimeout || command -v timeout || true)"
 CAFF=()
@@ -176,7 +180,7 @@ board_sync() {
   local summary="" p st
   for p in ${(k)W_NAME}; do summary+="${summary:+; }${W_REPOS[$p]} (${W_NAME[$p]%.md})"; done
   if [[ -n "$summary" ]]; then summary="queue-runner@$THIS_HOST: $summary"; st=doing; else st=parked; fi
-  [[ "$summary" == "$LAST_BOARD" ]] && return 0
+  if [[ "$summary" == "$LAST_BOARD" ]] && (( $(date +%s) - LAST_BOARD_AT < BOARD_HEARTBEAT )); then return 0; fi
   if ! "$TIMEOUT_BIN" 25 "$BOARD_CMD" update --id "$BOARD_ID" --status "$st" --claimed-by "$summary" >/dev/null 2>>"$RUNNER_LOG"; then
     "$TIMEOUT_BIN" 25 "$BOARD_CMD" add --id "$BOARD_ID" --status parked --owner "queue-runner ($THIS_HOST)" \
       --title "Live repo claims of the unattended Mac queue runner on $THIS_HOST (read claimed_by; do not start overlapping work)" \
@@ -185,9 +189,14 @@ board_sync() {
     "$TIMEOUT_BIN" 25 "$BOARD_CMD" update --id "$BOARD_ID" --status "$st" --claimed-by "$summary" >/dev/null 2>>"$RUNNER_LOG" ||
       { note "board update failed (fail-open; local claims still hold)"; return 0; }
   fi
-  LAST_BOARD="$summary"
+  LAST_BOARD="$summary"; LAST_BOARD_AT=$(date +%s)
+  print -r -- "$LAST_BOARD_AT $LAST_BOARD" > "$BOARD_STAMP"
 }
-LAST_BOARD="__unset__"
+LAST_BOARD="__unset__"; LAST_BOARD_AT=0
+if [[ -f "$BOARD_STAMP" ]]; then
+  IFS=' ' read -r LAST_BOARD_AT LAST_BOARD < "$BOARD_STAMP"
+  [[ "$LAST_BOARD_AT" == <-> ]] || { LAST_BOARD_AT=0; LAST_BOARD="__unset__"; }
+fi
 typeset -A W_REPOS
 
 # ---- one job (runs in a background subshell) -------------------------------------------

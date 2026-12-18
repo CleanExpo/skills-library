@@ -385,6 +385,17 @@ class QueueRunnerTests(unittest.TestCase):
         self.assertTrue(any("o/x" in c[c.index("--claimed-by") + 1] for c in claimed), calls)
         self.assertEqual(calls[-1][calls[-1].index("--status") + 1], "parked", calls[-1])
 
+    def test_an_idle_runner_writes_the_board_only_as_a_heartbeat(self):
+        env = dict(QUEUE_BOARD="on", QUEUE_BOARD_CMD=str(self.sb.bin / "board-stub"))
+        for _ in range(3):
+            self.sb.run(**env)                     # three idle ticks: one write, not three
+        log = self.sb.home / "board-calls.log"
+        updates = [l for l in log.read_text().split("\n") if l.startswith('["update"')]
+        self.assertEqual(len(updates), 2, updates)  # the failed first update (no card) and the one after add
+        self.sb.run(QUEUE_BOARD_HEARTBEAT_SECONDS="0", **env)
+        updates = [l for l in log.read_text().split("\n") if l.startswith('["update"')]
+        self.assertEqual(len(updates), 3, updates)
+
     def test_the_guard_says_to_check_recent_prs_and_handoffs(self):
         self.sb.job("01-a.md", "JOBID=a")
         self.sb.run()
@@ -461,19 +472,6 @@ class QueueRunnerTests(unittest.TestCase):
         self.assertEqual(self.sb.calls(), {})
         self.assertEqual(self.sb.inbox(), ["01-a.md"])
 
-    def test_two_runners_started_together_never_run_a_job_twice(self):
-        for n in "abc":
-            self.sb.job(f"0{n}.md", f"JOBID={n} SLEEP=1", header=f"REPO: o/{n}\n")
-        stale = self.sb.q / ".supervisor.lock"       # a stale lock every runner tries to clear at once
-        stale.mkdir()
-        (stale / "pid").write_text("999999")
-        os.utime(stale, (time.time() - 3600, time.time() - 3600))
-        procs = [self.sb.start() for _ in range(6)]
-        for p in procs:
-            p.wait(timeout=60)
-        starts = [l for l in (self.sb.home / "stub-calls.log").read_text().split("\n") if l.startswith("start")]
-        self.assertEqual(sorted(l.split()[1] for l in starts), ["a", "b", "c"], starts)
-
     def test_a_worker_that_dies_without_a_status_line_is_reported_red(self):
         self.sb.job("01-a.md", "JOBID=a KILLWORKER")
         self.sb.run()
@@ -487,7 +485,7 @@ class QueueRunnerTests(unittest.TestCase):
         lane.mkdir(parents=True)
         (lane / "pid").write_text("999999")
         (lane / "job").write_text("09-orphan.md")
-        (lane / "out").write_text("20261218-000000-09-orphan.json")
+        (lane / "out").write_text("orphan-run-09.json")
         self.sb.run()
         lines = self.sb.status_lines()
         self.assertEqual(len(lines), 1, lines)

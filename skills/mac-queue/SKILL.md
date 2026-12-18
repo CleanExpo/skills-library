@@ -30,6 +30,7 @@ REPO: CleanExpo/skills-library, CleanExpo/Pi-Dev-Ops   optional
 ```
 
 - The header lines must be in the first 20 lines.
+- An all-capitals name (`STATUS.md`, `DECISIONS.md`, `README.md`) is a note. It is never run or moved.
 - A NOT-BEFORE in the future leaves the job in the inbox, and the next eligible job runs instead.
 - A NOT-BEFORE the runner cannot read (no offset, not ISO-8601) holds the job and logs why. A bad
   time never runs a job early.
@@ -126,5 +127,6 @@ working on a repo, check its open PRs from the last 24 hours and newer files in
 - The plist uses `ProcessType Standard`. `Background` throttles CPU and I/O, and every job inherits
   it: measured 19 Dec 2026 on the busy Mini, 60 program starts took 0.19 to 0.34 s as Standard and
   20 to 75 s as Background. Never set it back. launchd reads the new value only on a reload, which
-  the installer defers while a job runs, so re-run the installer when the queue is idle.
+  the installer defers while a job runs. A deferred reload is remembered (`queue/.reload-pending`), so
+  re-running the installer when the queue is idle completes it.
 - Claims are per host. Another machine sees them only through the board card.

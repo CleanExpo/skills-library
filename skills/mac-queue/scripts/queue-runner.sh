@@ -3,7 +3,8 @@
 # Source of truth: CleanExpo/skills-library skills/mac-queue (install with scripts/install.sh).
 # Started by launchd every 10 minutes and at login (~/Library/LaunchAgents/com.unite.queue-runner.plist).
 #
-#   inbox:  ~/session-handoffs/queue/*.md    (oldest eligible job by modification time runs first)
+#   inbox:  ~/session-handoffs/queue/*.md    (oldest eligible job by modification time runs first;
+#           an all-capitals name such as DECISIONS.md is a note and is never run)
 #   done:   ~/session-handoffs/queue/done/   (job file moved here, timestamped, before it runs)
 #   log:    ~/session-handoffs/queue/log/    (full JSON output + stderr per job; runner.log)
 #   status: ~/session-handoffs/queue/STATUS.md (one line per job, newest last; no line = red)
@@ -301,7 +302,7 @@ start_eligible() {     # starts at most one job; 0 if it started one
   now=$(date +%s)
   for f in "$Q"/*.md(N.Om); do        # Om: oldest modification time first
     name="${f:t}"
-    [[ "$name" == STATUS.md ]] && continue
+    [[ "$name" =~ '^[A-Z_-]+[.]md$' ]] && continue   # notes (STATUS, DECISIONS, README), never jobs
     nb="$(header "$f" NOT-BEFORE)"
     if [[ -n "$nb" ]]; then
       ep="$(iso_epoch "$nb")"

@@ -72,7 +72,9 @@ if [[ -f "$PLIST" ]] && cmp -s "$TMP" "$PLIST"; then
 else
   [[ -f "$PLIST" ]] && cp -p "$PLIST" "$PLIST.bak-$STAMP"
   mv "$TMP" "$PLIST"; plist_changed=1; print "installed: $PLIST"
+  : > "$Q/.reload-pending"             # stays until launchd has loaded this plist (a reload can be deferred)
 fi
+[[ -e "$Q/.reload-pending" ]] && plist_changed=1
 
 [[ -n "${QUEUE_INSTALL_NO_LAUNCHCTL:-}" ]] && { print "launchctl skipped (QUEUE_INSTALL_NO_LAUNCHCTL)"; exit 0; }
 
@@ -81,6 +83,7 @@ bootstrap() {
     print "FAILED: launchctl bootstrap gui/$(id -u) $PLIST did not load $LABEL" >&2
     exit 1
   fi
+  rm -f "$Q/.reload-pending"
   print "$1: $LABEL"
 }
 loaded=0

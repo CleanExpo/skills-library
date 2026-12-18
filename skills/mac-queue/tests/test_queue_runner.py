@@ -367,6 +367,15 @@ class QueueRunnerTests(unittest.TestCase):
         self.sb.run()
         self.assertIn("due", self.sb.calls())
 
+    def test_a_notes_file_in_the_inbox_is_never_run_or_moved(self):
+        # 19/12/2026: Phill's rulings were written to queue/DECISIONS.md, next in line as a "job"
+        for name in ("DECISIONS.md", "README.md", "LANE-NOTES.md"):
+            self.sb.job(name, "JOBID=notes")
+        self.sb.job("01-a.md", "JOBID=a")
+        self.sb.run()
+        self.assertEqual(list(self.sb.calls()), ["a"])
+        self.assertEqual(self.sb.inbox(), ["DECISIONS.md", "LANE-NOTES.md", "README.md"])
+
     def test_an_unreadable_not_before_holds_the_job(self):
         self.sb.job("01-bad.md", "JOBID=bad", header="NOT-BEFORE: next tuesday\n")
         self.sb.job("02-naive.md", "JOBID=naive", header="NOT-BEFORE: %s\n" % iso(time.time() - 86400 * 365, ""))
@@ -639,6 +648,26 @@ class QueueRunnerTests(unittest.TestCase):
         body = plistlib.loads(plist.read_bytes())
         self.assertEqual(body.get("ProcessType"), "Standard")
         self.assertFalse({"LowPriorityIO", "LowPriorityBackgroundIO", "Nice"} & set(body))
+
+    def test_a_deferred_reload_happens_on_the_next_install(self):
+        # the first run rewrites the plist but must not reload under a running job; the second sees an
+        # unchanged plist, and used to call that "already loaded", so launchd kept the old settings
+        import fcntl
+        log = self.sb.home / "launchctl.log"
+        _write_exec(self.sb.bin / "launchctl", f'#!/bin/sh\necho "$1" >> "{log}"\n')
+        env = dict(self.sb.env, PATH=str(self.sb.bin) + ":/usr/bin:/bin:/usr/sbin:/sbin")
+        install = lambda: subprocess.run(["/bin/zsh", str(INSTALLER)], env=env, capture_output=True,
+                                         text=True, timeout=60)
+        with open(self.sb.q / ".supervisor.flock", "w") as held:
+            fcntl.lockf(held, fcntl.LOCK_EX)      # a live supervisor holds this lock
+            for _ in range(2):
+                self.assertIn("RELOAD DEFERRED", install().stdout)
+        self.assertNotIn("bootout", log.read_text())
+        done = install()
+        self.assertIn("reloaded: com.unite.queue-runner", done.stdout, done.stderr)
+        self.assertEqual(log.read_text().split().count("bootout"), 1)
+        install()
+        self.assertEqual(log.read_text().split().count("bootout"), 1, "reloaded once, not on every install")
 
     def test_installer_keeps_the_prior_bytes_and_is_idempotent(self):
         if not INSTALLER.exists():

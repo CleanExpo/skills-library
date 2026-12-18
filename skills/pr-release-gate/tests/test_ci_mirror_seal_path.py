@@ -19,6 +19,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 HERE = Path(__file__).resolve().parent
@@ -29,6 +30,9 @@ from test_ci_mirror_runtime import _repo_with_workflow  # noqa: E402
 
 # The three ways a step reaches `rm` by execve rather than by the shell's own lookup.
 BY_EXEC = ("find", "env", "subprocess")
+# The rest of PATH, fixed: after the sealed shim is refused, execve walks on, so whatever
+# this machine's own PATH holds next (another shim, a session folder) must not decide a step.
+SYSTEM_PATH = os.pathsep.join(("/usr/bin", "/bin", "/usr/sbin", "/sbin"))
 
 
 @unittest.skipUnless(sys.platform == "darwin", "the seal is macOS sandbox-exec; elsewhere the "
@@ -63,7 +67,7 @@ class SealedPathProgramTests(unittest.TestCase):
         out = self.base / "report.json"
         args = mirror._parser().parse_args(["--repo", str(root), "--base", "main",
                                             "--json", str(out)])
-        env = {"PATH": f"{path_prefix}{os.pathsep}{os.environ['PATH']}"}
+        env = {"PATH": f"{path_prefix}{os.pathsep}{SYSTEM_PATH}"}
         printed = io.StringIO()
         with mock.patch.object(mirror, "STATE", self.base / "state"), \
                 mock.patch.dict(os.environ, env), contextlib.redirect_stdout(printed):
@@ -77,7 +81,7 @@ class SealedPathProgramTests(unittest.TestCase):
         made = shlex.quote(str(work / f"gone-{how}"))
         call = {"find": f"find {shlex.quote(str(work))} -name gone-find -exec rm -f {{}} +",
                 "env": f"env rm {made}",
-                "subprocess": "python3 -c 'import subprocess,sys; "
+                "subprocess": shlex.quote(sys.executable) + " -c 'import subprocess,sys; "
                               "sys.exit(subprocess.run([\"rm\", sys.argv[1]]).returncode)' "
                               + made}[how]
         return f"touch {made} && {call} && test ! -e {made}"
@@ -103,6 +107,17 @@ class SealedPathProgramTests(unittest.TestCase):
             code, report, printed = self._mirror(self._rm_step("env"), str(self.guard))
         self.assertTrue(self.ran.exists(), printed)
         self.assertEqual((code, report["verdict"]), (1, "FAIL"), printed)
+
+    def test_a_seal_that_still_runs_a_hidden_program_is_never_a_pass(self):
+        # the probe proves execution is shut too: with the exec rule lost, reads alone still
+        # fail every read canary, so a probe of reads alone would call the seal held
+        root = _repo_with_workflow(self.base / "repo", "true")
+        ctx = SimpleNamespace(values={}, artifact_store=None)
+        self.assertEqual(mirror.account_seal(root, ctx).status, "sealed")
+        with mock.patch.object(mirror, "SEAL_EXEC_DENY", ""):
+            seal = mirror.account_seal(root, ctx)
+        self.assertEqual(seal.status, "failed", seal.detail)
+        self.assertIn("still runnable", seal.detail)
 
     def test_a_link_into_an_open_toolchain_still_runs_by_execve(self):
         # execution follows the read rules, so what the seal opens still runs

@@ -50,3 +50,9 @@ Never reword a refused command and retry; never route around a safeguard. Detail
 - test: none: gate works as designed
 - status: rule-only
 - matches: pr_release_gate::stale|in_progress|refused until|advisory|Publication|no GitHub Actions run
+### K-G Handed Phill a step that was never tested at his end (19/12/2026)
+- what happened: told Phill to open iCloud Drive > Documents > work-queue-macbook on the MacBook; the folder was written on the Mac Mini only, nobody checked it synced, and the MacBook is on a different iCloud account. He hunted for a folder that could not exist.
+- fix: before any step goes to Phill, run it end to end from the receiving side, or prove arrival with a read from a second place (for a shared folder or repo: list it from the other machine or via the API). If the receiving end can't be checked, say "UNTESTED at your end" and use a channel that can be checked (GitHub branch confirmed by gh api).
+- test: none: rule only
+- status: rule-only
+- matches: none

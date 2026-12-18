@@ -56,3 +56,15 @@ Never reword a refused command and retry; never route around a safeguard. Detail
 - test: none: rule only
 - status: rule-only
 - matches: none
+### K-H One queue job blocked every other job for 2 hours (19/12/2026)
+- what happened: a job with no REPO header took the shared lane at 06:47; the runner's _shared_ claim held back every other job, so the top-priority CARSI CEC job never started.
+- fix: queue-runner.sh lets jobs that name a REPO run beside a shared-lane job; a job must name a REPO unless it really touches everything
+- test: fake shared-lane job plus a REPO job; the REPO job must start in the same scan (fails on the old runner)
+- status: partial (fix in progress on the Mac Mini, Linear UNI-4113)
+- matches: none
+### K-I Jobs ran 2+ hours, stalled or silent, and nobody noticed (19/12/2026)
+- what happened: 15-push-uni-4100 (141 min) and 14-push-runners-tradehall (125 min) ended with no status line; the only check was a person looking
+- fix: the runner flags a job whose log hasn't grown in 20 minutes; past 2x its normal time it is stopped and requeued once, then parked with evidence. An hourly supervisor scheduled task rewrites stuck job prompts at the cause.
+- test: fake job that sleeps and writes nothing must be flagged within 20 minutes (fails on the old runner)
+- status: partial (Linear UNI-4113)
+- matches: none

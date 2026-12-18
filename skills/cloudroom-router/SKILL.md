@@ -1,6 +1,6 @@
 ---
 name: cloudroom-router
-description: DEPRECATED 18/12/2026, replaced by t3-router. Runs a board of written tickets through Cloudroom child threads. Use only when Cloudroom threads are already running and the move to T3 Code is not finished.
+description: DEPRECATED 18/12/2026, replaced by t3-router. Runs a board of written tickets through Cloudroom child threads. Use when Cloudroom threads are already running and the move to T3 Code is not finished, never for new work.
 ---
 
 # Cloudroom router (router + workers + watchdog)

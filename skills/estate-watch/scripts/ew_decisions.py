@@ -19,14 +19,22 @@ def pr_waiting(owner: str = OWNER) -> Tuple[List[Dict[str, Any]], Optional[str]]
     if rc != 0:
         return [], "gh search prs: exit %s: %s" % (rc, cell(err, 120))
     found, unread = [], []
-    for p in json.loads(out or "[]")[:PR_CAP]:
+    try:
+        listed = json.loads(out or "[]")
+    except ValueError:
+        return [], "gh search prs: output was not JSON"
+    for p in listed[:PR_CAP]:
         repo = (p.get("repository") or {}).get("nameWithOwner")
         rc, o, _ = c.RUN(["gh", "pr", "view", str(p["number"]), "-R", repo, "--json",
                         "statusCheckRollup,isDraft,state,mergeable"])
         if rc != 0:
             unread.append("%s#%s" % (repo, p["number"]))
             continue
-        v = json.loads(o or "{}")
+        try:
+            v = json.loads(o or "{}")
+        except ValueError:
+            unread.append("%s#%s" % (repo, p["number"]))
+            continue
         roll = v.get("statusCheckRollup") or []
         res = [(c.get("conclusion") or c.get("state") or "").upper() for c in roll]
         if v.get("isDraft") or v.get("state") != "OPEN" or not res:
@@ -85,7 +93,10 @@ def resolved(item: Dict[str, Any], red: Dict[str, Any], kh: Dict[str, Any]) -> O
         rc, out, _ = c.RUN(["gh", "pr", "view", str(r["number"]), "-R", r["repo"], "--json", "state"])
         if rc != 0:
             return None
-        return json.loads(out or "{}").get("state") in ("MERGED", "CLOSED")
+        try:
+            return json.loads(out or "{}").get("state") in ("MERGED", "CLOSED")
+        except ValueError:
+            return None
     if t == "check_green":
         repo = next((x for x in red.get("repos", []) if x["repo"] == r["repo"]), None)
         if repo is None or repo.get("error"):

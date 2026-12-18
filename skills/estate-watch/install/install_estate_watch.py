@@ -23,6 +23,7 @@ import argparse
 import os
 import shutil
 import subprocess
+import tempfile
 import sys
 import time
 from xml.sax.saxutils import escape
@@ -72,17 +73,29 @@ PLIST = """<?xml version="1.0" encoding="UTF-8"?>
 """
 
 
+def quiet(text: str) -> str:
+    """launchctl output, redacted by the skill's one redactor and cut to one short line."""
+    sys.path.insert(0, SRC_DIR)
+    from ew_common import cell
+    return cell(text, 160)
+
+
 def put(path: str, data: bytes, stamp: str) -> str:
     """Write data to path; keep the prior bytes as a .bak. Returns 'unchanged' or 'written'."""
     if os.path.exists(path):
         with open(path, "rb") as fh:
             if fh.read() == data:
                 return "unchanged"
-        shutil.copy2(path, "%s.bak-estate-watch-%s" % (path, stamp))
+        bak, n = "%s.bak-estate-watch-%s" % (path, stamp), 1
+        while os.path.exists(bak):                     # two installs in one second keep both
+            bak, n = "%s.bak-estate-watch-%s-%d" % (path, stamp, n), n + 1
+        shutil.copy2(path, bak)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "wb") as fh:
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=os.path.basename(path) + ".",
+                               suffix=".tmp")
+    with os.fdopen(fd, "wb") as fh:
         fh.write(data)
+    os.chmod(tmp, 0o644)
     os.replace(tmp, path)
     return "written"
 
@@ -113,14 +126,17 @@ def main(argv=None) -> int:
     print("plist %s: %s" % (r2, plist))
     if a.no_load:
         return 0
-    rc = subprocess.run(["plutil", "-lint", plist], capture_output=True).returncode
+    try:
+        rc = subprocess.run(["plutil", "-lint", plist], capture_output=True).returncode
+    except OSError:
+        rc = 127
     if rc != 0:
         print("plist failed plutil -lint; not loaded", file=sys.stderr)
         return 1
     domain = "gui/%d" % os.getuid()
     subprocess.run(["launchctl", "bootout", "%s/%s" % (domain, LABEL)], capture_output=True)
     p = subprocess.run(["launchctl", "bootstrap", domain, plist], capture_output=True, text=True)
-    print("launchctl bootstrap exit %d %s" % (p.returncode, p.stderr.strip()))
+    print("launchctl bootstrap exit %d %s" % (p.returncode, quiet(p.stderr)))
     return p.returncode
 
 

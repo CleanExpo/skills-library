@@ -42,7 +42,8 @@ def workflow_files(full: str, branch: str) -> List[Dict[str, Any]]:
 
 
 def parse_workflow(text: str) -> Dict[str, Any]:
-    refs = sorted({m for m in SECRET_REF.findall(text) if m != "GITHUB_TOKEN"})
+    code = re.sub(r"(?m)(^|\s)#.*$", r"\1", text)      # YAML comments name no real input
+    refs = sorted({m for m in SECRET_REF.findall(code) if m != "GITHUB_TOKEN"})
     scheduled = bool(re.search(r"^\s*schedule\s*:", text, re.M)) and "cron" in text
     name = re.search(r"^name\s*:\s*['\"]?(.+?)['\"]?\s*$", text, re.M)
     return {"secrets": refs, "scheduled": scheduled, "name": name.group(1) if name else None}

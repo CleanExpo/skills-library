@@ -70,12 +70,18 @@ SECRET_REF = re.compile(r"(?<![\w.])secrets\.([A-Za-z_][A-Za-z0-9_]*)")  # not s
 SECRET = re.compile(
     r"(gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|sk-[A-Za-z0-9_-]{10,}"
     r"|xox[abpr]-[A-Za-z0-9-]{10,}|Bearer\s+\S+|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
-    r"|\b[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY|_KEY)[A-Z0-9_]*=\S+)")
+    r"|\b[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY|_KEY)[A-Z0-9_]*=[^\s\"',&]+)")
+# credentials carried in a URL: user:password@host, and query values such as ?token=...
+URL_CRED = re.compile(r"(?i)(://)[^/\s:@\"']+:[^/\s@\"']+@"
+                      r"|([?&](?:access_token|token|key|api_key|sig|signature|password|secret|code)=)"
+                      r"[^&\s\"'#]+")
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 
 
 def redact(s: Any) -> str:
-    return EMAIL.sub("[email]", SECRET.sub("[redacted]", str(s or "")))
+    s = URL_CRED.sub(lambda m: (m.group(1) + "[redacted]@") if m.group(1)
+                     else m.group(2) + "[redacted]", str(s or ""))
+    return EMAIL.sub("[email]", SECRET.sub("[redacted]", s))
 
 
 def cell(s: Any, n: int = 120) -> str:
@@ -128,7 +134,9 @@ def paged(path: str, key: Optional[str], max_pages: int = 10) -> List[Any]:
 def parse_ts(s: Optional[str]) -> Optional[dt.datetime]:
     if not s:
         return None
-    return dt.datetime.strptime(s.replace("Z", "+0000"), "%Y-%m-%dT%H:%M:%S%z")
+    s = re.sub(r"\.\d+(?=Z|[+-]\d\d:?\d\d$)", "", s)       # drop fractional seconds
+    return dt.datetime.strptime(s.replace("Z", "+0000").replace("+00:00", "+0000"),
+                                "%Y-%m-%dT%H:%M:%S%z")
 
 
 def fmt_ts(t: Optional[dt.datetime]) -> str:

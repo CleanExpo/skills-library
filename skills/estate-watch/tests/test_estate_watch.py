@@ -568,6 +568,64 @@ class Redact(unittest.TestCase):
             self.assertNotIn(bad, s)
 
 
+class WriteBoundary(unittest.TestCase):
+    """Every report and state file goes through write(): redacted, atomic, private temp name."""
+
+    def test_write_redacts_urls_seed_text_and_keeps_json_valid(self):
+        url = "https://ci.example/run?token=" + "q" * 12 + "&x=1"
+        cred = "https://bot:" + "p" * 10 + "@git.example/r"
+        with tempfile.TemporaryDirectory() as d:
+            md = os.path.join(d, "R.md")
+            ew.write(md, "check %s and %s and %s" % (url, cred, FAKE_VALUE))
+            text = Path(md).read_text()
+            for bad in ("q" * 12, "p" * 10, FAKE_VALUE):
+                self.assertNotIn(bad, text)
+            self.assertIn("token=[redacted]&x=1", text)
+            js = os.path.join(d, "s.json")
+            ew.write(js, json.dumps({"url": url, "k": "LINEAR_API_KEY=" + "z" * 12}))
+            data = json.loads(Path(js).read_text())
+            self.assertNotIn("z" * 12, data["k"])
+            self.assertNotIn("q" * 12, data["url"])
+
+    def test_write_survives_a_leftover_temp_name(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "R.md")
+            os.mkdir(p + ".tmp")                 # a stale or concurrent writer's fixed temp name
+            ew.write(p, "ok")
+            self.assertEqual(Path(p).read_text(), "ok")
+            self.assertEqual(sorted(os.listdir(d)), ["R.md", "R.md.tmp"])
+
+    def test_installer_output_is_redacted(self):
+        self.assertNotIn(FAKE_VALUE, inst.quiet("launchctl: " + FAKE_VALUE))
+
+
+class Robustness(unittest.TestCase):
+    def test_fractional_second_timestamps_parse(self):
+        self.assertEqual(ew.parse_ts("2026-12-18T01:02:03.456Z"),
+                         ew.parse_ts("2026-12-18T01:02:03Z"))
+
+    def test_workflow_comments_are_not_secret_references(self):
+        wf = "on:\n  schedule:\n    - cron: '0 0 * * *'\n# uses secrets.OLD_KEY\n" \
+             "env:\n  A: ${{ secrets.REAL }}  # was secrets.GONE\n"
+        self.assertEqual(ew.parse_workflow(wf)["secrets"], ["REAL"])
+
+    def test_malformed_gh_json_is_unreadable_not_a_crash(self):
+        ewc.RUN = lambda cmd, timeout=60: (0, "<html>", "")
+        prs, err = ew.pr_waiting()
+        self.assertEqual(prs, [])
+        self.assertIn("not JSON", err)
+
+    def test_two_installs_in_one_second_keep_both_backups(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "f")
+            Path(p).write_bytes(b"1")
+            inst.put(p, b"2", "S")
+            inst.put(p, b"3", "S")
+            baks = sorted(x for x in os.listdir(d) if ".bak-" in x)
+            self.assertEqual(len(baks), 2)
+            self.assertEqual(sorted(Path(d, b).read_bytes() for b in baks), [b"1", b"2"])
+
+
 class Installer(unittest.TestCase):
     def test_install_is_idempotent_keeps_bak_and_plist_is_valid(self):
         with tempfile.TemporaryDirectory() as home:

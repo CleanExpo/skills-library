@@ -1,0 +1,461 @@
+#!/usr/bin/env python3
+"""Tests for the unattended Mac job queue (skills/mac-queue).
+
+Every test runs the real runner script (zsh) in a throwaway HOME with a stub `claude`
+that writes start/end times, so parallelism, serialisation, the drain loop, NOT-BEFORE,
+claims, the time limit and the LIVE STATE block are measured, not assumed.
+
+    python3 skills/mac-queue/tests/test_queue_runner.py
+    MAC_QUEUE_RUNNER=/path/to/other/queue-runner.sh python3 ...   # run against another copy
+
+Stdlib only. Needs zsh, jq and python3 (all present on macOS). A `gtimeout` stub is
+written when the host has neither gtimeout nor timeout, so the time-limit path is still
+exercised rather than skipped.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import textwrap
+import time
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SKILL = HERE.parent
+RUNNER = Path(os.environ.get("MAC_QUEUE_RUNNER", SKILL / "scripts" / "queue-runner.sh"))
+REFRESH = Path(os.environ.get("MAC_QUEUE_REFRESH", SKILL / "scripts" / "queue-refresh.py"))
+INSTALLER = SKILL / "scripts" / "install.sh"
+
+STUB_CLAUDE = r'''#!/usr/bin/env python3
+# Stub claude: records the prompt and start/end times, then behaves per markers in the job.
+import json, os, re, sys, time
+args = sys.argv[1:]
+prompt = args[args.index("-p") + 1] if "-p" in args else ""
+home = os.environ["HOME"]
+m = re.search(r"JOBID=(\S+)", prompt)
+jid = m.group(1) if m else "unknown"
+calls = os.path.join(home, "stub-calls.log")
+with open(os.path.join(home, "prompt-%s.txt" % jid), "w") as f:
+    f.write(prompt)
+with open(calls, "a") as f:
+    f.write("start %s %.3f\n" % (jid, time.time()))
+m = re.search(r"SLEEP=(\d+(?:\.\d+)?)", prompt)
+if m:
+    time.sleep(float(m.group(1)))
+with open(calls, "a") as f:
+    f.write("end %s %.3f\n" % (jid, time.time()))
+if "NOSTATUS" in prompt:
+    result = "did the work but forgot the line"
+elif "REDSTATUS" in prompt:
+    result = "STATUS: red | PRs: none | waiting on Phill: a decision"
+else:
+    result = "ok\nSTATUS: green | PRs: https://github.com/o/r/pull/7 | waiting on Phill: nothing"
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": result}))
+'''
+
+STUB_GH = r'''#!/usr/bin/env python3
+# Stub gh: canned answers for the calls queue-refresh makes. GH_STUB_FAIL=1 fails every call.
+import json, os, sys
+a = sys.argv[1:]
+with open(os.path.join(os.environ["HOME"], "gh-calls.log"), "a") as f:
+    f.write(" ".join(a) + "\n")
+if os.environ.get("GH_STUB_FAIL"):
+    sys.stderr.write("gh: network down\n"); sys.exit(1)
+if a[:2] == ["pr", "list"]:
+    print(json.dumps([{"number": 42, "headRefOid": "abcdef1234567890", "mergeable": "CONFLICTING",
+                        "isDraft": True, "title": "Fix the thing", "createdAt": "2026-12-18T01:00:00Z"}]))
+elif a[:1] == ["api"] and a[1].endswith("/check-runs?per_page=100"):
+    print(json.dumps({"total_count": 3, "check_runs": [
+        {"status": "completed", "conclusion": "success"},
+        {"status": "completed", "conclusion": "failure"},
+        {"status": "in_progress", "conclusion": None}]}))
+elif a[:1] == ["api"] and a[1].startswith("repos/"):
+    print(json.dumps({"default_branch": "trunk"}))
+else:
+    sys.exit(1)
+'''
+
+STUB_TIMEOUT = r'''#!/usr/bin/env python3
+# Minimal GNU-timeout stand-in for hosts without coreutils: 124 on expiry, 137 after --kill-after.
+import subprocess, sys, signal
+a = sys.argv[1:]
+kill_after = None
+while a and a[0].startswith("--"):
+    if a[0].startswith("--kill-after="):
+        kill_after = float(a[0].split("=", 1)[1].rstrip("s"))
+    a = a[1:]
+limit = float(a[0].rstrip("s")); cmd = a[1:]
+p = subprocess.Popen(cmd)
+try:
+    sys.exit(p.wait(timeout=limit))
+except subprocess.TimeoutExpired:
+    p.send_signal(signal.SIGTERM)
+    try:
+        p.wait(timeout=kill_after or 60); sys.exit(124)
+    except subprocess.TimeoutExpired:
+        p.kill(); p.wait(); sys.exit(137)
+'''
+
+STUB_BOARD = r'''#!/usr/bin/env python3
+import json, os, sys
+with open(os.path.join(os.environ["HOME"], "board-calls.log"), "a") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\n")
+if sys.argv[1:2] == ["update"] and not os.path.exists(os.path.join(os.environ["HOME"], "board-card-exists")):
+    sys.stderr.write("no card\n"); sys.exit(1)
+if sys.argv[1:2] == ["add"]:
+    open(os.path.join(os.environ["HOME"], "board-card-exists"), "w").close()
+'''
+
+
+def _write_exec(path: Path, body: str) -> None:
+    path.write_text(body)
+    path.chmod(0o755)
+
+
+class Sandbox:
+    def __init__(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="macq-"))
+        self.home = self.root / "home"
+        self.q = self.home / "session-handoffs" / "queue"
+        for d in (self.q / "done", self.q / "log", self.home / ".local" / "bin", self.home / "bin",
+                  self.home / ".t3" / "caches"):
+            d.mkdir(parents=True, exist_ok=True)
+        self.bin = self.home / ".local" / "bin"
+        _write_exec(self.bin / "claude", STUB_CLAUDE)
+        _write_exec(self.bin / "gh", STUB_GH)
+        _write_exec(self.bin / "board-stub", STUB_BOARD)
+        # caffeinate: pass straight through so tests never hold a real power assertion
+        _write_exec(self.bin / "caffeinate", '#!/bin/sh\n[ "$1" = "-i" ] && shift\nexec "$@"\n')
+        if not (shutil.which("gtimeout") or shutil.which("timeout")):
+            _write_exec(self.bin / "gtimeout", STUB_TIMEOUT)
+        if REFRESH.exists():
+            shutil.copy(REFRESH, self.home / "bin" / "queue-refresh")
+            (self.home / "bin" / "queue-refresh").chmod(0o755)
+        self.env = {
+            "HOME": str(self.home), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+            "QUEUE_CLAUDE_BIN": str(self.bin / "claude"), "QUEUE_GH_BIN": str(self.bin / "gh"),
+            "QUEUE_POLL_SECONDS": "0.3", "QUEUE_BOARD": "off", "QUEUE_LANES": "3",
+            "QUEUE_T3_CACHES": str(self.home / ".t3" / "caches"), "LANG": "en_AU.UTF-8",
+        }
+        self.mtime = time.time() - 1000
+
+    def job(self, name: str, body: str, header: str = "") -> Path:
+        p = self.q / name
+        p.write_text(header + body + "\n")
+        self.mtime += 1                       # strictly increasing: file order is age order
+        os.utime(p, (self.mtime, self.mtime))
+        return p
+
+    def run(self, timeout: float = 60, **extra: str) -> subprocess.CompletedProcess:
+        env = dict(self.env, **extra)
+        return subprocess.run(["/bin/zsh", str(RUNNER)], env=env, capture_output=True, text=True,
+                              timeout=timeout)
+
+    def start(self, **extra: str) -> subprocess.Popen:
+        env = dict(self.env, **extra)
+        return subprocess.Popen(["/bin/zsh", str(RUNNER)], env=env, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
+
+    def calls(self) -> dict[str, list[float]]:
+        out: dict[str, list[float]] = {}
+        p = self.home / "stub-calls.log"
+        if p.exists():
+            for line in p.read_text().split("\n"):
+                if line:
+                    kind, jid, t = line.split()
+                    out.setdefault(jid, []).append(float(t))
+        return out
+
+    def status_lines(self) -> list[str]:
+        p = self.q / "STATUS.md"
+        return [l for l in p.read_text().split("\n") if l.strip()] if p.exists() else []
+
+    def inbox(self) -> list[str]:
+        return sorted(p.name for p in self.q.glob("*.md") if p.name != "STATUS.md")
+
+    def cleanup(self) -> None:
+        shutil.rmtree(self.root, ignore_errors=True)
+
+
+def overlap(a: list[float], b: list[float]) -> bool:
+    return a[0] < b[1] and b[0] < a[1]
+
+
+class QueueRunnerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.sb = Sandbox()
+        self.addCleanup(self.sb.cleanup)
+        self._sleepers: list[subprocess.Popen] = []
+
+    def tearDown(self) -> None:
+        for p in self._sleepers:
+            p.kill(); p.wait()
+
+    def sleeper(self) -> int:
+        p = subprocess.Popen(["/bin/sleep", "60"])
+        self._sleepers.append(p)
+        return p.pid
+
+    # ---- baseline behaviour (must keep working) ------------------------------------------
+    def test_a_job_runs_and_writes_a_green_status_line(self):
+        self.sb.job("01-a.md", "JOBID=a")
+        self.sb.run()
+        self.assertIn("a", self.sb.calls())
+        self.assertEqual(self.sb.inbox(), [])
+        lines = self.sb.status_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("| 01-a | green |", lines[0])
+        self.assertIn("https://github.com/o/r/pull/7", lines[0])
+        self.assertTrue(list((self.sb.q / "done").glob("*-01-a.md")))
+
+    def test_missing_status_line_is_red(self):
+        self.sb.job("01-a.md", "JOBID=a NOSTATUS")
+        self.sb.run()
+        self.assertIn("red (no status line)", self.sb.status_lines()[0])
+
+    def test_the_time_limit_stops_a_job_and_reports_red(self):
+        self.sb.job("01-a.md", "JOBID=a SLEEP=30")
+        t0 = time.time()
+        self.sb.run(QUEUE_JOB_LIMIT_SECONDS="2", QUEUE_KILL_AFTER="2")
+        self.assertLess(time.time() - t0, 20)
+        line = self.sb.status_lines()[0]
+        self.assertIn("red (stopped at the", line)
+
+    def test_a_live_legacy_runner_lock_means_nothing_starts(self):
+        lock = self.sb.q / ".runner.lock"
+        lock.mkdir()
+        (lock / "pid").write_text(str(self.sleeper()))
+        self.sb.job("01-a.md", "JOBID=a")
+        self.sb.run()
+        self.assertEqual(self.sb.calls(), {})
+        self.assertEqual(self.sb.inbox(), ["01-a.md"])
+
+    def test_a_stale_legacy_lock_does_not_block(self):
+        lock = self.sb.q / ".runner.lock"
+        lock.mkdir()
+        (lock / "pid").write_text("999999")
+        self.sb.job("01-a.md", "JOBID=a")
+        self.sb.run()
+        self.assertIn("a", self.sb.calls())
+
+    # ---- 1. NOT-BEFORE -------------------------------------------------------------------
+    def test_not_before_in_the_future_is_skipped_and_the_next_job_runs(self):
+        self.sb.job("01-later.md", "JOBID=later", header="NOT-BEFORE: 2099-01-01T00:00:00+10:00\n")
+        self.sb.job("02-now.md", "JOBID=now")
+        self.sb.run()
+        self.assertEqual(list(self.sb.calls()), ["now"])
+        self.assertEqual(self.sb.inbox(), ["01-later.md"])
+        self.assertIn("not before", (self.sb.q / "log" / "runner.log").read_text())
+
+    def test_not_before_in_the_past_runs(self):
+        self.sb.job("01-due.md", "JOBID=due", header="NOT-BEFORE: 2001-01-01T00:00:00Z\n")
+        self.sb.run()
+        self.assertIn("due", self.sb.calls())
+
+    def test_an_unreadable_not_before_holds_the_job(self):
+        self.sb.job("01-bad.md", "JOBID=bad", header="NOT-BEFORE: next tuesday\n")
+        self.sb.job("02-naive.md", "JOBID=naive", header="NOT-BEFORE: 2001-01-01T00:00:00\n")
+        self.sb.run()
+        self.assertEqual(self.sb.calls(), {})
+        self.assertEqual(self.sb.inbox(), ["01-bad.md", "02-naive.md"])
+        self.assertIn("unreadable NOT-BEFORE", (self.sb.q / "log" / "runner.log").read_text())
+
+    # ---- 3. lanes and the drain loop -----------------------------------------------------
+    def test_three_different_repos_run_in_parallel(self):
+        for n in "abc":
+            self.sb.job(f"0{n}.md", f"JOBID={n} SLEEP=3", header=f"REPO: o/{n}\n")
+        t0 = time.time()
+        self.sb.run()
+        took = time.time() - t0
+        c = self.sb.calls()
+        self.assertEqual(sorted(c), ["a", "b", "c"])
+        self.assertTrue(overlap(c["a"], c["b"]) and overlap(c["b"], c["c"]), c)
+        self.assertLess(took, 8, "three 3-second jobs took %.1fs: they ran one after another" % took)
+        self.assertEqual(len(self.sb.status_lines()), 3)
+
+    def test_two_jobs_on_the_same_repo_run_one_after_the_other(self):
+        self.sb.job("01-a.md", "JOBID=a SLEEP=1.5", header="REPO: CleanExpo/x\n")
+        self.sb.job("02-b.md", "JOBID=b SLEEP=1.5", header="REPO: cleanexpo/X, o/other\n")
+        self.sb.run()
+        c = self.sb.calls()
+        self.assertEqual(sorted(c), ["a", "b"], "the drain loop should run both in one pass")
+        self.assertFalse(overlap(c["a"], c["b"]), c)
+        self.assertLess(c["a"][0], c["b"][0])
+
+    def test_jobs_with_no_repo_share_one_lane(self):
+        self.sb.job("01-a.md", "JOBID=a SLEEP=1.5")
+        self.sb.job("02-b.md", "JOBID=b SLEEP=1.5")
+        self.sb.run()
+        c = self.sb.calls()
+        self.assertEqual(sorted(c), ["a", "b"])
+        self.assertFalse(overlap(c["a"], c["b"]), c)
+
+    def test_lane_count_caps_concurrency(self):
+        for n in "abcd":
+            self.sb.job(f"0{n}.md", f"JOBID={n} SLEEP=2", header=f"REPO: o/{n}\n")
+        self.sb.run(QUEUE_LANES="2")
+        c = self.sb.calls()
+        self.assertEqual(len(c), 4)
+        events = sorted([(v[0], 1) for v in c.values()] + [(v[1], -1) for v in c.values()])
+        live = peak = 0
+        for _, d in events:
+            live += d; peak = max(peak, live)
+        self.assertEqual(peak, 2)
+
+    def test_a_job_dropped_while_another_runs_is_picked_up_without_a_new_tick(self):
+        self.sb.job("01-a.md", "JOBID=a SLEEP=3", header="REPO: o/a\n")
+        proc = self.sb.start()
+        time.sleep(1.2)
+        self.sb.job("02-b.md", "JOBID=b", header="REPO: o/b\n")
+        proc.wait(timeout=60)
+        c = self.sb.calls()
+        self.assertIn("b", c)
+        self.assertLess(c["b"][0], c["a"][1], "b should start while a is still running")
+
+    def test_a_live_supervisor_lock_means_a_second_runner_exits(self):
+        lock = self.sb.q / ".supervisor.lock"
+        lock.mkdir()
+        (lock / "pid").write_text(str(self.sleeper()))
+        self.sb.job("01-a.md", "JOBID=a")
+        self.sb.run()
+        self.assertEqual(self.sb.calls(), {})
+
+    # ---- 2. claims -----------------------------------------------------------------------
+    def test_a_claim_is_held_while_the_job_runs_and_released_after(self):
+        self.sb.job("01-a.md", "JOBID=a SLEEP=2", header="REPO: CleanExpo/Skills-Library\n")
+        proc = self.sb.start()
+        claim = self.sb.q / "claims" / "cleanexpo__skills-library.claim"
+        deadline = time.time() + 10
+        while not claim.exists() and time.time() < deadline:
+            time.sleep(0.1)
+        self.assertTrue(claim.exists(), "no claim file while the job ran")
+        text = claim.read_text()
+        for key in ("pid=", "job=01-a.md", "host=", "start="):
+            self.assertIn(key, text)
+        proc.wait(timeout=60)
+        self.assertFalse(claim.exists(), "claim not released")
+
+    def test_a_repo_claimed_by_another_live_process_waits(self):
+        claims = self.sb.q / "claims"
+        claims.mkdir()
+        host = subprocess.run(["hostname", "-s"], capture_output=True, text=True).stdout.strip()
+        (claims / "o__x.claim").write_text(f"pid={self.sleeper()}\njob=interactive\nhost={host}\nstart=now\n")
+        self.sb.job("01-a.md", "JOBID=a", header="REPO: o/x\n")
+        self.sb.job("02-b.md", "JOBID=b", header="REPO: o/y\n")
+        self.sb.run()
+        self.assertEqual(list(self.sb.calls()), ["b"])
+        self.assertEqual(self.sb.inbox(), ["01-a.md"])
+
+    def test_a_stale_claim_is_cleared(self):
+        claims = self.sb.q / "claims"
+        claims.mkdir()
+        host = subprocess.run(["hostname", "-s"], capture_output=True, text=True).stdout.strip()
+        (claims / "o__x.claim").write_text(f"pid=999999\njob=old\nhost={host}\nstart=then\n")
+        self.sb.job("01-a.md", "JOBID=a", header="REPO: o/x\n")
+        self.sb.run()
+        self.assertIn("a", self.sb.calls())
+
+    def test_an_invalid_repo_line_is_red_and_never_runs(self):
+        self.sb.job("01-a.md", "JOBID=a", header="REPO: not a repo; rm -rf /\n")
+        self.sb.run()
+        self.assertEqual(self.sb.calls(), {})
+        self.assertEqual(self.sb.inbox(), [])
+        self.assertIn("red (invalid REPO line)", self.sb.status_lines()[0])
+
+    def test_the_board_card_carries_the_live_claims(self):
+        self.sb.job("01-a.md", "JOBID=a", header="REPO: o/x\n")
+        self.sb.run(QUEUE_BOARD="on", QUEUE_BOARD_CMD=str(self.sb.bin / "board-stub"))
+        calls = [json.loads(l) for l in (self.sb.home / "board-calls.log").read_text().split("\n") if l]
+        claimed = [c for c in calls if c[0] == "update" and "--claimed-by" in c]
+        self.assertTrue(any("o/x" in c[c.index("--claimed-by") + 1] for c in claimed), calls)
+        self.assertEqual(calls[-1][calls[-1].index("--status") + 1], "parked", calls[-1])
+
+    def test_the_guard_says_to_check_recent_prs_and_handoffs(self):
+        self.sb.job("01-a.md", "JOBID=a")
+        self.sb.run()
+        prompt = (self.sb.home / "prompt-a.txt").read_text()
+        self.assertIn("open PRs created in the last 24 hours", prompt)
+        self.assertIn("newer files in ~/session-handoffs/", prompt)
+
+    # ---- 4 and 10. LIVE STATE and lane capacity ------------------------------------------
+    def _t3_cache(self, age_hours: float = 0.1):
+        now = time.time()
+        iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(t))
+        caches = self.sb.home / ".t3" / "caches"
+        (caches / "codex.json").write_text(json.dumps({"status": "ready", "auth": {"status": "authenticated"},
+            "usageLimits": {"checkedAt": iso(now - age_hours * 3600), "windows": [
+                {"label": "Weekly", "usedPercent": 100, "resetsAt": iso(now + 86400 * 3)}]}}))
+        (caches / "claudeAgent.json").write_text(json.dumps({"status": "ready", "auth": {"status": "authenticated"},
+            "usageLimits": {"checkedAt": iso(now - age_hours * 3600), "windows": [
+                {"label": "Weekly", "usedPercent": 77, "resetsAt": iso(now + 86400 * 3)}]}}))
+        (caches / "cursor.json").write_text(json.dumps({"status": "disabled", "auth": {"status": "unknown"}}))
+
+    def test_the_prompt_starts_with_a_live_state_block(self):
+        self._t3_cache()
+        self.sb.job("01-a.md", "JOBID=a", header="REPO: CleanExpo/x\n")
+        self.sb.run()
+        prompt = (self.sb.home / "prompt-a.txt").read_text()
+        self.assertIn("LIVE STATE at", prompt)
+        block = prompt[prompt.index("LIVE STATE at"):prompt.index("JOBID=a")]
+        self.assertIn("CleanExpo/x", block)
+        self.assertIn("#42", block)
+        self.assertIn("abcdef1", block)
+        self.assertIn("CONFLICTING", block)
+        self.assertIn("draft", block)
+        self.assertIn("trunk", block)              # the default branch, not a literal main
+        self.assertIn("1 pass, 1 fail, 1 pending", block)
+        self.assertIn("Codex: OUT", block)
+        self.assertIn("Claude: 77% used", block)
+        self.assertIn("Cursor: UNKNOWN", block)
+        self.assertLess(prompt.index("LIVE STATE at"), prompt.index("JOBID=a"))
+
+    def test_a_failed_gh_call_reads_unavailable_never_empty(self):
+        self.sb.job("01-a.md", "JOBID=a", header="REPO: CleanExpo/x\n")
+        self.sb.run(GH_STUB_FAIL="1")
+        prompt = (self.sb.home / "prompt-a.txt").read_text()
+        self.assertIn("UNAVAILABLE", prompt)
+        self.assertNotIn("no open PRs", prompt)
+
+    def test_a_stale_t3_cache_is_labelled_stale(self):
+        self._t3_cache(age_hours=30)
+        self.sb.job("01-a.md", "JOBID=a")
+        self.sb.run()
+        prompt = (self.sb.home / "prompt-a.txt").read_text()
+        self.assertIn("STALE", prompt)
+
+    def test_live_state_is_capped_at_40_lines(self):
+        self._t3_cache()
+        repos = ", ".join(f"o/r{i}" for i in range(30))
+        self.sb.job("01-a.md", "JOBID=a", header=f"REPO: {repos}\n")
+        self.sb.run()
+        prompt = (self.sb.home / "prompt-a.txt").read_text()
+        block = prompt[prompt.index("LIVE STATE at"):prompt.index("END LIVE STATE")]
+        self.assertLessEqual(len(block.strip().split("\n")), 40)
+
+    # ---- installer -----------------------------------------------------------------------
+    def test_installer_keeps_the_prior_bytes_and_is_idempotent(self):
+        if not INSTALLER.exists():
+            self.fail("installer missing")
+        old = self.sb.home / "bin" / "queue-runner.sh"
+        old.write_text("#!/bin/zsh\n# old runner\n")
+        env = dict(self.sb.env, QUEUE_INSTALL_NO_LAUNCHCTL="1")
+        for _ in range(2):
+            r = subprocess.run(["/bin/zsh", str(INSTALLER)], env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(old.read_bytes(), (SKILL / "scripts" / "queue-runner.sh").read_bytes())
+        baks = list((self.sb.home / "bin").glob("queue-runner.sh.bak-*"))
+        self.assertEqual(len(baks), 1, baks)        # second run changed nothing, so no second backup
+        self.assertIn(b"# old runner", baks[0].read_bytes())
+        plist = self.sb.home / "Library" / "LaunchAgents" / "com.unite.queue-runner.plist"
+        self.assertTrue(plist.exists())
+        self.assertIn(str(self.sb.home / "bin" / "queue-runner.sh"), plist.read_text())
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

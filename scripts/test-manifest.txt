@@ -121,6 +121,7 @@ run  skills/skill-watch/tests/test_capability_passport.py
 run  skills/estate-sync/scripts/test_symlinks.py
 run  skills/estate-tidy/tests/test_estate_tidy.py
 run  skills/estate-tidy/tests/test_move_worktrees.py
+run  skills/mac-queue/tests/test_queue_runner.py
 run  skills/fleet-compute/scripts/test_fleet.py
 run  skills/handover-commands/scripts/test_check_handover_cmd.py
 run  skills/draft-guard/scripts/test_check_draft.py

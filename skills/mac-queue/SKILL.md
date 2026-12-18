@@ -1,0 +1,106 @@
+---
+name: mac-queue
+description: Use when dropping a job into ~/session-handoffs/queue/, when installing or repairing the unattended Mac job queue (queue-runner.sh, launchd com.unite.queue-runner), or when reading its STATUS.md, claims or LIVE STATE block. Covers NOT-BEFORE, REPO claims, parallel lanes and the 3-hour limit.
+---
+
+# mac-queue: the unattended Mac job queue
+
+Phill drops a Markdown job into `~/session-handoffs/queue/`. launchd starts the runner every 10
+minutes and at login. The runner runs each job headless with Claude Code under fixed guard rails
+and writes one line per job to `STATUS.md` (Mission Control shows it). Nobody pastes anything.
+
+| File | Installed as |
+|---|---|
+| `scripts/queue-runner.sh` | `~/bin/queue-runner.sh` (launchd runs it) |
+| `scripts/queue-refresh.py` | `~/bin/queue-refresh` (writes the LIVE STATE block) |
+| `scripts/install.sh` | run it; it also holds the launchd plist |
+| `tests/test_queue_runner.py` | the suite (stub `claude`, throwaway HOME) |
+
+Install or update: `zsh ~/.claude/skills/mac-queue/scripts/install.sh`. It replaces a file only
+when its bytes differ, keeps the prior bytes as `<name>.bak-<timestamp>`, syntax-checks the new
+copy and moves it over in one rename. It reloads launchd only when the plist changed and no job is
+running. Unloading a running job makes launchd kill its process group, which kills the job.
+
+## Writing a job
+
+```
+NOT-BEFORE: 2026-12-22T08:40:00+10:00      optional; the offset is required
+REPO: CleanExpo/skills-library, CleanExpo/Pi-Dev-Ops   optional
+<the job, in plain words>
+```
+
+- The header lines must be in the first 20 lines.
+- A NOT-BEFORE in the future leaves the job in the inbox, and the next eligible job runs instead.
+- A NOT-BEFORE the runner cannot read (no offset, not ISO-8601) holds the job and logs why. A bad
+  time never runs a job early.
+- An invalid REPO line moves the job to `done/` with a red STATUS line. It never runs.
+- Write the file under another name and `mv` it to `*.md`, so the runner never reads half a file.
+
+## What the runner guarantees
+
+- **One supervisor.** launchd skips an interval firing while the job is still running
+  (launchd.plist(5)). So the supervisor stays alive, fills up to `QUEUE_LANES` (default 3) lanes,
+  and re-scans the inbox every `QUEUE_POLL_SECONDS` (default 20). That is the drain loop: a job
+  dropped mid-run starts when a lane frees up, not on the next tick. It exits only when nothing is
+  running and nothing is eligible.
+- **Claims.** A running job holds `claims/<owner__name>.claim` for each repo it names: pid, job,
+  host, start time and the process start time. A job waits while a live process holds the claim.
+  Any session on this Mac may write a claim in the same format to keep the queue off a repo. A
+  claim whose pid is dead, or whose process start time no longer matches, is stale and removed.
+  Jobs with no REPO line share one lane and run one at a time.
+- **Cross-machine view.** One board card per host, `QUEUE-CLAIMS-<HOST>` on ops/jobs.json. It is
+  written only through `~/.local/bin/board_card.py` (the jobs_lock writer protocol). `claimed_by`
+  lists the live claims and is overwritten, never appended. Status is `doing` while a job runs and
+  `parked` when idle. It is the existing mechanism sessions already read at start
+  (`sot_hook.py board`). A card per job was rejected: `close` needs a pinned Done contract the
+  runner does not have, so per-job cards would pile up open. Board calls are time-limited (25 s)
+  and fail open. Local claims still hold if the board drive is missing.
+- **LIVE STATE.** Before each job, `queue-refresh` prints at most 40 lines, and they go above the
+  job text. The block covers review-lane capacity and, for each repo, the default-branch check
+  counts and open PRs (number, draft, head sha, mergeable, NEW<24h, title).
+  - A failed or timed-out `gh` prints UNAVAILABLE. It never prints an empty list.
+  - Lane capacity comes from T3 Code's own usage caches (`~/.t3/caches/codex.json`,
+    `claudeAgent.json`), so no model is called. A cache older than 6 hours is marked STALE.
+  - Cursor has no non-model usage signal, so it reads UNKNOWN. Hand-recorded notes in
+    `queue/lane-notes.txt` (`<ISO expiry> | text`) are shown labelled "recorded by hand, not
+    probed" until they expire.
+- **Limits.** Each job gets `gtimeout --kill-after=60 10800` (3 hours) inside `caffeinate -i`.
+  The runner refuses to start without a timeout binary.
+- **Status.** One line per job. A missing STATUS line, a non-zero exit, `is_error: true` or the
+  time limit is red.
+- **Legacy lock.** While the one-job runner this replaced still holds `.runner.lock` with a live
+  pid, the new runner starts nothing.
+
+## Guard rails every job receives
+
+These are the same as the original: draft PRs only, never merge, never ready, never force-push,
+never delete a branch, no production, no spending, no DNS or billing changes. Keys come only from
+1Password CLI or the Keychain at run time and are never written down. One rule is added: before
+working on a repo, check its open PRs from the last 24 hours and newer files in
+`~/session-handoffs/`, and skip any step another session already did.
+
+## Sources (read 18 Dec 2026)
+
+- Apple, `man launchd.plist` on macOS 27.3. On StartInterval: "If the job is running during an
+  interval firing, that interval firing will likewise be missed". On AbandonProcessGroup: "When a
+  job dies, launchd kills any remaining processes with the same process group ID". It also lists
+  RunAtLoad and ProcessType (Background "throttling its CPU usage and I/O bandwidth").
+- GNU coreutils `timeout`, https://www.gnu.org/software/coreutils/manual/html_node/timeout-invocation.html
+  - Exit 124 on timeout.
+  - Exit 137 when KILL is sent after `--kill-after`.
+- Claude Code headless, https://code.claude.com/docs/en/headless and
+  https://code.claude.com/docs/en/cli-reference
+  - `-p` runs non-interactively.
+  - `--permission-mode` accepts `auto`.
+  - JSON output has `result`, `is_error` (check it before using `result`), `session_id` and
+    `total_cost_usd`.
+  - Without `--bare`, `-p` runs a folder's project hooks and MCP servers with no trust dialog.
+    That is why jobs start in the neutral `~/session-handoffs/work`.
+  - `num_turns` is UNVERIFIED (not on those pages).
+
+## Known limits
+
+- The plist keeps `ProcessType Background`, which throttles CPU and I/O. It is unchanged so that
+  installing never reloads launchd under a running job. Changing it to `Standard` is a separate
+  change, to be made while the queue is idle.
+- Claims are per host. Another machine sees them only through the board card.

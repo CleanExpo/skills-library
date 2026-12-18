@@ -1,0 +1,97 @@
+#!/bin/zsh
+# install.sh - install or update the unattended Mac job queue from this skill. Idempotent.
+#
+#   zsh skills/mac-queue/scripts/install.sh
+#
+# - ~/bin/queue-runner.sh and ~/bin/queue-refresh are replaced only when the bytes differ. The
+#   prior file is kept as <name>.bak-<timestamp>; the new one is written beside it, syntax-checked,
+#   then moved over in one rename, so a runner that is executing keeps reading its old inode.
+# - The launchd plist is embedded below (one file to review). It is rewritten only when it
+#   differs, and launchd is reloaded only when nothing is running: unloading a job makes launchd
+#   kill its process group, which would kill a job mid-run. A deferred reload is printed.
+# - QUEUE_INSTALL_NO_LAUNCHCTL=1 skips launchctl entirely (tests).
+set -eu
+SRC="${0:A:h}"
+BIN="$HOME/bin"
+Q="$HOME/session-handoffs/queue"
+AGENTS="$HOME/Library/LaunchAgents"
+LABEL="com.unite.queue-runner"
+PLIST="$AGENTS/$LABEL.plist"
+STAMP="$(date +%Y%m%d-%H%M%S)"
+mkdir -p "$BIN" "$Q/done" "$Q/log" "$Q/claims" "$Q/lanes" "$HOME/session-handoffs/work" "$AGENTS"
+
+changed=()
+put() {   # src dest checker
+  local src="$1" dest="$2" check="$3"
+  if [[ -f "$dest" ]] && cmp -s "$src" "$dest"; then print "unchanged: $dest"; return 0; fi
+  cp "$src" "$dest.new"; chmod 755 "$dest.new"
+  local ok=1
+  case "$check" in
+    zsh)    zsh -n "$dest.new" || ok=0 ;;
+    python) python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "$dest.new" || ok=0 ;;
+    *)      ok=0 ;;
+  esac
+  if (( ! ok )); then rm -f "$dest.new"; print "REFUSED: $dest.new failed its syntax check" >&2; return 1; fi
+  local kept=""
+  [[ -f "$dest" ]] && { cp -p "$dest" "$dest.bak-$STAMP"; kept=" (prior bytes kept as ${dest:t}.bak-$STAMP)"; }
+  mv "$dest.new" "$dest"
+  changed+=("$dest"); print "installed: $dest$kept"
+}
+
+put "$SRC/queue-runner.sh"   "$BIN/queue-runner.sh" zsh
+put "$SRC/queue-refresh.py"  "$BIN/queue-refresh"   python
+
+plist_body() {
+cat <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/zsh</string>
+    <string>$HOME/bin/queue-runner.sh</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>StartInterval</key><integer>600</integer>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>$Q/log/launchd.out.log</string>
+  <key>StandardErrorPath</key><string>$Q/log/launchd.err.log</string>
+</dict>
+</plist>
+EOF
+}
+
+TMP="$PLIST.new"
+plist_body > "$TMP"
+plutil -lint "$TMP" >/dev/null 2>&1 || { command -v plutil >/dev/null && { print "REFUSED: plist failed plutil -lint" >&2; rm -f "$TMP"; exit 1; }; }
+plist_changed=0
+if [[ -f "$PLIST" ]] && cmp -s "$TMP" "$PLIST"; then
+  rm -f "$TMP"; print "unchanged: $PLIST"
+else
+  [[ -f "$PLIST" ]] && cp -p "$PLIST" "$PLIST.bak-$STAMP"
+  mv "$TMP" "$PLIST"; plist_changed=1; print "installed: $PLIST"
+fi
+
+[[ -n "${QUEUE_INSTALL_NO_LAUNCHCTL:-}" ]] && { print "launchctl skipped (QUEUE_INSTALL_NO_LAUNCHCTL)"; exit 0; }
+
+busy=""
+for l in "$Q/.runner.lock" "$Q/.supervisor.lock"; do
+  p="$(cat "$l/pid" 2>/dev/null || true)"
+  [[ "$p" == <-> ]] && kill -0 "$p" 2>/dev/null && busy="$l (pid $p)"
+done
+loaded=0
+launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1 && loaded=1
+if (( loaded == 0 )); then
+  launchctl bootstrap "gui/$(id -u)" "$PLIST" && print "loaded: $LABEL"
+elif (( plist_changed )); then
+  if [[ -n "$busy" ]]; then
+    print "RELOAD DEFERRED: a job is running ($busy). Re-run this installer when the queue is idle."
+  else
+    launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+    launchctl bootstrap "gui/$(id -u)" "$PLIST" && print "reloaded: $LABEL"
+  fi
+else
+  print "launchd: $LABEL already loaded with this plist; the next tick runs the new script"
+fi

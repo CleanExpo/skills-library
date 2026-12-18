@@ -2538,7 +2538,8 @@ def with_sudo_refused(env: dict) -> dict:
 # libraries its own load commands name, file by file (_open_libraries). Elsewhere nothing
 # is hidden and the report says so.
 #
-# Named limits. Reads only, and only by a path under the account home: files outside it (an
+# Named limits. Reads, and running what cannot be read (UNI-4100), only by a path under the
+# account home: files outside it (an
 # external volume), writes into it, and whatever a service reads on a step's behalf
 # (keychain, launchd, Docker, any socket) are not covered. Open whole, wherever a link at
 # that name leads: the toolchain folders below, and the folders this run made or is configured
@@ -2869,7 +2870,14 @@ def account_seal(root: Path, ctx: "Ctx", environ: dict | None = None,
             _open_path_folder(opened, folder)
 
     params = [("HOME", home)]
-    rules = ['(version 1)(allow default)(deny file-read* (with errno 2) (subpath (param "HOME")))']
+    # What cannot be read cannot be run either (UNI-4100). With reads alone shut, execve still
+    # started a hidden script: a shell's own PATH lookup checks the file first and skips it,
+    # but `find -exec`, `env` and Python's subprocess try execve on each PATH entry, so a
+    # session's rm-guard shim stood in front of /bin/rm and its /bin/sh could not read it.
+    # Refused as "no such file", execve moves on to the next PATH entry, as on a runner.
+    rules = ['(version 1)(allow default)(deny file-read* (with errno 2) (subpath (param "HOME")))'
+             '(deny process-exec (with errno 2) (subpath (param "HOME")))']
+    runnable = []
     for tag, operation, kind, paths in (("T", "file-read*", "subpath", opened.trees),
                                         ("F", "file-read*", "literal", opened.files),
                                         ("N", "file-read-metadata", "literal", opened.names)):
@@ -2879,6 +2887,10 @@ def account_seal(root: Path, ctx: "Ctx", environ: dict | None = None,
             named.append(f'({kind} (param "{tag}{index}"))')
         if named:
             rules.append(f"(allow {operation} {' '.join(named)})")
+            if operation == "file-read*":
+                runnable += named
+    if runnable:  # the same paths, so running follows reading with one owner
+        rules.append(f"(allow process-exec {' '.join(runnable)})")
     unsealed = " ".join(f'(literal "{program}")' for program in SEAL_UNSEALED)
     rules.append(f"(allow process-exec {unsealed} (with no-sandbox))")
     prefix = [SANDBOX_EXEC]

@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Install estate-watch on this Mac: a live copy of the script and a daily launchd agent.
+
+    python3 install_estate_watch.py            # copy, write the plist, (re)load the agent
+    python3 install_estate_watch.py --no-load  # copy and write only
+    python3 install_estate_watch.py --home DIR # install under another home (tests)
+
+The live copy goes to ~/bin/estate-watch/estate_watch.py and the agent to
+~/Library/LaunchAgents/com.unite.estate-watch.plist.
+
+Idempotent: a file whose bytes already match is left alone. Before any file is replaced its
+prior bytes are kept as <file>.bak-estate-watch-<timestamp>. The agent runs
+`estate_watch.py all` at 06:30 every day and once at load. launchd runs a missed calendar
+job when the Mac next wakes (man launchd.plist, StartCalendarInterval). Output goes to
+~/session-handoffs/queue/log/estate-watch.log.
+
+The plist is embedded here, not shipped as a .plist file, so the review lane sees one
+reviewable code file.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import time
+from xml.sax.saxutils import escape
+
+LABEL = "com.unite.estate-watch"
+SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts", "estate_watch.py")
+
+PLIST = """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>{label}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>{script}</string>
+    <string>all</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>HOME</key>
+    <string>{home}</string>
+  </dict>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>6</integer>
+    <key>Minute</key>
+    <integer>30</integer>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>WorkingDirectory</key>
+  <string>{home}/session-handoffs</string>
+  <key>StandardOutPath</key>
+  <string>{log}</string>
+  <key>StandardErrorPath</key>
+  <string>{log}</string>
+</dict>
+</plist>
+"""
+
+
+def put(path: str, data: bytes, stamp: str) -> str:
+    """Write data to path; keep the prior bytes as a .bak. Returns 'unchanged' or 'written'."""
+    if os.path.exists(path):
+        with open(path, "rb") as fh:
+            if fh.read() == data:
+                return "unchanged"
+        shutil.copy2(path, "%s.bak-estate-watch-%s" % (path, stamp))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "wb") as fh:
+        fh.write(data)
+    os.replace(tmp, path)
+    return "written"
+
+
+def plist_text(home: str) -> str:
+    return PLIST.format(label=LABEL, home=escape(home),
+                        script=escape(os.path.join(home, "bin", "estate-watch", "estate_watch.py")),
+                        log=escape(os.path.join(home, "session-handoffs", "queue", "log",
+                                                "estate-watch.log")))
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--home", default=os.path.expanduser("~"))
+    ap.add_argument("--no-load", action="store_true")
+    a = ap.parse_args(argv)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    with open(SRC, "rb") as fh:
+        script = fh.read()
+    dest = os.path.join(a.home, "bin", "estate-watch", "estate_watch.py")
+    plist = os.path.join(a.home, "Library", "LaunchAgents", LABEL + ".plist")
+    os.makedirs(os.path.join(a.home, "session-handoffs", "queue", "log"), exist_ok=True)
+    r1 = put(dest, script, stamp)
+    os.chmod(dest, 0o755)
+    r2 = put(plist, plist_text(a.home).encode(), stamp)
+    print("script %s: %s" % (r1, dest))
+    print("plist %s: %s" % (r2, plist))
+    if a.no_load:
+        return 0
+    rc = subprocess.run(["plutil", "-lint", plist], capture_output=True).returncode
+    if rc != 0:
+        print("plist failed plutil -lint; not loaded", file=sys.stderr)
+        return 1
+    domain = "gui/%d" % os.getuid()
+    subprocess.run(["launchctl", "bootout", "%s/%s" % (domain, LABEL)], capture_output=True)
+    p = subprocess.run(["launchctl", "bootstrap", domain, plist], capture_output=True, text=True)
+    print("launchctl bootstrap exit %d %s" % (p.returncode, p.stderr.strip()))
+    return p.returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())

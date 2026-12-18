@@ -1,0 +1,531 @@
+#!/usr/bin/env python3
+"""Offline tests for estate_watch.py and install_estate_watch.py.
+
+Every external command goes through estate_watch.RUN, which these tests replace with a
+stub that answers from a table of fake GitHub replies. Nothing touches the network, the real
+~/session-handoffs or the real LaunchAgents folder.
+
+    python3 skills/estate-watch/tests/test_estate_watch.py
+"""
+from __future__ import annotations
+
+import datetime as dt
+import importlib.util
+import json
+import os
+import plistlib
+import re
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SKILL = HERE.parent
+
+
+def _load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+ew = _load("estate_watch", SKILL / "scripts" / "estate_watch.py")
+inst = _load("install_estate_watch", SKILL / "install" / "install_estate_watch.py")
+
+NOW = dt.datetime(2026, 12, 18, 8, 0, tzinfo=dt.timezone.utc)
+FAKE_VALUE = "ghp_" + "Z" * 36          # a token-shaped string that must never be output
+BUDGET_MSG = "The job was not started because an Actions budget is preventing further use."
+
+
+def ts(hours_ago):
+    return (NOW - dt.timedelta(hours=hours_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class Fake:
+    """Answers `gh api <path>` from a list of (regex, reply) pairs; records every call."""
+
+    def __init__(self, routes, other=None):
+        self.routes, self.other, self.calls = routes, other or {}, []
+
+    def __call__(self, cmd, timeout=60):
+        self.calls.append(cmd)
+        if cmd[:2] == ["gh", "api"]:
+            path = cmd[-1]
+            for rx, reply in self.routes:
+                if re.search(rx, path):
+                    if isinstance(reply, tuple):
+                        return reply
+                    return 0, json.dumps(reply), ""
+            return 1, "", "gh: Not Found (HTTP 404)"
+        key = " ".join(cmd[:3])
+        for k, v in self.other.items():
+            if key.startswith(k) or " ".join(cmd).startswith(k):
+                return v
+        return 127, "", "command not found"
+
+
+def run(rid, wid, name, event, concl, hours, sha="aaa", suite=None):
+    return {"id": rid, "workflow_id": wid, "name": name, "event": event, "status": "completed",
+            "conclusion": concl, "created_at": ts(hours), "head_sha": sha,
+            "check_suite_id": suite or rid * 10, "html_url": "https://github.com/x/runs/%d" % rid}
+
+
+def synthex_routes():
+    """Mirrors what was observed on CleanExpo/Synthex and ATO on 18/12/2026."""
+    return [
+        (r"user/repos", [
+            {"full_name": "CleanExpo/Synthex", "owner": {"login": "CleanExpo"},
+             "default_branch": "main", "private": True, "archived": False},
+            {"full_name": "CleanExpo/Old", "owner": {"login": "CleanExpo"},
+             "default_branch": "main", "archived": True},
+            {"full_name": "someone/else", "owner": {"login": "someone"}, "default_branch": "main"}]),
+        (r"repos/CleanExpo/Synthex/branches/main$",
+         {"commit": {"sha": "aaa", "commit": {"committer": {"date": ts(4)}}}}),
+        (r"commits/aaa/check-runs\?filter=latest", {"check_runs": [
+            {"id": 1, "name": "Supabase Preview", "conclusion": "failure",
+             "app": {"slug": "supabase"}, "check_suite": {"id": 900}, "html_url": "u1"},
+            {"id": 2, "name": "build", "conclusion": "failure", "app": {"slug": "github-actions"},
+             "check_suite": {"id": 30}, "html_url": "u2"},
+            {"id": 3, "name": "lint", "conclusion": "success", "app": {"slug": "github-actions"},
+             "check_suite": {"id": 40}}]}),
+        (r"commits/aaa/status$", {"state": "success", "statuses": [
+            {"context": "Vercel", "state": "success"}]}),
+        (r"actions/runs\?branch=main", {"workflow_runs": [
+            run(3, 7, "CI", "push", "failure", 4, suite=30),
+            run(4, 8, "Repo Controls Drift", "schedule", "failure", 9, sha="old"),
+            run(5, 9, "Lint", "push", "success", 4, suite=40)]}),
+        (r"check-runs/2/annotations", [{"annotation_level": "failure", "message": BUDGET_MSG}]),
+        (r"check-runs/1/annotations", []),
+        (r"check-runs/44/annotations", []),
+        (r"check-suites/40/check-runs", {"check_runs": [{"id": 44, "conclusion": "failure"}]}),
+        (r"workflows/7/runs", {"workflow_runs": [
+            run(3, 7, "CI", "push", "failure", 4), run(2, 7, "CI", "push", "failure", 30),
+            run(1, 7, "CI", "push", "success", 50)]}),
+        (r"workflows/8/runs", {"workflow_runs": [
+            run(4, 8, "Repo Controls Drift", "schedule", "failure", 9),
+            run(6, 8, "Repo Controls Drift", "schedule", "cancelled", 20),
+            run(7, 8, "Repo Controls Drift", "schedule", "failure", 2900),
+            run(8, 8, "Repo Controls Drift", "schedule", "success", 2950)]}),
+        (r"repos/CleanExpo/Synthex/commits\?sha=main", [
+            {"sha": "aaa", "commit": {"committer": {"date": ts(4)}}},
+            {"sha": "bbb", "commit": {"committer": {"date": ts(400)}}},
+            {"sha": "ccc", "commit": {"committer": {"date": ts(500)}}}]),
+        (r"commits/aaa/check-runs\?per_page=100&check_name=Supabase", {"check_runs": [
+            {"conclusion": "failure"}]}),
+        (r"commits/bbb/check-runs\?per_page=100&check_name=Supabase", {"check_runs": [
+            {"conclusion": "failure"}]}),
+        (r"commits/ccc/check-runs\?per_page=100&check_name=Supabase", {"check_runs": [
+            {"conclusion": "success"}]}),
+    ]
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self._run, self._now = ew.RUN, ew.NOW
+        ew.NOW = lambda: NOW
+
+    def tearDown(self):
+        ew.RUN, ew.NOW = self._run, self._now
+
+
+class RedMains(Base):
+    def scan(self):
+        ew.RUN = Fake(synthex_routes())
+        repos = ew.list_repos()
+        return ew.red_mains(repos)["repos"][0]
+
+    def test_lists_private_owned_repos_and_skips_archived_and_others(self):
+        ew.RUN = fake = Fake(synthex_routes())
+        repos = ew.list_repos()
+        self.assertEqual([r["full_name"] for r in repos], ["CleanExpo/Synthex"])
+        self.assertTrue(any("user/repos?affiliation=owner" in c[-1] for c in fake.calls))
+        self.assertFalse(any("users/CleanExpo/repos" in c[-1] for c in fake.calls),
+                         "users/<u>/repos lists public repositories only")
+
+    def test_third_party_check_on_head_is_red_with_since_from_commit_walk(self):
+        f = {x["name"]: x for x in self.scan()["failing"]}["Supabase Preview"]
+        self.assertEqual(f["source"], "app:supabase")
+        self.assertEqual(f["kind"], "real")
+        self.assertEqual(f["red_since"], NOW - dt.timedelta(hours=400))
+        self.assertFalse(f["bounded"])
+        self.assertTrue(ew.red_over(f))
+
+    def test_budget_annotation_separates_never_started_from_real_failure(self):
+        f = {x["name"]: x for x in self.scan()["failing"]}["CI"]
+        self.assertEqual(f["kind"], "budget")
+        self.assertEqual(f["red_since"], NOW - dt.timedelta(hours=30))
+
+    def test_scheduled_failure_on_older_commit_is_caught_and_labelled(self):
+        f = {x["name"]: x for x in self.scan()["failing"]}["Repo Controls Drift"]
+        self.assertEqual(f["trigger"], "schedule")
+        self.assertTrue(f["off_head"])
+        self.assertEqual(f["kind"], "real")
+        # cancelled runs are skipped; red since the first failure after the last success
+        self.assertEqual(f["red_since"], NOW - dt.timedelta(hours=2900))
+
+    def test_infrequent_workflow_outside_recent_runs_is_still_read(self):
+        routes = synthex_routes()
+        routes.insert(0, (r"repos/CleanExpo/Synthex/actions/workflows\?", {"workflows": [
+            {"id": 7, "state": "active"}, {"id": 21, "state": "active"},
+            {"id": 22, "state": "disabled_manually"}]}))
+        routes.insert(0, (r"workflows/21/runs\?branch=main&status=completed", {"workflow_runs": [
+            run(90, 21, "Weekly Audit", "schedule", "failure", 100, sha="old", suite=901)]}))
+        routes.insert(0, (r"workflows/21/runs\?branch=main&exclude", {"workflow_runs": [
+            run(90, 21, "Weekly Audit", "schedule", "failure", 100),
+            run(89, 21, "Weekly Audit", "schedule", "success", 268)]}))
+        routes.insert(0, (r"check-suites/901/check-runs", {"check_runs": [
+            {"id": 55, "conclusion": "failure"}, {"id": 56, "conclusion": "failure"}]}))
+        routes.insert(0, (r"check-runs/5[56]/annotations", []))
+        ew.RUN = fake = Fake(routes)
+        r = ew.scan_repo(ew.list_repos()[0])
+        f = {x["name"]: x for x in r["failing"]}["Weekly Audit"]
+        self.assertEqual(f["trigger"], "schedule")
+        self.assertEqual(f["job_count"], 2)
+        self.assertEqual(f["red_since"], NOW - dt.timedelta(hours=100))
+        self.assertFalse(any("workflows/22/runs" in c[-1] for c in fake.calls),
+                         "disabled workflows are not read")
+
+    def test_green_workflow_is_not_reported(self):
+        self.assertNotIn("Lint", [x["name"] for x in self.scan()["failing"]])
+
+    def test_walk_is_bounded_and_says_so(self):
+        ew.RUN = Fake([(r"workflows/1/runs", {"workflow_runs": [
+            run(1, 1, "X", "schedule", "failure", 5), run(2, 1, "X", "schedule", "failure", 9)]})])
+        h = ew.workflow_history("o/r", 1, "main")
+        self.assertTrue(h["bounded"])
+        self.assertEqual(h["red_since"], NOW - dt.timedelta(hours=9), "oldest failure seen")
+        self.assertFalse(ew.red_over(h), "never green, but only red for 9h")
+        self.assertIn("before", ew.since_text(h))
+
+    def test_commit_walk_gallops_to_the_first_red_commit(self):
+        n, first_green = 300, 137
+        commits = [{"sha": "s%d" % i, "commit": {"committer": {"date": ts(i)}}} for i in range(n)]
+        routes = [(r"commits\?sha=main&per_page=100&page=%d$" % p, commits[(p - 1) * 100:p * 100])
+                  for p in range(1, 5)]
+        for i in range(n):
+            if i % 7 == 3:
+                continue          # the check did not report on some commits
+            concl = "failure" if i < first_green else "success"
+            routes.append((r"commits/s%d/check-runs\?" % i, {"check_runs": [{"conclusion": concl}]}))
+        routes.append((r"commits/s\d+/check-runs\?", {"check_runs": []}))
+        ew.RUN = fake = Fake(routes)
+        h = ew.commit_history("o/r", "main", "Supabase Preview", "check")
+        self.assertFalse(h["bounded"])
+        oldest_red = max(i for i in range(first_green) if i % 7 != 3)
+        self.assertEqual(h["red_since"], NOW - dt.timedelta(hours=oldest_red))
+        reads = sum(1 for c in fake.calls if "check-runs" in c[-1])
+        self.assertLess(reads, 40, "galloping search, not one read per commit")
+
+    def test_empty_repository_is_listed_apart_not_unavailable(self):
+        ew.RUN = Fake([(r"branches/main$", (1, "", "gh: Branch not found (HTTP 404)"))])
+        r = ew.scan_repo({"full_name": "CleanExpo/E", "default_branch": "main"})
+        self.assertTrue(r.get("empty"))
+        text = ew.render_red_mains({"repos": [r]}, {})
+        self.assertIn("0 UNAVAILABLE", text)
+        self.assertIn("no default branch yet (1)", text)
+
+    def test_undatable_failure_uses_its_own_time_as_lower_bound(self):
+        ew.RUN = Fake([
+            (r"branches/main$", {"commit": {"sha": "h", "commit": {"committer": {"date": ts(1)}}}}),
+            (r"commits/h/check-runs\?filter", {"check_runs": []}),
+            (r"commits/h/status$", {"statuses": [{"context": "Vercel", "state": "error",
+                                                 "updated_at": ts(30), "target_url": "v"}]}),
+            (r"actions/runs\?", {"workflow_runs": []}),
+            (r"commits\?sha=main", [{"sha": "h", "commit": {"committer": {"date": ts(1)}}}]),
+            (r"commits/h/statuses", [])])
+        f = ew.scan_repo({"full_name": "o/r", "default_branch": "main"})["failing"][0]
+        self.assertTrue(f["lower_bound"])
+        self.assertIn("at least since", ew.since_text(f))
+        self.assertTrue(ew.red_over(f))
+
+    def test_unreadable_repo_is_unavailable_not_green(self):
+        ew.RUN = Fake([])
+        r = ew.scan_repo({"full_name": "CleanExpo/X", "default_branch": "main"})
+        self.assertTrue(r["error"])
+        text = ew.render_red_mains({"repos": [r]}, {})
+        self.assertIn("1 UNAVAILABLE", text)
+        self.assertIn("0 green", text)
+
+    def test_listing_failure_writes_unavailable_and_no_clean_claim(self):
+        ew.RUN = Fake([])
+        d = ew.red_mains()
+        self.assertTrue(d["error"])
+        text = ew.render_red_mains(d, {})
+        self.assertIn("UNAVAILABLE", text)
+        self.assertNotIn("0 red", text)
+
+    def test_one_ticket_draft_per_repo_and_only_over_24h(self):
+        r = self.scan()
+        drafts = ew.ticket_drafts({"repos": [r]})
+        self.assertEqual(len(drafts), 1)
+        self.assertEqual(drafts[0]["key"], "red-main:CleanExpo/Synthex")
+        self.assertIn("Supabase Preview", drafts[0]["body"])
+        young = dict(r, failing=[dict(f, red_since=NOW - dt.timedelta(hours=2), bounded=False)
+                                 for f in r["failing"]])
+        self.assertEqual(ew.ticket_drafts({"repos": [young]}), [])
+
+    def test_report_names_ticket_from_ledger(self):
+        text = ew.render_red_mains({"repos": [self.scan()]}, {"red-main:CleanExpo/Synthex": "UNI-1"})
+        self.assertIn("UNI-1", text)
+        self.assertIn("never started: Actions budget", text)
+        self.assertIn("scheduled (older commit)", text)
+        self.assertIn("last ran 18d ago", ew.last_ran({"seen_at": ts(24 * 18)}))
+        self.assertEqual(ew.last_ran({"seen_at": ts(24 * 3)}), "")
+
+
+class KeyHealth(Base):
+    WF = ("name: Linear Audit\non:\n  schedule:\n    - cron: '0 1 * * *'\njobs:\n  a:\n"
+          "    env:\n      K: ${{ secrets.LINEAR_API_KEY }}\n      T: ${{ secrets.GITHUB_TOKEN }}\n"
+          "      S: ${{ secrets.SUPABASE_ACCESS_TOKEN }}\n")
+    PUSH_WF = "name: CI\non: push\njobs:\n  a:\n    env:\n      X: ${{ secrets.PUSH_ONLY }}\n"
+
+    def routes(self, secrets):
+        import base64
+        b64 = lambda t: base64.b64encode(t.encode()).decode()
+        return [
+            (r"contents/\.github/workflows\?", [
+                {"name": "audit.yml", "path": ".github/workflows/audit.yml"},
+                {"name": "ci.yml", "path": ".github/workflows/ci.yml"}]),
+            (r"contents/\.github/workflows/audit\.yml", {"content": b64(self.WF)}),
+            (r"contents/\.github/workflows/ci\.yml", {"content": b64(self.PUSH_WF)}),
+            (r"actions/secrets", {"secrets": [{"name": n} for n in secrets]}),
+            (r"environments\?", {"environments": []}),
+        ]
+
+    def red(self, kind="real"):
+        return {"failing": [{"name": "Linear Audit", "source": "actions", "run_id": 77,
+                             "kind": kind, "trigger": "schedule"}]}
+
+    def test_parse_workflow_reads_names_not_github_token(self):
+        p = ew.parse_workflow(self.WF)
+        self.assertTrue(p["scheduled"])
+        self.assertEqual(p["secrets"], ["LINEAR_API_KEY", "SUPABASE_ACCESS_TOKEN"])
+        self.assertFalse(ew.parse_workflow(self.PUSH_WF)["scheduled"])
+
+    def test_missing_dead_and_log_text_never_kept(self):
+        log = ("Run audit\n  LINEAR_API_KEY: ***\nurllib.error.HTTPError: HTTP Error 401: "
+               "Unauthorized\ntoken=%s\nuser phill@example.com\n" % FAKE_VALUE)
+        ew.RUN = Fake([(r"actions/workflows/audit\.yml/runs", {"workflow_runs": [
+                           {"conclusion": "failure", "created_at": ts(5)}]}),
+                       (r"actions/workflows/audit\.yml$", {"state": "active"})]
+                      + self.routes(["LINEAR_API_KEY"]), {"gh run view": (0, log, "")})
+        res = ew.key_health_repo({"full_name": "CleanExpo/Pi-Dev-Ops", "default_branch": "main"},
+                                 self.red())
+        rows = {r["key"]: r for r in res["rows"]}
+        self.assertEqual(set(rows), {"LINEAR_API_KEY", "SUPABASE_ACCESS_TOKEN"},
+                         "push-only workflow secrets and GITHUB_TOKEN are not listed")
+        self.assertEqual(rows["SUPABASE_ACCESS_TOKEN"]["state"], "missing")
+        self.assertEqual(rows["LINEAR_API_KEY"]["state"], "dead")
+        self.assertIn("run 77: http_401", rows["LINEAR_API_KEY"]["evidence"])
+        dump = json.dumps(res) + ew.render_key_health({"rows": res["rows"], "cli": []})
+        for leaked in (FAKE_VALUE, "phill@example.com", "Unauthorized", "HTTPError"):
+            self.assertNotIn(leaked, dump)
+
+    def test_steps_secrets_output_is_not_a_secret(self):
+        p = ew.parse_workflow(self.WF + "      if: steps.secrets.outcome == 'success'\n")
+        self.assertNotIn("outcome", p["secrets"])
+
+    def test_missing_secret_on_a_green_or_disabled_workflow_is_not_phills_job(self):
+        for wf, run, who in (({"state": "active"}, [{"conclusion": "success", "created_at": ts(5)}],
+                              "optional"),
+                             ({"state": "disabled_manually"}, [], "disabled"),
+                             ({"state": "active"}, [{"conclusion": "success", "created_at": ts(24 * 40)}],
+                              "disabled"),
+                             ((1, "", "gh: Not Found (HTTP 404)"), (1, "", "gh: Not Found (HTTP 404)"),
+                              "disabled")):
+            ew.RUN = Fake([(r"actions/workflows/audit\.yml/runs",
+                            run if isinstance(run, tuple) else {"workflow_runs": run}),
+                           (r"actions/workflows/audit\.yml$", wf)] + self.routes([]))
+            res = ew.key_health_repo({"full_name": "CleanExpo/X", "default_branch": "main"},
+                                     {"failing": []})
+            for r in res["rows"]:
+                self.assertEqual(r["state"], "missing")
+                self.assertIn(who, r["who"])
+        kh = {"rows": res["rows"]}
+        items, _ = ew.build_decisions([], {"repos": []}, kh, [])
+        self.assertEqual(items, [], "no decision for a key nobody needs")
+
+    def test_listed_secret_is_never_missing_even_if_log_says_input_missing(self):
+        log = "Run x\n  SUPABASE_ACCESS_TOKEN:\n  LINEAR_API_KEY: ***\nError: Input required and not supplied: token\n"
+        ew.RUN = Fake([(r"actions/workflows/audit\.yml/runs", {"workflow_runs": [
+                           {"conclusion": "failure", "created_at": ts(5)}]}),
+                       (r"actions/workflows/audit\.yml$", {"state": "active"})]
+                      + self.routes(["LINEAR_API_KEY"]), {"gh run view": (0, log, "")})
+        rows = {r["key"]: r for r in ew.key_health_repo(
+            {"full_name": "CleanExpo/P", "default_branch": "main"}, self.red())["rows"]}
+        self.assertEqual(rows["LINEAR_API_KEY"]["state"], "unknown")
+        self.assertIn("another input", rows["LINEAR_API_KEY"]["evidence"])
+        self.assertEqual(rows["SUPABASE_ACCESS_TOKEN"]["state"], "missing")
+        self.assertIn("input_not_supplied", rows["SUPABASE_ACCESS_TOKEN"]["evidence"])
+
+    def test_preview_environments_are_skipped(self):
+        ew.RUN = fake = Fake([(r"actions/secrets", {"secrets": [{"name": "A"}]}),
+                              (r"environments\?", {"environments": [
+                                  {"name": "production"}, {"name": "App / App-pr-12"}]}),
+                              (r"environments/production/secrets", {"secrets": [{"name": "B"}]})])
+        names, err = ew.repo_secret_names("o/r")
+        self.assertEqual(names, {"A", "B"})
+        self.assertFalse(any("pr-12" in c[-1] for c in fake.calls))
+
+    def test_budget_blocked_workflow_key_is_untested_not_ok(self):
+        ew.RUN = Fake(self.routes(["LINEAR_API_KEY", "SUPABASE_ACCESS_TOKEN"]))
+        res = ew.key_health_repo({"full_name": "CleanExpo/ATO", "default_branch": "main"},
+                                 self.red("budget"))
+        self.assertTrue(all(r["state"] == "unknown" for r in res["rows"]))
+        self.assertFalse(any(c[:3] == ["gh", "run", "view"] for c in ew.RUN.calls),
+                         "a job that never started has no log to read")
+
+    def test_present_and_not_red_is_ok(self):
+        ew.RUN = Fake(self.routes(["LINEAR_API_KEY", "SUPABASE_ACCESS_TOKEN"]))
+        res = ew.key_health_repo({"full_name": "CleanExpo/X", "default_branch": "main"},
+                                 {"failing": []})
+        self.assertTrue(all(r["state"] == "ok" for r in res["rows"]))
+
+    def test_secret_list_unreadable_is_unknown(self):
+        routes = [r for r in self.routes([]) if "secrets" not in r[0]]
+        ew.RUN = Fake(routes)
+        res = ew.key_health_repo({"full_name": "CleanExpo/X", "default_branch": "main"}, None)
+        self.assertTrue(all(r["state"] == "unknown" for r in res["rows"]))
+
+    def test_scan_logs_returns_names_only(self):
+        self.assertEqual(ew.scan_logs("HTTP Error 403: Forbidden"), ["http_403"])
+        self.assertEqual(ew.scan_logs("Error: SUPABASE_ACCESS_TOKEN secret is not set"),
+                         ["secret_not_set"])
+        self.assertEqual(ew.scan_logs("all good"), [])
+
+    def test_cli_probe_keeps_state_only(self):
+        ew.RUN = Fake([], {"gh auth status": (0, "Logged in to github.com account x (" +
+                                              FAKE_VALUE + ")", ""),
+                           "vercel whoami": (1, "", "Error: not logged in"),
+                           "codex login status": (0, "Logged in using ChatGPT", "")})
+        rows = {r["key"]: r for r in ew.probe_clis()}
+        self.assertEqual(rows["gh CLI login"]["state"], "ok")
+        self.assertEqual(rows["Vercel CLI login"]["state"], "dead")
+        self.assertEqual(rows["1Password CLI account"]["state"], "missing")
+        self.assertNotIn(FAKE_VALUE, json.dumps(rows))
+
+
+class Decisions(Base):
+    RED = {"repos": [{"repo": "CleanExpo/Synthex", "error": None, "failing": [
+        {"name": "Supabase Preview", "kind": "real"}, {"name": "CI", "kind": "budget"}]}]}
+
+    def seed(self, n=0):
+        s = [{"id": "budget", "priority": 100, "question": "Raise the Actions budget?",
+              "recommendation": "Yes.", "evidence": "x", "on_yes": "y",
+              "resolve": {"type": "no_budget_blocks"}},
+             {"id": "tradehall-16", "priority": 90, "question": "Merge TradeHall #16?",
+              "recommendation": "Yes.", "evidence": "x", "on_yes": "y",
+              "resolve": {"type": "pr_closed", "repo": "CleanExpo/C", "number": 16}},
+             {"id": "supabase", "priority": 80, "question": "Turn off auto-deploy?",
+              "recommendation": "Yes.", "evidence": "x", "on_yes": "y",
+              "resolve": {"type": "check_green", "repo": "CleanExpo/Synthex",
+                          "check": "Supabase Preview"}}]
+        s += [{"id": "extra%d" % i, "priority": 1, "question": "q?", "recommendation": "r",
+               "evidence": "e", "on_yes": "o", "resolve": {"type": "manual"}} for i in range(n)]
+        return s
+
+    def test_answered_items_drop_and_unanswered_stay(self):
+        ew.RUN = Fake([], {"gh pr view": (0, json.dumps({"state": "MERGED"}), "")})
+        items, dropped = ew.build_decisions(self.seed(), self.RED, {}, [])
+        self.assertEqual([i["id"] for i in items], ["budget", "supabase"])
+        self.assertTrue(any("tradehall-16" in d for d in dropped))
+        green = {"repos": [{"repo": "CleanExpo/Synthex", "error": None, "failing": []}]}
+        items, _ = ew.build_decisions(self.seed(), green, {}, [])
+        self.assertNotIn("supabase", [i["id"] for i in items])
+        self.assertNotIn("budget", [i["id"] for i in items])
+
+    def test_unreadable_resolution_keeps_item_and_says_so(self):
+        ew.RUN = Fake([], {"gh pr view": (1, "", "boom")})
+        items, _ = ew.build_decisions(self.seed(), self.RED, {}, [])
+        th = {i["id"]: i for i in items}["tradehall-16"]
+        self.assertTrue(th["unreadable"])
+        self.assertIn("could not re-check", ew.render_decisions(items, [], [], []))
+
+    def test_cap_of_seven_and_green_prs_and_dead_keys_added(self):
+        ew.RUN = Fake([], {"gh pr view": (0, json.dumps({"state": "OPEN"}), "")})
+        kh = {"rows": [{"key": "K", "where": "Pi-Dev-Ops (a.yml)", "state": "dead", "who": "Phill (secret entry)"}]}
+        prs = [{"repo": "CleanExpo/R", "number": 5, "title": "T", "url": "u"}]
+        items, _ = ew.build_decisions(self.seed(), self.RED, kh, prs)
+        ids = [i["id"] for i in items]
+        self.assertIn("pr-R-5", ids)
+        self.assertIn("keys-Pi-Dev-Ops", ids)
+        items, _ = ew.build_decisions(self.seed(10), self.RED, kh, prs)
+        self.assertEqual(len(items), 7)
+        text = ew.render_decisions(items, [], [], [])
+        self.assertEqual(len(re.findall(r"^\d+\. ", text, re.M)), 7)
+        self.assertEqual(text.count("Recommendation:"), 7)
+
+    def test_pr_waiting_keeps_only_green_non_draft(self):
+        search = json.dumps([{"number": 1, "repository": {"nameWithOwner": "CleanExpo/A"},
+                              "title": "a", "url": "u1"},
+                             {"number": 2, "repository": {"nameWithOwner": "CleanExpo/A"},
+                              "title": "b", "url": "u2"},
+                             {"number": 3, "repository": {"nameWithOwner": "CleanExpo/A"},
+                              "title": "c", "url": "u3"}])
+
+        def fake(cmd, timeout=60):
+            if cmd[:3] == ["gh", "search", "prs"]:
+                return 0, search, ""
+            n = cmd[3]
+            roll = [{"conclusion": "FAILURE"}] if n == "2" else [{"conclusion": "SUCCESS"}]
+            merge = "CONFLICTING" if n == "3" else "MERGEABLE"
+            return 0, json.dumps({"statusCheckRollup": roll, "isDraft": False, "state": "OPEN",
+                                  "mergeable": merge}), ""
+        ew.RUN = fake
+        prs, err = ew.pr_waiting()
+        self.assertIsNone(err)
+        self.assertEqual([p["number"] for p in prs], [1])
+
+    def test_notes_covered_by_a_seed_are_not_repeated_and_overflow_is_counted(self):
+        seed = self.seed(10)
+        seed[0]["covers"] = ["actions budget"]
+        self.assertTrue(ew.covered_note("GitHub Actions budget (Settings > Billing)", seed))
+        self.assertFalse(ew.covered_note("Something new", seed))
+        ew.RUN = Fake([], {"gh pr view": (0, json.dumps({"state": "OPEN"}), "")})
+        items, dropped = ew.build_decisions(seed, self.RED, {}, [])
+        self.assertEqual(len(items), 7)
+        self.assertTrue(any(d.startswith("6 more not shown") for d in dropped), dropped)
+
+    def test_handoff_and_queue_waiting_lines(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "handoff-20261218-1758-go2.md").write_text(
+                "# H\n## Waiting on Phill\n1. Actions budget.\n2. Merge #16.\n\n## 1% candidates\n- x\n")
+            ew.NOW = lambda: dt.datetime.now(dt.timezone.utc)
+            self.assertEqual(ew.handoff_waiting(d), ["Actions budget.", "Merge #16."])
+            q = Path(d, "STATUS.md")
+            q.write_text("a | waiting on Phill: nothing | log\nb | waiting on Phill: merge #3 | log\n")
+            self.assertEqual(ew.queue_waiting(str(q)), ["merge #3"])
+
+
+class Redact(unittest.TestCase):
+    def test_tokens_and_emails_are_redacted(self):
+        s = ew.cell("x %s y Bearer abc.def SUPABASE_ACCESS_TOKEN=sbp_1 a@b.co" % FAKE_VALUE)
+        for bad in (FAKE_VALUE, "abc.def", "sbp_1", "a@b.co"):
+            self.assertNotIn(bad, s)
+
+
+class Installer(unittest.TestCase):
+    def test_install_is_idempotent_keeps_bak_and_plist_is_valid(self):
+        with tempfile.TemporaryDirectory() as home:
+            self.assertEqual(inst.main(["--home", home, "--no-load"]), 0)
+            plist = Path(home, "Library/LaunchAgents/com.unite.estate-watch.plist")
+            data = plistlib.loads(plist.read_bytes())
+            self.assertEqual(data["StartCalendarInterval"], {"Hour": 6, "Minute": 30})
+            self.assertTrue(data["RunAtLoad"])
+            self.assertTrue(data["StandardOutPath"].endswith("session-handoffs/queue/log/estate-watch.log"))
+            self.assertEqual(data["ProgramArguments"][-1], "all")
+            self.assertTrue(Path(data["ProgramArguments"][1]).exists())
+            self.assertEqual(list(plist.parent.glob("*.bak-estate-watch-*")), [])
+            plist.write_text("old bytes")
+            self.assertEqual(inst.main(["--home", home, "--no-load"]), 0)
+            baks = list(plist.parent.glob("*.bak-estate-watch-*"))
+            self.assertEqual([b.read_text() for b in baks], ["old bytes"])
+            self.assertEqual(inst.main(["--home", home, "--no-load"]), 0)
+            self.assertEqual(len(list(plist.parent.glob("*.bak-estate-watch-*"))), 1,
+                             "an unchanged file is not backed up again")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

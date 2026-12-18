@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Positive control for the estate-watch suite.
+
+Each mutation re-introduces one defect the suite is meant to catch, in a temporary copy of the
+skill. The suite must go red on every one; exit 1 if any mutation survives or no longer applies.
+
+    python3 skills/estate-watch/tests/positive_control.py
+"""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+SKILL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+M = [
+    ("budget annotation ignored", "scripts/estate_watch.py",
+     'BUDGET = re.compile(r"Actions budget', 'BUDGET = re.compile(r"NEVERMATCH Actions budget'),
+    ("public-only repo listing", "scripts/estate_watch.py",
+     'paged("user/repos?affiliation=owner&sort=full_name", None)', 'paged("users/CleanExpo/repos", None)'),
+    ("log lines kept instead of pattern names", "scripts/estate_watch.py",
+     'return sorted({k for k, rx in LOG_PATTERNS if rx.search(text or "")})',
+     'return sorted({k for k, rx in LOG_PATTERNS if rx.search(text or "")} | set((text or "").splitlines()))'),
+    ("scheduled runs on older commits missed", "scripts/estate_watch.py",
+     'if wid in seen_workflows or run.get("conclusion") not in RED:',
+     'if True:'),
+    ("answered items never dropped", "scripts/estate_watch.py",
+     '        if state is True:\n', '        if state is True and False:\n'),
+    ("decision cap lifted", "scripts/estate_watch.py", "MAX_DECISIONS = 7", "MAX_DECISIONS = 8"),
+    ("no backup of prior bytes", "install/install_estate_watch.py",
+     '        shutil.copy2(path, "%s.bak-estate-watch-%s" % (path, stamp))\n', '        pass\n'),
+    ("unreadable repo shown as green", "scripts/estate_watch.py",
+     '        res["error"] = str(e)\n        return res\n    except (KeyError',
+     '        return res\n    except (KeyError'),
+    ("redactor removed", "scripts/estate_watch.py",
+     'return EMAIL.sub("[email]", SECRET.sub("[redacted]", str(s or "")))', 'return str(s or "")'),
+]
+M += [
+    ("commit walk is linear, not galloping", "scripts/estate_watch.py",
+     "step = 1 if step == 0 else step * 2", "step += 1"),
+    ("empty repository reported as UNAVAILABLE", "scripts/estate_watch.py",
+     'if "Branch not found" in str(e) and "/branches/" in str(e):', 'if False:'),
+    ("workflow activity ignored", "scripts/estate_watch.py",
+     '    """\'disabled\', \'idle\' (no run in 30 days), \'green\', \'red\' or \'unknown\' for one workflow file."""\n',
+     '    """x"""\n    return "unknown"\n'),
+    ("listed secret blamed for another missing input", "scripts/estate_watch.py",
+     "                    auth = sorted(set(pats) & AUTH_PATTERNS)\n",
+     "                    auth = sorted(set(pats) & (AUTH_PATTERNS | MISSING_PATTERNS))\n"),
+    ("infrequent workflows not enumerated", "scripts/estate_watch.py",
+     "    for w in wfs:\n        if w.get(\"state\") != \"active\"", "    for w in []:\n        if w.get(\"state\") != \"active\""),
+    ("preview environments read", "scripts/estate_watch.py",
+     'if "-pr-" not in e.get("name", "")', 'if True'),
+    ("lower bound for undatable failure dropped", "scripts/estate_watch.py",
+     'if f.get("red_since") is None and f.get("seen_at"):', 'if False:'),
+]
+
+bad = 0
+for name, rel, old, new in M:
+    d = tempfile.mkdtemp()
+    dst = os.path.join(d, "estate-watch")
+    shutil.copytree(SKILL, dst)
+    p = os.path.join(dst, rel)
+    s = open(p).read()
+    if old not in s:
+        print("MUTATION DID NOT APPLY:", name); bad += 1; continue
+    open(p, "w").write(s.replace(old, new, 1))
+    r = subprocess.run([sys.executable, os.path.join(dst, "tests", "test_estate_watch.py")],
+                       capture_output=True, text=True)
+    red = r.returncode != 0
+    print("%-45s suite %s" % (name, "RED (caught)" if red else "GREEN (NOT CAUGHT)"))
+    bad += 0 if red else 1
+    shutil.rmtree(d)
+print("uncaught or unapplied:", bad)
+sys.exit(1 if bad else 0)

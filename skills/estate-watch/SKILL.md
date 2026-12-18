@@ -44,7 +44,7 @@ A listed secret is never "missing". A key is "dead" only when its workflow's fai
 shows an authentication failure (401, 403, bad credentials) and names the key or the key is
 the workflow's only secret. Log text is scanned in memory and dropped; only the pattern name
 and run id are kept. A missing key whose workflow is disabled, idle for 30 days or green
-without it is marked "nobody" rather than sent to Phill. CLI probes (`gh auth status`,
+without it is marked "nobody" rather than sent to Phill. CLI probes (`gh api rate_limit`,
 `vercel whoami`, `op account list`, `codex login status`, `claude auth status`) keep only a
 derived state; the Supabase CLI is not probed because the supabase-write-gate hook refuses it.
 
@@ -85,7 +85,7 @@ Until one of those lands, read the three files directly.
   log `~/session-handoffs/queue/log/estate-watch.log`), keeping `.bak-estate-watch-<ts>`
   copies of replaced bytes, then reloads the agent. `--no-load` writes only.
 - `python3 tests/test_estate_watch.py` runs offline; every command is stubbed.
-  `python3 tests/positive_control.py` re-introduces 29 known defects one at a time and
+  `python3 tests/positive_control.py` re-introduces 31 known defects one at a time and
   fails unless the suite catches every one.
 
 Sources and their read dates are in [references/sources.md](references/sources.md).

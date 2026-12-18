@@ -78,6 +78,10 @@ M += [
      '        return [], "gh search prs: output was not JSON"', '        raise'),
     ("backup overwritten in the same second", "install/install_estate_watch.py",
      '        while os.path.exists(bak):', '        while False:'),
+    ("unreadable repos answer the budget question", "scripts/ew_decisions.py",
+     '            return None                    # an unread repository', '            return True                    # an unread repository'),
+    ("rate-limited gh reported as a dead login", "scripts/ew_keys.py",
+     'elif rc == 124 or (dead_rx and not re.search(dead_rx, text)):', 'elif rc == 124:'),
     ("lower bound for undatable failure dropped", "scripts/ew_red.py",
      'if f.get("red_since") is None and f.get("seen_at"):', 'if False:'),
 ]

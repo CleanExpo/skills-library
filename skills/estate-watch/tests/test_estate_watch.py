@@ -430,8 +430,7 @@ class KeyHealth(Base):
         self.assertEqual(ew.scan_logs("all good"), [])
 
     def test_cli_probe_keeps_state_only(self):
-        ewc.RUN = Fake([], {"gh auth status": (0, "Logged in to github.com account x (" +
-                                              FAKE_VALUE + ")", ""),
+        ewc.RUN = Fake([(r"rate\.limit$", (0, "5000\n" + FAKE_VALUE + ")", ""))], {
                            "vercel whoami": (1, "", "Error: not logged in"),
                            "codex login status": (0, "Logged in using ChatGPT", "")})
         rows = {r["key"]: r for r in ew.probe_clis()}
@@ -624,6 +623,27 @@ class Robustness(unittest.TestCase):
             baks = sorted(x for x in os.listdir(d) if ".bak-" in x)
             self.assertEqual(len(baks), 2)
             self.assertEqual(sorted(Path(d, b).read_bytes() for b in baks), [b"1", b"2"])
+
+
+class ObservedUnderRateLimit(unittest.TestCase):
+    def test_all_repos_unreadable_does_not_answer_the_budget_question(self):
+        red = {"repos": [{"repo": "CleanExpo/A", "error": "API rate limit exceeded", "failing": []}]}
+        self.assertIsNone(ew.resolved({"resolve": {"type": "no_budget_blocks"}}, red, {}))
+        red["repos"].append({"repo": "CleanExpo/B", "error": None,
+                             "failing": [{"kind": "budget", "name": "x"}]})
+        self.assertFalse(ew.resolved({"resolve": {"type": "no_budget_blocks"}}, red, {}))
+
+    def test_gh_failing_without_a_credential_error_is_unknown_not_dead(self):
+        def fake(cmd, timeout=60):
+            if cmd[0] == "gh":
+                return 1, "", "gh: API rate limit exceeded"
+            return 0, "ok", ""
+        ewc.RUN = fake
+        gh = [r for r in ew.probe_clis() if r["key"] == "gh CLI login"][0]
+        self.assertEqual(gh["state"], "unknown")
+        ewc.RUN = lambda cmd, timeout=60: (1, "", "gh: Bad credentials (HTTP 401)")
+        gh = [r for r in ew.probe_clis() if r["key"] == "gh CLI login"][0]
+        self.assertEqual(gh["state"], "dead")
 
 
 class Installer(unittest.TestCase):

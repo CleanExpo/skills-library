@@ -105,7 +105,11 @@ def resolved(item: Dict[str, Any], red: Dict[str, Any], kh: Dict[str, Any]) -> O
     if t == "no_budget_blocks":
         if not red.get("repos"):
             return None
-        return not any(f["kind"] == "budget" for x in red["repos"] for f in x["failing"])
+        if any(f["kind"] == "budget" for x in red["repos"] for f in x["failing"]):
+            return False
+        if any(x.get("error") for x in red["repos"]):
+            return None                    # an unread repository may still be budget-blocked
+        return True
     if t == "keys_ok":
         rows = [x for x in kh.get("rows", []) if x["where"].startswith(r["repo"].split("/")[1] + " ")]
         if not rows:

@@ -175,23 +175,24 @@ def probe_clis() -> List[Dict[str, str]]:
     """Login state of local CLIs. Only a derived state is kept; output is discarded."""
     rows = []
 
-    def row(key, cmd, ok_rx, how):
+    def row(key, cmd, ok_rx, how, dead_rx=None):
         rc, out, err = c.RUN(cmd, timeout=20)
         text = (out or "") + (err or "")
         if rc == 127:
             state = "missing"
         elif rc == 0 and re.search(ok_rx, text):
             state = "ok"
-        elif rc == 124:
-            state = "unknown"
+        elif rc == 124 or (dead_rx and not re.search(dead_rx, text)):
+            state = "unknown"              # failed for another reason, such as a rate limit
         else:
             state = "dead"
         rows.append({"key": key, "where": "this Mac", "state": state,
                      "evidence": "`%s` exit %s" % (how, rc),
                      "who": "Phill (re-login)" if state == "dead" else "-"})
 
-    row("gh CLI login", ["gh", "auth", "status", "--hostname", "github.com"],
-        r"Logged in to github\.com", "gh auth status")
+    # the rate_limit endpoint costs no quota, and only a rejected token returns 401 there
+    row("gh CLI login", ["gh", "api", "rate_limit", "--jq", ".rate.limit"],
+        r"^\d+", "gh api rate_limit", dead_rx=r"Bad credentials|HTTP 401")
     row("Vercel CLI login", ["vercel", "whoami"], r"\S", "vercel whoami")
     row("1Password CLI account", ["op", "account", "list"], r"\S", "op account list (no item reads)")
     row("Codex login (ChatGPT)", ["codex", "login", "status"], r"Logged in", "codex login status")

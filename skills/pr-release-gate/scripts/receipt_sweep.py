@@ -29,7 +29,8 @@ Kinds (read from the receipt status on the PR's exact head SHA):
 
 Commands:
   report                          read-only table (or --json)
-  queue --not-before ISO          write or refresh one job file; skipped when nothing changed
+  queue --not-before ISO|next-morning
+                                  write or refresh one job file; skipped when nothing changed
                                   since the last one written or run, or while it is claimed
   rerun --max N                   re-run the failed receipt run for up to N review-did-not-run
                                   PRs, in merge order; skips any whose latest run is not
@@ -46,7 +47,7 @@ import json
 import re
 import subprocess
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 CONTEXT = "nexus/release-receipt"
@@ -215,6 +216,15 @@ def job_text(rows: list[dict], not_before: str, dig: str) -> str:
     ])
 
 
+def next_morning(now: datetime | None = None) -> str:
+    """The next 06:05 local time, with its offset: after the 05:30 daily run, before the day starts."""
+    now = now or datetime.now().astimezone()
+    at = now.replace(hour=6, minute=5, second=0, microsecond=0)
+    if at <= now:
+        at += timedelta(days=1)
+    return at.isoformat()
+
+
 def claimed(queue: Path, name: str) -> bool:
     for c in (queue / "claims").glob("*.claim"):
         try:
@@ -293,7 +303,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--repo", action="append", help="owner/name; repeatable (default: the receipt repos)")
     ap.add_argument("--first", default="", help="comma-separated PR numbers whose stacks go first")
     ap.add_argument("--json", action="store_true")
-    ap.add_argument("--not-before", help="queue: ISO-8601 with offset")
+    ap.add_argument("--not-before", help="queue: ISO-8601 with offset, or next-morning (the next 06:05)")
     ap.add_argument("--queue-dir", default=str(QUEUE_DIR))
     ap.add_argument("--max", type=int, default=3)
     ap.add_argument("--dry-run", action="store_true")
@@ -311,7 +321,8 @@ def main(argv: list[str] | None = None) -> int:
     if a.command == "queue":
         if not a.not_before:
             ap.error("queue needs --not-before")
-        print(write_job(rows, Path(a.queue_dir), a.not_before))
+        not_before = next_morning() if a.not_before == "next-morning" else a.not_before
+        print(write_job(rows, Path(a.queue_dir), not_before))
         return 0
     if a.max < 1 or a.max > 10:
         ap.error("--max must be 1..10")

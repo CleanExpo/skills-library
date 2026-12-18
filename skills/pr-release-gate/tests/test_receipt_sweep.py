@@ -7,8 +7,12 @@ and skips anything unfinished.
 """
 import importlib.util
 import json
+import os
+import plistlib
+import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -219,6 +223,72 @@ class Collect(unittest.TestCase):
         with mock.patch.object(RS, "gh_json", side_effect=fake):
             with self.assertRaises(RuntimeError):
                 RS.collect(["CleanExpo/RestoreAssist"])
+
+
+class Schedule(unittest.TestCase):
+    """The guard is live only if something runs it (UNI-4097)."""
+
+    def setUp(self):
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        env = mock.patch.dict(os.environ, {"HOME": home.name, "USERPROFILE": home.name})
+        env.start()
+        self.addCleanup(env.stop)
+        self.home = Path(home.name)
+        s = importlib.util.spec_from_file_location("inst_t", ROOT / "install/install-receipt-autopublish.py")
+        self.inst = importlib.util.module_from_spec(s)
+        s.loader.exec_module(self.inst)
+        self.inst.LAUNCHER.parent.mkdir(parents=True)
+        self.inst.LAUNCHER.write_text("# launcher\n")
+
+    def install(self, *argv):
+        calls = []
+
+        def fake(*args):
+            calls.append(args)
+            return mock.Mock(returncode=0, stderr="")
+        with mock.patch.object(sys, "platform", "darwin"), mock.patch.object(self.inst, "launchctl", fake), \
+                mock.patch.object(sys, "argv", ["x", *argv]):
+            return self.inst.main(), calls
+
+    def plist(self, label):
+        return self.home / "Library/LaunchAgents" / f"{label}.plist"
+
+    @unittest.skipUnless(hasattr(os, "getuid"), "the launchd installer needs a POSIX uid")
+    def test_sweep_runs_daily_through_the_release_copy_and_leaves_autopublish_alone(self):
+        (self.home / "session-handoffs/queue").mkdir(parents=True)
+        self.assertEqual(self.install()[0], 0)
+        auto = self.plist("com.unitegroup.receipt-autopublish").read_bytes()
+        for _ in range(2):                  # the second run must recognise its own plist
+            rc, calls = self.install("--sweep")
+            self.assertEqual(rc, 0)
+            self.assertFalse([c for c in calls if "autopublish" in " ".join(c)], calls)
+        body = plistlib.loads(self.plist("com.unitegroup.receipt-sweep").read_bytes())
+        self.assertEqual(body["ProgramArguments"][2:], ["run", "skills/pr-release-gate/scripts/receipt_sweep.py",
+                                                        "queue", "--not-before", "next-morning"])
+        self.assertEqual(body["StartCalendarInterval"], {"Hour": 5, "Minute": 30})
+        self.assertFalse({"StartInterval", "RunAtLoad"} & set(body))
+        self.assertEqual(self.plist("com.unitegroup.receipt-autopublish").read_bytes(), auto)
+        self.assertEqual(self.install("--sweep", "--uninstall")[0], 0)
+        self.assertFalse(self.plist("com.unitegroup.receipt-sweep").exists())
+        self.assertEqual(self.plist("com.unitegroup.receipt-autopublish").read_bytes(), auto)
+
+    @unittest.skipUnless(hasattr(os, "getuid"), "the launchd installer needs a POSIX uid")
+    def test_sweep_is_not_installed_on_a_mac_without_the_queue(self):
+        rc, calls = self.install("--sweep")
+        self.assertEqual((rc, calls), (0, []))
+        self.assertFalse(self.plist("com.unitegroup.receipt-sweep").exists())
+
+    def test_next_morning_is_the_next_0605_with_an_offset(self):
+        tz = timezone(timedelta(hours=10))
+        for now, want in ((datetime(2026, 12, 19, 5, 30, tzinfo=tz), "2026-12-19T06:05:00+10:00"),
+                          (datetime(2026, 12, 19, 6, 5, tzinfo=tz), "2026-12-20T06:05:00+10:00"),
+                          (datetime(2026, 12, 31, 23, 0, tzinfo=tz), "2027-01-01T06:05:00+10:00")):
+            self.assertEqual(RS.next_morning(now), want)
+
+    def test_bootstrap_installs_the_sweep(self):
+        text = (ROOT.parent.parent / "bootstrap.sh").read_text(encoding="utf-8")
+        self.assertIn('install-receipt-autopublish.py" --sweep', text)
 
 
 if __name__ == "__main__":

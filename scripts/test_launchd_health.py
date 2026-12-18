@@ -1,3 +1,5 @@
+import contextlib
+import io
 import os
 import plistlib
 import sys
@@ -73,6 +75,52 @@ class T(unittest.TestCase):
         code, res = lh.check(self.d.name, lh.DEFAULT_PREFIXES, HDR + "-\t78\tcom.unite.a\n", NO_OVERRIDES)
         self.assertEqual(code, 0)
         self.assertEqual(res["warnings"][0]["last_exit_status"], 78)
+
+    def test_unreadable_rows_exit_2_never_clean(self):
+        self.plist("com.unite.off", Disabled=True)      # skipped, so nothing else would turn the run red
+        for rows in ("garbage\n", "123\t0\n"):
+            self.assertEqual(self.run_main(fake(HDR + rows)), 2, rows)
+        for text in ("disabled services = garbage", 'disabled services = {\n\t"com.unite.a" => maybe\n}\n',
+                     "disabled services = {\n"):
+            self.assertEqual(self.run_main(fake(HDR, text)), 2, text)
+
+    def test_unreadable_plist_is_reported_whatever_its_file_name(self):
+        with open(os.path.join(self.d.name, "estate-watch.plist"), "wb") as f:
+            f.write(b"<not a plist")
+        self.assertEqual(self.run_main(fake(HDR)), 1)
+
+    def test_another_vendors_plist_without_a_label_is_ignored_but_ours_is_reported(self):
+        # com.google.keystone.agent.plist is an empty dictionary on this Mini
+        def empty(name):
+            with open(os.path.join(self.d.name, name), "wb") as f:
+                plistlib.dump({}, f)
+        empty("com.google.keystone.agent.plist")
+        self.assertEqual(self.run_main(fake(HDR)), 0)
+        empty("com.unite.a.plist")
+        self.assertEqual(self.run_main(fake(HDR)), 1)
+
+    def test_integer_disabled_is_disabled(self):
+        self.plist("com.unite.off", Disabled=1)
+        self.assertEqual(self.run_main(fake(HDR)), 0)
+
+    def test_one_label_in_two_plists_counts_once(self):
+        for name in ("a.plist", "b.plist"):
+            with open(os.path.join(self.d.name, name), "wb") as f:
+                plistlib.dump({"Label": "com.unite.x"}, f)
+        _, res = lh.check(self.d.name, lh.DEFAULT_PREFIXES, HDR, NO_OVERRIDES)
+        self.assertEqual(res["not_loaded"], ["com.unite.x"])
+
+    def test_empty_prefix_is_refused(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as e:
+            lh.main(["--dir", self.d.name, "--prefix", " "], runner=fake(HDR))
+        self.assertEqual(e.exception.code, 2)
+
+    def test_missing_plist_folder_is_unknown_and_named(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = lh.main(["--dir", self.d.name + "/none"], runner=fake(HDR))
+        self.assertEqual(code, 2)
+        self.assertIn("/none", out.getvalue())
 
 
 if __name__ == "__main__":

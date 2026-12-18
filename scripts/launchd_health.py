@@ -2,9 +2,9 @@
 """Detect launchd jobs that are installed (plist present) but not loaded.
 
 Exit 0: every expected job is loaded. Exit 1: at least one job is installed but
-not loaded, or a matching plist is unreadable. Exit 2: launchctl itself could
+not loaded, or a plist is unreadable. Exit 2: launchctl or the plist folder could
 not be read (fail closed; never report clean on a read failure).
-Loaded jobs whose last exit status is non-zero are warnings only.
+Installed, loaded jobs whose last exit status is non-zero are warnings only.
 """
 import argparse
 import json
@@ -40,8 +40,10 @@ def parse_list(text):
     out = {}
     for ln in lines[1:]:
         parts = ln.split(None, 2)
-        if len(parts) != 3:
+        if not parts:
             continue
+        if len(parts) != 3:
+            raise LaunchctlError(f"not a launchd row in `launchctl list`: {ln!r}")
         status = int(parts[1]) if re.fullmatch(r"-?\d+", parts[1]) else None
         out[parts[2].strip()] = status
     return out
@@ -49,15 +51,21 @@ def parse_list(text):
 
 def parse_disabled(text):
     """Return {label: True(disabled)/False(enabled)} from print-disabled output."""
-    if "disabled services" not in text:
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if len(lines) < 2 or lines[0] != "disabled services = {" or lines[-1] != "}":
         raise LaunchctlError("unrecognised `launchctl print-disabled` output")
-    return {m.group(1): m.group(2) == "disabled"
-            for m in re.finditer(r'"([^"]+)"\s*=>\s*(enabled|disabled)', text)}
+    out = {}
+    for ln in lines[1:-1]:
+        m = re.fullmatch(r'"([^"]+)"\s*=>\s*(enabled|disabled)', ln)
+        if not m:
+            raise LaunchctlError(f"unrecognised `launchctl print-disabled` entry: {ln!r}")
+        out[m.group(1)] = m.group(2) == "disabled"
+    return out
 
 
 def scan_plists(plist_dir, prefixes):
     """Return (jobs, malformed). jobs: [{label, path, plist_disabled}]."""
-    jobs, malformed = [], []
+    jobs, malformed, seen = [], [], set()
     for name in sorted(os.listdir(plist_dir)):
         if not name.endswith(".plist"):
             continue
@@ -65,15 +73,17 @@ def scan_plists(plist_dir, prefixes):
         try:
             with open(path, "rb") as f:
                 data = plistlib.load(f)
+            if "Label" not in data and not any(name.startswith(p) for p in prefixes):
+                continue            # readable, not ours: some vendors leave an empty plist behind
             label = data["Label"]
             if not isinstance(label, str):
                 raise ValueError("Label is not a string")
-        except Exception as e:  # malformed: report, never crash
-            if any(name.startswith(p) for p in prefixes):
-                malformed.append({"path": path, "error": f"{type(e).__name__}: {e}"})
+        except Exception as e:  # unreadable: its label is unknown, so any file name counts
+            malformed.append({"path": path, "error": f"{type(e).__name__}: {e}"})
             continue
-        if any(label.startswith(p) for p in prefixes):
-            jobs.append({"label": label, "path": path, "plist_disabled": data.get("Disabled") is True})
+        if label not in seen and any(label.startswith(p) for p in prefixes):
+            seen.add(label)
+            jobs.append({"label": label, "path": path, "plist_disabled": bool(data.get("Disabled"))})
     return jobs, malformed
 
 
@@ -98,10 +108,16 @@ def check(plist_dir, prefixes, list_text, disabled_text):
                   "malformed": malformed, "warnings": warnings}
 
 
+def label_prefix(value):
+    if not value.strip():
+        raise argparse.ArgumentTypeError("a label prefix cannot be empty (it would match every job)")
+    return value
+
+
 def main(argv=None, runner=run_launchctl):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--dir", default=DEFAULT_DIR)
-    ap.add_argument("--prefix", action="append", help="label prefix (repeatable); default set if omitted")
+    ap.add_argument("--prefix", action="append", type=label_prefix, help="label prefix (repeatable); default set if omitted")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     prefixes = a.prefix or DEFAULT_PREFIXES

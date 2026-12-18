@@ -52,7 +52,14 @@ derived state; the Supabase CLI is not probed because the supabase-write-gate ho
 (`pr_closed`, `check_green`, `no_budget_blocks`, `keys_ok`, `expires`) and drops off by itself
 when the evidence shows it answered. Green, mergeable, non-draft CleanExpo PRs and
 Phill-owned dead keys are added. Queue `STATUS.md` and handoff "Waiting on Phill" lines that
-no seed already covers are listed below the card as notes.
+no seed already covers are counted below the card with the file to open; their words are not copied.
+
+**What a report may contain.** Names GitHub already shows to anyone who can read the repository
+(repository, branch, check, workflow and secret names, PR titles), our own seed file, dates,
+counts, and a fixed list of failure reasons. Command errors, log lines, and handoff or queue
+text are never copied, so a secret of any shape in them cannot reach a report. Named limit: a
+secret that someone typed into a PR title or check name is already public to that audience;
+`redact()` masks the known shapes there, and cannot promise more.
 
 ## Linear tickets
 

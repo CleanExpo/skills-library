@@ -36,6 +36,10 @@ M = [
      '    return EMAIL.sub("[email]", SECRET.sub("[redacted]", s))', '    return s'),
 ]
 M += [
+    ("a command's own error words copied", "scripts/ew_common.py",
+     'return ", ".join(found) or "reason not shown"', 'return text'),
+    ("handoff words copied into the card", "scripts/ew_decisions.py",
+     'count[where] = count.get(where, 0) + 1', 'count[where + _] = 1'),
     ("commit walk is linear, not galloping", "scripts/ew_red.py",
      "step = 1 if step == 0 else step * 2", "step += 1"),
     ("empty repository reported as UNAVAILABLE", "scripts/ew_red.py",

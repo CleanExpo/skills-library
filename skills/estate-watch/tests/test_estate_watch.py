@@ -554,10 +554,11 @@ class Decisions(Base):
             Path(d, "handoff-20261218-1758-go2.md").write_text(
                 "# H\n## Waiting on Phill\n1. Actions budget.\n2. Merge #16.\n\n## 1% candidates\n- x\n")
             ewc.NOW = lambda: dt.datetime.now(dt.timezone.utc)
-            self.assertEqual(ew.handoff_waiting(d), ["Actions budget.", "Merge #16."])
+            self.assertEqual(ew.handoff_waiting(d), [("handoff-20261218-1758-go2.md", "Actions budget."),
+                                                     ("handoff-20261218-1758-go2.md", "Merge #16.")])
             q = Path(d, "STATUS.md")
-            q.write_text("a | waiting on Phill: nothing | log\nb | waiting on Phill: merge #3 | log\n")
-            self.assertEqual(ew.queue_waiting(str(q)), ["merge #3"])
+            q.write_text("a | waiting on Phill: nothing | log\nc | waiting on Phill: nothing (resumes Tue) | log\nb | waiting on Phill: merge #3 | log\n")
+            self.assertEqual(ew.queue_waiting(str(q)), [("queue/STATUS.md", "merge #3")])
 
 
 class Redact(unittest.TestCase):
@@ -596,6 +597,66 @@ class WriteBoundary(unittest.TestCase):
 
     def test_installer_output_is_redacted(self):
         self.assertNotIn(FAKE_VALUE, inst.quiet("launchctl: " + FAKE_VALUE))
+
+
+class NoFreeText(unittest.TestCase):
+    """Grok review 19/12: a pattern list only knows the secrets it knows. So text written by someone
+    else (command errors, handoff and queue lines) is never copied; a secret of any shape stays out."""
+    SHAPES = ('API_KEY="hunter2secret"', "password is correct-horse-battery", "AKIA" + "Q" * 16,
+              "sk_live_" + "A" * 24, "sbp_" + "B" * 20, "plainword7secret", FAKE_VALUE)
+
+    def assert_clean(self, text):
+        for s in self.SHAPES:
+            self.assertNotIn(s, text)
+            self.assertNotIn(s.split('"')[1] if '"' in s else s, text)
+
+    def test_command_errors_reach_reports_only_as_known_reasons(self):
+        ewc.RUN = lambda cmd, timeout=60: (1, "", "gh: HTTP 502 " + " ".join(self.SHAPES))
+        with tempfile.TemporaryDirectory() as d:
+            saved = (ew.STATE_DIR, ew.OUT_DIR)
+            try:
+                ew.STATE_DIR = ew.OUT_DIR = d
+                ew.cmd_red_mains(), ew.cmd_key_health({}), ew.cmd_decisions({}, {})
+            finally:
+                ew.STATE_DIR, ew.OUT_DIR = saved
+            for f in os.listdir(d):
+                self.assert_clean(Path(d, f).read_text())
+            self.assertIn("HTTP 502", Path(d, "RED-MAINS.md").read_text())
+        self.assert_clean(inst.quiet(" ".join(self.SHAPES)))
+
+    def test_handoff_and_queue_notes_are_pointers_never_the_words(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "handoff-20261218-1758-go2.md").write_text(
+                "# H\n## Waiting on Phill\n" + "".join("- set %s\n" % s for s in self.SHAPES))
+            os.mkdir(os.path.join(d, "queue"))
+            q = os.path.join(d, "queue", "STATUS.md")
+            Path(q).write_text("a | waiting on Phill: use %s | log\n" % self.SHAPES[0])
+            ewc.NOW = lambda: dt.datetime.now(dt.timezone.utc)
+            saved = (ew.STATE_DIR, ew.OUT_DIR, ew.pr_waiting, ew.queue_waiting, ew.handoff_waiting)
+            try:
+                ew.STATE_DIR = ew.OUT_DIR = d
+                ew.pr_waiting = lambda: ([], None)
+                ew.queue_waiting, ew.handoff_waiting = (lambda f=ew.queue_waiting: f(q)), (lambda f=ew.handoff_waiting: f(d))
+                ew.cmd_decisions({"repos": [{"repo": "x", "error": None, "failing": []}]}, {})
+            finally:
+                (ew.STATE_DIR, ew.OUT_DIR, ew.pr_waiting, ew.queue_waiting, ew.handoff_waiting) = saved
+            text = Path(d, "DECISIONS.md").read_text()
+            self.assert_clean(text)
+            self.assertIn("handoff-20261218-1758-go2.md: %d" % len(self.SHAPES), text)
+            self.assertIn("queue/STATUS.md: 1", text)
+
+    def test_every_known_reason_is_kept(self):
+        for err, want in (("gh: Branch not found (HTTP 404)", "HTTP 404, Branch not found"),
+                          ("timed out after 60s", "timed out"), ("command not found: gh", "command not found"),
+                          ("API rate limit exceeded for user ID 1", "rate limit"), ("odd", "reason not shown")):
+            self.assertEqual(ew.why(err), want)
+
+    def test_redact_second_layer_knows_the_shapes_the_review_planted(self):
+        for s in (self.SHAPES[0], "API_KEY='hunter2secret'", *self.SHAPES[2:5]):
+            got = ew.redact("a %s b" % s)
+            self.assertNotIn(s, got)
+            self.assertNotIn("hunter2", got)
+        self.assertEqual(json.loads(ew.redact(json.dumps({"k": self.SHAPES[0], "z": 1})))["z"], 1)
 
 
 class Robustness(unittest.TestCase):

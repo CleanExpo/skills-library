@@ -78,10 +78,10 @@ PLIST = """<?xml version="1.0" encoding="UTF-8"?>
 
 
 def quiet(text: str) -> str:
-    """launchctl output, redacted by the skill's one redactor and cut to one short line."""
+    """Why launchctl failed, as a known reason; its own words are never printed (ew_common.why)."""
     sys.path.insert(0, SRC_DIR)
-    from ew_common import cell
-    return cell(text, 160)
+    from ew_common import why
+    return why(text)
 
 
 def put(path: str, data: bytes, stamp: str) -> str:

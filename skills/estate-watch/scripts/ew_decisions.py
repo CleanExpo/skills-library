@@ -17,7 +17,7 @@ def pr_waiting(owner: str = OWNER) -> Tuple[List[Dict[str, Any]], Optional[str]]
     rc, out, err = c.RUN(["gh", "search", "prs", "--owner", owner, "--state", "open",
                         "--draft=false", "--json", "number,repository,title,url", "--limit", "100"])
     if rc != 0:
-        return [], "gh search prs: exit %s: %s" % (rc, cell(err, 120))
+        return [], "gh search prs: exit %s: %s" % (rc, why(err))
     found, unread = [], []
     try:
         listed = json.loads(out or "[]")
@@ -49,23 +49,25 @@ def pr_waiting(owner: str = OWNER) -> Tuple[List[Dict[str, Any]], Optional[str]]
     return found, None
 
 
-def queue_waiting(path: str = QUEUE_STATUS) -> List[str]:
+def queue_waiting(path: str = QUEUE_STATUS) -> List[Tuple[str, str]]:
+    """(where, words). The words are only matched against seeded items, never written to a report."""
     try:
         with open(path, errors="replace") as fh:
             lines = fh.read().splitlines()
     except FileNotFoundError:
         return []
     except OSError as e:
-        return ["UNAVAILABLE: queue status unreadable (%s)" % e.__class__.__name__]
+        return [("queue/STATUS.md (unreadable: %s)" % e.__class__.__name__, "")]
     out = []
     for ln in lines[-30:]:
         m = re.search(r"waiting on Phill:\s*([^|]+)", ln, re.I)
-        if m and m.group(1).strip().lower() not in ("nothing", "nothing stated", "none", ""):
-            out.append(m.group(1).strip())
+        if m and not re.match(r"(?:nothing|none)\b|$", m.group(1).strip(), re.I):
+            out.append(("queue/STATUS.md", m.group(1).strip()))
     return out
 
 
-def handoff_waiting(folder: str = OUT_DIR, days: int = 3) -> List[str]:
+def handoff_waiting(folder: str = OUT_DIR, days: int = 3) -> List[Tuple[str, str]]:
+    """(file name, words) per line; see queue_waiting."""
     out = []
     cutoff = c.NOW().timestamp() - days * 86400
     try:
@@ -80,7 +82,7 @@ def handoff_waiting(folder: str = OUT_DIR, days: int = 3) -> List[str]:
             text = fh.read()
         m = re.search(r"^#+\s*Waiting on Phill\s*$(.*?)(?=^#+\s|\Z)", text, re.M | re.S | re.I)
         if m:
-            out += [re.sub(r"^\s*(?:\d+\.|-)\s*", "", x).strip() for x in m.group(1).splitlines()
+            out += [(n, re.sub(r"^\s*(?:\d+\.|-)\s*", "", x).strip()) for x in m.group(1).splitlines()
                     if re.match(r"^\s*(?:\d+\.|-)\s+\S", x)]
     return out
 
@@ -179,8 +181,11 @@ def render_decisions(items, dropped, notes, sources_unavailable) -> str:
     if dropped:
         out += ["Not on the card: %s." % "; ".join(dropped), ""]
     if notes:
-        out += ["## Also noted in queue status and handoffs (not decisions)", ""]
-        out += ["- %s" % cell(x, 160) for x in notes[:5]] + [""]
+        out += ["## Also waiting on you in queue status and handoffs (open the file to read it)", ""]
+        count = {}
+        for where, _ in notes:
+            count[where] = count.get(where, 0) + 1
+        out += ["- ~/session-handoffs/%s: %d" % (cell(w, 80), n) for w, n in list(count.items())[:5]] + [""]
     if sources_unavailable:
         out += ["UNAVAILABLE sources: %s" % "; ".join(cell(x, 120) for x in sources_unavailable), ""]
     return "\n".join(out) + "\n"

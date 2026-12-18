@@ -9,8 +9,8 @@
 Read-only: every GitHub call is a GET through `gh api` or `gh run view --log-failed`.
 Secret hygiene: secret VALUES are never requested (the secrets endpoint returns names only),
 workflow log text is scanned in memory and only the NAME of a matched pattern and the run id
-are kept, CLI probes keep only a derived state (ok / dead / unknown), and every piece of
-third-party text that reaches a report passes through redact().
+are kept, CLI probes keep only a derived state (ok / dead / unknown), names copied from GitHub
+pass through redact(), and other people's free text is never copied (see ew_common.py).
 
 A source that cannot be read is reported as UNAVAILABLE with its reason, never as an empty
 success. Every external command goes through RUN so the tests can stub it.
@@ -116,7 +116,7 @@ def cmd_decisions(red=None, kh=None) -> None:
     if not red.get("repos"):
         unavailable.append("red-mains data missing or unreadable")
     items, dropped = build_decisions(seed, red, kh, prs)
-    notes = [n for n in queue_waiting() + handoff_waiting() if not covered_note(n, seed)]
+    notes = [n for n in queue_waiting() + handoff_waiting() if not covered_note(n[1], seed)]
     write(os.path.join(OUT_DIR, "DECISIONS.md"), render_decisions(items, dropped, notes, unavailable))
 
 

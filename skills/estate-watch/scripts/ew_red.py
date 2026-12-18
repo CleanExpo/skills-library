@@ -130,7 +130,7 @@ def scan_repo(repo: Dict[str, Any]) -> Dict[str, Any]:
         res["error"] = str(e)
         return res
     except (KeyError, TypeError) as e:
-        res["error"] = "unexpected reply shape: %s" % e
+        res["error"] = "unexpected reply shape: %s" % e.__class__.__name__
         return res
     by_suite = {r.get("check_suite_id"): r for r in runs}
     latest: Dict[Any, Dict[str, Any]] = {}

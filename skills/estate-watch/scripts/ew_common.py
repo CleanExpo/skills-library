@@ -11,8 +11,11 @@ estate-watch: three read-only estate reports for Phill and Mission Control.
 Read-only: every GitHub call is a GET through `gh api` or `gh run view --log-failed`.
 Secret hygiene: secret VALUES are never requested (the secrets endpoint returns names only),
 workflow log text is scanned in memory and only the NAME of a matched pattern and the run id
-are kept, CLI probes keep only a derived state (ok / dead / unknown), and every piece of
-third-party text that reaches a report passes through redact().
+are kept, and CLI probes keep only a derived state (ok / dead / unknown). Free text written by
+others is never copied: a command's error becomes a known reason (why()), and a handoff or queue
+line becomes a count and a file name. What is copied is names GitHub already shows to anyone who
+can read the repository (repository, branch, check, workflow and secret names, PR titles) and our
+own seed file; redact() runs over those as a second layer, not as the control.
 
 A source that cannot be read is reported as UNAVAILABLE with its reason, never as an empty
 success. Every external command goes through RUN so the tests can stub it.
@@ -70,7 +73,9 @@ SECRET_REF = re.compile(r"(?<![\w.])secrets\.([A-Za-z_][A-Za-z0-9_]*)")  # not s
 SECRET = re.compile(
     r"(gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|sk-[A-Za-z0-9_-]{10,}"
     r"|xox[abpr]-[A-Za-z0-9-]{10,}|Bearer\s+\S+|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
-    r"|\b[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY|_KEY)[A-Z0-9_]*=[^\s\"',&]+)")
+    r"|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{10,}|\bsbp_[A-Za-z0-9]{10,}"
+    r"|\b[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY|_KEY)[A-Z0-9_]*="
+    r"(?:\\?\"[^\"\\]*\\?\"|'[^']*'|[^\s\"',&]+))")
 # credentials carried in a URL: user:password@host, and query values such as ?token=...
 URL_CRED = re.compile(r"(?i)(://)[^/\s:@\"']+:[^/\s@\"']+@"
                       r"|([?&](?:access_token|token|key|api_key|sig|signature|password|secret|code)=)"
@@ -82,6 +87,22 @@ def redact(s: Any) -> str:
     s = URL_CRED.sub(lambda m: (m.group(1) + "[redacted]@") if m.group(1)
                      else m.group(2) + "[redacted]", str(s or ""))
     return EMAIL.sub("[email]", SECRET.sub("[redacted]", s))
+
+
+# A command's error text can hold anything, so it is never copied: only these reasons are named.
+REASONS = [(re.compile(rx, re.I), name) for rx, name in (
+    (r"Branch not found", "Branch not found"), (r"rate limit", "rate limit"),
+    (r"timed out", "timed out"), (r"command not found", "command not found"),
+    (r"Bad credentials|not logged in|gh auth login", "not logged in"),
+    (r"could not resolve|connection (?:refused|reset)|network is unreachable", "network"))]
+
+
+def why(err: Any) -> str:
+    """Why a command failed, built only from known phrases and an HTTP status. Never its own words."""
+    text = str(err or "")
+    http = re.search(r"\bHTTP (\d{3})\b", text)
+    found = (["HTTP " + http.group(1)] if http else []) + [name for rx, name in REASONS if rx.search(text)]
+    return ", ".join(found) or "reason not shown"
 
 
 def cell(s: Any, n: int = 120) -> str:
@@ -112,7 +133,7 @@ class Unavailable(Exception):
 def api(path: str) -> Any:
     rc, out, err = RUN(["gh", "api", "-H", "Accept: application/vnd.github+json", path])
     if rc != 0:
-        raise Unavailable("gh api %s: exit %s: %s" % (path.split("?")[0], rc, cell(err, 160)))
+        raise Unavailable("gh api %s: exit %s: %s" % (path.split("?")[0], rc, why(err)))
     try:
         return json.loads(out or "null")
     except ValueError:

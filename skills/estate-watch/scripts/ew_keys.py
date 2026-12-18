@@ -198,7 +198,8 @@ def probe_clis() -> List[Dict[str, str]]:
     row("Codex login (ChatGPT)", ["codex", "login", "status"], r"Logged in", "codex login status")
     row("Claude Code login", [os.path.join(HOME, ".local", "bin", "claude"), "auth", "status"],
         r'"loggedIn":\s*true', "claude auth status")
-    rows.append({"key": "Supabase CLI login", "where": "this Mac", "state": "unknown",
+    label = "Supabase CLI login"
+    rows.append({"key": label, "where": "this Mac", "state": "unknown",
                  "evidence": "not probed: the supabase-write-gate hook refuses the supabase CLI "
                              "in agent shells; a read-only probe is not yet on its allow-list",
                  "who": "estate-watch"})

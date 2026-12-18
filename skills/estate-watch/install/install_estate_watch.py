@@ -30,6 +30,10 @@ from xml.sax.saxutils import escape
 
 LABEL = "com.unite.estate-watch"
 SRC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts")
+sys.path.insert(0, os.path.join(SRC_DIR, "..", "..", "..", "hooks", "lib"))
+from hook_entry import home  # noqa: E402  the one home rule (UNI-3643)
+
+HOME = str(home())
 MODULES = ("estate_watch.py", "ew_common.py", "ew_red.py", "ew_keys.py", "ew_decisions.py")
 
 PLIST = """<?xml version="1.0" encoding="UTF-8"?>
@@ -109,7 +113,7 @@ def plist_text(home: str) -> str:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--home", default=os.path.expanduser("~"))
+    ap.add_argument("--home", default=HOME)
     ap.add_argument("--no-load", action="store_true")
     a = ap.parse_args(argv)
     stamp = time.strftime("%Y%m%d-%H%M%S")

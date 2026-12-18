@@ -73,7 +73,7 @@ M += [
     ("fixed temp name", "scripts/estate_watch.py",
      'prefix=os.path.basename(path) + ".", suffix=".tmp")', 'prefix="", suffix="") and None or (os.open(path + ".tmp", os.O_CREAT | os.O_WRONLY), path + ".tmp")'),
     ("installer prints raw stderr", "install/install_estate_watch.py",
-     '    return cell(text, 160)', '    return text'),
+     '    return why(text)', '    return text'),
     ("fractional seconds crash", "scripts/ew_common.py",
      '    s = re.sub(r"\\.\\d+(?=Z|[+-]\\d\\d:?\\d\\d$)", "", s)', '    s = s'),
     ("workflow comments read as references", "scripts/ew_keys.py",

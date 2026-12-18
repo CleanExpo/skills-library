@@ -55,7 +55,7 @@ cat <<EOF
   </array>
   <key>RunAtLoad</key><true/>
   <key>StartInterval</key><integer>600</integer>
-  <key>ProcessType</key><string>Background</string>
+  <key>ProcessType</key><string>Standard</string>
   <key>StandardOutPath</key><string>$Q/log/launchd.out.log</string>
   <key>StandardErrorPath</key><string>$Q/log/launchd.err.log</string>
 </dict>

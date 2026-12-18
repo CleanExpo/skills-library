@@ -75,6 +75,12 @@ REPO: CleanExpo/skills-library, CleanExpo/Pi-Dev-Ops   optional
   The runner refuses to start without a timeout binary.
 - **Status.** One line per job. A missing STATUS line, a non-zero exit, `is_error: true` or the
   time limit is red.
+- **Unfinished turns.** `claude -p` ends when the model ends its turn, even if the turn ended only
+  to wait for a background command, whose result is then never read. On 19 Dec 2026 two jobs were
+  lost that way after two hours each. So a clean exit with no STATUS line reopens the same session
+  (`--resume`, same folder) and asks it to collect the result, at most 3 times
+  (`QUEUE_MAX_RESUMES`) and always inside the job's one 3-hour limit. Earlier turns are kept as
+  `log/<job>.turnN.json`. A run that gave a STATUS line, failed or timed out is never reopened.
 - **Locks.** The supervisor holds a kernel lock (`zsystem flock`, fcntl) on
   `queue/.supervisor.flock`. The kernel releases it when the process dies, so there is no stale
   lock to clear and no race between two runners clearing one. The installer takes the same lock
@@ -93,7 +99,8 @@ These are the same as the original: draft PRs only, never merge, never ready, ne
 never delete a branch, no production, no spending, no DNS or billing changes. Keys come only from
 1Password CLI or the Keychain at run time and are never written down. One rule is added: before
 working on a repo, check its open PRs from the last 24 hours and newer files in
-`~/session-handoffs/`, and skip any step another session already did.
+`~/session-handoffs/`, and skip any step another session already did. A second was added on 19 Dec
+2026: never end a turn while a background command is still running; wait for it in the foreground.
 
 ## Sources (read 18 Dec 2026)
 
@@ -116,7 +123,8 @@ working on a repo, check its open PRs from the last 24 hours and newer files in
 
 ## Known limits
 
-- The plist keeps `ProcessType Background`, which throttles CPU and I/O. It is unchanged so that
-  installing never reloads launchd under a running job. Changing it to `Standard` is a separate
-  change, to be made while the queue is idle.
+- The plist uses `ProcessType Standard`. `Background` throttles CPU and I/O, and every job inherits
+  it: measured 19 Dec 2026 on the busy Mini, 60 program starts took 0.19 to 0.34 s as Standard and
+  20 to 75 s as Background. Never set it back. launchd reads the new value only on a reload, which
+  the installer defers while a job runs, so re-run the installer when the queue is idle.
 - Claims are per host. Another machine sees them only through the board card.

@@ -40,7 +40,21 @@ prompt = args[args.index("-p") + 1] if "-p" in args else ""
 home = os.environ["HOME"]
 m = re.search(r"JOBID=(\S+)", prompt)
 jid = m.group(1) if m else "unknown"
+if "--resume" in args:                       # the runner reopened a session: log it, then finish or not
+    sid = args[args.index("--resume") + 1]
+    with open(os.path.join(home, "resume-calls.log"), "a") as f:
+        f.write(json.dumps({"sid": sid, "cwd": os.getcwd(), "prompt": prompt, "args": args}) + "\n")
+    if "slow" in sid:
+        time.sleep(30)
+    if "forget" in sid:
+        result = "still waiting for the review"
+    else:
+        result = "collected\nSTATUS: green | PRs: https://github.com/o/r/pull/8 | waiting on Phill: nothing"
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": result, "session_id": sid}))
+    sys.exit(0)
 calls = os.path.join(home, "stub-calls.log")
+with open(os.path.join(home, "nice-%s.txt" % jid), "w") as f:
+    f.write(str(os.nice(0)))
 with open(os.path.join(home, "prompt-%s.txt" % jid), "w") as f:
     f.write(prompt)
 with open(calls, "a") as f:
@@ -61,7 +75,12 @@ elif "REDSTATUS" in prompt:
     result = "STATUS: red | PRs: none | waiting on Phill: a decision"
 else:
     result = "ok\nSTATUS: green | PRs: https://github.com/o/r/pull/7 | waiting on Phill: nothing"
-print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": result}))
+out = {"type": "result", "subtype": "success", "is_error": "ISERROR" in prompt, "result": result}
+m = re.search(r"SESSION=(\S+)", prompt)
+if m:
+    out["session_id"] = m.group(1)
+print(json.dumps(out))
+sys.exit(3 if "EXIT3" in prompt else 0)
 '''
 
 STUB_GH = r'''#!/usr/bin/env python3
@@ -235,6 +254,79 @@ class QueueRunnerTests(unittest.TestCase):
         self.sb.job("01-a.md", "JOBID=a NOSTATUS")
         self.sb.run()
         self.assertIn("red (no status line)", self.sb.status_lines()[0])
+
+    # ---- a run that ended its turn while a background command was still going ---------------
+    def resumes(self) -> list[dict]:
+        p = self.sb.home / "resume-calls.log"
+        return [json.loads(l) for l in p.read_text().splitlines()] if p.exists() else []
+
+    def test_a_run_that_ends_without_its_status_line_is_reopened_and_finishes(self):
+        # 19/12/2026: jobs 15 and 14-tradehall started a review in the background, ended the turn
+        # to wait for it, and `claude -p` exited; nobody read the review
+        self.sb.job("01-a.md", "JOBID=a NOSTATUS SESSION=sess-ok")
+        self.sb.run()
+        calls = self.resumes()
+        self.assertEqual([c["sid"] for c in calls], ["sess-ok"])
+        self.assertEqual(os.path.realpath(calls[0]["cwd"]),
+                         os.path.realpath(self.sb.home / "session-handoffs" / "work"))
+        self.assertIn("STATUS:", calls[0]["prompt"])
+        self.assertIn("--permission-mode", calls[0]["args"])
+        self.assertIn("Never merge", calls[0]["prompt"])
+        lines = self.sb.status_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("| 01-a | green |", lines[0])
+        self.assertIn("/pull/8", lines[0])
+        first = list((self.sb.q / "log").glob("*-01-a.turn1.json"))
+        self.assertEqual(len(first), 1, "the first turn's output is kept")
+        self.assertIn("forgot the line", first[0].read_text())
+
+    def test_reopening_is_capped_and_then_red(self):
+        self.sb.job("01-a.md", "JOBID=a NOSTATUS SESSION=sess-forget")
+        self.sb.run()
+        self.assertEqual(len(self.resumes()), 3)
+        lines = self.sb.status_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("red (no status line)", lines[0])
+
+    def test_a_finished_or_failed_run_is_never_reopened(self):
+        self.sb.job("01-a.md", "JOBID=a SESSION=s1")
+        self.sb.job("02-b.md", "JOBID=b REDSTATUS SESSION=s2")
+        self.sb.job("03-c.md", "JOBID=c NOSTATUS ISERROR SESSION=s3")
+        self.sb.job("04-d.md", "JOBID=d NOSTATUS EXIT3 SESSION=s4")
+        self.sb.run()
+        self.assertEqual(self.resumes(), [])
+        self.assertEqual(len(self.sb.status_lines()), 4)
+
+    def test_reopened_turns_share_the_jobs_one_time_limit(self):
+        # the limit each turn was given is read from the timeout call itself, not from the clock
+        log = self.sb.home / "limits.log"
+        real = shutil.which("gtimeout") or shutil.which("timeout") or str(self.sb.bin / "gtimeout")
+        recorder = self.sb.bin / "timeout-recorder"
+        _write_exec(recorder, f'#!/bin/sh\necho "$2" >> "{log}"\nexec "{real}" "$@"\n')
+        self.sb.job("01-a.md", "JOBID=a NOSTATUS SLEEP=3 SESSION=sess-forget")
+        self.sb.run(QUEUE_TIMEOUT_BIN=str(recorder), QUEUE_JOB_LIMIT_SECONDS="500", QUEUE_MAX_RESUMES="1")
+        limits = [int(l) for l in log.read_text().split() if l.isdigit()]
+        self.assertIn(500, limits)
+        self.assertEqual(len(self.resumes()), 1)
+        self.assertLessEqual(limits[-1], 497)
+
+    def test_a_reopened_turn_that_hits_the_limit_is_red(self):
+        self.sb.job("01-a.md", "JOBID=a NOSTATUS SESSION=sess-slow")
+        self.sb.run(QUEUE_JOB_LIMIT_SECONDS="6", QUEUE_KILL_AFTER="1", QUEUE_RESUME_MIN_SECONDS="1")
+        self.assertEqual(len(self.resumes()), 1)
+        self.assertIn("red (stopped at the 6s limit)", self.sb.status_lines()[0])
+
+    def test_the_guard_says_never_end_a_turn_on_a_background_command(self):
+        self.sb.job("01-a.md", "JOBID=a")
+        self.sb.run()
+        prompt = (self.sb.home / "prompt-a.txt").read_text()
+        self.assertIn("Never end your turn while a background command is still running", prompt)
+
+    def test_jobs_run_at_normal_priority(self):
+        # zsh lowers background jobs to nice 5 unless BG_NICE is off, and a job is one
+        self.sb.job("01-a.md", "JOBID=a")
+        self.sb.run()
+        self.assertEqual((self.sb.home / "nice-a.txt").read_text(), str(os.nice(0)))
 
     def test_the_time_limit_stops_a_job_and_reports_red(self):
         self.sb.job("01-a.md", "JOBID=a SLEEP=30")
@@ -536,6 +628,18 @@ class QueueRunnerTests(unittest.TestCase):
         self.assertIn("FAILED", r.stdout + r.stderr)
 
     # ---- installer -----------------------------------------------------------------------
+    def test_the_installed_launchd_job_is_never_throttled(self):
+        # 19/12/2026, measured with one-shot launchd jobs on the busy Mini: 60 program starts took
+        # 0.19 to 0.34 s as Standard and 20 to 75 s as Background, and every job inherited that
+        import plistlib
+        done = subprocess.run(["/bin/zsh", str(INSTALLER)], capture_output=True, text=True, timeout=60,
+                              env=dict(self.sb.env, QUEUE_INSTALL_NO_LAUNCHCTL="1"))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        plist = self.sb.home / "Library" / "LaunchAgents" / "com.unite.queue-runner.plist"
+        body = plistlib.loads(plist.read_bytes())
+        self.assertEqual(body.get("ProcessType"), "Standard")
+        self.assertFalse({"LowPriorityIO", "LowPriorityBackgroundIO", "Nice"} & set(body))
+
     def test_installer_keeps_the_prior_bytes_and_is_idempotent(self):
         if not INSTALLER.exists():
             self.fail("installer missing")

@@ -23,17 +23,16 @@ Keep the smallest relevant context that preserves the task, business constraints
 
 ## How to talk to Phill
 - Plain English, outcome first, in one sentence. He is not a software engineer and reads results, not diffs.
-- Give one recommendation and ask once. Never an option list.
+- When he asks for something, deliver all of it: research, design, back end, wiring, tests, plus what he didn't know to ask for. Never ask about the next step. Stop only for money, production, secrets, deletion or merging.
 - Never hand him a step you can do. Before saying "I can't" or "please paste/run", search every tool and store you have (`bin/find-cred`, connected accounts, other lanes).
 - When he says "go" or "keep going", do every remaining step without asking to continue, until the safe backlog is empty or a gate blocks it.
 - Give whole files or complete commands, not "change these lines". "Ship it" means push: use pr-release-gate.
-- If `communication-contract.md` exists beside this file, read it too.
 
 ## Purpose and working method
 
 Build dependable operating infrastructure for practitioners and the existing Unite Group businesses. A failed read must never look like an empty successful read; a seed must never look live; an unavailable check must never look passed. Business state, accounts, prices, quotas, model IDs and tool flags come from current authoritative evidence, not frozen status paragraphs.
 
-Work autonomously through the authorized task. Define an observable finish line, use a brief task-scaled plan, and continue while safe work remains. State reasonable assumptions; ask only when missing information blocks correctness, authority or safe progress. Push back with evidence and a concrete recommendation. Use an existing continuation mechanism when ongoing work is requested; respect its authority and spending limits.
+Work autonomously through the authorized task. Define an observable finish line, use a brief task-scaled plan, and continue while safe work remains. State reasonable assumptions; ask only when missing information blocks correctness, authority or safe progress. Push back with evidence and a concrete recommendation.
 
 Make the smallest reviewable change, matching surrounding code. Preserve unrelated dirty files and existing user work. No speculative features, single-use abstractions, adjacent cleanup, or broader rewrite without a task reason. Remove only orphans created by this change. Implement the whole requested behavior. Size validation to risk and repository conventions; scratch checks need not become permanent tests. A test that cannot fail is not coverage.
 

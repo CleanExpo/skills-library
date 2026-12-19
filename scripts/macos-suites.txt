@@ -35,6 +35,7 @@ skills/pr-release-gate/tests/test_issue_preflight.py  # branches on the platform
 skills/pr-release-gate/tests/test_openrouter_key_source.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
 skills/pr-release-gate/tests/test_pr_shepherd.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
 skills/pr-release-gate/tests/test_receipt_autopublish.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+skills/pr-release-gate/tests/test_receipt_sweep.py  # the sweep runs on the Mac only; kept on macOS so no macOS-only path loses coverage
 skills/pr-release-gate/tests/test_release_copy.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
 skills/pr-release-gate/tests/test_review_copy_deps.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
 skills/pr-release-gate/tests/test_review_tests_first.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage

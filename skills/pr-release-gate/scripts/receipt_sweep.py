@@ -67,7 +67,7 @@ MAX_PAGES = 20
 
 
 def gh_json(*args: str):
-    cp = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=180)
+    cp = subprocess.run(["gh", *args], capture_output=True, text=True, encoding="utf-8", timeout=180)
     if cp.returncode != 0:
         raise RuntimeError(f"gh {' '.join(args[:3])}: {cp.stderr.strip()[:200]}")
     try:
@@ -295,7 +295,7 @@ def alive(pid: str) -> bool:
 def claimed(queue: Path, name: str) -> bool:
     for c in (queue / "claims").glob("*.claim"):
         try:
-            fields = dict(x.split("=", 1) for x in c.read_text(errors="replace").splitlines() if "=" in x)
+            fields = dict(x.split("=", 1) for x in c.read_text(encoding="utf-8", errors="replace").splitlines() if "=" in x)
             if fields.get("job") == name and alive(fields.get("pid", "")):
                 return True
         except OSError:
@@ -308,14 +308,14 @@ def already_handled(queue: Path, dig: str) -> bool:
     tried again by the next daily run: at most once a day, so a stuck set cannot loop."""
     def holds(f: Path) -> bool:
         try:
-            return f"SWEEP-SET: {dig}" in f.read_text(errors="replace").splitlines()
+            return f"SWEEP-SET: {dig}" in f.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
             return False
 
     if holds(queue / JOB_NAME):
         return True
     try:
-        status = (queue / "STATUS.md").read_text(errors="replace").splitlines()
+        status = (queue / "STATUS.md").read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         status = []
     green = {cols[-1] for cols in ([c.strip() for c in line.split("|")] for line in status)
@@ -374,7 +374,7 @@ def rerun(rows: list[dict], max_n: int, dry: bool = False) -> tuple[list[str], i
             continue
         if not dry:
             cp = subprocess.run(["gh", "run", "rerun", str(run["databaseId"]), "--failed", "--repo", r["repo"]],
-                                capture_output=True, text=True, timeout=120)
+                                capture_output=True, text=True, encoding="utf-8", timeout=120)
             if cp.returncode != 0:
                 print(f"FAIL {tag}: rerun {run['databaseId']}: {cp.stderr.strip()[:160]}")
                 failed += 1

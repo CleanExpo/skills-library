@@ -14,6 +14,7 @@ skills/done-harness/scripts/test_donectl_lock_wait.py  # fails on ubuntu-latest 
 skills/done-harness/scripts/test_heavy_lock.py  # fails on ubuntu-latest (probe run 50436055722)
 skills/estate-sync/scripts/test_estate_sync.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
 skills/estate-sync/scripts/test_repair_prettier_hooks.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+skills/estate-watch/tests/test_estate_watch.py  # installs and reads launchd jobs, which are macOS-only
 skills/fleet-compute/scripts/test_fleet.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
 skills/forge/tests/test_evidence_gate.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
 skills/gatehouse/tests/test_gatehouse.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage

@@ -107,6 +107,15 @@
       "installed": "2026-09-24",
       "installed_path": "~/.local/share/gstack-vendor/b9706f36 (quarantine, never loaded)",
       "review": "Read-only review 24/09/2026. NOT installed: ./setup writes settings.json hooks, team mode auto-pulls unpinned main hourly, telemetry payload exceeds README claim, design daemon uses metered OpenAI, every skill runs gstack-skill-start (update check + consent). Adapted instead: gs-* skills rebuilt without runtime calls; decision classes, four statuses, 3 strikes, handoff files and learnings step moved into shipyard/references/autonomous-run-contract.md; freeze rebuilt as gs-freeze with per-session state. On upstream move: diff the adopted sources (autoplan, office-hours, plan-*-review, freeze, preamble/generate-completion-status.ts) only."
+    },
+    {
+      "name": "tstack",
+      "repo": "https://github.com/t3dotgg/tstack",
+      "path": "skills",
+      "pinned_sha": "b4260d887cf22bd26617cdf86847138577d46414",
+      "installed": "2026-12-18",
+      "installed_path": "skills/catch-up, skills/modernize, skills/full-stop, skills/file-pr, skills/takeover, skills/babysit-pr, skills/leaving-pr-comments; skills/tandem/references/review-loop.md",
+      "review": "Read all 10 SKILL.md files, 5 agents/openai.yaml and scripts/pr-wait (18/12/2026). Markdown plus one stdlib Python watcher (gh CLI only: no hooks, settings, MCP, secrets or network beyond gh). ADAPTED, not vendored, because upstream conflicts with founder rules: full-send merges unattended (human merge only -> mapped to full-stop); catch-up/modernize/full-stop force-push with --force-with-lease (agents never force-push or merge locally -> gh pr update-branch + resign-after-update); catch-up closes PRs on its own authority (-> mark superseded, Phill closes); council/sol-loop pick GPT Sol/Gemini (-> lane_registry under the founder routing order, subscription lanes only, CLAUDE.md round caps; absorbed into tandem/references/review-loop.md); T3 Code tools replaced. babysit-pr/scripts/pr-wait is vendored byte-identical; scripts/check-tstack-adaptations.sh proves it and that every adapted skill carries the MIT notice and this pin. On upstream move: diff skills/*/SKILL.md and scripts/pr-wait only, re-adapt."
     }
   ],
   "watchlist": [

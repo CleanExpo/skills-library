@@ -56,6 +56,7 @@ ALLOWED = {
     "skills/pr-release-gate/tests/test_receipt_reader_policy.py": ("review", 1, "d7152c0c7bc6c663", "lane test"),
     "skills/library/connections.md": ("review", 4, "8420add51a6a43ee", "credential row for the two approved uses; other rows say never to substitute it"),
     # ---- no-route: rules, bans, guards, records, history -------------------------------
+    "skills/registry.json": ("no-route", 1, "a3b8a509791acb33", "generated copy of the library skill's description, which lists OpenRouter among services to look up; routes nothing"),
     "skills/context-cockpit/references/founder-rule-background.md": ("no-route", 3, "056ab32b2c3c307e", "the binding rule text that defines the two uses"),
     "skills/context-cockpit/references/release-incidents-202608-09.md": ("no-route", 3, "9f22ce9e199df1e3", "dated incident history"),
     "skills/library/llm-stack-eval-2026-07-01.md": ("no-route", 2, "d161f31811a3fd03", "dated evaluation record of another system's router"),

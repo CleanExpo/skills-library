@@ -23,72 +23,96 @@ def pr_waiting(owner: str = OWNER) -> Tuple[List[Dict[str, Any]], Optional[str]]
         listed = json.loads(out or "[]")
     except ValueError:
         return [], "gh search prs: output was not JSON"
+    if not isinstance(listed, list):
+        return [], "gh search prs: unexpected reply shape"
     for p in listed[:PR_CAP]:
-        repo = (p.get("repository") or {}).get("nameWithOwner")
-        rc, o, _ = c.RUN(["gh", "pr", "view", str(p["number"]), "-R", repo, "--json",
+        try:
+            repo, number = p["repository"]["nameWithOwner"], int(p["number"])
+        except SHAPE_ERRORS:
+            unread.append("one unreadable search result")
+            continue
+        rc, o, _ = c.RUN(["gh", "pr", "view", str(number), "-R", repo, "--json",
                         "statusCheckRollup,isDraft,state,mergeable"])
         if rc != 0:
-            unread.append("%s#%s" % (repo, p["number"]))
+            unread.append("%s#%s" % (repo, number))
             continue
         try:
             v = json.loads(o or "{}")
-        except ValueError:
-            unread.append("%s#%s" % (repo, p["number"]))
+            res = [(x.get("conclusion") or x.get("state") or "").upper()
+                   for x in v.get("statusCheckRollup") or []]
+        except SHAPE_ERRORS:
+            unread.append("%s#%s" % (repo, number))
             continue
-        roll = v.get("statusCheckRollup") or []
-        res = [(c.get("conclusion") or c.get("state") or "").upper() for c in roll]
         if v.get("isDraft") or v.get("state") != "OPEN" or not res:
             continue
         if v.get("mergeable") != "MERGEABLE":
             continue
         if all(x in ("SUCCESS", "NEUTRAL", "SKIPPED") for x in res):
-            found.append({"repo": repo, "number": p["number"], "title": p.get("title"),
-                          "url": p.get("url"), "mergeable": v.get("mergeable")})
+            found.append({"repo": repo, "number": number, "title": p.get("title"),
+                          "url": link(repo, "pull", number), "mergeable": v.get("mergeable")})
+    gaps = []
+    if len(listed) > PR_CAP:
+        gaps.append("only the first %d of %d open pull requests were read" % (PR_CAP, len(listed)))
     if unread:
-        return found, "gh pr view failed for %s" % ", ".join(unread)
-    return found, None
+        gaps.append("gh pr view failed for %s" % ", ".join(unread))
+    return found, "; ".join(gaps) or None
 
 
-def queue_waiting(path: str = QUEUE_STATUS) -> List[Tuple[str, str]]:
-    """(where, words). The words are only matched against seeded items, never written to a report."""
+Waiting = Tuple[List[Tuple[str, str]], List[str]]     # (where, words) per line, and what was not read
+
+
+def queue_waiting(path: str = QUEUE_STATUS) -> Waiting:
+    """The words are only matched against seeded items, never written to a report."""
     try:
         with open(path, errors="replace") as fh:
             lines = fh.read().splitlines()
     except FileNotFoundError:
-        return []
+        return [], []
     except OSError as e:
-        return [("queue/STATUS.md (unreadable: %s)" % e.__class__.__name__, "")]
+        return [], ["queue/STATUS.md (%s)" % e.__class__.__name__]
     out = []
     for ln in lines[-30:]:
         m = re.search(r"waiting on Phill:\s*([^|]+)", ln, re.I)
         if m and not re.match(r"(?:nothing|none)\b|$", m.group(1).strip(), re.I):
             out.append(("queue/STATUS.md", m.group(1).strip()))
-    return out
+    return out, []
 
 
-def handoff_waiting(folder: str = OUT_DIR, days: int = 3) -> List[Tuple[str, str]]:
+def handoff_waiting(folder: str = OUT_DIR, days: int = 3) -> Waiting:
     """(file name, words) per line; see queue_waiting."""
-    out = []
+    out, bad = [], []
     cutoff = c.NOW().timestamp() - days * 86400
     try:
         names = [n for n in os.listdir(folder) if n.startswith("handoff-") and n.endswith(".md")]
-    except OSError:
-        return []
+    except OSError as e:
+        return [], ["handoff folder (%s)" % e.__class__.__name__]
     for n in sorted(names, reverse=True):
         p = os.path.join(folder, n)
-        if os.path.getmtime(p) < cutoff:
+        try:
+            if os.path.getmtime(p) < cutoff:
+                continue
+            with open(p, errors="replace") as fh:
+                text = fh.read()
+        except OSError as e:
+            bad.append("%s (%s)" % (n, e.__class__.__name__))
             continue
-        with open(p, errors="replace") as fh:
-            text = fh.read()
         m = re.search(r"^#+\s*Waiting on Phill\s*$(.*?)(?=^#+\s|\Z)", text, re.M | re.S | re.I)
         if m:
             out += [(n, re.sub(r"^\s*(?:\d+\.|-)\s*", "", x).strip()) for x in m.group(1).splitlines()
                     if re.match(r"^\s*(?:\d+\.|-)\s+\S", x)]
-    return out
+    return out, bad
 
 
 def resolved(item: Dict[str, Any], red: Dict[str, Any], kh: Dict[str, Any]) -> Optional[bool]:
-    """True when the item's own condition shows it was answered. None when it cannot be read."""
+    """True when the item's own condition shows it was answered. None when it cannot be read, or when
+    the hand-written condition itself is malformed: the item then stays on the card and says so."""
+    try:
+        return _resolved(item, red, kh)
+    except SHAPE_ERRORS:
+        return None
+
+
+def _resolved(item: Dict[str, Any], red: Dict[str, Any], kh: Dict[str, Any]) -> Optional[bool]:
     r = item.get("resolve") or {}
     t = r.get("type")
     if t == "pr_closed":
@@ -103,13 +127,15 @@ def resolved(item: Dict[str, Any], red: Dict[str, Any], kh: Dict[str, Any]) -> O
         repo = next((x for x in red.get("repos", []) if x["repo"] == r["repo"]), None)
         if repo is None or repo.get("error"):
             return None
-        return not any(f["name"] == r["check"] for f in repo["failing"])
+        if any(f["name"] == r["check"] for f in repo["failing"]):
+            return False
+        return None if repo.get("gaps") else True
     if t == "no_budget_blocks":
         if not red.get("repos"):
             return None
         if any(f["kind"] == "budget" for x in red["repos"] for f in x["failing"]):
             return False
-        if any(x.get("error") for x in red["repos"]):
+        if any(x.get("error") or x.get("gaps") for x in red["repos"]):
             return None                    # an unread repository may still be budget-blocked
         return True
     if t == "keys_ok":
@@ -122,6 +148,24 @@ def resolved(item: Dict[str, Any], red: Dict[str, Any], kh: Dict[str, Any]) -> O
     return False
 
 
+def clean_seed(data: Any) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+    """The usable items of the hand-written seed file, and a line about the ones that are not."""
+    if not isinstance(data, list):
+        return [], "decisions-seed.json is not a list: seeded items not shown"
+    good = [s for s in data if isinstance(s, dict) and isinstance(s.get("resolve", {}), dict)
+            and all(isinstance(s.get(k), str) for k in ("id", "question", "recommendation", "evidence", "on_yes"))
+            and isinstance(s.get("covers", []), list) and all(isinstance(x, str) for x in s.get("covers", []))]
+    lost = len(data) - len(good)
+    return good, "decisions-seed.json: %d malformed item%s not shown" % (lost, "" if lost == 1 else "s") if lost else None
+
+
+def priority(item: Dict[str, Any]) -> int:
+    try:
+        return int(item.get("priority", 0))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 def build_decisions(seed: List[Dict[str, Any]], red: Dict[str, Any], kh: Dict[str, Any],
                     prs: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[str]]:
     items, dropped = [], []
@@ -131,9 +175,9 @@ def build_decisions(seed: List[Dict[str, Any]], red: Dict[str, Any], kh: Dict[st
             dropped.append("%s (answered: %s)" % (s["id"], s.get("resolve", {}).get("type")))
             continue
         items.append(dict(s, unreadable=state is None))
-    seeded_prs = {(i.get("resolve") or {}).get("number") for i in items}
+    seeded_prs = {(str(r.get("repo")).lower(), str(r.get("number"))) for r in (i.get("resolve") or {} for i in items)}
     for p in prs:
-        if p["number"] in seeded_prs:
+        if (p["repo"].lower(), str(p["number"])) in seeded_prs:
             continue
         items.append({"id": "pr-%s-%s" % (p["repo"].split("/")[1], p["number"]),
                       "priority": 50,
@@ -143,12 +187,12 @@ def build_decisions(seed: List[Dict[str, Any]], red: Dict[str, Any], kh: Dict[st
                       "evidence": p["url"], "on_yes": "You merge it; I watch main after the merge."})
     dead = [r for r in kh.get("rows", []) if r["state"] in ("dead", "missing")
             and str(r.get("who", "")).startswith("Phill")]
-    covered = " ".join(json.dumps(i.get("resolve", {})) for i in items)
+    covered = {str((i.get("resolve") or {}).get("repo")).split("/")[-1].lower() for i in items}
     for r in dead:
         repo = r["where"].split(" ")[0]
-        if repo in covered:
+        if repo.lower() in covered:
             continue
-        covered += " " + repo
+        covered.add(repo.lower())
         n = sum(1 for x in dead if x["where"].split(" ")[0] == repo)
         items.append({"id": "keys-%s" % repo, "priority": 40,
                       "question": "Shall I hand you a ready-to-run command to enter the %d %s key%s "
@@ -156,7 +200,7 @@ def build_decisions(seed: List[Dict[str, Any]], red: Dict[str, Any], kh: Dict[st
                       "recommendation": "Yes: its scheduled checks cannot pass without them.",
                       "evidence": "~/session-handoffs/KEY-HEALTH.md",
                       "on_yes": "I prepare one masked-input command per key; you run it."})
-    items.sort(key=lambda i: (-int(i.get("priority", 0)), i["id"]))
+    items.sort(key=lambda i: (-priority(i), i["id"]))
     if len(items) > MAX_DECISIONS:
         rest = items[MAX_DECISIONS:]
         dropped.append("%d more not shown (lowest priority): %s" % (

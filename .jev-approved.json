@@ -1,13 +1,13 @@
 {
  "_note": "Jev boundary for skills-library (UNI-4092). Only these files, at these hashes, may be sent to TypeSafe Jev, and only with these question templates. Answers are advisory and never clear or block an action. Refused by the boundary itself (not sent): skills/estate-watch/scripts/ew_common.py, references/sources.md (sensitive-content screen) and tests/test_estate_watch.py (over 32,000 bytes).",
  "files": {
-  "skills/estate-watch/SKILL.md": "57fc13b133c6440783dc2b837ee8366454dd3867ad558d93917812a01c441973",
-  "skills/estate-watch/install/install_estate_watch.py": "8b7fc1c89f60e65c19274369eb681ff27b686b8841d7e6ca41e0960fc183d20b",
-  "skills/estate-watch/scripts/estate_watch.py": "a4032f756c7ef9893bbe8fb3020f561c8ec4b13268b97018c4fe20cf64da69e7",
-  "skills/estate-watch/scripts/ew_decisions.py": "c97f6328c4585832fb603318700b4e008d88a9cca18d5d2490d5dd48f6dc8d86",
-  "skills/estate-watch/scripts/ew_keys.py": "2cfe91e40b4e1d5dcc6f87673d074c934a5eecaa7daa9190aae629021ac0224b",
-  "skills/estate-watch/scripts/ew_red.py": "b51169834c4af19caa805d5b51d1c2fad7468eed512a494cf3301b668d790e5b",
-  "skills/estate-watch/tests/positive_control.py": "71352b09c28ca6ca63ca75c7be8316af6c5a6c2aa74c6db7f7b6c472ef72d83c"
+  "skills/estate-watch/SKILL.md": "bae1d13e0fe0bba43c1ee5d1dcaabcf188f278b13d3bb3e7d75f8f26a3d935d3",
+  "skills/estate-watch/install/install_estate_watch.py": "edabc5a005c4d36e5ad481db85cb35dfb681bca439575fed793a676baf9f3a7b",
+  "skills/estate-watch/scripts/estate_watch.py": "2fe57b825e9e200f54c36f1f6c097cd71a42c8de799df83c24bbbb3b2fa1e3c1",
+  "skills/estate-watch/scripts/ew_decisions.py": "5c3ddf419d38a5051721f13ec1f1493b3972d0fc7d868ab06df1b3ba4ead5b29",
+  "skills/estate-watch/scripts/ew_keys.py": "00d7e7411337cc950797cda7b6c627ba25749242fc5dfd8d0ca6e5d890732ab3",
+  "skills/estate-watch/scripts/ew_red.py": "8e70c58c38668cde4db454d76d6a33d966e544c292a0fb3db1da73baa1f9a6f0",
+  "skills/estate-watch/tests/positive_control.py": "e7b14dbf7e8d70fd4f15bcc9b0e0cc726c0fc086bd2c7c2e59d9db41c029dbfd"
  },
  "questions": {
   "leaks-command-output": {

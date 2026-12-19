@@ -30,16 +30,16 @@ def budget_blocked(full: str, check_run_ids: List[int]) -> Optional[bool]:
 def workflow_history(full: str, wid: int, branch: str) -> Dict[str, Any]:
     """Walk a workflow's runs on the branch back to its last success (bounded)."""
     runs = paged("repos/%s/actions/workflows/%s/runs?branch=%s&exclude_pull_requests=true"
-                 % (full, wid, branch), "workflow_runs", max_pages=HISTORY_RUNS // 100)
+                 % (full, wid, enc(branch)), "workflow_runs", max_pages=HISTORY_RUNS // 100)
     runs = [r for r in runs if not str(r.get("event", "")).startswith("pull_request")
             and r.get("status") == "completed"]
     runs.sort(key=lambda r: r.get("created_at") or "", reverse=True)
     red_since, failures = None, 0
     for r in runs:
-        if r.get("conclusion") in ("success", "neutral", "skipped"):
+        if r.get("conclusion") == "success":
             return {"red_since": red_since, "last_green": parse_ts(r.get("created_at")),
                     "failures": failures, "bounded": False}
-        if r.get("conclusion") == "cancelled":
+        if r.get("conclusion") not in DECISIVE:
             continue
         failures += 1
         red_since = parse_ts(r.get("created_at"))
@@ -55,7 +55,7 @@ def commit_state(full: str, sha: str, name: str, kind: str) -> Optional[str]:
         state = st[0].get("state") if st else None
         return "green" if state == "success" else "red" if state in STATUS_RED else None
     q = "repos/%s/commits/%s/check-runs?per_page=100&check_name=%s" % (
-        full, sha, name.replace(" ", "%20"))
+        full, sha, enc(name))
     crs = api(q).get("check_runs", [])
     if any(x.get("conclusion") == "success" for x in crs):
         return "green"
@@ -70,7 +70,7 @@ def commit_history(full: str, branch: str, name: str, kind: str) -> Dict[str, An
     Assumes the check stayed red once it went red, which is what "red since" means; a commit
     where the check did not report is skipped towards older commits.
     """
-    commits = paged("repos/%s/commits?sha=%s" % (full, branch), None,
+    commits = paged("repos/%s/commits?sha=%s" % (full, enc(branch)), None,
                     max_pages=max(1, HISTORY_COMMITS // 100))
     when = lambda i: parse_ts(((commits[i].get("commit") or {}).get("committer") or {})
                               .get("date"))
@@ -115,13 +115,13 @@ def scan_repo(repo: Dict[str, Any]) -> Dict[str, Any]:
     res: Dict[str, Any] = {"repo": full, "branch": branch, "private": bool(repo.get("private")),
                            "failing": [], "error": None, "checks": 0}
     try:
-        b = api("repos/%s/branches/%s" % (full, branch))
+        b = api("repos/%s/branches/%s" % (full, enc(branch)))
         sha = b["commit"]["sha"]
         res["sha"] = sha
         res["head_date"] = b["commit"]["commit"]["committer"]["date"]
-        crs = paged("repos/%s/commits/%s/check-runs?filter=latest" % (full, sha), "check_runs", 5)
+        crs = paged("repos/%s/commits/%s/check-runs?filter=latest" % (full, sha), "check_runs", 10, whole=True)
         status = api("repos/%s/commits/%s/status" % (full, sha)) or {}
-        runs = paged("repos/%s/actions/runs?branch=%s&exclude_pull_requests=true" % (full, branch),
+        runs = paged("repos/%s/actions/runs?branch=%s&exclude_pull_requests=true" % (full, enc(branch)),
                      "workflow_runs", 2)
     except Unavailable as e:
         if "Branch not found" in str(e) and "/branches/" in str(e):
@@ -135,11 +135,12 @@ def scan_repo(repo: Dict[str, Any]) -> Dict[str, Any]:
     by_suite = {r.get("check_suite_id"): r for r in runs}
     latest: Dict[Any, Dict[str, Any]] = {}
     for r in sorted(runs, key=lambda r: r.get("created_at") or "", reverse=True):
-        if str(r.get("event", "")).startswith("pull_request") or r.get("status") != "completed":
+        if str(r.get("event", "")).startswith("pull_request") or r.get("status") != "completed" \
+                or r.get("conclusion") not in DECISIVE:
             continue
         latest.setdefault(r.get("workflow_id"), r)
     try:
-        wfs = paged("repos/%s/actions/workflows" % full, "workflows", 3)
+        wfs = paged("repos/%s/actions/workflows" % full, "workflows", 3, whole=True)
     except Unavailable as e:
         wfs = []
         res["gaps"] = res.get("gaps", []) + ["workflow list unreadable: %s" % cell(e, 100)]
@@ -148,17 +149,19 @@ def scan_repo(repo: Dict[str, Any]) -> Dict[str, Any]:
             continue
         try:
             one = api("repos/%s/actions/workflows/%s/runs?branch=%s&status=completed"
-                      "&exclude_pull_requests=true&per_page=5" % (full, w["id"], branch))
+                      "&exclude_pull_requests=true&per_page=30" % (full, w["id"], enc(branch)))
         except Unavailable:
             res["gaps"] = res.get("gaps", []) + ["runs of workflow %s unreadable" % w.get("id")]
             continue
         for r in one.get("workflow_runs") or []:
-            if not str(r.get("event", "")).startswith("pull_request"):
+            if not str(r.get("event", "")).startswith("pull_request") and r.get("conclusion") in DECISIVE:
                 latest[w["id"]] = r
                 by_suite.setdefault(r.get("check_suite_id"), r)
                 break
     seen_workflows = set()
-    res["checks"] = len(crs) + len(status.get("statuses") or []) + len(latest)
+    # only a result counts: a repository whose every check was skipped has proven nothing
+    res["checks"] = len(latest) + sum(1 for x in crs if x.get("conclusion") in DECISIVE) + sum(
+        1 for x in status.get("statuses") or [] if x.get("state") in STATUS_RED | {"success"})
 
     # 1. check runs on HEAD: Actions jobs and third-party apps (Supabase, Vercel, ...)
     actions_red: Dict[Any, List[Dict[str, Any]]] = {}
@@ -180,13 +183,13 @@ def scan_repo(repo: Dict[str, Any]) -> Dict[str, Any]:
         res["failing"].append({"name": c.get("name"), "source": "app:" + slug,
                                "trigger": "push", "check_run_id": c.get("id"),
                                "seen_at": c.get("completed_at"),
-                               "url": c.get("html_url"), "kind_hint": "check"})
+                               "url": link(full, "commit", sha), "kind_hint": "check"})
     for wid, jobs in actions_red.items():
         run = jobs[0]["_run"]
         seen_workflows.add(wid)
         res["failing"].append({"name": run.get("name"), "source": "actions", "workflow_id": wid,
                                "trigger": run.get("event"), "run_id": run.get("id"),
-                               "url": run.get("html_url"),
+                               "url": link(full, "actions/runs", run.get("id")),
                                "jobs": [j.get("id") for j in jobs], "kind_hint": "workflow",
                                "seen_at": run.get("created_at")})
         res["failing"][-1]["job_count"] = len(jobs)
@@ -199,18 +202,20 @@ def scan_repo(repo: Dict[str, Any]) -> Dict[str, Any]:
             jobs = [j.get("id") for j in api("repos/%s/check-suites/%s/check-runs?per_page=100"
                                              % (full, run.get("check_suite_id"))).get(
                 "check_runs", []) if j.get("conclusion") in RED]
+            unread = False
         except Unavailable:
-            jobs = []
+            jobs, unread = [], True
         res["failing"].append({"name": run.get("name"), "source": "actions", "workflow_id": wid,
                                "trigger": run.get("event"), "run_id": run.get("id"),
-                               "url": run.get("html_url"), "jobs": jobs, "job_count": len(jobs),
+                               "url": link(full, "actions/runs", run.get("id")), "jobs": jobs,
+                               "job_count": len(jobs), "jobs_unread": unread,
                                "kind_hint": "workflow", "off_head": run.get("head_sha") != sha,
                                "seen_at": run.get("created_at")})
     # 3. commit statuses on HEAD
     for s in status.get("statuses") or []:
         if s.get("state") in STATUS_RED:
             res["failing"].append({"name": s.get("context"), "source": "status",
-                                   "trigger": "status", "url": s.get("target_url"),
+                                   "trigger": "status", "url": link(full, "commit", sha),
                                    "seen_at": s.get("updated_at") or s.get("created_at"),
                                    "kind_hint": "status"})
     # classify and date every failure
@@ -218,7 +223,7 @@ def scan_repo(repo: Dict[str, Any]) -> Dict[str, Any]:
         jobs = f.get("jobs") or ([f["check_run_id"]] if f.get("check_run_id") else [])
         blocked = budget_blocked(full, jobs) if jobs else None
         f["kind"] = ("budget" if blocked else "real" if blocked is False
-                     else "real (annotations unreadable)" if jobs else "real")
+                     else "real (annotations unreadable)" if jobs or f.get("jobs_unread") else "real")
         try:
             if f["kind_hint"] == "workflow":
                 h = workflow_history(full, f["workflow_id"], branch)
@@ -227,6 +232,9 @@ def scan_repo(repo: Dict[str, Any]) -> Dict[str, Any]:
                                    "status" if f["kind_hint"] == "status" else "check")
         except Unavailable as e:
             h = {"red_since": None, "last_green": None, "bounded": True, "error": str(e)}
+        except SHAPE_ERRORS as e:          # this check's history only; the failure itself stands
+            h = {"red_since": None, "last_green": None, "bounded": True,
+                 "error": "unexpected reply shape: %s" % e.__class__.__name__}
         f.update(h)
         if f.get("red_since") is None and f.get("seen_at"):
             # the walk found nothing (e.g. a pull_request run on HEAD): the failure itself is
@@ -243,7 +251,7 @@ def red_mains(repos: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     except Unavailable as e:
         return {"generated": started.isoformat(), "error": str(e), "repos": []}
     with ThreadPoolExecutor(max_workers=WORKERS) as ex:
-        results = list(ex.map(scan_repo, repos))
+        results = list(ex.map(lambda r: guarded(scan_repo, r), repos))
     return {"generated": started.isoformat(), "error": None, "repos": results}
 
 
@@ -275,7 +283,8 @@ def load_ledger() -> Dict[str, str]:
     p = os.path.join(STATE_DIR, "linear-ledger.json")
     try:
         with open(p) as fh:
-            return json.load(fh)
+            got = json.load(fh)
+        return got if isinstance(got, dict) else {}
     except (OSError, ValueError):
         return {}
 
@@ -332,7 +341,7 @@ def render_red_mains(data: Dict[str, Any], ledger: Dict[str, str]) -> str:
     partial = [r for r in repos if not r["error"] and not r["failing"] and r.get("gaps")]
     budget_only = [r for r in red if all(f["kind"] == "budget" for f in r["failing"])]
     out += ["Scanned %d repositories (%d more are empty): %d red (%d only because jobs never started: Actions "
-            "budget), %d green, %d with no checks at all, %d UNAVAILABLE." % (
+            "budget), %d green, %d with no result at all, %d UNAVAILABLE." % (
                 len(repos), len(empty), len(red), len(budget_only), len(green), len(none), len(bad)), ""]
     for title, over in (("Red for over 24 hours", True), ("Red for under 24 hours", False)):
         rows = [(r, f) for r in red for f in r["failing"] if red_over(f) == over]
@@ -359,8 +368,8 @@ def render_red_mains(data: Dict[str, Any], ledger: Dict[str, str]) -> str:
         out += ["", "Not called green because part of the read failed:"]
         out += ["- %s: %s" % (r["repo"], "; ".join(r["gaps"][:3])) for r in partial]
     out += ["", "## Green (%d)" % len(green), "", ", ".join(r["repo"].split("/")[1] for r in green)
-            or "None.", "", "## No checks on HEAD and no workflow runs (%d)" % len(none), "",
-            "Not evidence of health: nothing ran.", "",
+            or "None.", "", "## No check or workflow run that passed or failed (%d)" % len(none), "",
+            "Not evidence of health: nothing ran, or everything was skipped.", "",
             ", ".join(r["repo"].split("/")[1] for r in none) or "None.", "",
             "## Empty repositories, no default branch yet (%d)" % len(empty), "",
             ", ".join(r["repo"].split("/")[1] for r in empty) or "None.", ""]

@@ -415,7 +415,7 @@ class KeyHealth(Base):
         res = ew.key_health_repo({"full_name": "CleanExpo/X", "default_branch": "main"}, None)
         self.assertTrue(res["rows"])
         self.assertTrue(all(r["state"] == "unknown" for r in res["rows"]))
-        self.assertIn("environment production", res["rows"][0]["evidence"])
+        self.assertIn("environment secret list unreadable: HTTP 403", res["rows"][0]["evidence"])
 
     def test_secret_list_unreadable_is_unknown(self):
         routes = [r for r in self.routes([]) if "secrets" not in r[0]]
@@ -536,7 +536,7 @@ class Decisions(Base):
             try:
                 ew.STATE_DIR, ew.OUT_DIR = d, d
                 ew.pr_waiting = lambda: ([], None)
-                ew.queue_waiting = ew.handoff_waiting = lambda: []
+                ew.queue_waiting = ew.handoff_waiting = lambda: ([], [])
                 Path(d, "decisions-seed.json").write_text("{not json")
                 ew.cmd_decisions({"repos": [{"repo": "x", "error": None, "failing": []}]}, {})
                 text = Path(d, "DECISIONS.md").read_text()
@@ -554,11 +554,11 @@ class Decisions(Base):
             Path(d, "handoff-20261218-1758-go2.md").write_text(
                 "# H\n## Waiting on Phill\n1. Actions budget.\n2. Merge #16.\n\n## 1% candidates\n- x\n")
             ewc.NOW = lambda: dt.datetime.now(dt.timezone.utc)
-            self.assertEqual(ew.handoff_waiting(d), [("handoff-20261218-1758-go2.md", "Actions budget."),
-                                                     ("handoff-20261218-1758-go2.md", "Merge #16.")])
+            self.assertEqual(ew.handoff_waiting(d), ([("handoff-20261218-1758-go2.md", "Actions budget."),
+                                                      ("handoff-20261218-1758-go2.md", "Merge #16.")], []))
             q = Path(d, "STATUS.md")
             q.write_text("a | waiting on Phill: nothing | log\nc | waiting on Phill: nothing (resumes Tue) | log\nb | waiting on Phill: merge #3 | log\n")
-            self.assertEqual(ew.queue_waiting(str(q)), [("queue/STATUS.md", "merge #3")])
+            self.assertEqual(ew.queue_waiting(str(q)), ([("queue/STATUS.md", "merge #3")], []))
 
 
 class Redact(unittest.TestCase):
@@ -705,6 +705,256 @@ class ObservedUnderRateLimit(unittest.TestCase):
         ewc.RUN = lambda cmd, timeout=60: (1, "", "gh: Bad credentials (HTTP 401)")
         gh = [r for r in ew.probe_clis() if r["key"] == "gh CLI login"][0]
         self.assertEqual(gh["state"], "dead")
+
+
+class SecondSweep(Base):
+    """Three models read 535b6e2d on 19/12/2026. One test per kind of finding."""
+    ODD = NoFreeText.SHAPES + ("plainword7secret",)
+    REPO = {"full_name": "CleanExpo/A", "default_branch": "main"}
+
+    def key_routes(self, secrets=("LINEAR_API_KEY", "SUPABASE_ACCESS_TOKEN"), runs=None):
+        runs = [{"conclusion": "success", "created_at": ts(5)}] if runs is None else runs
+        return [(r"actions/workflows/audit\.yml/runs", {"workflow_runs": runs}),
+                (r"actions/workflows/audit\.yml$", {"state": "active"})] + KeyHealth.routes(KeyHealth(), list(secrets))
+
+    def rows(self, routes, red, other=None):
+        ewc.RUN = Fake(routes, other)
+        res = ew.key_health_repo(self.REPO, red)
+        self.assertIsNone(res["error"])
+        return {r["key"]: r for r in res["rows"]}
+
+    def scan(self, runs=(), checks=(), statuses=(), extra=()):
+        ewc.RUN = Fake(list(extra) + [
+            (r"branches/main$", {"commit": {"sha": "h", "commit": {"committer": {"date": ts(1)}}}}),
+            (r"commits/h/check-runs\?filter", {"check_runs": list(checks)}),
+            (r"commits/h/status$", {"statuses": list(statuses)}),
+            (r"actions/runs\?branch", {"workflow_runs": list(runs)}),
+            (r"actions/workflows\?", {"workflows": []}),
+            (r"check-suites/\d+/check-runs", {"check_runs": []}),
+            (r"workflows/1/runs", {"workflow_runs": list(runs)}),
+            (r"commits\?sha=main", [{"sha": "h", "commit": {"committer": {"date": ts(1)}}}])])
+        return ew.red_mains([self.REPO])["repos"][0]
+
+    # ---- no outside field is ever copied
+    def test_no_field_an_outside_app_controls_reaches_any_file(self):
+        bad = " ".join(self.ODD)
+        status = [{"context": "ci/x", "state": "failure", "updated_at": ts(30), "description": bad,
+                   "target_url": "https://ci.example/b?auth=" + bad}]
+        check = [{"id": 5, "name": "Preview", "conclusion": "failure", "app": {"slug": "vercel"},
+                  "check_suite": {"id": 9}, "html_url": "https://x/" + bad, "details_url": bad,
+                  "output": {"title": bad}, "completed_at": ts(30)}]
+        wf = dict(run(3, 1, "CI", "push", "failure", 40, sha="h"), html_url="https://x/" + bad, display_title=bad)
+        data = {"generated": "x", "error": None, "repos": [self.scan([wf], check, status)]}
+        self.assertEqual(len(data["repos"][0]["failing"]), 3)
+        envs = [(r"environments\?", {"environments": [{"name": "prod " + bad}]}),
+                (r"environments/", (1, "", "gh: HTTP 403 " + bad))]
+        prs = json.dumps([{"number": 7, "repository": {"nameWithOwner": "CleanExpo/A"}, "title": "t", "url": bad}])
+        view = json.dumps({"statusCheckRollup": [{"conclusion": "SUCCESS"}], "state": "OPEN", "mergeable": "MERGEABLE"})
+        with tempfile.TemporaryDirectory() as d:
+            saved = (ew.STATE_DIR, ew.OUT_DIR, ew.red_mains, ew.queue_waiting, ew.handoff_waiting, sys.modules["ew_keys"].list_repos)
+            try:
+                ew.STATE_DIR = ew.OUT_DIR = d
+                ew.red_mains = lambda: data
+                ew.queue_waiting = ew.handoff_waiting = lambda: ([], [])
+                sys.modules["ew_keys"].list_repos = lambda: [self.REPO]
+                ew.cmd_red_mains()
+                ewc.RUN = Fake(envs + self.key_routes(()), {"gh search prs": (0, prs, ""), "gh pr view": (0, view, "")})
+                ew.cmd_decisions(data, ew.cmd_key_health(data))
+            finally:
+                (ew.STATE_DIR, ew.OUT_DIR, ew.red_mains, ew.queue_waiting, ew.handoff_waiting,
+                 sys.modules["ew_keys"].list_repos) = saved
+            files = {f: Path(d, f).read_text() for f in os.listdir(d)}
+        self.assertEqual(len(files), 6)
+        for name, text in files.items():
+            NoFreeText.assert_clean(self, text)
+            self.assertNotIn("ci.example", text, name)
+        self.assertIn("https://github.com/CleanExpo/A/actions/runs/3", files["RED-MAINS.md"])
+        self.assertIn("https://github.com/CleanExpo/A/commit/h", files["RED-MAINS.md"])
+        self.assertIn("HTTP 403", files["KEY-HEALTH.md"])
+        self.assertIn("https://github.com/CleanExpo/A/pull/7", files["DECISIONS.md"])
+
+    SHAPES = NoFreeText.SHAPES
+
+    def test_redaction_never_breaks_a_state_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "s.json")
+            for s in self.SHAPES + ("Bearer abc", "https://x/?token=abc", "https://u:p@h/", "a@b.co", "X_KEY=abc"):
+                for text in (s, 'say "%s"' % s, s + "\\", '"%s", z' % s):
+                    ew.write(p, {"k": [text], "t": NOW, "z": 1})
+                    got = json.loads(Path(p).read_text())
+                    self.assertEqual((got["z"], got["t"]), (1, NOW.isoformat()))
+            ew.write(p, {"k": ["Bearer abc", FAKE_VALUE]})
+            self.assertEqual(json.loads(Path(p).read_text())["k"], ["[redacted]"] * 2)
+
+    # ---- a failed or partial read is never a clean result
+    def test_a_key_is_ok_only_when_its_repo_was_scanned(self):
+        for red in (None, {"error": "HTTP 502", "failing": []}, {"error": None, "failing": [], "gaps": ["x"]}):
+            for r in self.rows(self.key_routes(), red).values():
+                self.assertEqual(r["state"], "unknown")
+                self.assertIn("UNAVAILABLE", r["evidence"])
+
+    def test_an_unreadable_log_is_said_to_be_unreadable(self):
+        red = {"failing": [{"name": "Linear Audit", "source": "actions", "run_id": 55, "kind": "real"}]}
+        r = self.rows(self.key_routes(), red, {"gh run view": (1, "", "HTTP 500")})["LINEAR_API_KEY"]
+        self.assertEqual((r["state"], r["evidence"]), ("unknown", "present; run 55: log UNAVAILABLE"))
+
+    def test_skipped_runs_do_not_make_a_missing_key_optional(self):
+        skipped = {"conclusion": "skipped", "created_at": ts(5)}
+        for runs, optional in (([skipped], False), ([dict(skipped, conclusion="neutral")], False),
+                               ([skipped, {"conclusion": "success", "created_at": ts(9)}], True),
+                               ([skipped, {"conclusion": "failure", "created_at": ts(9)}], False),
+                               ([{"conclusion": "success", "created_at": None}], False)):
+            r = self.rows(self.key_routes((), runs), {"failing": []})["LINEAR_API_KEY"]
+            self.assertEqual((r["state"], "optional" in r["who"]), ("missing", optional), runs)
+
+    def test_every_environment_is_read_and_previews_in_any_case_are_not(self):
+        names = ["e%02d" % i for i in range(1, 12)] + ["App-PR-12"]
+        ewc.RUN = fake = Fake([(r"actions/secrets", {"secrets": []}),
+                               (r"environments\?", {"environments": [{"name": n} for n in names]}),
+                               (r"environments/e11/secrets", {"secrets": [{"name": "K"}]}),
+                               (r"environments/App-PR-12/secrets", {"secrets": [{"name": "PREVIEW"}]}),
+                               (r"environments/", {"secrets": []})])
+        self.assertEqual(ew.repo_secret_names("o/r"), ({"K"}, None))
+        ewc.RUN = Fake([(r"actions/secrets", {"secrets": [{"name": "S"}] * 100})])
+        got, err = ew.repo_secret_names("o/r")
+        self.assertIsNone(got, "a list that never ends cannot prove a key is missing")
+        self.assertIn("longer than", err)
+
+    def test_a_404_workflow_folder_is_empty_only_when_github_shows_it_is_absent(self):
+        gone = (r"contents/\.github/workflows\?", (1, "", "gh: Not Found (HTTP 404)"))
+        for routes, want in (([gone], "raise"), ([gone, (r"contents/?\?", [{"name": "README.md"}])], []),
+                             ([gone, (r"contents/?\?", [{"name": ".github"}]), (r"contents/\.github\?", [{"name": "x"}])], []),
+                             ([gone, (r"contents/?\?", [{"name": ".github"}]), (r"contents/\.github\?", [{"name": "workflows"}])], "raise"),
+                             ([(r"contents/", (1, "", "gh: This repository is empty. (HTTP 404)"))], [])):
+            ewc.RUN = Fake(routes)
+            if want == "raise":
+                self.assertRaises(ewc.Unavailable, ew.workflow_files, "o/r", "main")
+            else:
+                self.assertEqual(ew.workflow_files("o/r", "main"), want)
+
+    def test_unreadable_local_sources_are_named_not_counted_or_fatal(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, "handoff-20261218-crash.md"))
+            Path(d, "handoff-20261218-ok.md").write_text("## Waiting on Phill\n- x\n")
+            ewc.NOW = lambda: dt.datetime.now(dt.timezone.utc)
+            notes, bad = ew.handoff_waiting(d)
+            self.assertEqual(([n for n, _ in notes], len(bad)), (["handoff-20261218-ok.md"], 1))
+            self.assertEqual(ew.queue_waiting(d)[0], [])
+            self.assertEqual(len(ew.queue_waiting(d)[1]), 1)
+            self.assertEqual(len(ew.handoff_waiting(os.path.join(d, "none"))[1]), 1)
+            saved = (ew.STATE_DIR, ew.OUT_DIR, ew.pr_waiting, ew.queue_waiting, ew.handoff_waiting)
+            try:
+                ew.STATE_DIR = ew.OUT_DIR = d
+                ew.pr_waiting, ew.queue_waiting, ew.handoff_waiting = (lambda: ([], None)), (lambda: ([], ["queue bad"])), (lambda: ([], []))
+                for text in ("{bad", "[]", '"x"'):
+                    Path(d, "key-health.json").write_text(text)
+                    ew.cmd_decisions({"repos": [{"repo": "o/x", "error": None, "failing": []}]})
+                    card = Path(d, "DECISIONS.md").read_text()
+                    self.assertIn("key-health.json", card)
+                    self.assertIn("queue bad", card)
+                    self.assertNotIn("Also waiting on you", card)
+            finally:
+                ew.STATE_DIR, ew.OUT_DIR, ew.pr_waiting, ew.queue_waiting, ew.handoff_waiting = saved
+
+    def test_only_a_recognised_logged_out_message_is_a_dead_login(self):
+        ewc.RUN = lambda cmd, timeout=60: (1, "", "Error: connect ETIMEDOUT 1.2.3.4:443")
+        self.assertEqual({r["state"] for r in ew.probe_clis()}, {"unknown"})
+        for name, out in (("vercel", "Error: No existing credentials found. Please run `vercel login`"), ("codex", "Not logged in"),
+                          ("claude", '{"loggedIn": false}')):
+            ewc.RUN = lambda cmd, timeout=60: (1, out, "") if name in cmd[0] else (0, "ok", "")
+            self.assertEqual([r["state"] for r in ew.probe_clis()].count("dead"), 1, name)
+        ewc.RUN = lambda cmd, timeout=60: (0, "", "")
+        self.assertEqual([r["key"] for r in ew.probe_clis() if r["state"] == "dead"], ["1Password CLI account"])
+
+    # ---- one odd reply costs its own line, never the report
+    def test_one_odd_reply_costs_only_its_own_repository(self):
+        good = synthex_routes()
+        for rx, reply in ((r"repos/o/odd/branches", []), (r"repos/o/odd/commits/h/status$", "oops"),
+                          (r"repos/o/odd/actions/runs", {"workflow_runs": ["x"]}), (r"repos/o/odd/actions/workflows\?", [])):
+            ewc.RUN = Fake([(rx, reply), (r"repos/o/odd/branches", {"commit": {"sha": "h", "commit": {"committer": {"date": ts(1)}}}}),
+                            (r"repos/o/odd/commits/h/status$", {}), (r"repos/o/odd/commits/h/check-runs", {"check_runs": []}),
+                            (r"repos/o/odd/actions/runs", {"workflow_runs": []})] + good)
+            data = ew.red_mains([{"full_name": "o/odd"}, {"full_name": "CleanExpo/Synthex"}])
+            odd, ok = data["repos"]
+            self.assertTrue(odd["error"] or odd.get("gaps"), (rx, odd))
+            self.assertEqual(len(ok["failing"]), 3)
+            ew.render_red_mains(data, {})
+        ewc.RUN = Fake([(r"contents/", {"a": 1})])
+        kh = ew.key_health({}, [self.REPO])
+        self.assertEqual(len(kh["unavailable"]), 1)
+        ewc.RUN = Fake([(r"user/repos", "oops")])
+        self.assertIn("unexpected reply shape", ew.red_mains()["error"])
+
+    def test_a_commit_without_a_sha_costs_only_that_checks_date(self):
+        check = [{"id": 5, "name": "Preview", "conclusion": "failure", "app": {"slug": "vercel"}, "completed_at": ts(30)}]
+        r = self.scan(checks=check, extra=[(r"commits\?sha=main", [{"commit": {"committer": {"date": ts(1)}}}])])
+        self.assertIsNone(r["error"])
+        self.assertEqual(r["failing"][0]["name"], "Preview")
+
+    def test_malformed_seed_items_are_counted_and_the_rest_still_shown(self):
+        good = Decisions.seed(Decisions())[0]
+        bad = [dict(good, id="p", priority=None), dict(good, id="e", resolve={"type": "expires", "at": "soon"}),
+               dict(good, id="n", resolve={"type": "pr_closed"}), dict(good, id="c", covers=[3]), {"id": "short"}, "x",
+               dict(good, id="r", resolve="x")]
+        ewc.RUN = Fake([])
+        items, _ = ew.build_decisions(bad[:3], Decisions.RED, {}, [])
+        self.assertEqual({i["id"] for i in items}, {"p", "e", "n"})
+        with tempfile.TemporaryDirectory() as d:
+            saved = (ew.STATE_DIR, ew.OUT_DIR, ew.pr_waiting, ew.queue_waiting, ew.handoff_waiting)
+            try:
+                ew.STATE_DIR = ew.OUT_DIR = d
+                ew.pr_waiting = lambda: ([], None)
+                ew.queue_waiting, ew.handoff_waiting = (lambda: ([("queue/STATUS.md", "w")], [])), (lambda: ([], []))
+                for seed, want in ((bad + [good], "4 malformed items"), ({"a": 1}, "not a list")):
+                    Path(d, "decisions-seed.json").write_text(json.dumps(seed))
+                    ew.cmd_decisions(Decisions.RED, {})
+                    self.assertIn(want, Path(d, "DECISIONS.md").read_text())
+            finally:
+                ew.STATE_DIR, ew.OUT_DIR, ew.pr_waiting, ew.queue_waiting, ew.handoff_waiting = saved
+
+    def test_odd_and_uncounted_pull_requests_are_named(self):
+        rows = [{"number": 1}, "x"] + [{"number": n, "repository": {"nameWithOwner": "o/r"}} for n in range(2, 40)]
+        ewc.RUN = Fake([], {"gh search prs": (0, json.dumps(rows), ""), "gh pr view": (0, "[]", "")})
+        found, err = ew.pr_waiting()
+        self.assertEqual(found, [])
+        self.assertIn("first 25 of 40", err)
+
+    # ---- a skipped or cancelled run is not evidence of green
+    def test_a_newer_cancelled_or_skipped_run_never_hides_a_failure(self):
+        for newest in ("cancelled", "skipped", "neutral"):
+            runs = [run(9, 1, "Nightly", "schedule", newest, 1), run(8, 1, "Nightly", "schedule", "failure", 2),
+                    run(7, 1, "Nightly", "schedule", "skipped", 3), run(6, 1, "Nightly", "schedule", "failure", 200),
+                    run(5, 1, "Nightly", "schedule", "success", 400)]
+            r = self.scan(runs)
+            self.assertEqual([f["name"] for f in r["failing"]], ["Nightly"], newest)
+            f = r["failing"][0]
+            self.assertEqual((f["red_since"], f["last_green"], f["failures"]),
+                             (NOW - dt.timedelta(hours=200), NOW - dt.timedelta(hours=400), 2))
+
+    def test_a_repository_whose_checks_were_all_skipped_is_not_green(self):
+        r = self.scan([run(9, 1, "N", "push", "skipped", 1)], [{"id": 1, "name": "a", "conclusion": "skipped"}])
+        text = ew.render_red_mains({"repos": [r]}, {})
+        self.assertIn("0 green, 1 with no result at all", text)
+
+    # ---- names are matched and sent exactly
+    def test_repository_and_pr_numbers_are_matched_whole(self):
+        base = Decisions.seed(Decisions())
+        seed = [dict(base[1], resolve={"type": "pr_closed", "repo": "CleanExpo/A", "number": 5}),
+                dict(base[2], resolve={"type": "check_green", "repo": "CleanExpo/Pi-Dev-Ops", "check": "lint"})]
+        kh = {"rows": [{"key": "K", "where": "Dev (a.yml)", "state": "dead", "who": "Phill (secret entry)"}]}
+        ewc.RUN = Fake([], {"gh pr view": (0, json.dumps({"state": "OPEN"}), "")})
+        prs = [{"repo": "CleanExpo/%s" % x, "number": 5, "title": "T", "url": "u"} for x in "AB"]
+        ids = [i["id"] for i in ew.build_decisions(seed, Decisions.RED, kh, prs)[0]]
+        self.assertIn("keys-Dev", ids)
+        self.assertIn("pr-B-5", ids)
+        self.assertNotIn("pr-A-5", ids)
+
+    def test_names_are_encoded_into_queries(self):
+        ewc.RUN = fake = Fake([(r"commits\?sha=", [{"sha": "s", "commit": {}}]), (r"check-runs", {"check_runs": []})])
+        ew.commit_history("o/r", "feat/a&b", "build & test", "check")
+        paths = [x[-1] for x in fake.calls]
+        self.assertTrue(any("sha=feat%2Fa%26b&" in p for p in paths), paths)
+        self.assertTrue(any("check_name=build%20%26%20test" in p for p in paths), paths)
 
 
 class Installer(unittest.TestCase):

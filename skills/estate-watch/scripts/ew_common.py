@@ -15,7 +15,7 @@ are kept, and CLI probes keep only a derived state (ok / dead / unknown). Free t
 others is never copied: a command's error becomes a known reason (why()), and a handoff or queue
 line becomes a count and a file name. What is copied is names GitHub already shows to anyone who
 can read the repository (repository, branch, check, workflow and secret names, PR titles) and our
-own seed file; redact() runs over those as a second layer, not as the control.
+own seed file. Links are built here from a repository name and an id, never copied; redact() runs over those as a second layer, not as the control.
 
 A source that cannot be read is reported as UNAVAILABLE with its reason, never as an empty
 success. Every external command goes through RUN so the tests can stub it.
@@ -32,6 +32,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Dict, List, Optional, Tuple
+from urllib.parse import quote
 
 OWNER = "CleanExpo"
 HOME = os.path.expanduser("~")
@@ -49,6 +50,7 @@ TIMEOUT = 60
 
 RED = {"failure", "timed_out", "startup_failure", "action_required"}
 STATUS_RED = {"failure", "error"}
+DECISIVE = RED | {"success"}     # skipped, neutral and cancelled runs prove nothing either way
 # How a job that never started looks on GitHub. Observed 18/12/2026 on CleanExpo/ATO check
 # run 151075672616: "The job was not started because an Actions budget is preventing further
 # use." The second and third phrasings are the older spending-limit wording.
@@ -91,6 +93,7 @@ def redact(s: Any) -> str:
 
 # A command's error text can hold anything, so it is never copied: only these reasons are named.
 REASONS = [(re.compile(rx, re.I), name) for rx, name in (
+    (r"repository is empty", "repository is empty"),
     (r"Branch not found", "Branch not found"), (r"rate limit", "rate limit"),
     (r"timed out", "timed out"), (r"command not found", "command not found"),
     (r"Bad credentials|not logged in|gh auth login", "not logged in"),
@@ -103,6 +106,28 @@ def why(err: Any) -> str:
     http = re.search(r"\bHTTP (\d{3})\b", text)
     found = (["HTTP " + http.group(1)] if http else []) + [name for rx, name in REASONS if rx.search(text)]
     return ", ".join(found) or "reason not shown"
+
+
+def clean(o: Any) -> Any:
+    """A copy of some data that is ready for a state file: every string redacted on its own, before it
+    becomes JSON, so that masking can never eat a quote and leave a file nobody can read."""
+    if isinstance(o, dict):
+        return {k: clean(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [clean(v) for v in o]
+    if isinstance(o, dt.datetime):
+        return o.isoformat()
+    return redact(o) if isinstance(o, str) else o
+
+
+def enc(s: Any) -> str:
+    """One name, safe inside a path or a query."""
+    return quote(str(s), safe="")
+
+
+def link(full: str, kind: str, ident: Any) -> str:
+    """A github.com page for an id we read. A link found in a reply may hold anything, so none is copied."""
+    return "https://github.com/%s/%s/%s" % (full, kind, enc(ident))
 
 
 def cell(s: Any, n: int = 120) -> str:
@@ -140,15 +165,33 @@ def api(path: str) -> Any:
         raise Unavailable("gh api %s: unparseable reply" % path.split("?")[0])
 
 
-def paged(path: str, key: Optional[str], max_pages: int = 10) -> List[Any]:
+SHAPE_ERRORS = (AttributeError, IndexError, KeyError, TypeError, ValueError)
+
+
+def guarded(fn: Callable[..., Dict[str, Any]], repo: Dict[str, Any], *args: Any) -> Dict[str, Any]:
+    """One repository's report. A reply of an unexpected shape costs that repository, never the others."""
+    try:
+        return fn(repo, *args)
+    except SHAPE_ERRORS as e:
+        return {"repo": repo["full_name"], "branch": repo.get("default_branch") or "main", "failing": [],
+                "rows": [], "checks": 0, "error": "unexpected reply shape: %s" % e.__class__.__name__}
+
+
+def paged(path: str, key: Optional[str], max_pages: int = 10, whole: bool = False) -> List[Any]:
+    """Up to max_pages of a listing. whole=True: refuse a list that goes on, because it proves no absence."""
     sep = "&" if "?" in path else "?"
     items: List[Any] = []
     for page in range(1, max_pages + 1):
         data = api("%s%sper_page=100&page=%d" % (path, sep, page))
-        batch = data.get(key, []) if key else data
+        batch = (data.get(key) if isinstance(data, dict) else data) if key else data
+        if key and not isinstance(data, dict) or not isinstance(batch or [], list) \
+                or not all(isinstance(x, dict) for x in batch or []):
+            raise Unavailable("gh api %s: unexpected reply shape" % path.split("?")[0])
         items.extend(batch or [])
         if not batch or len(batch) < 100:
-            break
+            return items
+    if whole:
+        raise Unavailable("gh api %s: longer than %d pages" % (path.split("?")[0], max_pages))
     return items
 
 
@@ -181,7 +224,8 @@ def list_repos(owner: str = OWNER) -> List[Dict[str, Any]]:
     # for a user"); CleanExpo is a personal account, so the authenticated /user/repos with
     # affiliation=owner is the only listing that includes its private repositories.
     repos = paged("user/repos?affiliation=owner&sort=full_name", None)
-    out = [r for r in repos if (r.get("owner") or {}).get("login") == owner]
+    out = [r for r in repos if isinstance(r.get("owner"), dict) and r["owner"].get("login") == owner
+           and isinstance(r.get("full_name"), str)]
     if not out:
         raise Unavailable("no repositories owned by %s visible to this gh login" % owner)
     return [r for r in out if not r.get("archived") and not r.get("disabled")]

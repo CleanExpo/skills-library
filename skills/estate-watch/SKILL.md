@@ -56,7 +56,8 @@ no seed already covers are counted below the card with the file to open; their w
 
 **What a report may contain.** Names GitHub already shows to anyone who can read the repository
 (repository, branch, check, workflow and secret names, PR titles), our own seed file, dates,
-counts, and a fixed list of failure reasons. Command errors, log lines, and handoff or queue
+counts, links built from a repository name and an id, and a fixed list of failure reasons. Links found in a
+reply, environment names, command errors, log lines, and handoff or queue
 text are never copied, so a secret of any shape in them cannot reach a report. Named limit: a
 secret that someone typed into a PR title or check name is already public to that audience;
 `redact()` masks the known shapes there, and cannot promise more.
@@ -92,7 +93,7 @@ Until one of those lands, read the three files directly.
   log `~/session-handoffs/queue/log/estate-watch.log`), keeping `.bak-estate-watch-<ts>`
   copies of replaced bytes, then reloads the agent. `--no-load` writes only.
 - `python3 tests/test_estate_watch.py` runs offline; every command is stubbed.
-  `python3 tests/positive_control.py` re-introduces 31 known defects one at a time and
+  `python3 tests/positive_control.py` re-introduces each known defect, one at a time, and
   fails unless the suite catches every one.
 
 Sources and their read dates are in [references/sources.md](references/sources.md).

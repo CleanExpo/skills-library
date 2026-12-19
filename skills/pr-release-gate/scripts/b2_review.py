@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import tempfile
@@ -38,9 +39,37 @@ def _float(text):
     return value
 
 
+# Deepest nesting of objects and arrays any decoded document may have (UNI-4049).
+# Measured: real B2 reports nest 6 deep and real stream events 5, so 64 leaves ten times
+# the headroom and stays far below the interpreter's recursion limit (about 1,000).
+# Before this limit a 5,000-deep report was refused only because Python 3.11's decoder
+# raised RecursionError; 3.12 and later decode it, so the refusal depended on the version.
+MAX_JSON_DEPTH = 64
+_JSON_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|[\[\]{}]', re.DOTALL)
+
+
+def _depth_problem(text):
+    # Counted before decoding, skipping string literals, so a refusal never rests on
+    # RecursionError. Malformed text is left for json.loads to refuse.
+    depth = 0
+    for token in _JSON_TOKEN.finditer(text):
+        mark = token.group()
+        if mark in "[{":
+            depth += 1
+            if depth > MAX_JSON_DEPTH:
+                return "JSON nested deeper than %d levels" % MAX_JSON_DEPTH
+        elif mark in "]}":
+            depth -= 1
+    return None
+
+
 def _json(text):
     # The one decoder for events, hook output and reports. Strict JSON only:
-    # NaN, Infinity and numbers that overflow to infinity are refused, not decoded.
+    # NaN, Infinity and numbers that overflow to infinity are refused, not decoded,
+    # and so is nesting deeper than MAX_JSON_DEPTH.
+    problem = _depth_problem(text)
+    if problem:
+        raise ValueError(problem)
     return json.loads(text, object_pairs_hook=_pairs, parse_constant=_constant, parse_float=_float)
 
 

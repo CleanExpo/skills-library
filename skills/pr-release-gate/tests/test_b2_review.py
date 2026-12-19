@@ -521,6 +521,25 @@ class B2Controls(unittest.TestCase):
         result["result"] = self.final_text_block(events)["text"] = text
         self.refuse_real(events, "unreadable")
 
+    def with_nested_detail(self, depth):
+        # The report object is one level; "detail" adds depth - 1 nested arrays.
+        # Brackets inside the string must not count toward the nesting depth.
+        events = self.bare()
+        result = events[self.index_of(events, "result", "success")]
+        detail = "[" * (depth - 1) + "]" * (depth - 1)
+        text = (result["result"][:-1].rstrip() + ', "quoted": ' + json.dumps("[{\\\"" * 500)
+                + ', "detail": ' + detail + "}")
+        result["result"] = self.final_text_block(events)["text"] = text
+        return events
+
+    def test_nesting_one_past_the_limit_is_refused(self):
+        # UNI-4049: parses on every Python, so only the explicit limit can refuse it.
+        self.refuse_real(self.with_nested_detail(b2.MAX_JSON_DEPTH + 1), "unreadable")
+
+    def test_nesting_at_the_limit_is_admitted(self):
+        report, why, _ = self.admit_real(self.with_nested_detail(b2.MAX_JSON_DEPTH))
+        self.assertIsNotNone(report, why)
+
     def test_notifications_are_refused(self):
         events = self.bare()
         for key in ("stop-hook-error", "stop-hook-failed", "turn-complete", "", None):

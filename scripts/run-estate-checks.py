@@ -18,13 +18,15 @@ a suite can be unrun is if somebody wrote down why.
     python3 scripts/run-estate-checks.py --suite <path> [--suite <path> ...]  # only these
     python3 scripts/run-estate-checks.py --self-test  # prove the coverage and cap checks can fail
     python3 scripts/run-estate-checks.py --check-limits  # caps in suite-time-limits.json vs 2x run time
-    ESTATE_SHARD=3/8 python3 scripts/run-estate-checks.py  # only shard 3 of 8 (CI matrix)
-    python3 scripts/run-estate-checks.py --partition 8    # print the 8 shards, run nothing
+    ESTATE_SHARD=3/8 python3 scripts/run-estate-checks.py    # Linux shard 3 of 8 (CI matrix)
+    ESTATE_SHARD=macos python3 scripts/run-estate-checks.py  # the macOS-only suites
+    python3 scripts/run-estate-checks.py --partition 8      # print the shards, run nothing
 
 SHARDS (19/12/2026). The suites ran one after another in one ~40-minute step (271 suites,
 2,400 s). estate-checks.yml now runs them as a matrix: each job sets ESTATE_SHARD=i/N and
-runs one slice. partition() is the one owner of the split: every `run` suite lands in
-exactly one shard, balanced by scripts/suite-durations.json, and the same input gives the
+runs one slice: `macos` runs the suites in scripts/macos-suites.txt (on macos-latest), and
+i/N runs shard i of the rest (on ubuntu-latest). partition() is the one owner of the split:
+every `run` suite lands in exactly one shard, balanced by scripts/suite-durations.json, and the same input gives the
 same split on every runner. The required `checks` job then proves the shards ran the whole
 plan (scripts/verify-estate-shards.py). Weights decide balance only, never membership.
 
@@ -49,6 +51,7 @@ ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / "scripts" / "test-manifest.txt"
 LIMITS = ROOT / "scripts" / "suite-time-limits.json"
 DURATIONS = ROOT / "scripts" / "suite-durations.json"
+MACOS_LIST = ROOT / "scripts" / "macos-suites.txt"  # suites that run on the macOS shard only
 DEFAULT_WEIGHT_S = 10.0  # a suite with no measurement yet (about the measured median)
 SHARD_ENV = "ESTATE_SHARD"            # "i/N": run only shard i of N
 SHARD_REPORT_ENV = "ESTATE_SHARD_REPORT"  # where a shard writes what it ran, for `checks`
@@ -128,8 +131,10 @@ def plan(found: list[str], decisions: dict[str, str], environ=None) -> tuple[lis
 
 
 def parse_shard(spec: str) -> tuple[int, int]:
-    """"i/N" -> (i, N). Anything else raises: a malformed shard must never quietly mean
-    "run everything" or "run nothing"."""
+    """"i/N" -> (i, N), "macos" -> (0, 0). Anything else raises: a malformed shard must never
+    quietly mean "run everything" or "run nothing"."""
+    if str(spec).strip() == "macos":
+        return 0, 0
     left, sep, right = str(spec).strip().partition("/")
     if not sep or not left.isdigit() or not right.isdigit():
         raise ValueError(f"{SHARD_ENV} must be i/N (for example 3/8), not {spec!r}")
@@ -161,6 +166,34 @@ def partition(suites: list[str], n: int, weights: dict[str, float]) -> list[list
         shards[k].append(rel)
         load[k] += weights.get(rel, DEFAULT_WEIGHT_S)
     return [sorted(sh) for sh in shards]
+
+
+def load_macos(path: Path = MACOS_LIST) -> tuple[list[str], list[str]]:
+    """-> (suites, errors). One path per line, `# why` required, as the manifest's skips."""
+    if not path.exists():
+        return [], []
+    found, errors = [], []
+    for n, raw in enumerate(path.read_text().splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        target, _, why = line.partition("#")
+        target = target.strip()
+        if not why.strip() or " " in target:
+            errors.append(f"{path.name}:{n}: expected `<suite path>  # why`")
+        elif target in found:
+            errors.append(f"{path.name}:{n}: {target} is listed twice")
+        else:
+            found.append(target)
+    return found, errors
+
+
+def split_plan(to_run: list[str], n: int, weights: dict[str, float],
+               macos: list[str]) -> tuple[list[str], list[list[str]]]:
+    """-> (the macOS shard, n Linux shards). The one owner of which suite runs where."""
+    mac = sorted(set(to_run) & set(macos))
+    rest = [r for r in to_run if r not in set(mac)]
+    return mac, partition(rest, n, weights)
 
 
 def plan_digest(suites: list[str]) -> str:
@@ -997,13 +1030,17 @@ def self_test() -> int:
     even = max(loads) - min(loads) <= max(weights.values())
     print(f"{'ok  ' if even else 'FAIL'}  shards differ by at most the longest suite")
     failed += 0 if even else 1
+    mac, linux = split_plan(names, 6, weights, names[:20] + ["not/in/plan.py"])
+    whole = not partition_problems(names, [mac, *linux]) and set(mac) == set(names[:20])
+    print(f"{'ok  ' if whole else 'FAIL'}  macOS shard + Linux shards hold every suite once")
+    failed += 0 if whole else 1
     rejected = 0
     for spec in ("", "3", "0/8", "9/8", "1/0", "a/b", "1/65", "-1/8"):
         try:
             parse_shard(spec)
         except ValueError:
             rejected += 1
-    ok_spec = rejected == 8 and parse_shard(" 3/8 ") == (3, 8)
+    ok_spec = rejected == 8 and parse_shard(" 3/8 ") == (3, 8) and parse_shard("macos") == (0, 0)
     print(f"{'ok  ' if ok_spec else 'FAIL'}  a malformed {SHARD_ENV} is refused, never read as all or none")
     failed += 0 if ok_spec else 1
 
@@ -1033,6 +1070,10 @@ def main(argv: list[str]) -> int:
                                  f" ({LIMITS.name} is ABSENT: every suite gets the default)"))
         return 0
 
+    macos, mac_errors = load_macos()
+    problems += mac_errors + [
+        f"{MACOS_LIST.name}: {r} is not a `run` or `hosted-skip` suite in {MANIFEST.name}"
+        for r in macos if decisions.get(r) not in ("run", "hosted-skip")]
     to_run, skipped, hosted_skipped = plan(found, decisions)
     # UNI-3903: `--suite <path>` (repeatable) runs only the named suites, each exactly as the
     # full run does (same interpreter, cwd, temp folder, env and time cap). The gate's
@@ -1057,11 +1098,12 @@ def main(argv: list[str]) -> int:
         if problems:
             print("MANIFEST COVERAGE FAILED:\n" + "\n".join("  " + p for p in problems))
             return 1
-        shards = partition(to_run, n, load_weights())
         weights = load_weights()
-        for k, sh in enumerate(shards, 1):
+        mac, linux = split_plan(to_run, n, weights, macos)
+        shards = [mac, *linux]
+        for k, sh in enumerate(shards):
             est = sum(weights.get(r, DEFAULT_WEIGHT_S) for r in sh)
-            print(f"shard {k}/{n}: {len(sh)} suites, about {est:.0f}s")
+            print(f"shard {'macos' if k == 0 else f'{k}/{n}'}: {len(sh)} suites, about {est:.0f}s")
         bad = partition_problems(to_run, shards)
         print(f"total {sum(len(sh) for sh in shards)} of {len(to_run)} planned suites; "
               f"plan sha256 {plan_digest(to_run)}")
@@ -1077,8 +1119,10 @@ def main(argv: list[str]) -> int:
             problems.append(str(e))
     if shard and not problems:
         full_plan = list(to_run)
-        to_run = partition(full_plan, shard[1], load_weights())[shard[0] - 1]
-        print(f"shard {shard[0]}/{shard[1]}: {len(to_run)} of {len(full_plan)} planned suites "
+        mac, linux = split_plan(full_plan, max(shard[1], 1), load_weights(), macos)
+        to_run = mac if shard == (0, 0) else linux[shard[0] - 1]
+        label = "macos" if shard == (0, 0) else f"{shard[0]}/{shard[1]}"
+        print(f"shard {label}: {len(to_run)} of {len(full_plan)} planned suites "
               f"(the other shards run the rest; `checks` proves the union is the plan; "
               f"plan sha256 {plan_digest(full_plan)})")
 
@@ -1134,7 +1178,7 @@ def main(argv: list[str]) -> int:
     report = os.environ.get(SHARD_REPORT_ENV, "").strip()
     if shard and report:
         Path(report).write_text(json.dumps({
-            "shard": shard[0], "of": shard[1], "plan_total": len(full_plan),
+            "shard": "macos" if shard == (0, 0) else shard[0], "of": shard[1], "plan_total": len(full_plan),
             "plan_sha256": plan_digest(full_plan), "suites": results}, indent=1) + "\n")
         print(f"shard report: {report}")
     return 1 if failures else 0

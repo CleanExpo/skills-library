@@ -53,6 +53,13 @@ class Docs(unittest.TestCase):
         for needed in ("`prd.md`", "`eval.md`", "pushed", "one ticket at a time"):
             self.assertIn(needed, remote)
 
+    def test_fix_back_names_the_linked_machine_and_its_thread(self):
+        # A remote delegate returns only taskId; task_status carries remoteChild. Without
+        # environmentId, t3_thread_send acts on this host.
+        review = DOC[DOC.index("## 3. Review and fix-back"):DOC.index("## 4.")]
+        for needed in ("`remoteChild`", "`environmentId`", "`threadId`", "`task_status`"):
+            self.assertIn(needed, review)
+
     def test_no_room_cli_command_is_given(self):
         self.assertNotRegex(DOC, r"room-cli (thread|loop|secret|mac)")
 

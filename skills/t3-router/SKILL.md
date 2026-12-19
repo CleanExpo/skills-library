@@ -64,7 +64,8 @@ that machine's own checkout of the project, not a worktree, so send one ticket a
 machine. Paste the full `prd.md` and `eval.md` into `task` and replace the brief's paths to the
 router's checkout, which do not exist there. Name a base commit that is already pushed, and have the
 worker fetch it, stop and report BLOCKED if the checkout has uncommitted changes, then start a new
-branch from that commit.
+branch from that commit. Keep `taskId`, and record the `threadId` in `remoteChild` (from
+`task_status`) as the ticket's worker.
 
 Pressing **Stop** on the router also stops its delegated workers. Use the script route for a worker
 that must survive that.
@@ -80,6 +81,9 @@ that must survive that.
    `t3_thread_send` inside T3 Code, or `t3 thread send <id> "Eval line 3 fails: ..."`. A busy thread
    queues it. If the thread is waiting on a question, `t3 thread send` ANSWERS that question, so
    run `t3 thread show <id>` first.
+   A linked worker needs both ids: `delegate_task` returned only `taskId`, so read `remoteChild` from
+   `task_status` and pass its `environmentId` and `threadId` to `t3_thread_send`. Without
+   `environmentId` the message goes to this host. `t3 thread send` is for local workers only.
 5. After 3 fix-backs on one line, `b set <id> blocked` and bring the human a decision.
 
 PRs go through `pr-release-gate`. Merge, spend, secrets and production stay with the human.

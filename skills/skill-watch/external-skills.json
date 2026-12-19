@@ -107,6 +107,24 @@
       "installed": "2026-09-24",
       "installed_path": "~/.local/share/gstack-vendor/b9706f36 (quarantine, never loaded)",
       "review": "Read-only review 24/09/2026. NOT installed: ./setup writes settings.json hooks, team mode auto-pulls unpinned main hourly, telemetry payload exceeds README claim, design daemon uses metered OpenAI, every skill runs gstack-skill-start (update check + consent). Adapted instead: gs-* skills rebuilt without runtime calls; decision classes, four statuses, 3 strikes, handoff files and learnings step moved into shipyard/references/autonomous-run-contract.md; freeze rebuilt as gs-freeze with per-session state. On upstream move: diff the adopted sources (autoplan, office-hours, plan-*-review, freeze, preamble/generate-completion-status.ts) only."
+    },
+    {
+      "name": "gemini-api-dev",
+      "repo": "https://github.com/google-gemini/gemini-skills",
+      "path": "skills/gemini-api-dev",
+      "pinned_sha": "32f0a3c7d56e1fe5f72e6b8205d6f00ec5c34212",
+      "installed": "2026-12-17",
+      "installed_path": "skills/gemini-api-dev",
+      "review": "Read SKILL.md and references/migration.md (17/12/2026). Markdown only: no scripts, hooks, settings, MCP or shell-profile edits. Vendored unchanged (Apache-2.0, LICENSE copied in); scripts/check-vendored-gemini-skills.sh proves byte-identity to the pin and was shown to fail on a one-byte edit. Scope: writing PRODUCT code that calls the Gemini API on a client's own BYOK key (RestoreAssist Live Teacher, live voice). Not an agent model lane: the subscription-only rule in CLAUDE.md still governs estate agents. SKILL.md is 724 lines (over the 200 cap), accepted as vendored."
+    },
+    {
+      "name": "gemini-live-api-dev",
+      "repo": "https://github.com/google-gemini/gemini-skills",
+      "path": "skills/gemini-live-api-dev",
+      "pinned_sha": "32f0a3c7d56e1fe5f72e6b8205d6f00ec5c34212",
+      "installed": "2026-12-17",
+      "installed_path": "skills/gemini-live-api-dev",
+      "review": "Read SKILL.md and references/migration.md (17/12/2026). Markdown only: no scripts, hooks, settings, MCP or shell-profile edits. Vendored unchanged (Apache-2.0, LICENSE copied in); scripts/check-vendored-gemini-skills.sh proves byte-identity to the pin and was shown to fail on a one-byte edit. Scope: writing PRODUCT code that calls the Gemini API on a client's own BYOK key (RestoreAssist Live Teacher, live voice). Not an agent model lane: the subscription-only rule in CLAUDE.md still governs estate agents. SKILL.md is 452 lines (over the 200 cap), accepted as vendored."
     }
   ],
   "watchlist": [

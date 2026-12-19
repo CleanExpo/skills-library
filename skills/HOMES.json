@@ -118,6 +118,8 @@
     "gauntlet-loop": "library",
     "gauntlet-pair": "library",
     "gauntlet-ship": "library",
+    "gemini-api-dev": "library",
+    "gemini-live-api-dev": "library",
     "genesis-orchestrator": "library",
     "geo-optimization": "pi-dev-ops",
     "github-actions-quota-guard": "library",

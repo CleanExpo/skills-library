@@ -44,7 +44,7 @@ Exit 0 = proven, 1 = shown to fail, 2 = evidence missing. Only 0 moves on. File 
    the diff and commit it yourself. Claude: record `D/build-claude.json`.
 7. **Attack** the commit with the model that did not build it: `T challenge --run D --repo R` for
    Claude's work; for Astra's, a fresh Claude subagent writes `D/challenge-claude.json`. High risk
-   needs both. If a person will see the change, restart the app from this commit, record the main flow and run
+   needs both. Brief, round limits and score table: `references/review-loop.md`. If a person will see the change, restart the app from this commit, record the main flow and run
    `T look --run D --repo R --video <file> --ask "<what should happen>"`.
 8. **Fix and remember.** Confirm each finding before acting; one that is wrong or unrealistic is set
    aside in the ledger with your proof, never ignored. Every real defect gets a ledger line

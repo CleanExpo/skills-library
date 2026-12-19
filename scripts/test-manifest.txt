@@ -84,12 +84,12 @@ run  scripts/test_control_block_report.py
 run  scripts/test_run_estate_checks.py
 run  scripts/test_verify_estate_shards.py
 run  scripts/test_preflight.py
-run  skills/capture-intent/tests/test_stage_intent.py
+run  skills-shelf/capture-intent/tests/test_stage_intent.py
 run  skills/upgrade-system/tests/test_repeat_rate.py
 run  skills/grill-me/tests/test_check_grill_sources.py
-run  skills/cloudroom-router/tests/test_board.py
-run  skills/cloudroom-router/tests/test_watchdog.py
-run  skills/cloudroom-router/tests/test_docs.py
+run  skills-shelf/cloudroom-router/tests/test_board.py
+run  skills-shelf/cloudroom-router/tests/test_watchdog.py
+run  skills-shelf/cloudroom-router/tests/test_docs.py
 run  skills/done-harness/install/test_done_mutation_gate.py
 run  skills/tandem/scripts/test_tandem.py
 run  skills/done-harness/install/test_kill_switch.py
@@ -133,15 +133,15 @@ run  skills/guardian/tests/test_jobs_lock.py
 run  skills/guardian/tests/test_live_claude_drift.py
 run  skills/guardian/tests/test_review_supersede.py
 run  hooks/PostToolUseFailure/test_lockout_handoff.py
-run  skills/gs-freeze/bin/test_check_freeze.py
+run  skills-shelf/gs-freeze/bin/test_check_freeze.py
 run  skills/orchestrator/tests/test_install.py
 run  skills/orchestrator/tests/test_orchestrator.py
 run  skills/orchestrator/tests/test_run_mutants.py
 run  skills/forge/tests/test_scan.py
 run  tests/test_bootstrap.py
 run  skills/adopt-gstack/install/test_denied_codex_skills.py
-run  skills/nexus-scientific/library/pacsomatic/tests/test_run_pacsomatic.py
-run  skills/nexus-deep/tests/test_nexus_deep_cli.py
+run  skills-shelf/nexus-scientific/library/pacsomatic/tests/test_run_pacsomatic.py
+run  skills-shelf/nexus-deep/tests/test_nexus_deep_cli.py
 run  skills/pr-release-gate/tests/test_accept_verdict.py
 run  skills/pr-release-gate/tests/test_surface_gate.py
 run  skills/pr-release-gate/tests/test_block_events.py
@@ -279,7 +279,7 @@ run  tests/test_cloud_secrets_gate_shipped.py
 run  tests/test_cloud_secrets_gate_single_line.py
 run  tests/test_cloud_secrets_gate_false_positives.py
 run  tests/test_cloud_secrets_gate_executables.py
-run  skills/permission-bench/tests/test_permission_bench.py
+run  skills-shelf/permission-bench/tests/test_permission_bench.py
 run  tests/test_harness_skill_slots.py
 run  tests/test_py39_floor.py
 run  tests/test_gates_spaced_cd_paths.py
@@ -297,24 +297,24 @@ run  tests/test_nexus_scientific_refresh.py
 # 2026-08-31: ModuleNotFoundError for httpx (autoskill) and exa_py (exa-search) before
 # any test body ran. Wiring these in means deciding to install and pin those deps in
 # CI, which is a separate change with its own supply-chain surface.
-skip skills/nexus-scientific/library/autoskill/tests/test_backends.py      # needs httpx
-skip skills/nexus-scientific/library/autoskill/tests/test_cli.py           # needs httpx
-skip skills/nexus-scientific/library/autoskill/tests/test_cluster.py       # needs httpx
-skip skills/nexus-scientific/library/autoskill/tests/test_doctor.py        # needs httpx
-skip skills/nexus-scientific/library/autoskill/tests/test_e2e.py           # needs httpx
-skip skills/nexus-scientific/library/autoskill/tests/test_fetch_window.py  # needs httpx
-skip skills/nexus-scientific/library/autoskill/tests/test_match_skills.py  # needs httpx
-skip skills/nexus-scientific/library/autoskill/tests/test_promote.py       # needs httpx
-skip skills/nexus-scientific/library/autoskill/tests/test_redact.py        # needs httpx
-skip skills/nexus-scientific/library/autoskill/tests/test_run.py           # needs httpx
-skip skills/nexus-scientific/library/autoskill/tests/test_synthesize.py    # needs httpx
-skip skills/nexus-scientific/library/exa-search/tests/test_exa_search.py   # needs exa_py
+skip skills-shelf/nexus-scientific/library/autoskill/tests/test_backends.py      # needs httpx
+skip skills-shelf/nexus-scientific/library/autoskill/tests/test_cli.py           # needs httpx
+skip skills-shelf/nexus-scientific/library/autoskill/tests/test_cluster.py       # needs httpx
+skip skills-shelf/nexus-scientific/library/autoskill/tests/test_doctor.py        # needs httpx
+skip skills-shelf/nexus-scientific/library/autoskill/tests/test_e2e.py           # needs httpx
+skip skills-shelf/nexus-scientific/library/autoskill/tests/test_fetch_window.py  # needs httpx
+skip skills-shelf/nexus-scientific/library/autoskill/tests/test_match_skills.py  # needs httpx
+skip skills-shelf/nexus-scientific/library/autoskill/tests/test_promote.py       # needs httpx
+skip skills-shelf/nexus-scientific/library/autoskill/tests/test_redact.py        # needs httpx
+skip skills-shelf/nexus-scientific/library/autoskill/tests/test_run.py           # needs httpx
+skip skills-shelf/nexus-scientific/library/autoskill/tests/test_synthesize.py    # needs httpx
+skip skills-shelf/nexus-scientific/library/exa-search/tests/test_exa_search.py   # needs exa_py
 
 # Vendored from an upstream repo and still addressing that repo's layout: it opens
-# skills/nexus-scientific/pyproject.toml, which does not exist here, and asserts on
+# skills-shelf/nexus-scientific/pyproject.toml, which does not exist here, and asserts on
 # SKILL.md content that has since been rewritten. Failing for provenance reasons, not
 # for anything a change to this repo caused.
-skip skills/nexus-scientific/library/open-notebook/scripts/test_open_notebook_skill.py  # vendored; expects upstream layout
+skip skills-shelf/nexus-scientific/library/open-notebook/scripts/test_open_notebook_skill.py  # vendored; expects upstream layout
 
 # Skipped until UNI-3864 as "red, not because of the environment". It was the environment:
 # both passed with the author's HOME and failed with the empty HOME a CI job gets (crew
@@ -347,7 +347,7 @@ run  skills/gatehouse/tests/test_gatehouse.py
 run  skills/gatehouse/tests/test_ops_tick.py
 run  skills/system-state/tests/test_system_state.py
 run  skills/repo-captain/tests/test_repo_captain.py
-run  skills/slop-sweep/tests/test_slop_sweep.py
+run  skills-shelf/slop-sweep/tests/test_slop_sweep.py
 run  skills/proving-ground/tests/test_lab.py
 run  skills/resume-from-handoff/tests/test_handoff_claim.py
 run  skills/resume-from-handoff/tests/test_model_routing_carried.py

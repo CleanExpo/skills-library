@@ -12,14 +12,6 @@ skills/archify/renderers/shared/geometry.mjs o1  # a JavaScript orientation vari
 skills/archify/scripts/check-render-output.mjs o1  # the same orientation variable (o1..o4), not the OpenAI model
 skills/archify/renderers/shared/geometry.mjs o3  # the same orientation variable (o1..o4), not the OpenAI model
 skills/archify/scripts/check-render-output.mjs o3  # the same orientation variable (o1..o4), not the OpenAI model
-skills/nexus-scientific/library/database-lookup/references/openweathermap.md o3  # ozone (O3) in an air-quality JSON example, not the OpenAI model
-skills/nexus-scientific/library/pi-agent/references/pi-subagents.md gpt-5-mini  # vendored verbatim; an example fallbackModels line in Pi's own docs; override in nexus-scientific/SKILL.md
-skills/nexus-scientific/library/gget/SKILL.md gpt-3.5-turbo  # vendored verbatim (library/ is not edited); documents gget's upstream default; nexus-scientific/SKILL.md says to pass a current model
-skills/nexus-scientific/library/gget/references/database_info.md gpt-3.5-turbo  # vendored verbatim; documents gget's upstream default; override in nexus-scientific/SKILL.md
-skills/nexus-scientific/library/gget/references/module_reference.md gpt-3.5-turbo  # vendored verbatim; gget parameter-table default; override in nexus-scientific/SKILL.md
-skills/nexus-scientific/library/hypogenic/references/config_template.yaml gpt-3.5-turbo  # vendored verbatim; example in a config template; override in nexus-scientific/SKILL.md
-skills/nexus-scientific/library/hypogenic/references/config_template.yaml gpt-4  # vendored verbatim; example in a config template; override in nexus-scientific/SKILL.md
-skills/nexus-scientific/library/modal/references/functions.md gpt-4  # vendored verbatim; example Worker model; override in nexus-scientific/SKILL.md
 
 # --- superseded model IDs (scripts/superseded-models.txt) -----------------------------------
 # Recorded results: they say which model was measured, so rewriting the ID would credit a model

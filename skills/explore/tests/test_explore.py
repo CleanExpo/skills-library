@@ -95,8 +95,13 @@ def fork_problems(skills):
 
 
 def shipped_skills():
-    return {p.parent.name: p.read_text(encoding="utf-8")
-            for p in (ROOT / "skills").glob("*/SKILL.md")}
+    # Shelved skills (18/12/2026 top-50 cut) can be checked out and run, so the fork rule
+    # covers ~/.claude/skills-shelf too. Active wins a name clash, as in skill_shelf.mjs.
+    found = {}
+    for root in ("skills", "skills-shelf"):
+        for p in (ROOT / root).glob("*/SKILL.md"):
+            found.setdefault(p.parent.name, p.read_text(encoding="utf-8"))
+    return found
 
 
 def skill_problems(meta):

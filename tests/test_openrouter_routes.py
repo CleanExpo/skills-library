@@ -62,8 +62,8 @@ ALLOWED = {
     "skills/library/SKILL.md": ("no-route", 1, "f36fa8925c8b682d", "names it as an example service in the description"),
     "skills/library/byteplus-coding-plan.md": ("no-route", 1, "e830b6b360cfe9dd", "comparison table: metered, not a plan"),
     "skills/nexus/references/orchestration-playbook.md": ("no-route", 1, "7c6b8bd79b2a1eff", "names it as a single point of failure in an unapproved pitch"),
-    "skills/nexus-connector-doctor/SKILL.md": ("no-route", 1, "155a089a2932f62f", "past certificate incident"),
-    "skills/cloud-node/SKILL.md": ("no-route", 1, "d2b195cec4917eb5", "states the cloud node has no key and needs none"),
+    "skills-shelf/nexus-connector-doctor/SKILL.md": ("no-route", 1, "155a089a2932f62f", "past certificate incident"),
+    "skills-shelf/cloud-node/SKILL.md": ("no-route", 1, "d2b195cec4917eb5", "states the cloud node has no key and needs none"),
     "skills/fleet-compute/scripts/fleet.py": ("no-route", 2, "135f58968d69b334", "states the cloud node has no key"),
     "skills/fleet-compute/scripts/test_fleet.py": ("no-route", 1, "5777ac4546f739cc", "same, in the test"),
     "skills/gatehouse/ops/README.md": ("no-route", 2, "4eaad9abdf66d643", "says the lane is not probed"),
@@ -73,16 +73,16 @@ ALLOWED = {
     "skills/gauntlet-loop/scripts/test_prove_scripts.py": ("no-route", 1, "eab83a40aff23e4b", "asserts the judge refuses the provider"),
     "skills/pr-release-gate/ci-mirror-exempt/CleanExpo__RestoreAssist.json": ("no-route", 1, "0cac2ce31ca948e4", "records another repo's workflow secret"),
     "skills/pr-release-gate/ci-mirror-exempt/CleanExpo__Unite-Group.json": ("no-route", 1, "c9bfda553a3123af", "records another repo's workflow secret"),
-    "skills/terminal-orchestrator/policy/allowlist.yaml": ("no-route", 1, "cd1d863f33ffb294", "forbids the key in arguments"),
-    "skills/terminal-orchestrator/policy/denylist.txt": ("no-route", 1, "d934ded7aa728809", "denies the key"),
-    "skills/terminal-orchestrator/policy/secret_patterns.txt": ("no-route", 1, "254084f20c18050f", "redacts the key"),
+    "skills-shelf/terminal-orchestrator/policy/allowlist.yaml": ("no-route", 1, "cd1d863f33ffb294", "forbids the key in arguments"),
+    "skills-shelf/terminal-orchestrator/policy/denylist.txt": ("no-route", 1, "d934ded7aa728809", "denies the key"),
+    "skills-shelf/terminal-orchestrator/policy/secret_patterns.txt": ("no-route", 1, "254084f20c18050f", "redacts the key"),
     "skills/archify/brand-marks/catalog.json": ("no-route", 1, "bfeb2d9d8daedd29", "brand-logo catalogue entry"),
     "skills/archify/renderers/shared/generated-brand-marks.mjs": ("no-route", 5, "167a98f10ef460f8", "generated brand-logo data"),
 }
 
 
 def tracked_skill_files(root=ROOT):
-    out = subprocess.run(["git", "ls-files", "-z", "--", "skills"], cwd=root,
+    out = subprocess.run(["git", "ls-files", "-z", "--", "skills", "skills-shelf"], cwd=root,
                          capture_output=True, check=True).stdout
     return [p for p in out.decode("utf-8").split("\0") if p]
 
@@ -136,7 +136,7 @@ class OpenRouterRouteTests(unittest.TestCase):
             self.assertGreater(n, 0, rel)
             self.assertRegex(digest, r"^[0-9a-f]{16}$", rel)
             self.assertTrue(why.strip(), rel)
-            self.assertTrue(rel.startswith("skills/"), rel)
+            self.assertTrue(rel.startswith(("skills/", "skills-shelf/")), rel)
 
     def test_scan_sees_the_approved_lane(self):
         # Positive control: an empty or misdirected scan would pass every other test.
@@ -153,12 +153,12 @@ class OpenRouterRouteTests(unittest.TestCase):
         self.assertTrue(any(p.startswith(rel + ":") for p in problems), problems)
 
     def test_planted_route_in_an_unlisted_skill_fails(self):
-        files = list(read_tree()) + [("skills/boardroom/references/panel.md",
+        files = list(read_tree()) + [("skills-shelf/boardroom/references/panel.md",
                                       "Default panel: send each seat to https://openrouter.ai/api/v1\n")]
-        self._assert_flagged(files, "skills/boardroom/references/panel.md")
+        self._assert_flagged(files, "skills-shelf/boardroom/references/panel.md")
 
     def test_planted_spaced_spelling_in_an_unlisted_skill_fails(self):
-        rel = "skills/boardroom/SKILL.md"
+        rel = "skills-shelf/boardroom/SKILL.md"
         self._assert_flagged(_with(rel, lambda t: t + "\nDefault: send every panel seat to Open Router.\n"), rel)
 
     def test_planted_line_in_a_listed_file_fails(self):
@@ -167,7 +167,7 @@ class OpenRouterRouteTests(unittest.TestCase):
 
     def test_same_count_rewrite_of_a_no_route_line_fails(self):
         # Review round 1: a ban rewritten into a route in place, line count unchanged.
-        rel = "skills/cloud-node/SKILL.md"
+        rel = "skills-shelf/cloud-node/SKILL.md"
         self.assertEqual(ALLOWED[rel][0], "no-route")
 
         def rewrite(text):

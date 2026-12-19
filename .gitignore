@@ -133,6 +133,16 @@ archive/skills/**/.venv/
 archive/skills/**/__pycache__/
 archive/skills/**/output/
 archive/skills/**/*.pyc
+# The shelf (18/12/2026, founder: "get it down to the top 50"). Shelved skills are kept and
+# synced but not listed: Claude Code reads ~/.claude/skills/ only, so a shelved skill costs no
+# context. `skill_shelf.mjs find` searches it and `checkout` links one in for a single task.
+!skills-shelf/
+!skills-shelf/**
+skills-shelf/**/.env
+skills-shelf/**/.venv/
+skills-shelf/**/__pycache__/
+skills-shelf/**/output/
+skills-shelf/**/*.pyc
 skills/deprecated/
 skills/in-progress/
 # CARSI conveyor: on this MacBook only until its own PR lands (UNI-3615). It was committed on

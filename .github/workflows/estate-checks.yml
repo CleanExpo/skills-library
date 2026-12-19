@@ -68,6 +68,9 @@ on:
 
 permissions:
   contents: read
+  # actions: read lets `checks` see this run's own shard jobs and read their reports
+  # (scripts/verify-estate-shards.py). Read only; nothing here can write.
+  actions: read
 
 concurrency:
   group: estate-checks-${{ github.ref }}
@@ -247,9 +250,6 @@ jobs:
       - name: Manifest coverage self-test (prove the check can fail)
         run: python3 scripts/run-estate-checks.py --self-test
 
-      - name: Run every suite the manifest declares
-        run: python3 scripts/run-estate-checks.py
-
       # A suite that cannot fail is a green light wired to nothing. This sabotages the
       # code under test and REQUIRES each suite to go red through the specific test that
       # owns that regression. It is also the check that caught the receipt-gate port
@@ -318,3 +318,157 @@ jobs:
 
       - name: Positive control — prove the suites can fail
         run: python3 skills/enforcement-loop/install/positive_control.py
+
+      # THE SUITES RUN IN THE `suites` MATRIX BELOW (19/12/2026). One after another they took
+      # ~40 of this job's ~42 minutes (median of 20 runs; 271 suites, 2,400 s, slowest 110 s).
+      # This job may not `needs:` them (test_fork_runner_guard.py: a failed need SKIPS the
+      # required check, and GitHub reads a skipped required check as a pass), so it waits for
+      # them here instead and goes red unless every shard passed AND the shards' reports,
+      # together, are this commit's whole plan: none missing, none twice, all PASS.
+      # GitHub-hosted only: the local CI mirror records the sharded job as a counted
+      # full-suite gap, and `checks` (.github/pr-release-gate-full-suite) is GitHub's proof.
+      - name: Shard verifier self-test (prove the check can fail)
+        run: python3 scripts/verify-estate-shards.py --self-test
+
+      - name: Every suite shard passed, and together they ran the whole plan
+        if: runner.environment == 'github-hosted'
+        env:
+          SHARDS: 8
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/verify-estate-shards.py
+
+      # UNI-4123: the mirror does not run the sharded jobs, and no GitHub-hosted runner can run a
+      # `hosted-skip` suite, so without this step nothing would. It runs here, in the job the mirror
+      # runs whole, so a failure still fails the release receipt. Held by test_hosted_skip.py.
+      - name: The suites no GitHub-hosted runner can run (local CI mirror only)
+        if: runner.environment != 'github-hosted'
+        run: python3 scripts/run-estate-checks.py --hosted-skip
+
+  # THE SUITES, SPLIT (19/12/2026). Measured: run 50436055722 ran all 272 planned suites on
+  # ubuntu-latest and 267 passed. So the suites in scripts/macos-suites.txt (every one that
+  # failed there, plus every one that branches on the platform or names a macOS tool, 40 in
+  # all) run on ONE macOS job, and the rest run on 8 ubuntu-latest jobs. This account runs
+  # about 5 macOS jobs at once across all its runs, so the split takes one macOS slot more than
+  # the single job did, not eight. scripts/run-estate-checks.py split_plan() puts every `run`
+  # suite in exactly one shard, balanced by scripts/suite-durations.json; each job runs its
+  # slice exactly as the single job did (same interpreter, temp folder, env and per-suite cap)
+  # and uploads what it ran. The required `checks` job proves the slices add up to the plan.
+  # To change the Linux count, change the matrix, ESTATE_SHARD below and SHARDS in `checks`.
+  suites:
+    name: suites (shard ${{ matrix.shard }}/8)
+    runs-on: ubuntu-latest
+    # Each Linux shard is about 240 s of suites plus ~1 min of setup.
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - name: Refuse pull requests from forks
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+        run: |
+          echo "::error::Pull requests from forks are not run on this repository."
+          exit 1
+
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.11'
+
+      - name: Assert PowerShell is present (the Windows payload tests skip without it)
+        run: |
+          command -v pwsh || { echo "::error title=pwsh missing::The Windows payload tests would SKIP."; exit 1; }
+          pwsh -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'
+
+      - name: Install zsh (estate-sync's suite shells out to it)
+        run: |
+          if command -v zsh >/dev/null; then zsh --version; exit 0; fi
+          sudo apt-get update -qq || echo "::warning::apt-get update was not clean"
+          sudo apt-get install -y --no-install-recommends zsh
+          zsh --version
+
+      - name: Real Gitleaks scanner for fail-closed journal controls
+        run: python3 skills/spm/scripts/provision_gitleaks.py "$RUNNER_TEMP/gitleaks"
+
+      - name: Install PyYAML, pytest and markdown-it-py (the suites import them)
+        run: |
+          python3 -m pip install --disable-pip-version-check 'PyYAML==6.0.2' 'pytest==8.4.2' 'markdown-it-py==4.2.0'
+          python3 -c "import yaml, pytest, markdown_it; print('PyYAML', yaml.__version__, 'pytest', pytest.__version__, 'markdown-it-py', markdown_it.__version__)"
+
+      - name: Run this shard of the suites the manifest declares
+        env:
+          ESTATE_SHARD: ${{ matrix.shard }}/8
+          ESTATE_SHARD_REPORT: ${{ runner.temp }}/shard-${{ matrix.shard }}.json
+        run: python3 scripts/run-estate-checks.py
+
+      - name: Upload this shard's report for `checks`
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: estate-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/shard-${{ matrix.shard }}.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 3
+
+  suites-macos:
+    name: suites (${{ matrix.shard }})
+    runs-on: macos-latest
+    # About 500 s of suites (measured on macos-latest) plus ~80 s of setup.
+    timeout-minutes: 40
+    strategy:
+      matrix:
+        shard: [macos]
+    steps:
+      - name: Refuse pull requests from forks
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+        run: |
+          echo "::error::Pull requests from forks are not run on this repository."
+          exit 1
+
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.11'
+
+      - name: Assert PowerShell is present (the Windows payload tests skip without it)
+        run: |
+          command -v pwsh || { echo "::error title=pwsh missing::The Windows payload tests would SKIP."; exit 1; }
+          pwsh -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'
+
+      - name: Install zsh (estate-sync's suite shells out to it)
+        run: |
+          if command -v zsh >/dev/null; then zsh --version; exit 0; fi
+          sudo apt-get update -qq || echo "::warning::apt-get update was not clean"
+          sudo apt-get install -y --no-install-recommends zsh
+          zsh --version
+
+      - name: Real Gitleaks scanner for fail-closed journal controls
+        run: python3 skills/spm/scripts/provision_gitleaks.py "$RUNNER_TEMP/gitleaks"
+
+      - name: Install PyYAML, pytest and markdown-it-py (the suites import them)
+        run: |
+          python3 -m pip install --disable-pip-version-check 'PyYAML==6.0.2' 'pytest==8.4.2' 'markdown-it-py==4.2.0'
+          python3 -c "import yaml, pytest, markdown_it; print('PyYAML', yaml.__version__, 'pytest', pytest.__version__, 'markdown-it-py', markdown_it.__version__)"
+
+      - name: Run this shard of the suites the manifest declares
+        env:
+          ESTATE_SHARD: ${{ matrix.shard }}
+          ESTATE_SHARD_REPORT: ${{ runner.temp }}/shard-${{ matrix.shard }}.json
+        run: python3 scripts/run-estate-checks.py
+
+      - name: Upload this shard's report for `checks`
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: estate-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/shard-${{ matrix.shard }}.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 3

@@ -1,0 +1,49 @@
+# Suites that run on the macOS shard (estate-checks.yml `suites-macos`); every other `run` suite
+# runs on an ubuntu-latest shard. Measured 19/12/2026: run 50436055722 ran all 272 planned suites
+# on ubuntu-latest, 267 passed (the 5th failure was the probe branch's own workflow edit).
+# Kept here, conservatively: every suite that failed there, PLUS every suite whose text branches
+# on the platform or names a macOS tool (sys.platform, platform.system, darwin, sandbox-exec,
+# launchctl, osascript, lockf, diskutil, or a skip next to one), because such a suite can pass on
+# Linux by skipping the very path it guards. Adding a suite here is always safe; removing one
+# needs a run showing it does the same work on Linux. An entry the manifest does not run fails.
+hooks/Stop/test_05_wsl_and_hashes.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+hooks/unite-loop-breaker/test_install_macos.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+scripts/test_update_codex_standalone.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+skills/done-harness/install/test_done_mutation_gate.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+skills/done-harness/scripts/test_donectl_lock_wait.py  # fails on ubuntu-latest (probe run 50436055722)
+skills/done-harness/scripts/test_heavy_lock.py  # fails on ubuntu-latest (probe run 50436055722)
+skills/estate-sync/scripts/test_estate_sync.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+skills/estate-sync/scripts/test_repair_prettier_hooks.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+skills/fleet-compute/scripts/test_fleet.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+skills/forge/tests/test_evidence_gate.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+skills/gatehouse/tests/test_gatehouse.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+skills/orchestrator/tests/test_install.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+skills/pr-release-gate/tests/test_affected_tests.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+skills/pr-release-gate/tests/test_board_outbox.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+skills/pr-release-gate/tests/test_ci_mirror_drive_probe.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+skills/pr-release-gate/tests/test_ci_mirror_exemptions.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+skills/pr-release-gate/tests/test_ci_mirror_group_identity.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+skills/pr-release-gate/tests/test_ci_mirror_mini_scratch_root.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+skills/pr-release-gate/tests/test_ci_mirror_reap.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+skills/pr-release-gate/tests/test_ci_mirror_runtime.py  # fails on ubuntu-latest (probe run 50436055722)
+skills/pr-release-gate/tests/test_ci_mirror_sudo.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+skills/pr-release-gate/tests/test_ci_mirror_symlinked_browser_cache.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+skills/pr-release-gate/tests/test_ci_mirror_unproven_host.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+skills/pr-release-gate/tests/test_ci_mirror_win_containment.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+skills/pr-release-gate/tests/test_hosted_skip.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+skills/pr-release-gate/tests/test_issue_preflight.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+skills/pr-release-gate/tests/test_openrouter_key_source.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+skills/pr-release-gate/tests/test_pr_shepherd.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+skills/pr-release-gate/tests/test_receipt_autopublish.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+skills/pr-release-gate/tests/test_release_copy.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+skills/pr-release-gate/tests/test_review_copy_deps.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+skills/pr-release-gate/tests/test_review_tests_first.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+skills/pr-release-gate/tests/test_runner_skip_alarm.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+skills/pr-release-gate/tests/test_windows_host.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+skills/shared-knowledge/tests/test_sot_portable.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+skills/skill-selector/install/test_install_skill_usage.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+skills/supabase-write-gate/tests/test_local_walk_db.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+skills/supabase-write-gate/tests/test_local_walk_db_e2e.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+skills/tandem/scripts/test_tandem.py  # fails on ubuntu-latest (probe run 50436055722)
+tests/test_nexus_activity.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+tests/test_supabase_gate_wrapped_scripts.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage

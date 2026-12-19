@@ -3,8 +3,8 @@
  "files": {
   "skills/mac-queue/scripts/install.sh": "a5353ea34116c9dce394fc78593c92d354545db3d0d66e0ef66f60fad289fce0",
   "skills/mac-queue/scripts/queue-refresh.py": "69217ce6f703602f21ee648ecd0bf994f5cd1a76a6a1f71fe33ef6ea089aa09d",
-  "skills/mac-queue/scripts/queue-runner.sh": "36ec682195825d020e9fe0962d3df4872c900ae14f7a425e0bf5d99b26a6b496",
-  "skills/mac-queue/tests/test_queue_runner.py": "45a5f74d43326b5dfe469e487bb4d57163edf7b238b50be5b708ee762ed6100e"
+  "skills/mac-queue/scripts/queue-runner.sh": "247ad90d0c6404ca0fa02ad66914d0068b17d359eaf405f8f6cfc588acbade5d",
+  "skills/mac-queue/tests/test_queue_runner.py": "dc5160d99b64b1ca03c1ab08d3360640a1eac04f9ec123eadd7b2a8375f42443"
  },
  "questions": {
   "injects-untrusted-text": {

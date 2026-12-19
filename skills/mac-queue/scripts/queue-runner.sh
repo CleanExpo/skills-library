@@ -171,11 +171,12 @@ parse_repos() {
 
 # ---- claims ----------------------------------------------------------------------------
 claim_held() {          # key -> 0 if a live process (on this host) or another host holds it
-  local f="$CLAIMS/$1.claim" pid host start
+  local f="$CLAIMS/$1.claim" pid host
   [[ -f "$f" ]] || return 1
-  pid="$(kv "$f" pid)"; host="$(kv "$f" host)"; start="$(kv "$f" lstart)"
+  pid="$(kv "$f" pid)"; host="$(kv "$f" host)"
   if [[ -n "$host" && "${host:l}" != "${THIS_HOST:l}" ]]; then return 0; fi
-  same_process "$pid" "$start" && return 0
+  same_process "$pid" "$(kv "$f" lstart)" && return 0
+  same_process "$(kv "$f" run)" "$(kv "$f" runstart)" && return 0    # its worker died, claude did not
   note "stale claim $1 (pid ${pid:-none}) removed"
   rm -f "$f"
   return 1
@@ -183,16 +184,19 @@ claim_held() {          # key -> 0 if a live process (on this host) or another h
 
 write_claims() {        # pid job keys... ; noclobber so a claim another session took first wins
   local pid="$1" job="$2"; shift 2
-  local k content now lst; now="$(date '+%Y-%m-%dT%H:%M:%S%z')"; lst="$(proc_start "$pid")"
+  local k content now lst old; now="$(date '+%Y-%m-%dT%H:%M:%S%z')"; lst="$(proc_start "$pid")"
   for k in "$@"; do
     content="pid=$pid
 job=$job
 host=$THIS_HOST
 start=$now
 lstart=$lst
+run=$RUN_PID
+runstart=$RUN_START
 repo=$k"
-    if [[ -f "$CLAIMS/$k.claim" && "$(kv "$CLAIMS/$k.claim" pid)" == "$$" ]]; then
-      print -r -- "$content" > "$CLAIMS/$k.claim"
+    old="$(kv "$CLAIMS/$k.claim" pid)"
+    if [[ -n "$old" && ( "$old" == "$$" || "$old" == "$pid" ) ]]; then    # ours: replaced whole, never seen half written
+      print -r -- "$content" > "$CLAIMS/$k.new.$pid" && mv -f "$CLAIMS/$k.new.$pid" "$CLAIMS/$k.claim" || return 1
     else
       ( setopt noclobber; print -r -- "$content" > "$CLAIMS/$k.claim" ) 2>/dev/null || return 1
     fi
@@ -228,13 +232,27 @@ if [[ -f "$BOARD_STAMP" ]]; then
   [[ "$LAST_BOARD_AT" == <-> ]] || { LAST_BOARD_AT=0; LAST_BOARD="__unset__"; }
 fi
 typeset -A W_REPOS
+RUN_PID=""; RUN_START=""               # in a worker: the process claude runs under (claude_turn)
 
 # ---- one job (runs in a background subshell) -------------------------------------------
+# One claude turn under its time limit. Its process writes itself on the lane and the claims before it becomes
+# the timeout program, because it is in its own process group and can outlive the worker shell (19/12/2026).
+# To stop a job, send TERM to that process (`run`), never to the worker alone.
+claude_turn() {        # seconds claude-arguments... ; uses run_job's name, out and err and the worker's d
+  local limit="$1"; shift
+  ( RUN_PID="$sysparams[pid]"; RUN_START="$(proc_start "$RUN_PID")"
+    write_claims "$WORKER" "$name" $KEYS
+    print -r -- "$RUN_START" > "$d/runstart"; print -r -- "$RUN_PID" > "$d/run"
+    exec "$TIMEOUT_BIN" --kill-after="$KILL_AFTER" "$limit" "${CAFF[@]}" \
+      "$CLAUDE_BIN" "$@" --output-format json --permission-mode auto > "$out" 2>> "$err" ) &
+  wait $!
+}
+
 run_job() {
   local moved="$1" name="$2" stamp="$3"; shift 3
   local repos=("$@")
   local out="$LOG/$stamp-${name%.md}.json" err="$LOG/$stamp-${name%.md}.stderr.log"
-  local live rc start mins result is_error line state prs waiting sid left turn=1
+  local live rc start result is_error line sid left turn=1
   if [[ -x "$REFRESH_BIN" ]]; then
     live="$("$TIMEOUT_BIN" 150 "$REFRESH_BIN" "${repos[@]}" 2>>"$err")" ||
       live="LIVE STATE at $(date '+%Y-%m-%d %H:%M %Z'): UNAVAILABLE (queue-refresh failed or timed out; check GitHub yourself)
@@ -249,12 +267,11 @@ END LIVE STATE"
     return
   fi
   start=$(date +%s)
-  "${CAFF[@]}" "$TIMEOUT_BIN" --kill-after="$KILL_AFTER" "$LIMIT_SECONDS" \
-    "$CLAUDE_BIN" -p "$GUARD
+  claude_turn "$LIMIT_SECONDS" -p "$GUARD
 $live
 
 The job:
-$(cat "$moved")" --output-format json --permission-mode auto > "$out" 2>> "$err"
+$(cat "$moved")"
   rc=$?
   # A headless run ends when the model ends its turn, even to wait for a background command, and
   # that command's result is then never read (19/12/2026: two jobs lost 2 hours each). So a clean
@@ -271,11 +288,17 @@ $(cat "$moved")" --output-format json --permission-mode auto > "$out" 2>> "$err"
     note "reopen $name: turn $turn ended without a STATUS line (${left}s left)"
     mv "$out" "${out%.json}.turn$turn.json"
     (( turn++ ))
-    "${CAFF[@]}" "$TIMEOUT_BIN" --kill-after="$KILL_AFTER" "$left" \
-      "$CLAUDE_BIN" -p "$RESUME" --resume "$sid" --output-format json --permission-mode auto > "$out" 2>> "$err"
+    claude_turn "$left" -p "$RESUME" --resume "$sid"
     rc=$?
   done
-  mins=$(( ($(date +%s) - start) / 60 ))
+  report "$name" "$out" "$rc" "$(( ($(date +%s) - start) / 60 ))"
+}
+
+report() {             # name output-file exit-code minutes ; the one place a run's result becomes a STATUS line
+  local name="$1" out="$2" rc="$3" mins="$4" result is_error line state prs waiting
+  result="$(jq -r '.result // empty' "$out" 2>/dev/null)"
+  is_error="$(jq -r '.is_error // empty' "$out" 2>/dev/null)"
+  line="$(print -r -- "$result" | sed -nE 's/^[[:space:]]*(STATUS:.*)$/\1/p' | tail -1)"
   if [[ $rc -eq 124 || $rc -eq 137 ]]; then
     if (( LIMIT_SECONDS % 3600 == 0 )); then state="red (stopped at the $(( LIMIT_SECONDS / 3600 ))-hour limit)"
     else state="red (stopped at the ${LIMIT_SECONDS}s limit)"; fi
@@ -298,6 +321,11 @@ $(cat "$moved")" --output-format json --permission-mode auto > "$out" 2>> "$err"
 lost_check() {  # job-name out-file ; a job whose worker ended without its STATUS line is reported red
   [[ -z "$1$2" ]] && return 0
   [[ -n "$2" ]] && grep -qF "| log: $2" "$STATUS" 2>/dev/null && return 0
+  if [[ -n "$2" && -n "$(jq -r '.result // empty' "$LOG/$2" 2>/dev/null)" ]]; then
+    note "$1: its worker had gone; its result was read from $2"
+    report "$1" "$LOG/$2" 0 "?"
+    return 0
+  fi
   set -- "${1:-unknown job}" "${2:-runner.log}"
   print -r -- "$(date '+%Y-%m-%d %H:%M') | ${1%.md} | red (lost: the worker ended without writing its status; see $2) | ? min | PRs: unknown | waiting on Phill: nothing stated | log: $2" >> "$STATUS"
   note "lost $1: no status line for $2; wrote a red line"
@@ -325,8 +353,12 @@ clear_stale_lanes() {
     (( ${${(v)W_LANE}[(Ie)${d##*-}]} )) && continue          # one of ours: reap handles it
     p="$(lane "$d" pid)"; moved="$(lane "$d" moved)"
     same_process "$p" "$(lane "$d" start)" && continue
+    same_process "$(lane "$d" run)" "$(lane "$d" runstart)" && continue    # its worker died, claude did not
     if [[ -n "$moved" && ! -e "$moved" ]]; then note "lane ${d:t} freed: its job never left the inbox"
     else lost_check "$(lane "$d" job)" "$(lane "$d" out)"; fi
+    for moved in "$CLAIMS"/*.claim(N); do                    # its claims go with its lane
+      [[ -n "$p" && "$(kv "$moved" pid)" == "$p" && "$(kv "$moved" lstart)" == "$(lane "$d" start)" ]] && rm -f "$moved"
+    done
     rm -rf "$d"
   done
 }
@@ -384,6 +416,7 @@ start_eligible() {     # starts at most one job; 0 if it started one
     note "start $name lane $lane repos ${REPOS[*]:-none (shared lane)} -> $out"
     # the worker puts its own pid on the lane and the claims before it does anything else
     ( trap - EXIT INT TERM
+      WORKER="$sysparams[pid]"
       write_claims "$sysparams[pid]" "$name" $KEYS
       write_lane "$d" "$sysparams[pid]" "$name" "$out" "$moved"
       run_job "$moved" "$name" "$stamp" "${REPOS[@]}" ) &
@@ -401,6 +434,11 @@ reap() {
   for p in ${(k)W_NAME}; do
     if ! pid_alive "$p"; then
       wait "$p" 2>/dev/null
+      if same_process "$(lane "$LANEDIR/lane-${W_LANE[$p]}" run)" "$(lane "$LANEDIR/lane-${W_LANE[$p]}" runstart)"; then
+        note "the worker of ${W_NAME[$p]} ended but its run is alive; it keeps its lane and repo"
+        unset "W_NAME[$p]" "W_KEYS[$p]" "W_LANE[$p]" "W_REPOS[$p]" "W_OUT[$p]"
+        continue
+      fi
       lost_check "${W_NAME[$p]}" "${W_OUT[$p]-}"
       release_claims "$p" ${=W_KEYS[$p]}
       rm -rf "$LANEDIR/lane-${W_LANE[$p]}"

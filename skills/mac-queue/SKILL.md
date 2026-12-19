@@ -50,7 +50,8 @@ REPO: CleanExpo/skills-library, CleanExpo/Pi-Dev-Ops   optional
 - **Claims.** A running job holds `claims/<owner__name>.claim` for each repo it names: pid, job,
   host, start time and the process start time. A job waits while a live process holds the claim.
   Any session on this Mac may write a claim in the same format to keep the queue off a repo. A
-  claim whose pid is dead, or whose process start time no longer matches, is stale and removed.
+  claim whose pid is dead, or whose process start time no longer matches, is stale and removed. The
+  runner's own claims also carry `run`, the process Claude runs under, and stay held while it lives.
   Jobs with no REPO line share one lane and run one at a time.
 - **Cross-machine view.** One board card per host, `QUEUE-CLAIMS-<HOST>` on ops/jobs.json. It is
   written only through `~/.local/bin/board_card.py` (the jobs_lock writer protocol). `claimed_by`
@@ -90,9 +91,10 @@ REPO: CleanExpo/skills-library, CleanExpo/Pi-Dev-Ops   optional
   lock to clear and no race between two runners clearing one. The installer takes the same lock
   before it reloads launchd, so no job can start in between.
 - **Lost jobs.** The job's lane folder is written before the job leaves the inbox, and the worker puts
-  its own pid and start time on the lane and the claims. Stopping the supervisor never frees them while
-  the worker lives. If a worker ends without its STATUS line, the supervisor, or the next one to
-  start, writes `red (lost: ...)` and only then frees the lane.
+  its own pid and start time on the lane and the claims. Each Claude turn adds its own process as
+  `run`, because it can outlive the worker (19/12/2026). Nothing is freed while either lives. When both
+  have gone with no STATUS line, the next check reads the result from the job's output file, or writes
+  `red (lost: ...)` if there is none, and only then frees the lane. To stop a job, send TERM to `run`.
 - **Private files.** The runner sets `umask 077`, so logs, STATUS and claims are readable by this
   user only.
 - **Legacy lock.** While the one-job runner this replaced still holds `.runner.lock` with a live

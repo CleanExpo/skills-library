@@ -64,6 +64,7 @@ if "KILLWORKER" in prompt:
     gp = int(subprocess.run(["ps", "-o", "ppid=", "-p", str(os.getppid())], capture_output=True, text=True).stdout.strip())
     os.kill(gp, signal.SIGKILL)
     time.sleep(1)
+    sys.exit(1)                         # the run ends too, with nothing written
 m = re.search(r"SLEEP=(\d+(?:\.\d+)?)", prompt)
 if m:
     time.sleep(float(m.group(1)))
@@ -586,6 +587,8 @@ class QueueRunnerTests(Base):
     def test_a_worker_that_dies_without_a_status_line_is_reported_red(self):
         self.sb.job("01-a.md", "JOBID=a KILLWORKER")
         self.sb.run()
+        time.sleep(2)                           # the run outlives its worker by a second; the next tick reports it
+        self.sb.run()
         lines = self.sb.status_lines()
         self.assertEqual(len(lines), 1, lines)
         self.assertIn("| 01-a | red (lost:", lines[0])
@@ -746,6 +749,38 @@ class Sweep1912(Base):
         self.sb.run()
         self.assertIn("b", self.sb.calls())
         self.assertEqual([l.split(" | ")[1] for l in self.sb.status_lines()], ["01-a", "02-b"])
+
+    def test_a_job_that_outlives_its_worker_keeps_its_repo_and_its_result(self):
+        # 19/12/2026 11:58: unloading the runner killed the supervisor and the worker shells, while three
+        # claude runs lived on; a finished one was then reported lost though its result was on disk
+        self.sb.job("01-a.md", "JOBID=a SLEEP=4", header="REPO: o/x\n")
+        proc = self.sb.start()
+        self.until(lambda: "a" in self.sb.calls())
+        worker = int((self.sb.q / "lanes/lane-1/pid").read_text())
+        os.kill(worker, signal.SIGKILL)
+        proc.kill()
+        proc.wait(timeout=30)
+        self.sb.job("02-b.md", "JOBID=b", header="REPO: o/x\n")
+        self.sb.run()
+        self.assertNotIn("b", self.sb.calls(), "a second job started on a repo still in use")
+        self.assertEqual(self.sb.status_lines(), [], "a running job was reported as ended")
+        self.until(lambda: any(p.stat().st_size for p in (self.sb.q / "log").glob("*-01-a.json")))
+        time.sleep(0.5)
+        self.sb.run()
+        self.assertIn("b", self.sb.calls())
+        self.assertEqual([l.split(" | ")[1:3] for l in self.sb.status_lines()], [["01-a", "green"], ["02-b", "green"]])
+
+    def test_a_worker_that_dies_alone_does_not_free_a_running_job(self):
+        self.sb.job("01-a.md", "JOBID=a SLEEP=4", header="REPO: o/x\n")
+        proc = self.sb.start()
+        self.until(lambda: "a" in self.sb.calls())
+        os.kill(int((self.sb.q / "lanes/lane-1/pid").read_text()), signal.SIGKILL)
+        self.sb.job("02-b.md", "JOBID=b", header="REPO: o/x\n")
+        proc.wait(timeout=60)
+        self.until(lambda: any(p.stat().st_size for p in (self.sb.q / "log").glob("*-01-a.json")))
+        time.sleep(0.5)
+        self.sb.run()
+        self.assertEqual([l.split(" | ")[1:3] for l in self.sb.status_lines()], [["01-a", "green"], ["02-b", "green"]])
 
     def test_a_supervisor_killed_just_after_taking_a_job_still_gets_it_reported(self):
         _write_exec(self.sb.bin / "mv", '#!/bin/sh\n/bin/mv "$@"\ncase "$2" in */done/*) kill -9 $PPID;; esac\n')

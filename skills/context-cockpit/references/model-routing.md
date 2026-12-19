@@ -8,7 +8,8 @@ Latest IDs are recorded in `estate-latest.json` beside this file (vendor sources
 retrieval dates per row; rechecked 19/12/2026 against Anthropic's model overview, OpenAI's
 model list and Codex changelog, and Google's Gemini model pages).
 Read that file before naming a model; never name one from memory. A pin older than the
-registry fails `skills/context-cockpit/scripts/check_model_pins.py`.
+registry fails `skills/context-cockpit/scripts/check_model_pins.py` when that check is run on a
+repository; no repository's CI runs it yet, so a stale pin is only caught when someone runs it.
 
 On our plans, 19/12/2026: Claude `claude-fable-5-2` (top tier), `claude-opus-5-5`,
 `claude-sonnet-5-5`, `claude-haiku-5-5` (effort low / medium / high / xhigh / max). Codex

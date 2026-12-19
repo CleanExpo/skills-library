@@ -58,16 +58,19 @@
       "latest_version": null,
       "released": null,
       "source_url": "https://platform.claude.com/docs/en/about-claude/models/overview.md",
-      "checked_at": "2026-12-19",
-      "note": "Retired on Claude API: claude-opus-4, claude-opus-4-1, claude-sonnet-4, claude-sonnet-4-5, all claude-3*.",
+      "checked_at": "2026-12-20",
+      "note": "Retired on Claude API: claude-opus-4, claude-opus-4-1, claude-sonnet-4, claude-sonnet-4-5 (and their dated snapshots), all claude-3*. claude-sonnet-4-6 and claude-opus-4-5 to 4-8 are still listed (older than latest, not retired). Plain IDs never retire by prefix; only retired_prefixes do.",
       "family": "claude",
       "role": "retired",
       "retired": [
         "claude-opus-4",
         "claude-opus-4-1",
         "claude-sonnet-4",
-        "claude-sonnet-4-5",
-        "claude-3"
+        "claude-sonnet-4-5"
+      ],
+      "retired_prefixes": [
+        "claude-3-",
+        "claude-3."
       ]
     },
     {
@@ -129,16 +132,41 @@
       "role": "image"
     },
     {
+      "tool": "openai-image-flare",
+      "vendor": "openai",
+      "kind": "model",
+      "latest_version": "gpt-image-2.6-flare",
+      "released": null,
+      "source_url": "https://developers.openai.com/api/docs/models",
+      "checked_at": "2026-12-19",
+      "note": "Sibling of gpt-image-2.6-sunburst (same release), listed so a flare pin is not reported as older.",
+      "family": "openai",
+      "role": "image"
+    },
+    {
       "tool": "gemini-flagship",
+      "vendor": "google",
+      "kind": "model",
+      "latest_version": "gemini-4-carbon",
+      "released": null,
+      "source_url": "https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/model-versions",
+      "checked_at": "2026-12-20",
+      "note": "Gemini API flagship. gemini-4-argon is deprecated on the Gemini API since 2026-12-15 (requests re-routed to gemini-4-carbon); see gemini-vertex-flagship. Correction relayed 20/12/2026 from the retired-ID fix run's vendor-page read; that run's page URL is not recorded here, and source_url is the Vertex versions page, not a Gemini API deprecation page (UNVERIFIED here).",
+      "family": "google",
+      "role": "frontier"
+    },
+    {
+      "tool": "gemini-vertex-flagship",
       "vendor": "google",
       "kind": "model",
       "latest_version": "gemini-4-argon",
       "released": "2026-10-13",
       "source_url": "https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/model-versions",
-      "checked_at": "2026-12-19",
-      "note": "GA flagship. Gemini 4 Carbon/Neon/Hydrogen are shorter-lifecycle (Nov 2026). gemini-helium released 2026-12-18.",
+      "checked_at": "2026-12-20",
+      "note": "Vertex-only: GA flagship on Vertex; deprecated on the Gemini API since 2026-12-15. The pin check cannot tell surfaces apart, so an argon pin passes on either.",
       "family": "google",
-      "role": "frontier"
+      "role": "frontier-vertex",
+      "surface": "vertex"
     },
     {
       "tool": "gemini-flash",
@@ -171,7 +199,7 @@
       "released": "2026-12-08",
       "source_url": "https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/model-versions",
       "checked_at": "2026-12-19",
-      "note": "GA alternatives: gemini-3-pro-image, gemini-3.1-flash-image.",
+      "note": "Older GA image models still served: gemini-3-pro-image, gemini-3.1-flash-image. A pin of one is reported as older than registry; keep it with a model-pins.json reason if intended.",
       "family": "google",
       "role": "image"
     },
@@ -183,9 +211,10 @@
       "released": "2026-12-16",
       "source_url": "https://ai.info/tracker/models/jev-1-16",
       "checked_at": "2026-12-19",
-      "note": "Exact pinned API ID UNVERIFIED (estate uses jev-latest alias and jev-1.13.0). 24-month LTS.",
+      "note": "Exact pinned API ID UNVERIFIED (estate uses jev-latest alias and jev-1.13.0). 24-month LTS. match_id jev-1.16 is the comparison key for check_model_pins.py (a jev-1.16.x pin counts as latest); it is not a verified API ID.",
       "family": "typesafe",
-      "role": "decision"
+      "role": "decision",
+      "match_id": "jev-1.16"
     },
     {
       "tool": "grok",

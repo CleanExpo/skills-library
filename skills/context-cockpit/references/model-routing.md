@@ -6,7 +6,7 @@ checked by `tests/test_context_entrypoint.py`). Ticket: UNI-3945.
 
 Latest IDs are recorded in `estate-latest.json` beside this file (vendor sources and
 retrieval dates per row; rechecked 19/12/2026 against Anthropic's model overview, OpenAI's
-model list and Codex changelog, Google's Gemini model pages, and OpenRouter model pages).
+model list and Codex changelog, and Google's Gemini model pages).
 Read that file before naming a model; never name one from memory. A pin older than the
 registry fails `skills/context-cockpit/scripts/check_model_pins.py`.
 
@@ -16,7 +16,8 @@ On our plans, 19/12/2026: Claude `claude-fable-5-2` (top tier), `claude-opus-5-5
 0.179.0, 17/12/2026). OpenAI's model list now names `gpt-6.2-sol` (successor to `gpt-6-sol`),
 `gpt-6.1-terra` and `gpt-6-luna`. Whether `codex` on the ChatGPT login accepts `gpt-6.2-sol`
 is UNVERIFIED: probe it once (`codex exec -m gpt-6.2-sol` on a scratch prompt) before using
-it; if refused, keep `gpt-6-sol` and record the refusal here. All run on subscription logins
+it. Until that probe passes, the routine lane stays on `gpt-6-sol`; when it passes, change the
+routine rule below and the session-handoff table together (a test ties them). All run on subscription logins
 only. TypeSafe Jev's newest model is Jev 1.16 (16/12/2026, 24-month LTS); `jev-latest`
 resolves to it, and the exact pinned ID is UNVERIFIED.
 
@@ -24,7 +25,7 @@ resolves to it, and the exact pinned ID is UNVERIFIED.
   verification and the final report. Never delegated.
 - **Hard implementation: Codex `gpt-6.3-astra`, effort `high`.** Self-contained work where
   correctness matters: tricky logic, maths, edge cases, anything Tier 1.
-- **Routine implementation: Codex `gpt-6.2-sol` (after the probe above; else `gpt-6-sol`), effort `medium`.** Boilerplate, simple tests,
+- **Routine implementation: Codex `gpt-6-sol`, effort `medium`.** Boilerplate, simple tests,
   renames, formatting.
 - **Read-only help: Claude subagent on `claude-haiku-5-5`** (`claude-sonnet-5-5` when the
   reading needs judgement). Searching the codebase, reading docs, summarising files.
@@ -76,14 +77,7 @@ new session never loads another folder's memory.
 For every task in a plan, state the model, the effort and one line on why. Record the same
 in `RUNLOG.md` in the task's working folder (not committed to a public repo).
 
-Escalation ladder: Sol (`gpt-6.2-sol` once probed, else `gpt-6-sol`) medium, then `gpt-6.3-astra` medium, then `gpt-6.3-astra`
+Escalation ladder: `gpt-6-sol` medium, then `gpt-6.3-astra` medium, then `gpt-6.3-astra`
 high, then `gpt-6.3-astra` xhigh. A task that fails verification twice on one rung moves
 up one rung before the next try. Each failed attempt still counts under RELIABILITY-RULE.md.
 
-## OpenRouter lane models (checked 19/12/2026)
-
-The lane's allow-list is founder-fixed (20/11/2026) to `moonshotai/kimi-k3.1-pro` and
-`deepseek/deepseek-v4.1-flash-1017`. Kimi K3.1 Pro (23/10/2026) is still Moonshot's newest.
-DeepSeek has since published `deepseek/deepseek-v4.1-flash-1214` (14/12/2026, $0.034 in /
-$0.60 out per MTok on OpenRouter, against $0.036 / $0.50 for 1017). Swapping it in changes a
-founder-fixed list, so it waits for Phill's word; it is not changed here.

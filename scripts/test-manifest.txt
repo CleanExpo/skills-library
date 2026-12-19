@@ -90,6 +90,7 @@ run  skills/grill-me/tests/test_check_grill_sources.py
 run  skills/cloudroom-router/tests/test_board.py
 run  skills/cloudroom-router/tests/test_watchdog.py
 run  skills/cloudroom-router/tests/test_docs.py
+run  skills/t3-router/tests/test_docs.py
 run  skills/done-harness/install/test_done_mutation_gate.py
 run  skills/tandem/scripts/test_tandem.py
 run  skills/done-harness/install/test_kill_switch.py

@@ -307,6 +307,7 @@
     "swiftui-liquid-glass": "library",
     "sync-claude-sessions": "library",
     "system-state": "library",
+    "t3-router": "library",
     "tandem": "library",
     "tao": "library",
     "tao-boomerang": "pi-dev-ops",

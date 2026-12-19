@@ -227,6 +227,11 @@ def overlap(a: list[float], b: list[float]) -> bool:
 
 
 class Base(unittest.TestCase):
+    def install_env(self, **extra):
+        # the stub is named by its full path; it is also first on PATH, so a regression calls it, not launchd
+        return dict(self.sb.env, PATH=str(self.sb.bin) + ":/usr/bin:/bin:/usr/sbin:/sbin",
+                    **{"QUEUE_LAUNCHCTL": str(self.sb.bin / "launchctl"), **extra})
+
     def setUp(self) -> None:
         self.sb = Sandbox()
         self.addCleanup(self.sb.cleanup)
@@ -636,12 +641,27 @@ class QueueRunnerTests(Base):
 
     def test_installer_fails_loudly_when_launchctl_fails(self):
         _write_exec(self.sb.bin / "launchctl", "#!/bin/sh\nexit 5\n")
-        env = dict(self.sb.env, PATH=str(self.sb.bin) + ":/usr/bin:/bin:/usr/sbin:/sbin")
+        env = self.install_env()
         r = subprocess.run(["/bin/zsh", str(INSTALLER)], env=env, capture_output=True, text=True, timeout=60)
         self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("FAILED", r.stdout + r.stderr)
 
     # ---- installer -----------------------------------------------------------------------
+    def test_a_test_home_never_reaches_the_launchctl_on_path(self):
+        # 19/12/2026 11:58: a run stopped at its time limit lost its stub, PATH then found the real
+        # launchctl, and the live queue was unloaded. `on_path` stands in for the real one here.
+        on_path, log = self.sb.bin / "launchctl", self.sb.home / "on-path.log"
+        _write_exec(on_path, f'#!/bin/sh\necho "$1" >> "{log}"\n')
+        gone = self.sb.home / "stub-launchctl"
+        for stub in ("", "launchctl", "/bin/launchctl", str(self.sb.home / "missing"), str(gone)):
+            _write_exec(gone, '#!/bin/sh\nrm -f "$0"\nexit 1\n')      # removed part way through the install
+            with self.subTest(stub=stub):
+                r = subprocess.run(["/bin/zsh", str(INSTALLER)], env=self.install_env(QUEUE_LAUNCHCTL=stub),
+                                   capture_output=True, text=True, timeout=60)
+                self.assertFalse(log.exists(), log.exists() and log.read_text())
+                self.assertNotEqual(r.returncode, 0, r.stdout)
+                self.assertRegex(r.stderr, "REFUSED|FAILED")
+
     def test_the_installed_launchd_job_is_never_throttled(self):
         # 19/12/2026, measured with one-shot launchd jobs on the busy Mini: 60 program starts took
         # 0.19 to 0.34 s as Standard and 20 to 75 s as Background, and every job inherited that
@@ -660,7 +680,7 @@ class QueueRunnerTests(Base):
         import fcntl
         log = self.sb.home / "launchctl.log"
         _write_exec(self.sb.bin / "launchctl", f'#!/bin/sh\necho "$1" >> "{log}"\n')
-        env = dict(self.sb.env, PATH=str(self.sb.bin) + ":/usr/bin:/bin:/usr/sbin:/sbin")
+        env = self.install_env()
         install = lambda: subprocess.run(["/bin/zsh", str(INSTALLER)], env=env, capture_output=True,
                                          text=True, timeout=60)
         with open(self.sb.q / ".supervisor.flock", "w") as held:
@@ -865,7 +885,7 @@ if sys.argv[1] == "bootstrap":
     f = open(os.path.join(os.environ["HOME"], "session-handoffs/queue/.supervisor.flock"), "a")
     fcntl.lockf(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
 """ % sys.executable)
-        env = dict(self.sb.env, PATH=str(self.sb.bin) + ":/usr/bin:/bin:/usr/sbin:/sbin")
+        env = self.install_env()
         r = subprocess.run(["/bin/zsh", str(INSTALLER)], env=env, capture_output=True, text=True, timeout=60)
         self.assertIn("reloaded:", r.stdout, r.stderr)
 

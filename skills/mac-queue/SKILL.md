@@ -19,7 +19,8 @@ and writes one line per job to `STATUS.md` (Mission Control shows it). Nobody pa
 Install or update: `zsh ~/.claude/skills/mac-queue/scripts/install.sh`. It replaces a file only
 when its bytes differ, keeps the prior bytes as `<name>.bak-<timestamp>`, syntax-checks the new
 copy and moves it over in one rename. It reloads launchd only when the plist changed and no job is
-running. Unloading a running job makes launchd kill its process group, which kills the job.
+running. Unloading a running job makes launchd kill its process group, which kills the job. Run with a
+`HOME` that is not the account's own (a test), it refuses to use the real `launchctl`.
 
 ## Writing a job
 

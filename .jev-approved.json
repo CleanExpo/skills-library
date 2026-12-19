@@ -1,10 +1,10 @@
 {
  "_note": "Jev approval manifest for skills-library (TypeSafe Jev standing exception, founder 28/10/2026). Only these exact bytes and these question templates may be sent. Entries printed by `python -m jev_platform approve` (Pi-Dev-Ops) and added by a reviewed commit; the tool never writes this file. Jev answers are advisory and never clear or block an action. First entries: skills/mac-queue, 18/12/2026.",
  "files": {
-  "skills/mac-queue/scripts/install.sh": "53a968263b96afbb21d805b63fc193d3e2e580b67b2d20949172b16be23c3fbb",
+  "skills/mac-queue/scripts/install.sh": "a5353ea34116c9dce394fc78593c92d354545db3d0d66e0ef66f60fad289fce0",
   "skills/mac-queue/scripts/queue-refresh.py": "69217ce6f703602f21ee648ecd0bf994f5cd1a76a6a1f71fe33ef6ea089aa09d",
   "skills/mac-queue/scripts/queue-runner.sh": "36ec682195825d020e9fe0962d3df4872c900ae14f7a425e0bf5d99b26a6b496",
-  "skills/mac-queue/tests/test_queue_runner.py": "91b523d32483b083e11f2ac3b3c4785b95e2e136fde7a0324d7a95ecbd16491b"
+  "skills/mac-queue/tests/test_queue_runner.py": "45a5f74d43326b5dfe469e487bb4d57163edf7b238b50be5b708ee762ed6100e"
  },
  "questions": {
   "injects-untrusted-text": {

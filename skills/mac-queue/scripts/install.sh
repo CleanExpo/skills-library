@@ -10,6 +10,8 @@
 #   differs, and launchd is reloaded only when nothing is running: unloading a job makes launchd
 #   kill its process group, which would kill a job mid-run. A deferred reload is printed.
 # - QUEUE_INSTALL_NO_LAUNCHCTL=1 skips launchctl entirely (tests).
+# - launchd has one domain per user whatever HOME says, so a HOME that is not this account's own never
+#   reaches the real launchctl: it must name a stand-in by full path in QUEUE_LAUNCHCTL, or it is refused.
 set -eu
 SRC="${0:A:h}"
 BIN="$HOME/bin"
@@ -78,8 +80,18 @@ fi
 
 [[ -n "${QUEUE_INSTALL_NO_LAUNCHCTL:-}" ]] && { print "launchctl skipped (QUEUE_INSTALL_NO_LAUNCHCTL)"; exit 0; }
 
+LAUNCHCTL=/bin/launchctl
+account_home="$(eval "print -r -- ~$(/usr/bin/id -un)")"
+if [[ "${HOME:A}" != "${account_home:A}" ]]; then
+  LAUNCHCTL="${QUEUE_LAUNCHCTL:-}"
+  if [[ "$LAUNCHCTL" != /* || ! -x "$LAUNCHCTL" || "$LAUNCHCTL" -ef /bin/launchctl ]]; then
+    print "REFUSED: HOME is not this account's home, and QUEUE_LAUNCHCTL names no stand-in; launchd not touched" >&2
+    exit 1
+  fi
+fi
+
 bootstrap() {
-  if ! launchctl bootstrap "gui/$(id -u)" "$PLIST"; then
+  if ! "$LAUNCHCTL" bootstrap "gui/$(id -u)" "$PLIST"; then
     print "FAILED: launchctl bootstrap gui/$(id -u) $PLIST did not load $LABEL" >&2
     exit 1
   fi
@@ -87,7 +99,7 @@ bootstrap() {
   print "$1: $LABEL"
 }
 loaded=0
-launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1 && loaded=1
+"$LAUNCHCTL" print "gui/$(id -u)/$LABEL" >/dev/null 2>&1 && loaded=1
 if (( loaded == 0 )); then
   bootstrap loaded
 elif (( plist_changed )); then
@@ -100,7 +112,7 @@ elif (( plist_changed )); then
   elif ! { : >> "$Q/.supervisor.flock"; zsystem flock -t 0 -f LOCK_FD "$Q/.supervisor.flock" 2>/dev/null; }; then
     print "RELOAD DEFERRED: the runner is running (it holds $Q/.supervisor.flock). Re-run this installer when the queue is idle."
   else
-    launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+    "$LAUNCHCTL" bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
     zsystem flock -u $LOCK_FD            # unloaded, so nothing can start; the new runner needs this lock
     bootstrap reloaded
   fi

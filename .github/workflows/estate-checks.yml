@@ -59,6 +59,7 @@ name: estate-checks
 # head merged onto its parent (skills/pr-release-gate/scripts/auto_merge.py decide_queue).
 on:
   push:
+    branches-ignore: [speed/estate-linux-probe]  # PROBE BRANCH ONLY, never merged
   pull_request:
     types: [opened, reopened]
   merge_group:

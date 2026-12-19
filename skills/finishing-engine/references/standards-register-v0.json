@@ -1,0 +1,655 @@
+{
+  "version": "v0",
+  "generated": "2026-12-17",
+  "purpose": "Every standard, code, regulation and own-material source the Finishing Engine question bank may cite.",
+  "sourcing_rule": "Known published sources only (Phill, 17/12/2026): each entry is a citation, edition and link taken from the publisher's own page, RestoreAssist's existing citations, or CARSI's own files. Nothing is copied from paid texts and no clause content is invented.",
+  "rules": [
+    "Paid standards: cite clause numbers only; licensed copies stay on Phill's server.",
+    "UNVERIFIED editions must be confirmed on the publisher page before a question cites them.",
+    "Building code editions depend on jurisdiction and date: resolve per job."
+  ],
+  "entries": [
+    {
+      "id": "iicrc-s500",
+      "family": "IICRC",
+      "title": "Water damage restoration",
+      "publisher": "IICRC (adopted in Australia as AS-IICRC)",
+      "edition": "AS-IICRC S500:2025",
+      "jurisdiction": "both",
+      "licence": "paid-licensed: cite clause numbers only, never reproduce text",
+      "governs": [
+        "moisture_reading_photo",
+        "moisture_reading_record",
+        "room",
+        "inspection_report",
+        "scope"
+      ],
+      "source_url": "https://iicrc.org/s500/",
+      "verified_on": null,
+      "edition_status": "FOUNDER-RULED",
+      "cited_in_restoreassist": [
+        "lib/nir-standards-mapping.ts:30 (clauseRefs still read 'S500:2021 §…')"
+      ],
+      "note": "Edition set by founder ruling 14/12/2026 (AGENTS.md). Conflict to resolve: lib/nir-standards-mapping.ts:816 says earlier 'S500:2025' citations were fabricated; clause numbers in the code are 2021 numbering and must be re-checked against the licensed 2025 text before any question cites them."
+    },
+    {
+      "id": "iicrc-s520",
+      "family": "IICRC",
+      "title": "Mould remediation",
+      "publisher": "IICRC",
+      "edition": "Edition not confirmed today",
+      "jurisdiction": "both",
+      "licence": "paid-licensed: cite clause numbers only, never reproduce text",
+      "governs": [
+        "inspection_report",
+        "scope"
+      ],
+      "source_url": "https://iicrc.org/s520/",
+      "verified_on": null,
+      "edition_status": "UNVERIFIED",
+      "cited_in_restoreassist": [
+        "lib/standards/s520-sections.ts",
+        "lib/restoration/claim-recommendations.ts:390"
+      ]
+    },
+    {
+      "id": "iicrc-s700",
+      "family": "IICRC",
+      "title": "Fire and smoke damage restoration",
+      "publisher": "IICRC",
+      "edition": "Edition not confirmed today",
+      "jurisdiction": "both",
+      "licence": "paid-licensed: cite clause numbers only, never reproduce text",
+      "governs": [
+        "inspection_report",
+        "scope"
+      ],
+      "source_url": "https://iicrc.org/s700/",
+      "verified_on": null,
+      "edition_status": "UNVERIFIED",
+      "cited_in_restoreassist": [
+        "lib/restoration/claim-recommendations.ts:15"
+      ]
+    },
+    {
+      "id": "iicrc-s540",
+      "family": "IICRC",
+      "title": "Trauma and crime scene cleanup",
+      "publisher": "IICRC",
+      "edition": "Edition not confirmed today",
+      "jurisdiction": "both",
+      "licence": "paid-licensed: cite clause numbers only, never reproduce text",
+      "governs": [
+        "inspection_report",
+        "scope"
+      ],
+      "source_url": "https://iicrc.org/s540/",
+      "verified_on": null,
+      "edition_status": "UNVERIFIED",
+      "cited_in_restoreassist": [
+        "lib/restoration/claim-recommendations.ts:383",
+        "lib/restoration/ppe-requirements.ts:10"
+      ]
+    },
+    {
+      "id": "ncc-au",
+      "family": "Building",
+      "title": "National Construction Code",
+      "publisher": "Australian Building Codes Board",
+      "edition": "NCC 2025 published 1 May 2026; adoption differs by state and date. Resolve per job with getNccEdition(state, date), never a literal",
+      "jurisdiction": "AU",
+      "licence": "free public document: brief attributed quotation allowed",
+      "governs": [
+        "inspection_report",
+        "scope"
+      ],
+      "source_url": "https://ncc.abcb.gov.au/",
+      "verified_on": null,
+      "edition_status": "CODE-RECORDED",
+      "cited_in_restoreassist": [
+        "lib/compliance/regulatory-registry/building-code.ts:22-77",
+        "lib/anz/ncc-adoption.ts"
+      ],
+      "note": "Per RestoreAssist's registry: Tasmania applies NCC 2022 Amendment 2 from 5 June 2026 until 1 May 2027; the Northern Territory gazetted non-adoption of NCC 2025. New Zealand has no NCC."
+    },
+    {
+      "id": "nzbc-e2",
+      "family": "Building",
+      "title": "NZ Building Code clause E2 External moisture",
+      "publisher": "MBIE Building Performance",
+      "edition": "E2/AS1: edition not confirmed today",
+      "jurisdiction": "NZ",
+      "licence": "legislation or regulation: free to cite and quote",
+      "governs": [
+        "inspection_report",
+        "scope"
+      ],
+      "source_url": "https://www.building.govt.nz/building-code-compliance/e-moisture/e2-external-moisture/",
+      "verified_on": null,
+      "edition_status": "UNVERIFIED",
+      "cited_in_restoreassist": [
+        "lib/nir-jurisdictional-matrix.ts:436-453",
+        "lib/ai/auto-classify.ts:140"
+      ]
+    },
+    {
+      "id": "nzbc-e3",
+      "family": "Building",
+      "title": "NZ Building Code clause E3 Internal moisture",
+      "publisher": "MBIE Building Performance",
+      "edition": "E3/AS2 1st edition (current) and E3/AS1 2nd edition amendment 7, both effective 5 November 2020",
+      "jurisdiction": "NZ",
+      "licence": "legislation or regulation: free to cite and quote",
+      "governs": [
+        "room",
+        "inspection_report",
+        "scope"
+      ],
+      "source_url": "https://www.building.govt.nz/building-code-compliance/e-moisture/e3-internal-moisture/acceptable-solutions-and-verification-methods",
+      "verified_on": "2026-12-17",
+      "edition_status": "VERIFIED",
+      "cited_in_restoreassist": [
+        "lib/live-teacher/citation-validity.ts:49",
+        "lib/nir-jurisdictional-matrix.ts:437"
+      ]
+    },
+    {
+      "id": "nzs-3604",
+      "family": "Building",
+      "title": "Timber-framed buildings",
+      "publisher": "Standards New Zealand",
+      "edition": "NZS 3604:2011",
+      "jurisdiction": "NZ",
+      "licence": "paid-licensed: cite clause numbers only, never reproduce text",
+      "governs": [
+        "scope"
+      ],
+      "source_url": "https://www.standards.govt.nz/",
+      "verified_on": null,
+      "edition_status": "CODE-RECORDED",
+      "cited_in_restoreassist": [
+        "lib/nir-jurisdictional-matrix.ts:439,472"
+      ]
+    },
+    {
+      "id": "as-1684",
+      "family": "Building",
+      "title": "Residential timber-framed construction",
+      "publisher": "Standards Australia",
+      "edition": "Part and year not recorded in code",
+      "jurisdiction": "AU",
+      "licence": "paid-licensed: cite clause numbers only, never reproduce text",
+      "governs": [
+        "scope"
+      ],
+      "source_url": "https://store.standards.org.au/",
+      "verified_on": null,
+      "edition_status": "UNVERIFIED",
+      "cited_in_restoreassist": [
+        "lib/services/ai/generate-enhanced-report.ts:244"
+      ]
+    },
+    {
+      "id": "as-2870",
+      "family": "Building",
+      "title": "Residential slabs and footings",
+      "publisher": "Standards Australia",
+      "edition": "Year not recorded in code",
+      "jurisdiction": "AU",
+      "licence": "paid-licensed: cite clause numbers only, never reproduce text",
+      "governs": [
+        "scope"
+      ],
+      "source_url": "https://store.standards.org.au/",
+      "verified_on": null,
+      "edition_status": "UNVERIFIED",
+      "cited_in_restoreassist": [
+        "lib/services/ai/generate-enhanced-report.ts:245"
+      ]
+    },
+    {
+      "id": "as-3959",
+      "family": "Building",
+      "title": "Construction of buildings in bushfire-prone areas",
+      "publisher": "Standards Australia",
+      "edition": "Year not recorded in code",
+      "jurisdiction": "AU",
+      "licence": "paid-licensed: cite clause numbers only, never reproduce text",
+      "governs": [
+        "scope"
+      ],
+      "source_url": "https://store.standards.org.au/",
+      "verified_on": null,
+      "edition_status": "UNVERIFIED",
+      "cited_in_restoreassist": [
+        "lib/services/ai/generate-enhanced-report.ts:243"
+      ]
+    },
+    {
+      "id": "as-nzs-1170-2",
+      "family": "Building",
+      "title": "Structural design actions: wind actions",
+      "publisher": "Standards Australia / Standards New Zealand",
+      "edition": "Year not recorded in code",
+      "jurisdiction": "both",
+      "licence": "paid-licensed: cite clause numbers only, never reproduce text",
+      "governs": [
+        "scope"
+      ],
+      "source_url": "https://store.standards.org.au/",
+      "verified_on": null,
+      "edition_status": "UNVERIFIED",
+      "cited_in_restoreassist": [
+        "lib/nir-location-services.ts:15"
+      ]
+    },
+    {
+      "id": "as-4349-1",
+      "family": "Building",
+      "title": "Inspection of buildings: pre-purchase inspections, residential",
+      "publisher": "Standards Australia",
+      "edition": "Edition not confirmed today",
+      "jurisdiction": "AU",
+      "licence": "paid-licensed: cite clause numbers only, never reproduce text",
+      "governs": [
+        "inspection_report"
+      ],
+      "source_url": "https://store.standards.org.au/",
+      "verified_on": null,
+      "edition_status": "UNVERIFIED",
+      "cited_in_restoreassist": [],
+      "note": "Not cited in RestoreAssist."
+    },
+    {
+      "id": "as-nzs-3000",
+      "family": "Electrical",
+      "title": "Electrical installations (Wiring Rules)",
+      "publisher": "Standards Australia / Standards New Zealand",
+      "edition": "AS/NZS 3000:2018 with amendments (Amendment 3:2023 seen in store listings, page not opened)",
+      "jurisdiction": "both",
+      "licence": "paid-licensed: cite clause numbers only, never reproduce text",
+      "governs": [
+        "inspection_report",
+        "scope"
+      ],
+      "source_url": "https://store.standards.org.au/",
+      "verified_on": null,
+      "edition_status": "UNVERIFIED",
+      "cited_in_restoreassist": [
+        "lib/restoration/equipment-planner.ts:17",
+        "lib/standards-retrieval-types.ts:81"
+      ],
+      "note": "Water-affected electrical installations are inspected and reconnected by a licensed electrician only; see electrical-licensed-work."
+    },
+    {
+      "id": "as-nzs-3012",
+      "family": "Electrical",
+      "title": "Electrical installations: construction and demolition sites",
+      "publisher": "Standards Australia / Standards New Zealand",
+      "edition": "AS/NZS 3012:2019 (Amendment 1:2020)",
+      "jurisdiction": "both",
+      "licence": "paid-licensed: cite clause numbers only, never reproduce text",
+      "governs": [
+        "scope"
+      ],
+      "source_url": "https://store.standards.org.au/",
+      "verified_on": null,
+      "edition_status": "CODE-RECORDED",
+      "cited_in_restoreassist": [
+        "lib/compliance/regulatory-registry/electrical.ts:80",
+        "lib/equipment-calculator-fire.ts:10"
+      ],
+      "note": "RestoreAssist's registry records an unresolved continuous-load conflict with AS/NZS 3000; needs the licensed texts."
+    },
+    {
+      "id": "as-nzs-3760",
+      "family": "Electrical",
+      "title": "In-service safety inspection and testing of electrical equipment",
+      "publisher": "Standards Australia / Standards New Zealand",
+      "edition": "Year not recorded in code",
+      "jurisdiction": "both",
+      "licence": "paid-licensed: cite clause numbers only, never reproduce text",
+      "governs": [
+        "scope"
+      ],
+      "source_url": "https://store.standards.org.au/",
+      "verified_on": null,
+      "edition_status": "UNVERIFIED",
+      "cited_in_restoreassist": [
+        "lib/compliance/regulatory-registry/electrical.ts:94"
+      ]
+    },
+    {
+      "id": "electrical-licensed-work",
+      "family": "Electrical",
+      "title": "Licensed electrical work and the energised-work prohibition",
+      "publisher": "Safe Work Australia model WHS Regulations; state electrical safety regulators; NZ Electricity (Safety) Regulations 2010",
+      "edition": "Model WHS Regulations reg 157 (as cited in code)",
+      "jurisdiction": "both",
+      "licence": "legislation or regulation: free to cite and quote",
+      "governs": [
+        "inspection_report",
+        "scope"
+      ],
+      "source_url": "https://www.safeworkaustralia.gov.au/",
+      "verified_on": null,
+      "edition_status": "CODE-RECORDED",
+      "cited_in_restoreassist": [
+        "lib/compliance/regulatory-registry/electrical.ts:48-65"
+      ]
+    },
+    {
+      "id": "as-nzs-3500",
+      "family": "Plumbing",
+      "title": "Plumbing and drainage (series)",
+      "publisher": "Standards Australia / Standards New Zealand",
+      "edition": "Parts and years not recorded in code",
+      "jurisdiction": "both",
+      "licence": "paid-licensed: cite clause numbers only, never reproduce text",
+      "governs": [
+        "scope",
+        "inspection_report"
+      ],
+      "source_url": "https://store.standards.org.au/",
+      "verified_on": null,
+      "edition_status": "UNVERIFIED",
+      "cited_in_restoreassist": [
+        "lib/services/ai/generate-enhanced-report.ts:242"
+      ]
+    },
+    {
+      "id": "ncc-vol3-pca",
+      "family": "Plumbing",
+      "title": "Plumbing Code of Australia (NCC Volume Three)",
+      "publisher": "Australian Building Codes Board",
+      "edition": "Follows NCC adoption per state",
+      "jurisdiction": "AU",
+      "licence": "free public document: brief attributed quotation allowed",
+      "governs": [
+        "scope"
+      ],
+      "source_url": "https://ncc.abcb.gov.au/",
+      "verified_on": null,
+      "edition_status": "UNVERIFIED",
+      "cited_in_restoreassist": [],
+      "note": "Not cited separately in RestoreAssist."
+    },
+    {
+      "id": "as-1668-2",
+      "family": "HVAC",
+      "title": "Ventilation and airconditioning: mechanical ventilation in buildings",
+      "publisher": "Standards Australia",
+      "edition": "AS 1668.2:2024 (replaces 2012)",
+      "jurisdiction": "AU",
+      "licence": "paid-licensed: cite clause numbers only, never reproduce text",
+      "governs": [
+        "scope",
+        "inspection_report"
+      ],
+      "source_url": "https://www.standards.org.au/blog/spotlight-on-as-1668-2024",
+      "verified_on": "2026-12-17",
+      "edition_status": "VERIFIED",
+      "cited_in_restoreassist": [
+        "lib/standards-retrieval-types.ts:81 (unversioned 'AS 1668')",
+        "lib/citation-formatter.ts ('AS 1668.1')"
+      ],
+      "note": "RestoreAssist cites AS 1668 without part or year."
+    },
+    {
+      "id": "as-1668-4",
+      "family": "HVAC",
+      "title": "Ventilation and airconditioning: natural ventilation",
+      "publisher": "Standards Australia",
+      "edition": "AS 1668.4:2024 (store listing seen in search, page not opened)",
+      "jurisdiction": "AU",
+      "licence": "paid-licensed: cite clause numbers only, never reproduce text",
+      "governs": [
+        "scope"
+      ],
+      "source_url": "https://store.standards.org.au/",
+      "verified_on": null,
+      "edition_status": "UNVERIFIED",
+      "cited_in_restoreassist": []
+    },
+    {
+      "id": "as-nzs-3666-1",
+      "family": "HVAC",
+      "title": "Air-handling and water systems of buildings: microbial control, design and installation",
+      "publisher": "Standards Australia / Standards New Zealand",
+      "edition": "AS/NZS 3666.1:2011 as cited in code; current edition not confirmed",
+      "jurisdiction": "both",
+      "licence": "paid-licensed: cite clause numbers only, never reproduce text",
+      "governs": [
+        "scope",
+        "inspection_report"
+      ],
+      "source_url": "https://store.standards.org.au/",
+      "verified_on": null,
+      "edition_status": "UNVERIFIED",
+      "cited_in_restoreassist": [
+        "lib/ai/claim-type-prompts.ts:1320,1367"
+      ]
+    },
+    {
+      "id": "swa-wel",
+      "family": "IAQ",
+      "title": "Workplace exposure limits for airborne contaminants",
+      "publisher": "Safe Work Australia",
+      "edition": "WEL in effect 1 December 2026, replacing the WES list",
+      "jurisdiction": "AU",
+      "licence": "free public document: brief attributed quotation allowed",
+      "governs": [
+        "inspection_report",
+        "scope"
+      ],
+      "source_url": "https://www.safeworkaustralia.gov.au/media-centre/news/workplace-exposure-limits-are-now-effect",
+      "verified_on": "2026-12-17",
+      "edition_status": "VERIFIED",
+      "cited_in_restoreassist": [
+        "lib/compliance/regulatory-registry/silica.ts (still uses exposure-standard wording)"
+      ]
+    },
+    {
+      "id": "worksafe-nz-wes",
+      "family": "IAQ",
+      "title": "Workplace exposure standards",
+      "publisher": "WorkSafe New Zealand",
+      "edition": "Edition not confirmed today",
+      "jurisdiction": "NZ",
+      "licence": "free public document: brief attributed quotation allowed",
+      "governs": [
+        "inspection_report",
+        "scope"
+      ],
+      "source_url": "https://www.worksafe.govt.nz/",
+      "verified_on": null,
+      "edition_status": "UNVERIFIED",
+      "cited_in_restoreassist": [
+        "lib/compliance/regulatory-registry/silica.ts"
+      ]
+    },
+    {
+      "id": "iso-16000",
+      "family": "IAQ",
+      "title": "Indoor air (series)",
+      "publisher": "ISO",
+      "edition": "Parts and years not confirmed",
+      "jurisdiction": "both",
+      "licence": "paid-licensed: cite clause numbers only, never reproduce text",
+      "governs": [
+        "inspection_report"
+      ],
+      "source_url": "https://www.iso.org/",
+      "verified_on": null,
+      "edition_status": "UNVERIFIED",
+      "cited_in_restoreassist": [],
+      "note": "Not cited in RestoreAssist; relevant to post-remediation air sampling."
+    },
+    {
+      "id": "as-nzs-1715",
+      "family": "IAQ",
+      "title": "Selection, use and maintenance of respiratory protective equipment (with AS/NZS 1716)",
+      "publisher": "Standards Australia / Standards New Zealand",
+      "edition": "Years not recorded in code",
+      "jurisdiction": "both",
+      "licence": "paid-licensed: cite clause numbers only, never reproduce text",
+      "governs": [
+        "scope"
+      ],
+      "source_url": "https://store.standards.org.au/",
+      "verified_on": null,
+      "edition_status": "UNVERIFIED",
+      "cited_in_restoreassist": [
+        "lib/restoration/ppe-requirements.ts:11,39"
+      ]
+    },
+    {
+      "id": "nhmrc-asbestos-clearance",
+      "family": "IAQ",
+      "title": "Asbestos clearance air-monitoring criterion",
+      "publisher": "NHMRC / Safe Work Australia",
+      "edition": "As cited in code",
+      "jurisdiction": "AU",
+      "licence": "free public document: brief attributed quotation allowed",
+      "governs": [
+        "inspection_report"
+      ],
+      "source_url": "https://www.safeworkaustralia.gov.au/",
+      "verified_on": null,
+      "edition_status": "UNVERIFIED",
+      "cited_in_restoreassist": [
+        "lib/ai/claim-type-prompts.ts:1407"
+      ]
+    },
+    {
+      "id": "swa-cop-asbestos",
+      "family": "WHS",
+      "title": "Model Codes of Practice: managing and removing asbestos",
+      "publisher": "Safe Work Australia",
+      "edition": "Edition not confirmed today",
+      "jurisdiction": "AU",
+      "licence": "free public document: brief attributed quotation allowed",
+      "governs": [
+        "inspection_report",
+        "scope"
+      ],
+      "source_url": "https://www.safeworkaustralia.gov.au/",
+      "verified_on": null,
+      "edition_status": "UNVERIFIED",
+      "cited_in_restoreassist": [
+        "lib/compliance/regulatory-registry/asbestos.ts"
+      ]
+    },
+    {
+      "id": "nz-asbestos-regs",
+      "family": "WHS",
+      "title": "Health and Safety at Work (Asbestos) Regulations 2016",
+      "publisher": "New Zealand Government",
+      "edition": "2016",
+      "jurisdiction": "NZ",
+      "licence": "legislation or regulation: free to cite and quote",
+      "governs": [
+        "inspection_report",
+        "scope"
+      ],
+      "source_url": "https://www.legislation.govt.nz/",
+      "verified_on": null,
+      "edition_status": "CODE-RECORDED",
+      "cited_in_restoreassist": [
+        "lib/compliance/regulatory-registry/asbestos.ts:36"
+      ]
+    },
+    {
+      "id": "swa-cop-hazardous-chemicals",
+      "family": "WHS",
+      "title": "Model Code of Practice: managing risks of hazardous chemicals",
+      "publisher": "Safe Work Australia",
+      "edition": "Edition not confirmed today",
+      "jurisdiction": "AU",
+      "licence": "free public document: brief attributed quotation allowed",
+      "governs": [
+        "scope"
+      ],
+      "source_url": "https://www.safeworkaustralia.gov.au/",
+      "verified_on": null,
+      "edition_status": "UNVERIFIED",
+      "cited_in_restoreassist": [
+        "lib/compliance/regulatory-registry/chemicals.ts"
+      ]
+    },
+    {
+      "id": "swa-cop-confined-spaces",
+      "family": "WHS",
+      "title": "Model Code of Practice: confined spaces",
+      "publisher": "Safe Work Australia",
+      "edition": "Edition not confirmed today",
+      "jurisdiction": "AU",
+      "licence": "free public document: brief attributed quotation allowed",
+      "governs": [
+        "scope"
+      ],
+      "source_url": "https://www.safeworkaustralia.gov.au/",
+      "verified_on": null,
+      "edition_status": "UNVERIFIED",
+      "cited_in_restoreassist": [],
+      "note": "Not cited in RestoreAssist; relevant to sub-floor and roof-cavity work."
+    },
+    {
+      "id": "whs-act-notifiable",
+      "family": "WHS",
+      "title": "Notifiable incidents: model WHS Act 2011; NZ Health and Safety at Work Act 2015",
+      "publisher": "Safe Work Australia; WorkSafe New Zealand",
+      "edition": "Model WHS Act 2011; HSWA 2015",
+      "jurisdiction": "both",
+      "licence": "legislation or regulation: free to cite and quote",
+      "governs": [
+        "inspection_report"
+      ],
+      "source_url": "https://www.safeworkaustralia.gov.au/",
+      "verified_on": null,
+      "edition_status": "CODE-RECORDED",
+      "cited_in_restoreassist": [
+        "lib/compliance/regulatory-registry/whs.ts"
+      ]
+    },
+    {
+      "id": "carsi-course-material",
+      "family": "CARSI",
+      "title": "CARSI course material",
+      "publisher": "CARSI",
+      "edition": "Placeholder: load from CARSI's own course files, never written from memory",
+      "jurisdiction": "both",
+      "licence": "own course material: Phill's IP, usable in full internally",
+      "governs": [
+        "inspection_report",
+        "scope",
+        "form"
+      ],
+      "source_url": "https://carsi.com.au/",
+      "verified_on": null,
+      "edition_status": "PLACEHOLDER",
+      "cited_in_restoreassist": [
+        "lib/carsi/training-links.ts (course links only)"
+      ],
+      "note": "Each CARSI SOP, checklist or assessment becomes a cited source for questions with no published standard behind them."
+    },
+    {
+      "id": "carsi-whs-manual",
+      "family": "CARSI",
+      "title": "CARSI WHS manual (WHS Fundamentals for Restoration and Cleaning Professionals)",
+      "publisher": "CARSI",
+      "edition": "Phill believes it was updated recently; edition and date to be confirmed from CARSI's own files",
+      "jurisdiction": "both",
+      "licence": "own course material: Phill's IP, usable in full internally",
+      "governs": [
+        "inspection_report",
+        "scope"
+      ],
+      "source_url": "https://carsi.com.au/",
+      "verified_on": null,
+      "edition_status": "PLACEHOLDER",
+      "cited_in_restoreassist": [],
+      "note": "Phill's own reference source for safety and hazard questions (17/12/2026). GitHub code search of CleanExpo/CARSI shows data/courses/whs-fundamentals-for-restoration-and-cleaning-professionals/currency-review.md and docs/courses/whs-fundamentals-restoration/NotebookLM-source-pack.md; contents not read (no repo access in this session)."
+    }
+  ]
+}

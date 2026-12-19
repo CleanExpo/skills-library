@@ -1,0 +1,191 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Finishing Engine labelled example v0",
+  "description": "One answered question about one input. Rows accumulate into the training set for a LoRA decision model (one adapter per input surface).",
+  "type": "object",
+  "required": [
+    "example_id",
+    "question_id",
+    "question_bank_version",
+    "input",
+    "model_answer",
+    "verdict",
+    "labeller",
+    "labelled_at",
+    "provenance",
+    "pii_redacted",
+    "storage"
+  ],
+  "properties": {
+    "example_id": {
+      "type": "string",
+      "description": "Unique, stable id"
+    },
+    "question_id": {
+      "type": "string",
+      "description": "id from question-bank-vN.json"
+    },
+    "question_bank_version": {
+      "type": "string",
+      "examples": [
+        "v0"
+      ]
+    },
+    "input": {
+      "type": "object",
+      "required": [
+        "surface",
+        "ref"
+      ],
+      "properties": {
+        "surface": {
+          "enum": [
+            "meter_photo",
+            "screenshot",
+            "phone_screenshot",
+            "pdf_report",
+            "record_json",
+            "scope_json"
+          ]
+        },
+        "ref": {
+          "type": "string",
+          "description": "Storage key or URL of the exact input; never the content inline"
+        },
+        "sha256": {
+          "type": "string",
+          "description": "Hash of the input bytes so the label binds to exactly what was seen"
+        },
+        "workspace_id": {
+          "type": "string"
+        },
+        "inspection_id": {
+          "type": "string"
+        },
+        "room_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "model_answer": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "type": "string",
+          "examples": [
+            "typesafe-ai/jev-1.16.0",
+            "google/gemini-decision-2"
+          ]
+        },
+        "answer": {
+          "type": "string"
+        },
+        "probabilities": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number"
+          },
+          "description": "Probability per option, as returned"
+        },
+        "option_order": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Order options were shown in (training shuffles order)"
+        }
+      }
+    },
+    "verdict": {
+      "type": "object",
+      "required": [
+        "answer",
+        "source"
+      ],
+      "properties": {
+        "answer": {
+          "type": "string",
+          "description": "The correct answer"
+        },
+        "source": {
+          "enum": [
+            "human_review",
+            "standards_rule",
+            "record_cross_check"
+          ]
+        },
+        "clause_ref": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Clause that decides the answer, verbatim, or null"
+        },
+        "agrees_with_model": {
+          "type": "boolean"
+        },
+        "note": {
+          "type": "string"
+        }
+      }
+    },
+    "labeller": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": [
+            "technician",
+            "reviewer",
+            "founder",
+            "rule"
+          ]
+        },
+        "id_hash": {
+          "type": "string",
+          "description": "Hashed user id, never a name"
+        }
+      }
+    },
+    "labelled_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "provenance": {
+      "type": "object",
+      "properties": {
+        "app": {
+          "type": "string",
+          "examples": [
+            "restoreassist"
+          ]
+        },
+        "app_sha": {
+          "type": "string"
+        },
+        "consent": {
+          "type": "string",
+          "description": "Basis for using this client's input in training"
+        },
+        "split": {
+          "enum": [
+            "train",
+            "validation",
+            "test"
+          ],
+          "description": "Assigned once, by inspection_id, so one job never spans splits"
+        }
+      }
+    },
+    "pii_redacted": {
+      "const": true,
+      "description": "Founder rule 17/12/2026: names, addresses, phone numbers, emails, claim/policy numbers and faces are removed BEFORE a row is written. A row that is not redacted is never stored."
+    },
+    "storage": {
+      "const": "local",
+      "description": "Founder rule 17/12/2026: training data never leaves Phill's own server (Mac Mini). No cloud database, no upload."
+    }
+  }
+}

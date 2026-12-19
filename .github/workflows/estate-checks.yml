@@ -250,24 +250,6 @@ jobs:
       - name: Manifest coverage self-test (prove the check can fail)
         run: python3 scripts/run-estate-checks.py --self-test
 
-      # THE SUITES RUN IN THE `suites` MATRIX BELOW (19/12/2026). One after another they took
-      # ~40 of this job's ~42 minutes (median of 20 runs; 271 suites, 2,400 s, slowest 110 s).
-      # This job may not `needs:` them (test_fork_runner_guard.py: a failed need SKIPS the
-      # required check, and GitHub reads a skipped required check as a pass), so it waits for
-      # them here instead and goes red unless every shard passed AND the shards' reports,
-      # together, are this commit's whole plan: none missing, none twice, all PASS.
-      # GitHub-hosted only: the local CI mirror records the sharded job as a counted
-      # full-suite gap, and `checks` (.github/pr-release-gate-full-suite) is GitHub's proof.
-      - name: Shard verifier self-test (prove the check can fail)
-        run: python3 scripts/verify-estate-shards.py --self-test
-
-      - name: Every suite shard passed, and together they ran the whole plan
-        if: runner.environment == 'github-hosted'
-        env:
-          SHARDS: 8
-          GITHUB_TOKEN: ${{ github.token }}
-        run: python3 scripts/verify-estate-shards.py
-
       # A suite that cannot fail is a green light wired to nothing. This sabotages the
       # code under test and REQUIRES each suite to go red through the specific test that
       # owns that regression. It is also the check that caught the receipt-gate port
@@ -336,6 +318,24 @@ jobs:
 
       - name: Positive control — prove the suites can fail
         run: python3 skills/enforcement-loop/install/positive_control.py
+
+      # THE SUITES RUN IN THE `suites` MATRIX BELOW (19/12/2026). One after another they took
+      # ~40 of this job's ~42 minutes (median of 20 runs; 271 suites, 2,400 s, slowest 110 s).
+      # This job may not `needs:` them (test_fork_runner_guard.py: a failed need SKIPS the
+      # required check, and GitHub reads a skipped required check as a pass), so it waits for
+      # them here instead and goes red unless every shard passed AND the shards' reports,
+      # together, are this commit's whole plan: none missing, none twice, all PASS.
+      # GitHub-hosted only: the local CI mirror records the sharded job as a counted
+      # full-suite gap, and `checks` (.github/pr-release-gate-full-suite) is GitHub's proof.
+      - name: Shard verifier self-test (prove the check can fail)
+        run: python3 scripts/verify-estate-shards.py --self-test
+
+      - name: Every suite shard passed, and together they ran the whole plan
+        if: runner.environment == 'github-hosted'
+        env:
+          SHARDS: 8
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/verify-estate-shards.py
 
   # THE SUITES, SPLIT (19/12/2026). Measured: run 50436055722 ran all 272 planned suites on
   # ubuntu-latest and 267 passed. So the suites in scripts/macos-suites.txt (every one that

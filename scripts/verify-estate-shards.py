@@ -44,13 +44,27 @@ MACOS = "macos"
 POLL_S = 20
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
 def api(path: str, raw: bool = False):
+    """GitHub API call with the job token. An artifact download answers 302 to a signed
+    storage URL; that URL is fetched WITHOUT the token (storage refuses a foreign bearer
+    token with 401, and the token must not leave api.github.com anyway)."""
     url = path if path.startswith("https://") else f"https://api.github.com/{path.lstrip('/')}"
     req = urllib.request.Request(url, headers={
         "Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}",
         "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"})
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        body = resp.read()
+    try:
+        with urllib.request.build_opener(_NoRedirect).open(req, timeout=60) as resp:
+            body = resp.read()
+    except urllib.error.HTTPError as e:
+        if e.code not in (301, 302, 303, 307, 308) or not e.headers.get("Location"):
+            raise
+        with urllib.request.urlopen(e.headers["Location"], timeout=120) as resp:
+            body = resp.read()
     return body if raw else json.loads(body)
 
 

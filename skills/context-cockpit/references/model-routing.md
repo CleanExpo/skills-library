@@ -69,3 +69,21 @@ in `RUNLOG.md` in the task's working folder (not committed to a public repo).
 Escalation ladder: `gpt-6-sol` medium, then `gpt-6.3-astra` medium, then `gpt-6.3-astra`
 high, then `gpt-6.3-astra` xhigh. A task that fails verification twice on one rung moves
 up one rung before the next try. Each failed attempt still counts under RELIABILITY-RULE.md.
+
+## Single session, subagents or agent team: pick by task shape (founder, 19/12/2026)
+
+Phill: "Not all tasks are suitable for swarms. Making sure it's used for the right tasks is the key." Choose before you spawn anything:
+
+| Task shape | Use | Why |
+|---|---|---|
+| One clear job, a few files, or a step that depends on the one before (sequential) | **Single session** | No coordination cost; teams add tokens, not speed. |
+| Many independent pieces of the same kind, each in its own files (e.g. 9 courses, 13 repos to audit) | **Parallel subagents**, one per piece | Nothing to discuss between them; each reports a result only. Cheapest parallel option. |
+| One piece of work judged through several lenses that should argue (multi-lens review before release, competing bug causes, a plan to challenge) | **Agent team** (Claude Code teams, `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1` for that run only) with a devil's-advocate teammate | Teammates message each other and kill false positives; that cross-talk is the value. |
+| Cross-layer feature where API, UI and data must agree | **Agent team**, one teammate per layer, separate files | Shared task list and direct messages keep the interfaces in step. |
+| Many agents editing the same file, or a strict step-by-step pipeline | **Not a team** (single session, or a queue job per step) | Teams race on shared files and lag on sequencing. |
+
+Rules that always hold:
+- Every teammate and subagent runs on the subscription logins only. Never the Python `swarms` framework or anything else that needs API keys.
+- About 5–6 tasks per teammate, and each teammate gets its own files.
+- A team is read-only unless its task needs edits. Merges, money and production stay Phill's whatever the shape.
+- Record the result: after each team run, add one line to this table's evidence (date, task, wall time, findings confirmed or killed, cost) so the choice is made from data. First measured run: queue job 07-test-agent-team-swarm (UNI-4116).

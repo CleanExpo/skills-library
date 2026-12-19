@@ -2538,7 +2538,8 @@ def with_sudo_refused(env: dict) -> dict:
 # libraries its own load commands name, file by file (_open_libraries). Elsewhere nothing
 # is hidden and the report says so.
 #
-# Named limits. Reads only, and only by a path under the account home: files outside it (an
+# Named limits. Reads, and running what cannot be read (UNI-4100), only by a path under the
+# account home: files outside it (an
 # external volume), writes into it, and whatever a service reads on a step's behalf
 # (keychain, launchd, Docker, any socket) are not covered. Open whole, wherever a link at
 # that name leads: the toolchain folders below, and the folders this run made or is configured
@@ -2560,12 +2561,20 @@ TOOLCHAIN_HOME = (".local/opt", ".local/share/uv/python", ".local/share/node",
                   ".docker/run", "Library/Caches/ms-playwright")
 # Folders under the home that must read as absent once sealed, as the home itself must.
 SEAL_CANARIES = (".claude", "Library/LaunchAgents")
+# Running follows reading under the home (UNI-4100); the probe proves it held.
+SEAL_EXEC_DENY = '(deny process-exec (with errno 2) (subpath (param "HOME")))'
 # The first four bytes of a compiled macOS program: thin either way round, or universal.
 MACH_O = tuple(bytes.fromhex(magic) for magic in
                ("feedface", "cefaedfe", "feedfacf", "cffaedfe", "cafebabe", "cafebabf"))
-SEAL_PROBE = ("import os,sys\n"
+# A harmless program the probe must fail to run, under the home where the gate keeps state.
+SEAL_EXEC_CANARY = (".local", "state", "pr-release-gate", "seal-exec-canary")
+SEAL_PROBE = ("import os,subprocess,sys\n"
               "os.listdir(sys.argv[1])\n"
-              "for path in sys.argv[2:]:\n"
+              "if sys.argv[2]:\n"
+              " try: subprocess.run([sys.argv[2]], timeout=20)\n"
+              " except FileNotFoundError: pass\n"
+              " else: sys.exit('still runnable: ' + sys.argv[2])\n"
+              "for path in sys.argv[3:]:\n"
               " try: os.listdir(path)\n"
               " except FileNotFoundError: continue\n"
               " sys.exit('still readable: ' + path)\n"
@@ -2869,7 +2878,14 @@ def account_seal(root: Path, ctx: "Ctx", environ: dict | None = None,
             _open_path_folder(opened, folder)
 
     params = [("HOME", home)]
-    rules = ['(version 1)(allow default)(deny file-read* (with errno 2) (subpath (param "HOME")))']
+    # What cannot be read cannot be run either (UNI-4100). With reads alone shut, execve still
+    # started a hidden script: a shell's own PATH lookup checks the file first and skips it,
+    # but `find -exec`, `env` and Python's subprocess try execve on each PATH entry, so a
+    # session's rm-guard shim stood in front of /bin/rm and its /bin/sh could not read it.
+    # Refused as "no such file", execve moves on to the next PATH entry, as on a runner.
+    rules = ['(version 1)(allow default)(deny file-read* (with errno 2) (subpath (param "HOME")))'
+             + SEAL_EXEC_DENY]
+    runnable = []
     for tag, operation, kind, paths in (("T", "file-read*", "subpath", opened.trees),
                                         ("F", "file-read*", "literal", opened.files),
                                         ("N", "file-read-metadata", "literal", opened.names)):
@@ -2879,6 +2895,10 @@ def account_seal(root: Path, ctx: "Ctx", environ: dict | None = None,
             named.append(f'({kind} (param "{tag}{index}"))')
         if named:
             rules.append(f"(allow {operation} {' '.join(named)})")
+            if operation == "file-read*":
+                runnable += named
+    if runnable:  # the same paths, so running follows reading with one owner
+        rules.append(f"(allow process-exec {' '.join(runnable)})")
     unsealed = " ".join(f'(literal "{program}")' for program in SEAL_UNSEALED)
     rules.append(f"(allow process-exec {unsealed} (with no-sandbox))")
     prefix = [SANDBOX_EXEC]
@@ -2892,10 +2912,37 @@ def account_seal(root: Path, ctx: "Ctx", environ: dict | None = None,
     # step sees none of them, and it too must prove the profile it is about to apply.
     canaries = [home] + [path for path in (os.path.join(home, name) for name in SEAL_CANARIES)
                          if not any(_within(path, top) for top in essential)]
+    # Reads shut prove nothing about running (UNI-4100): the probe must also fail to run a
+    # program of the home's that nothing opened. Written, never read, so a mirror inside a
+    # sealed step can make it too. One the run opens anyway is not a canary, so none is asked.
+    runner = os.path.join(home, *SEAL_EXEC_CANARY)
     try:
+        if opened.holds(os.path.realpath(runner)) or any(_within(runner, top) for top in essential):
+            runner = ""
+        else:
+            # Not makedirs: its exist_ok check reads the folder, which a seal refuses.
+            for depth in range(1, len(SEAL_EXEC_CANARY)):
+                try:
+                    os.mkdir(os.path.join(home, *SEAL_EXEC_CANARY[:depth]))
+                except FileExistsError:
+                    pass
+            # A new file swapped into place, never the one already there: opening the fixed
+            # name wrote through any link left at it, into that link's target (Cursor review
+            # of 2f0fae35). Write-only, because a seal refuses the read mkstemp asks for. The
+            # swap also means a second mirror never runs a half-written canary.
+            fresh = f"{runner}.{os.getpid()}.{os.urandom(8).hex()}"
+            fd = os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o700)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    os.fchmod(fh.fileno(), 0o700)  # whatever the umask is
+                    fh.write("#!/bin/sh\nexit 0\n")
+                os.replace(fresh, runner)
+            except OSError:
+                os.unlink(fresh)
+                raise
         probe = subprocess.run([*prefix, sys.executable, "-I", "-c", SEAL_PROBE, checkout,
-                                *canaries], cwd=checkout, capture_output=True, text=True,
-                               timeout=60)
+                                runner, *canaries], cwd=checkout, capture_output=True,
+                               text=True, timeout=60)
         why = "" if probe.returncode == 0 and probe.stdout.strip() == "SEALED" else (
             (probe.stderr or probe.stdout).strip() or f"the probe exited {probe.returncode}")
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -2903,7 +2950,7 @@ def account_seal(root: Path, ctx: "Ctx", environ: dict | None = None,
     if why:
         why = why.splitlines()[-1][:300]
         return AccountSeal([], "failed", f"the seal over {home} did not hold: {why}. The steps "
-                           "ran able to read this account's files, so a test that depends on "
+                           "ran able to read or run this account's files, so a test that depends on "
                            "them is not caught here. Run the gate outside any other sandbox",
                            allowed, hidden)
     return AccountSeal(prefix, "sealed", f"steps cannot read {home} except what is listed",

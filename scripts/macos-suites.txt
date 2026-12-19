@@ -26,6 +26,7 @@ skills/pr-release-gate/tests/test_ci_mirror_group_identity.py  # branches on the
 skills/pr-release-gate/tests/test_ci_mirror_mini_scratch_root.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
 skills/pr-release-gate/tests/test_ci_mirror_reap.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
 skills/pr-release-gate/tests/test_ci_mirror_runtime.py  # fails on ubuntu-latest (probe run 50436055722)
+skills/pr-release-gate/tests/test_ci_mirror_seal_path.py  # checks the macOS sandbox seal; kept on macOS so no macOS-only path loses coverage
 skills/pr-release-gate/tests/test_ci_mirror_sudo.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
 skills/pr-release-gate/tests/test_ci_mirror_symlinked_browser_cache.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
 skills/pr-release-gate/tests/test_ci_mirror_unproven_host.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage

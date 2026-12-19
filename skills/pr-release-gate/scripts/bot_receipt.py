@@ -50,6 +50,10 @@ the version was stored (no version, and the cap's own reason text) gets the same
 fresh set; the next cap row it writes carries a version, so this cannot repeat. Every other `needs-person`
 (a reviewer FAIL, no independent builder) is a verdict on the PR and stays final.
 
+Lanes (receipt speed thread, 19/12/2026): up to BOT_RECEIPT_LANES (default 3, at most 8) PRs go
+through the lane at once, one run per PR; set BOT_RECEIPT_LANES=1 for the old one-at-a-time
+behaviour. Each run is still the full gate on its own exact head, with the same Codex reviewer.
+
 Usage (normally called by pr_shepherd.py):
   bot_receipt.py run --repo CleanExpo/Unite-Group --local ~/Unite-Group --pr 1361 \
       --head <sha> --branch dependabot/github_actions/... --title "..." [--dry-run]
@@ -115,6 +119,78 @@ REVIEW_LANE = "codex"
 # PR behind `done-before`, exit 0, until the stored row was removed by hand.
 FINAL_RESULTS = ("published", "needs-person")
 MAX_FAILED_ATTEMPTS = 3
+# How many gate runs this machine may have going at once (receipt speed thread, 19/12/2026). Before, one machine-wide
+# lock let ONE PR through the lane at a time, so N green PRs waited N whole runs (discovery,
+# review, issue, publish: up to hours each) and the shepherd stopped on each one in turn.
+# Unite-Group #1499-#1503 were green at 23:13Z on 13/12/2026 and got their receipts one by
+# one between 06:22Z and 07:05Z on 15/12. Each lane is a slot lock; slot 0 is the old single
+# lock file, so an older copy of this script still counts as one running lane. The heavy lock
+# (tests) and every gate step are unchanged: this only stops one PR's review waiting on another's.
+DEFAULT_LANES = 3
+MAX_LANES = 8
+
+
+def lane_limit() -> int:
+    """BOT_RECEIPT_LANES, 1 to MAX_LANES; anything unreadable is the default."""
+    try:
+        n = int(os.environ.get("BOT_RECEIPT_LANES", DEFAULT_LANES))
+    except ValueError:
+        return DEFAULT_LANES
+    return max(1, min(MAX_LANES, n))
+
+
+def slot_paths(n: int | None = None) -> list[Path]:
+    n = lane_limit() if n is None else n
+    return [STATE / "lock"] + [STATE / f"lane-slot-{i}.lock" for i in range(1, n)]
+
+
+def _safe(name: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]", "_", name)
+
+
+def _take(path: Path):
+    """An open, locked handle on path, or None when a live holder has it (never waits)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(path, "w", encoding="utf-8")
+    try:
+        if file_lock.try_lock(handle):
+            return handle
+    except OSError:
+        pass
+    handle.close()
+    return None
+
+
+def _release(handle) -> None:
+    if handle is not None:
+        try:
+            file_lock.unlock(handle)
+        finally:
+            handle.close()
+
+
+class _Held:
+    """A blocking whole-file lock as a context manager, for short critical sections."""
+
+    def __init__(self, path: Path):
+        self.path = path
+
+    def __enter__(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.handle = open(self.path, "a", encoding="utf-8")
+        file_lock.lock(self.handle)
+        return self
+
+    def __exit__(self, *exc):
+        _release(self.handle)
+        return False
+
+
+def git_lock(local) -> "_Held":
+    """Serialises this lane's own writes to one local clone (fetch, worktree add/remove,
+    branch -D): `worktree add --track` and `branch -D` rewrite .git/config, which git
+    refuses to lock twice, and two fetches of one ref can refuse each other."""
+    return _Held(STATE / "locks" / f"git-{_safe(str(Path(local).expanduser().resolve()))[-120:]}.lock")
 NO_VERSION = object()  # "this row is not a cap row": the lane_version key is not written at all
 # The reason the failure cap writes, in attempt(); the one place that text is made.
 CAP_REASON_PREFIX = "bot lane failed "
@@ -587,6 +663,14 @@ def lane_version() -> str | None:
 
 def save_attempt(key: str, head: str, result: str, reason: str, card_pending: dict | None = None,
                  attempts_made: int | None = None, version=NO_VERSION) -> None:
+    # Lanes run side by side (receipt speed thread, 19/12/2026): the read-modify-write is one holder at a time, and
+    # the file is replaced whole, so one lane's row can never drop another's.
+    STATE.mkdir(parents=True, exist_ok=True)
+    with _Held(STATE / "attempts.lock"):
+        _save_attempt_locked(key, head, result, reason, card_pending, attempts_made, version)
+
+
+def _save_attempt_locked(key, head, result, reason, card_pending, attempts_made, version) -> None:
     attempts = load_attempts()
     attempts[key] = {"head": head, "result": result, "reason": reason,
                      "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
@@ -596,7 +680,9 @@ def save_attempt(key: str, head: str, result: str, reason: str, card_pending: di
         attempts[key]["attempts"] = attempts_made
     if version is not NO_VERSION:  # a cap row always has the key; None means git could not say
         attempts[key]["lane_version"] = version
-    (STATE / "attempts.json").write_text(json.dumps(attempts, indent=1), encoding="utf-8")
+    tmp = STATE / f"attempts.json.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+    tmp.write_text(json.dumps(attempts, indent=1), encoding="utf-8")
+    os.replace(tmp, STATE / "attempts.json")
 
 
 def failed_attempts(prior: dict | None, head: str) -> int:
@@ -696,13 +782,18 @@ def attempt(repo: str, local: str, number: int, head: str, branch: str, title: s
                                                repo, number, card["status"], card["text"],
                                                version=prior.get("lane_version", NO_VERSION))
         return "done-before", done
-    lock = open(STATE / "lock", "w", encoding="utf-8")
-    try:
-        held = file_lock.try_lock(lock)
-    except OSError:
-        held = False
-    if not held:
-        return "skipped", "another bot lane run holds the lock"
+    # One run per PR, and at most lane_limit() runs on this machine (receipt speed thread, 19/12/2026).
+    pr_lock = _take(STATE / "locks" / f"pr-{_safe(key)}.lock")
+    if pr_lock is None:
+        return "skipped", "another bot lane run is already on this PR"
+    lock = None
+    for slot in slot_paths():
+        lock = _take(slot)
+        if lock is not None:
+            break
+    if lock is None:
+        _release(pr_lock)
+        return "skipped", f"all {lane_limit()} bot lanes are busy; this PR is tried on the next run"
     try:
         # Read the stored row again now the lock is held: a run that finished while this
         # one was starting may have stored a verdict, or one more failure, for this head.
@@ -711,7 +802,8 @@ def attempt(repo: str, local: str, number: int, head: str, branch: str, title: s
             return "done-before", f"already tried this head: {prior['result']}: {prior['reason']}"
         tries = failed_attempts(prior, head)
         try:
-            git(local, "fetch", "--quiet", "origin", "main", f"+refs/heads/{branch}:refs/remotes/origin/{branch}")
+            with git_lock(local):
+                git(local, "fetch", "--quiet", "origin", "main", f"+refs/heads/{branch}:refs/remotes/origin/{branch}")
             if git(local, "rev-parse", f"origin/{branch}").strip() != head:
                 return "skipped", "the branch moved since GitHub was read"
             base = git(local, "merge-base", head, "origin/main").strip()
@@ -776,8 +868,8 @@ def attempt(repo: str, local: str, number: int, head: str, branch: str, title: s
             status, text = "done", f"Bot lane published the receipt on head {head[:12]}."
         return result, f"{reason}; {record(key, head, result, reason, repo, number, status, text, cap_version)}"
     finally:
-        file_lock.unlock(lock)
-        lock.close()
+        _release(lock)
+        _release(pr_lock)
 
 
 def issue_limit_s(wt: Path) -> int:
@@ -827,8 +919,9 @@ def _run_gate(repo, local, number, head, branch, title, base, kind) -> tuple[str
         return r
 
     try:
-        r = step("worktree", ["git", "-C", local, "worktree", "add", "--track", "-b", local_branch,
-                              str(wt), f"origin/{branch}"], None, 300)
+        with git_lock(local):
+            r = step("worktree", ["git", "-C", local, "worktree", "add", "--track", "-b", local_branch,
+                                  str(wt), f"origin/{branch}"], None, 300)
         if r.returncode:
             return "failed", f"worktree: {last_line(r)}"
         created = True
@@ -937,8 +1030,9 @@ def _run_gate(repo, local, number, head, branch, title, base, kind) -> tuple[str
     finally:
         log.close()
         if created:  # this run's own disposable checkout; the reviewer may have left files in it
-            run(["git", "-C", local, "worktree", "remove", "--force", str(wt)])
-            run(["git", "-C", local, "branch", "-D", local_branch])
+            with git_lock(local):
+                run(["git", "-C", local, "worktree", "remove", "--force", str(wt)])
+                run(["git", "-C", local, "branch", "-D", local_branch])
 
 
 def check_diff() -> int:

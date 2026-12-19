@@ -18,6 +18,7 @@ a suite can be unrun is if somebody wrote down why.
     python3 scripts/run-estate-checks.py --suite <path> [--suite <path> ...]  # only these
     python3 scripts/run-estate-checks.py --self-test  # prove the coverage and cap checks can fail
     python3 scripts/run-estate-checks.py --check-limits  # caps in suite-time-limits.json vs 2x run time
+    python3 scripts/run-estate-checks.py --hosted-skip  # only the suites GitHub cannot run
     ESTATE_SHARD=3/8 python3 scripts/run-estate-checks.py    # Linux shard 3 of 8 (CI matrix)
     ESTATE_SHARD=macos python3 scripts/run-estate-checks.py  # the macOS-only suites
     python3 scripts/run-estate-checks.py --partition 8      # print the shards, run nothing
@@ -1087,6 +1088,20 @@ def main(argv: list[str]) -> int:
                             f"{MANIFEST.name}); not runnable here: {unknown or 'missing path'}")
         to_run, skipped, hosted_skipped = [f for f in to_run if f in wanted], [], []
 
+    sharding = "--partition" in argv or bool(os.environ.get(SHARD_ENV, "").strip())
+    # UNI-4123: the local CI mirror does not run the sharded jobs, so `checks` runs the
+    # `hosted-skip` suites with this option there. Only ever all of them, and nothing else.
+    if "--hosted-skip" in argv:
+        if sharding or "--suite" in argv:
+            problems.append(f"--hosted-skip cannot be combined with --suite, --partition or {SHARD_ENV}")
+        if on_hosted_runner():
+            problems.append("--hosted-skip: a GitHub-hosted runner cannot run these suites")
+        to_run, skipped = [f for f in to_run if decisions.get(f) == "hosted-skip"], []
+    # Splitting without the list would send every macOS-only suite to Linux, where it can pass by
+    # skipping what it guards. An unsplit run does not read the list, so it does not need one.
+    if sharding and not macos and not mac_errors:
+        problems.append(f"{MACOS_LIST.name} is missing or names no suite, so the plan cannot be split")
+
     shard = None
     if "--partition" in argv:
         at = argv.index("--partition")
@@ -1107,6 +1122,8 @@ def main(argv: list[str]) -> int:
         bad = partition_problems(to_run, shards)
         print(f"total {sum(len(sh) for sh in shards)} of {len(to_run)} planned suites; "
               f"plan sha256 {plan_digest(to_run)}")
+        for rel in to_run:
+            print(f"  plan  {rel}")
         for p in bad:
             print("  PARTITION BROKEN: " + p)
         return 1 if bad else 0

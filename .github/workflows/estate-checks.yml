@@ -337,6 +337,13 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 scripts/verify-estate-shards.py
 
+      # UNI-4123: the mirror does not run the sharded jobs, and no GitHub-hosted runner can run a
+      # `hosted-skip` suite, so without this step nothing would. It runs here, in the job the mirror
+      # runs whole, so a failure still fails the release receipt. Held by test_hosted_skip.py.
+      - name: The suites no GitHub-hosted runner can run (local CI mirror only)
+        if: runner.environment != 'github-hosted'
+        run: python3 scripts/run-estate-checks.py --hosted-skip
+
   # THE SUITES, SPLIT (19/12/2026). Measured: run 50436055722 ran all 272 planned suites on
   # ubuntu-latest and 267 passed. So the suites in scripts/macos-suites.txt (every one that
   # failed there, plus every one that branches on the platform or names a macOS tool, 40 in

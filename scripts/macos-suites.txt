@@ -17,6 +17,7 @@ skills/estate-sync/scripts/test_repair_prettier_hooks.py  # branches on the plat
 skills/fleet-compute/scripts/test_fleet.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
 skills/forge/tests/test_evidence_gate.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
 skills/gatehouse/tests/test_gatehouse.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+skills/mac-queue/tests/test_queue_runner.py  # runs the zsh queue runner and its launchctl installer, which are macOS-only
 skills/orchestrator/tests/test_install.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
 skills/pr-release-gate/tests/test_affected_tests.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
 skills/pr-release-gate/tests/test_board_outbox.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage

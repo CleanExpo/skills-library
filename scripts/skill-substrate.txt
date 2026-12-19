@@ -61,6 +61,8 @@ runtime .harness        # per-project audit/pipeline/lesson state, created by th
 runtime ~/.estate-tidy   # tidy reports, ledger and lock, created by estate-tidy/estate_tidy.py on first run
 runtime ~/.gstack       # gstack config.yaml + per-project state, created by adopt-gstack/install/install-gstack.sh
 runtime ~/visual-handoff # UI capture output (screenshots, video, REPORT.md) written by pr-release-gate/scripts/visual_handoff.py --out
+runtime ~/bin            # queue-runner.sh and queue-refresh, installed by mac-queue/scripts/install.sh
+external ~/.t3          # T3 Code data dir; mac-queue reads its usage caches (no model call), machine-local
 
 # ---- external: found by the checker, declared on 31/08/2026 --------------------
 # These surfaced when the root extractor was fixed to handle shell-escaped and

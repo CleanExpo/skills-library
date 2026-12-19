@@ -156,6 +156,7 @@
     "library": "library",
     "linear-sync": "library",
     "mac-mini-external-storage": "library",
+    "mac-queue": "library",
     "mail-overseer": "library",
     "maintenance-manager": "pi-dev-ops",
     "margot-align": "library",

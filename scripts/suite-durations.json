@@ -147,6 +147,7 @@
   "skills/pr-release-gate/tests/test_ci_mirror_runtime.py": 26.8,
   "skills/pr-release-gate/tests/test_ci_mirror_runtime_parity.py": 27.0,
   "skills/pr-release-gate/tests/test_ci_mirror_services.py": 4.9,
+  "skills/pr-release-gate/tests/test_ci_mirror_stacked_parent.py": 35.7,
   "skills/pr-release-gate/tests/test_ci_mirror_stall_watchdog.py": 7.8,
   "skills/pr-release-gate/tests/test_ci_mirror_sudo.py": 1.7,
   "skills/pr-release-gate/tests/test_ci_mirror_symlinked_browser_cache.py": 0.3,

@@ -170,6 +170,18 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    `publish` names a conflicting PR ("PR conflicts with main; GitHub cannot run CI") instead
    of "absent or wrong publisher".
 
+   **A branch built on another open pull request: `issue --parent-pr <number>` (UNI-4133).**
+   GitHub counts a stacked PR's files against the parent's branch, so the mirror must too. The
+   flag changes that one number, `github.event.pull_request.changed_files`, in the branch run
+   and in the run merged with main (one PR has one count, so main's newer files are not added).
+   Review range, tests, path filters and every other check stay against main. Refused unless
+   the parent is open, in the same repository, its head is an ancestor of HEAD, and that exact
+   head carries a valid published `nexus/release-receipt`; a parent that publishes none cannot
+   be used. `verify` asks again, so when the parent moves, merges or closes, issue a new
+   receipt (after a merge, without the flag). Open the PR with
+   `pr-create --base <parent's branch>`; any other base, a typed create command and
+   `resign-after-update` are refused.
+
    `issue` copies the reviewer's report into `~/.local/state/pr-release-gate/reviews/`
    before it signs the receipt (RA-7534). The disposable review worktree from step 4 is
    safe to remove immediately after this step — the receipt no longer points back into

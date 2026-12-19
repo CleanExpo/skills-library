@@ -49,7 +49,7 @@ child-thread wording with T3 Code's `delegate_task`, then pick one route:
 |---|---|---|
 | **Delegate** (default) | The router itself runs inside a T3 Code thread | MCP tool `delegate_task` with `task`, `title`, `isolation: "worktree"` and a `target` from `orchestrator_capabilities`. Keep `taskId` and `childThreadId`. Finishing wakes the router. |
 | **Script** | A shell on the host, no T3 thread | `t3 thread start` (below). Prints the thread id. Nothing wakes the caller; use `--wait` or check later. |
-| **Another machine** | The ticket needs that machine | `delegate_task` with `target.environmentId`, after the human links it (Settings, Environments). |
+| **Another machine** | The ticket needs that machine | `delegate_task` with `target.environmentId`, after the human links it (Settings, Environments). Omit `isolation`: `worktree` is refused there. Put the ticket in `task` (below). |
 
 ```bash
 t3 thread start . - --worktree <commit> --branch t3/<id>-<slug> --title "T<id> <slug>" \
@@ -59,6 +59,13 @@ t3 thread start . - --worktree <commit> --branch t3/<id>-<slug> --title "T<id> <
 `--provider` and `--model` go together; omit both for the project default. Record it at once:
 `b set <id> doing --worker <thread id>`. Then stop and do not poll.
 
+**Another machine** sends only the task text: no commits, files or ticket folder. The worker runs in
+that machine's own checkout of the project, not a worktree, so send one ticket at a time to each
+machine. Paste the full `prd.md` and `eval.md` into `task` and replace the brief's paths to the
+router's checkout, which do not exist there. Name a base commit that is already pushed, and have the
+worker fetch it, stop and report BLOCKED if the checkout has uncommitted changes, then start a new
+branch from that commit.
+
 Pressing **Stop** on the router also stops its delegated workers. Use the script route for a worker
 that must survive that.
 
@@ -66,7 +73,8 @@ that must survive that.
 
 1. `b set <id> review`. Read the result with `task_status` (delegated) or `t3 thread show <id>`.
 2. `t3 thread show` prints the branch and worktree path but no diff. Read the diff with
-   `git -C <worktree path> diff <base>...HEAD`.
+   `git -C <worktree path> diff <base>...HEAD`. A linked machine's checkout is not on this host:
+   review its draft PR, or fetch the branch it pushed.
 3. Check each `eval.md` line against evidence. A claim is not a result. All met: `b set <id> done`.
 4. Unmet: send the failing lines to the same worker, then `b set <id> doing`:
    `t3_thread_send` inside T3 Code, or `t3 thread send <id> "Eval line 3 fails: ..."`. A busy thread

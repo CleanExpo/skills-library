@@ -44,6 +44,15 @@ class Docs(unittest.TestCase):
         self.assertTrue(named)
         self.assertLessEqual(named, MCP_TOOLS)
 
+    def test_the_remote_route_carries_the_ticket_and_omits_isolation(self):
+        # RemoteDelegation.ts sends only the task text, and refuses isolation "worktree".
+        row = next(line for line in DOC.splitlines() if line.startswith("| **Another machine**"))
+        self.assertIn("Omit `isolation`", row)
+        self.assertNotIn('isolation: "worktree"', row)
+        remote = DOC[DOC.index("**Another machine** sends only"):].split("\n\n")[0]
+        for needed in ("`prd.md`", "`eval.md`", "pushed", "one ticket at a time"):
+            self.assertIn(needed, remote)
+
     def test_no_room_cli_command_is_given(self):
         self.assertNotRegex(DOC, r"room-cli (thread|loop|secret|mac)")
 

@@ -98,6 +98,7 @@
     "estate-mailbox": "library",
     "estate-sync": "library",
     "estate-tidy": "library",
+    "estate-watch": "library",
     "evidence-board": "library",
     "explore": "library",
     "faceless-video": "library",

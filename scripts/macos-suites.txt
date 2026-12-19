@@ -8,6 +8,7 @@
 # needs a run showing it does the same work on Linux. An entry the manifest does not run fails.
 hooks/Stop/test_05_wsl_and_hashes.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
 hooks/unite-loop-breaker/test_install_macos.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+scripts/test_launchd_health.py  # checks launchd jobs; kept on macOS so no macOS-only path loses coverage
 scripts/test_update_codex_standalone.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
 skills/done-harness/install/test_done_mutation_gate.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
 skills/done-harness/scripts/test_donectl_lock_wait.py  # fails on ubuntu-latest (probe run 50436055722)

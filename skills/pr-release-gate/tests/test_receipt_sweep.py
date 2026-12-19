@@ -70,6 +70,40 @@ class Kinds(unittest.TestCase):
     def test_unknown_failure_is_other_not_rerun(self):
         self.assertEqual(RS.kind_of("failure", "verdict tests failed"), "other")
 
+    def test_a_pass_posted_by_the_ci_workflow_is_not_listed(self):
+        # The two forms decide() in RestoreAssist's scripts/ci/nexus-receipt/lib.mjs can post.
+        for desc in ("PASS reviewer=codex ci findings=0", "PASS reviewer=codex ci findings=99+"):
+            self.assertIsNone(RS.kind_of("success", desc), desc)
+        for desc in ("PASS reviewer=codex ci findings=", "PASS reviewer=codex ci findings=0 and more"):
+            self.assertEqual(RS.kind_of("success", desc), "other", desc)
+
+    def test_a_ci_block_without_a_count_is_blocked(self):
+        self.assertEqual(RS.kind_of("failure", "Codex verdict was BLOCK"), "blocked")
+        self.assertEqual(RS.kind_of("failure", "Codex verdict was not valid JSON"), "other")
+
+
+class UnreadableReplies(unittest.TestCase):
+    """A reply that cannot be read is a named refusal, never a crash and never an empty answer."""
+
+    def test_a_reply_that_is_not_json(self):
+        with mock.patch.object(RS.subprocess, "run",
+                               return_value=subprocess.CompletedProcess([], 0, stdout="not json", stderr="")):
+            with self.assertRaisesRegex(RuntimeError, "run list"):
+                RS.gh_json("run", "list")
+
+    def test_a_run_list_that_is_not_a_list(self):
+        for body in ({"nope": 1}, None, ["x"]):
+            with mock.patch.object(RS, "gh_json", return_value=body):
+                with self.assertRaisesRegex(RuntimeError, "a/b"):
+                    RS.latest_receipt_run("a/b", "c" * 40)
+
+    def test_a_status_without_state_or_description(self):
+        for status in ({"description": "x"}, {"state": "SUCCESS"}, {"state": None, "description": ""}):
+            pr = node(7, "FAILURE", "x")
+            pr["commits"]["nodes"][0]["commit"]["status"] = {"context": status}
+            with self.assertRaisesRegex(RuntimeError, "#7"):
+                RS.receipt_status(pr)
+
 
 class MergeOrder(unittest.TestCase):
     def rows(self):

@@ -60,6 +60,9 @@ DEFAULT_REPOS = ["CleanExpo/RestoreAssist", "CleanExpo/Unite-Group", "CleanExpo/
 QUEUE_DIR = Path.home() / "session-handoffs/queue"
 JOB_NAME = "30-receipt-sweep.md"
 DID_NOT_RUN = re.compile(r"\b(codex|cursor|reviewer)\s+exited\s+\d+", re.I)
+# What RestoreAssist's receipt workflow posts (decide() in scripts/ci/nexus-receipt/lib.mjs).
+CI_PASS = re.compile(r"PASS reviewer=codex ci findings=\d+\+?")
+CI_BLOCK_NO_COUNT = "Codex verdict was BLOCK"
 MAX_PAGES = 20
 
 
@@ -67,7 +70,10 @@ def gh_json(*args: str):
     cp = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=180)
     if cp.returncode != 0:
         raise RuntimeError(f"gh {' '.join(args[:3])}: {cp.stderr.strip()[:200]}")
-    return json.loads(cp.stdout or "null")
+    try:
+        return json.loads(cp.stdout or "null")
+    except ValueError as exc:
+        raise RuntimeError(f"gh {' '.join(args[:3])}: the reply is not JSON") from exc
 
 
 def shared():
@@ -125,18 +131,23 @@ def receipt_status(pr: dict) -> tuple[str, str]:
     if oid != pr["headRefOid"]:
         raise RuntimeError(f"#{pr['number']}: its head moved during the read; run again")
     found = (status or {}).get("context")
-    return (found["state"].lower(), found["description"] or "") if found else ("absent", "")
+    if not found:
+        return "absent", ""
+    try:
+        return found["state"].lower(), found["description"] or ""
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise RuntimeError(f"#{pr['number']}: unexpected receipt status in the reply") from exc
 
 
 def kind_of(state: str, desc: str) -> str | None:
-    """None only when the head has a success receipt of the shape the gate accepts."""
+    """None only when the head has a success receipt of a shape the gate or the CI workflow posts."""
     if state == "success":
-        return None if shared().RECEIPT_DESCRIPTION.fullmatch(desc) else "other"
+        return None if shared().RECEIPT_DESCRIPTION.fullmatch(desc) or CI_PASS.fullmatch(desc) else "other"
     if state in ("pending", "expected", "queued", "in_progress"):
         return "in-flight"
     if state == "absent":
         return "no-receipt"
-    if desc.startswith("BLOCK"):
+    if desc.startswith("BLOCK") or desc == CI_BLOCK_NO_COUNT:
         return "blocked"
     if state in ("failure", "error") and DID_NOT_RUN.search(desc):
         return "review-did-not-run"
@@ -339,6 +350,8 @@ def latest_receipt_run(repo: str, sha: str) -> dict | None:
     7 of 7 open RestoreAssist PRs into main matched on 19/12/2026; a stacked PR has no run."""
     runs = gh_json("run", "list", "--repo", repo, "--workflow", CI_WORKFLOW, "--commit", sha,
                    "--limit", "1", "--json", "databaseId,status,conclusion")
+    if not isinstance(runs, list) or not all(isinstance(run, dict) for run in runs):
+        raise RuntimeError(f"{repo}: unexpected run list for {sha[:8]}")
     return runs[0] if runs else None
 
 

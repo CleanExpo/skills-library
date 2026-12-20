@@ -150,7 +150,10 @@ LANES: list[dict] = [
         },
         "note": "Corroboration only: no shell, so it cannot discharge mutation-control. "
                 "Any model not in allowed_models is refused by the lane itself; each request "
-                "is refused if today's spend plus its worst case would pass daily_cap_usd.",
+                "is refused if today's spend plus its worst case would pass daily_cap_usd. "
+                "Checked 19/12/2026: newer deepseek/deepseek-v4.1-flash-1214 exists; the swap "
+                "waits for the founder (list fixed 20/11/2026). Recorded in the 19/12/2026 "
+                "audit only: estate-latest.json keeps the gateway catalogue out.",
     },
 ]
 

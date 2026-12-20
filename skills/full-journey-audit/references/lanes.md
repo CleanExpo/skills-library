@@ -23,9 +23,8 @@ BLOCKED with that exact reason and use the next one. Never switch to an API key 
 
 ## The brief each lane gets (paste as the prompt)
 
-> Run the journey audit for <app> against <live URL>. Read docs/journeys/journeys.json. Install
-> Playwright if missing (`npx playwright install chromium`, or set AUDIT_CHROME_CHANNEL=chrome). Run
-> `AUDIT_BASE_URL=<url> AUDIT_LANE=<lane> npx playwright test -c playwright.audit.config.ts`. Do not edit
+> Run the journey audit for <app> against <live URL>. Read docs/journeys/journeys.json. Follow "At run
+> time" in ~/.claude/skills/full-journey-audit/references/rollout.md to copy in the runner and run it. Do not edit
 > the journeys, the runner or the config. Then run scripts/collect.py with --lane <lane> --vendor <vendor>
 > --environment production --sha <the deploymentSha or buildId the health URL reports now>. Report the
 > pass and fail counts it prints and the path of the results file. Test accounts come from the

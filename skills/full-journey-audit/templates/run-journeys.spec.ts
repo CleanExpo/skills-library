@@ -32,7 +32,8 @@ async function login(page: Page, roleId: string) {
   await page.waitForURL((u) => !u.pathname.startsWith(new URL(role.login.url, page.url()).pathname));
 }
 
-for (const j of (spec.journeys as Journey[]).filter((x) => !x.out_of_scope)) {
+// Draft journeys (no steps yet) are not run: an empty journey would pass and prove nothing.
+for (const j of (spec.journeys as Journey[]).filter((x: any) => !x.out_of_scope && !x.draft && x.steps?.length)) {
   test(`${j.id}: ${j.title}`, async ({ page }, info) => {
     // Real charges and outbound messages to real people need the founder's approval first.
     test.skip(!!(j.money || j.external_comms) && process.env.AUDIT_ALLOW_LIVE_MONEY !== 'yes',

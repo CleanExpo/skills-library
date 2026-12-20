@@ -27,7 +27,7 @@ At the top of `docs/journeys/MATRIX.md` (the run writes over the body; keep Step
 | # | Phase | Do this | Leaves behind |
 |---|---|---|---|
 | 1 | Discover | `python3 scripts/discover.py <repo>`: pages, API routes and methods, forms, server actions, roles, integrations, placeholder and orphan-page leads | `docs/journeys/inventory.json` |
-| 2 | Map | Write each journey as a customer would do it: role, steps, what must persist. Every page and API route belongs to a journey or is marked `out_of_scope` with a reason | `docs/journeys/journeys.json` (see `templates/journeys.example.json`) |
+| 2 | Map | `scripts/scaffold.py` seeds one draft journey per app area so nothing is uncovered; then write each as a customer would do it: role, steps, what must persist. A draft or step-less journey is UNTESTED, never proven | `docs/journeys/journeys.json` (see `templates/journeys.example.json`) |
 | 3 | Test | Each lane runs `templates/run-journeys.spec.ts` with `templates/playwright.audit.config.ts` against the live URL: desktop 1440, tablet, mobile; reload and logout checks; a screenshot per step | `results/raw-<lane>.jsonl`, screenshots |
 | 4 | Connectivity | Steps with `wait_for_api` prove the click reached the API and got a good reply; `expect_no_console_errors` catches silent breaks; integrations from the inventory each need one journey that exercises them | same |
 | 5 | Remediate | Each FAIL gets a Linear ticket with the screenshot and step. Fix the root cause on a branch (draft PR, the repo's own gates), never the test | tickets, draft PRs |
@@ -57,7 +57,8 @@ At the top of `docs/journeys/MATRIX.md` (the run writes over the body; keep Step
 
 - `scripts/discover.py`: inventory (self-test: `--self-test`)
 - `scripts/matrix.py`: the verdict (self-test: `--self-test`)
+- `scripts/scaffold.py`: seeds draft journeys from the inventory (self-test: `--self-test`)
 - `scripts/collect.py`: turns a lane's raw rows into its results file
 - `templates/`: Playwright config, the journey runner, an example `journeys.json`
 - `references/lanes.md`: how to run the Claude Code, Cursor and Codex lanes independently
-- `references/rollout.md`: adding the audit to a repo
+- `references/rollout.md`: adding the audit to a repo, and the run-time steps for each lane

@@ -14,6 +14,9 @@ class SelfTests(unittest.TestCase):
     def test_discover(self):
         self.run_selftest("discover.py")
 
+    def test_scaffold(self):
+        self.run_selftest("scaffold.py")
+
     def test_matrix(self):
         self.run_selftest("matrix.py")
 

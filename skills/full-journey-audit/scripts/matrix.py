@@ -70,6 +70,9 @@ def build(journeys: dict, lanes: list[dict], inventory: dict | None, live_sha: s
     for j in journeys.get("journeys", []):
         if j.get("out_of_scope"):
             rows.append((j["id"], j.get("title", ""), "OUT OF SCOPE", j["out_of_scope"])); continue
+        if j.get("draft") or not j.get("steps"):
+            # A journey with no steps passes trivially; that is not proof of anything.
+            rows.append((j["id"], j.get("title", ""), "UNTESTED", "journey has no steps yet (draft)")); continue
         s, why = verdict(j["id"], lanes, live_sha)
         rows.append((j["id"], j.get("title", ""), s, why))
     covered_pages = {c for j in journeys.get("journeys", []) for c in j.get("covers", {}).get("pages", [])}
@@ -97,7 +100,7 @@ def render(app: str, rows, uncovered, lanes, live_sha) -> str:
     return "\n".join(out) + "\n"
 
 def self_test() -> int:
-    J = {"app": "t", "journeys": [{"id": "signup", "title": "Sign up", "covers": {"pages": ["/signup"], "api_routes": ["/api/signup"]}},
+    J = {"app": "t", "journeys": [{"id": "signup", "title": "Sign up", "steps": [{"goto": "/signup"}], "covers": {"pages": ["/signup"], "api_routes": ["/api/signup"]}},
                                   {"id": "pay", "title": "Pay"}]}
     ev = ["shot.png"]
     def lane(name, vendor, status="pass", env="production", sha="abc1234", vps=VIEWPORTS, jid="signup"):
@@ -121,6 +124,10 @@ def self_test() -> int:
     rows, unc = build(J, cases[0][1], inv, "abc1234")
     good = [u[2] for u in unc] == ["/orphan"] and dict((r[0], r[2]) for r in rows)["pay"] == "UNTESTED"
     print(("PASS " if good else "FAIL ") + "uncovered page and untested journey reported"); ok &= good
+    E = {"app": "t", "journeys": [{"id": "empty", "title": "Scaffolded, no steps", "draft": True, "steps": []}]}
+    both = [lane("claude", "anthropic", jid="empty"), lane("cursor", "cursor", jid="empty")]
+    good = build(E, both, None, "abc1234")[0][0][2] == "UNTESTED"
+    print(("PASS " if good else "FAIL ") + "empty journey passed by two vendors is still UNTESTED (positive control)"); ok &= good
     with tempfile.TemporaryDirectory() as d:
         dp = Path(d); (dp / "j.json").write_text(json.dumps(J)); (dp / "r").mkdir()
         for i, L in enumerate(cases[0][1]): (dp / "r" / f"{i}.json").write_text(json.dumps(L))

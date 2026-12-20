@@ -153,6 +153,11 @@ SWEEP_EVERY_S = 3600
 # pr-gate-head-/pr-gate-merged- are pr_release_gate.py's clean checkouts (mirror_in_clean_checkout),
 # pid included since 21/12/2026: a time-limit kill left ~9 GB of them in the Mini's temp folder
 # (queue job 62). Only those two labels: pr-gate-minimax- belongs to independent_review.py.
+# A pr-gate- folder is the gate's only when it also holds GATE_OWNER_FILE naming the same pid
+# (review of e162def6: a name alone is not ownership, and a pid-less legacy name is never
+# provably dead, so sweep_stale keeps both).
+GATE_SCRATCH_PREFIX = "pr-gate-"
+GATE_OWNER_FILE = ".pr-gate-owner"
 SCRATCH_NAME = re.compile(r"(?:ci-mirror-(?:home-|job-|runner-temp-|rt-|timeout-|sudo-|artifacts-|venv-|exec-|origin-)?|pr-gate-(?:head|merged)-)(?:(\d+)-)?[a-z0-9_]{8}")
 _scratch: list[str] = []
 # Isolated browser copies must not live under /Volumes: launching a Chromium binary from a
@@ -636,8 +641,22 @@ def open_paths() -> set[str] | None:
                               capture_output=True, text=True, errors="replace", timeout=120)
     except (OSError, subprocess.TimeoutExpired):
         return None
+    if proc.returncode != 0:
+        return None  # a partial listing is not "nothing else is open" (review of e162def6)
     paths = {ln[1:] for ln in proc.stdout.splitlines() if ln.startswith("n/")}
     return paths or None
+
+
+def _gate_owned(path: str, pid: str | None) -> bool:
+    """Whether `path` is a pr_release_gate checkout folder: a pid in its name and the owner
+    file the gate wrote naming that same pid. Anything else of that name is kept."""
+    if not pid:
+        return False
+    try:
+        with open(os.path.join(path, GATE_OWNER_FILE), encoding="ascii") as handle:
+            return handle.read().strip() == pid
+    except (OSError, ValueError):
+        return False
 
 
 def sweep_stale(roots: list[str], hours: float) -> list[str]:
@@ -661,6 +680,8 @@ def sweep_stale(roots: list[str], hours: float) -> list[str]:
             except OSError:
                 continue
             if m.group(1) and _pid_alive(int(m.group(1))):
+                continue
+            if entry.name.startswith(GATE_SCRATCH_PREFIX) and not _gate_owned(entry.path, m.group(1)):
                 continue
             stale.append(os.path.realpath(entry.path))  # lsof reports resolved paths
     if not stale:

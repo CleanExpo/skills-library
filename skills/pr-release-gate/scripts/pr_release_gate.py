@@ -3870,11 +3870,17 @@ def mirror_in_clean_checkout(root: Path, commit: str, label: str, run) -> dict:
     held = signals._block_cleanup_signals() if main_thread else None
     try:
         scratch = Path(tempfile.mkdtemp(prefix=f"pr-gate-{label}-{os.getpid()}-"))
+        (scratch / signals.GATE_OWNER_FILE).write_text(f"{os.getpid()}\n", encoding="ascii")
         replaced = signals.install_signal_handlers() if main_thread else {}
-    finally:
+    except BaseException:
         signals._restore_signals(held)
+        raise
     worktree = scratch / label
+    stopped = False
     try:
+        # Unblocked inside the try: a stop that arrived while blocked lands here, where the
+        # cleanup below is already armed (review of e162def6).
+        signals._restore_signals(held)
         added = subprocess.run(
             ["git", "-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach", "--quiet",
              str(worktree), commit], cwd=root, capture_output=True, text=True)
@@ -3883,16 +3889,35 @@ def mirror_in_clean_checkout(root: Path, commit: str, label: str, run) -> dict:
                              f"CI mirror: {added.stderr.strip()[-300:]}")
         provision(worktree)
         return run(worktree)
+    except BaseException as exc:
+        stopped = not isinstance(exc, Exception)  # a signal or Ctrl-C, not a failed step
+        raise
     finally:
         try:
-            remove_temporary_worktree(root, worktree)
-            shutil.rmtree(scratch, ignore_errors=True)
-            if scratch.exists():
-                sys.stderr.write(f"PR release gate: could not remove the temporary checkout "
-                                 f"{scratch}; ci_mirror's stale sweep reclaims it once this "
-                                 "run has ended\n")
+            if stopped and _still_in_use(signals, scratch):
+                # Stopped while something (an orphaned step) may still use the checkout: leave
+                # it. ci_mirror's sweep removes it once this pid is dead and nothing has it open.
+                sys.stderr.write(f"PR release gate: stopped; {scratch} is still open in another "
+                                 "process (or lsof could not say), so it was left for "
+                                 "ci_mirror's stale sweep\n")
+            else:
+                remove_temporary_worktree(root, worktree)
+                shutil.rmtree(scratch, ignore_errors=True)
+                if scratch.exists():
+                    sys.stderr.write(f"PR release gate: could not remove the temporary checkout "
+                                     f"{scratch}; ci_mirror's stale sweep reclaims it once this "
+                                     "run has ended\n")
         finally:
             signals.restore_signal_handlers(replaced)
+
+
+def _still_in_use(signals, scratch: Path) -> bool:
+    """True unless lsof positively shows nothing open, or as a cwd, under `scratch`."""
+    held = signals.open_paths()
+    if held is None:
+        return True
+    real = os.path.realpath(scratch)
+    return any(h == real or h.startswith(real + os.sep) for h in held)
 
 
 def _ci_mirror_module():

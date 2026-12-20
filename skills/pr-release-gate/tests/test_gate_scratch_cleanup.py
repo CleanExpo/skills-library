@@ -8,10 +8,12 @@ and SIGKILL can never be caught. Two fixes, both tested here:
 
 1. While a checkout exists, SIGTERM and SIGHUP end the run as Ctrl-C does (ci_mirror's own
    handler), so the `finally` removes the checkout and the run still fails.
-2. The checkout's name carries the gate's pid, and ci_mirror's existing stale sweep (the one
-   owner of that rule) recognises the name: a dead run's checkout is reclaimed, a live run's,
-   a fresh one or one any process has open is kept. Pid-less names from older gates are
-   reclaimed only past the age floor.
+2. The checkout's name carries the gate's pid and the folder holds an owner file naming it;
+   ci_mirror's existing stale sweep (the one owner of that rule) reclaims a dead run's
+   checkout and keeps a live run's, a fresh one, one any process has open, one without the
+   owner file, and every pid-less legacy name (never provably dead; review of e162def6).
+3. A stopped run whose checkout is still open in another process (an orphaned step) leaves
+   it for the sweep instead of deleting it under that process.
 
 The sweep tests use injected roots only; they never touch the machine's real temp folders.
 """
@@ -64,13 +66,17 @@ def make_repo(base: Path) -> tuple[Path, str]:
 CHILD = textwrap.dedent("""
     import importlib.util, sys, time
     from pathlib import Path
-    scripts, repo, head, ready = sys.argv[1:5]
+    import subprocess
+    scripts, repo, head, ready, orphan = sys.argv[1:6]
     spec = importlib.util.spec_from_file_location("gate_child", Path(scripts) / "pr_release_gate.py")
     gate = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(gate)
     gate.provision = lambda worktree: None   # nothing to install in the fixture
 
     def run(worktree):
+        if orphan == "1":   # a step in its own session that the stop does not reach
+            worker = subprocess.Popen(["sleep", "900"], cwd=worktree, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            Path(ready + ".orphan").write_text(str(worker.pid))
         Path(ready).write_text(str(worktree))
         time.sleep(120)
         return {"verdict": "PASS"}
@@ -87,10 +93,10 @@ class SigtermRemovesCheckoutTests(unittest.TestCase):
         self.tmp.mkdir()
         self.repo, self.head = make_repo(self.base)
 
-    def _start(self, ready: Path) -> subprocess.Popen:
+    def _start(self, ready: Path, orphan: bool = False) -> subprocess.Popen:
         env = {**os.environ, "TMPDIR": str(self.tmp)}
         child = subprocess.Popen([sys.executable, "-c", CHILD, str(SCRIPTS), str(self.repo),
-                                  self.head, str(ready)], env=env,
+                                  self.head, str(ready), "1" if orphan else "0"], env=env,
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.addCleanup(lambda: child.poll() is None and child.kill())
         deadline = time.time() + 60
@@ -136,8 +142,36 @@ class SigtermRemovesCheckoutTests(unittest.TestCase):
         m = mirror.SCRATCH_NAME.fullmatch(scratch.name)
         self.assertIsNotNone(m, "ci_mirror's stale sweep cannot recognise the gate's checkout")
         self.assertEqual(m.group(1), str(child.pid))
+        owner = (scratch / mirror.GATE_OWNER_FILE).read_text().strip()
+        self.assertEqual(owner, str(child.pid), "the owner file does not name the gate's pid")
         child.kill()
         child.communicate(timeout=60)
+
+    def test_stopped_run_leaves_a_checkout_still_in_use_then_the_sweep_takes_it(self):
+        ready = self.base / "ready"
+        child = self._start(ready, orphan=True)
+        checkout = Path(ready.read_text())
+        scratch = checkout.parent
+        orphan = int(Path(str(ready) + ".orphan").read_text())
+        self.addCleanup(lambda: subprocess.run(["kill", "-9", str(orphan)], capture_output=True))
+        held = mirror.open_paths() or set()
+        deadline = time.time() + 20
+        while not any(h.startswith(os.path.realpath(checkout)) for h in held):
+            self.assertLess(time.time(), deadline, "the orphan never took the checkout as cwd")
+            time.sleep(0.2)
+            held = mirror.open_paths() or set()
+        child.send_signal(signal.SIGTERM)
+        _, err = child.communicate(timeout=180)
+        self.assertNotEqual(child.returncode, 0)
+        self.assertTrue(checkout.exists(), "deleted a checkout another process was still using")
+        self.assertIn("left for ci_mirror's stale sweep", err)
+        self.assertEqual(mirror.sweep_stale([str(self.tmp)], 0), [],
+                         "the sweep removed a checkout still open in a process")
+        os.kill(orphan, signal.SIGKILL)
+        time.sleep(0.5)
+        removed = mirror.sweep_stale([str(self.tmp)], 0)
+        self.assertEqual([os.path.realpath(p) for p in removed], [os.path.realpath(scratch)])
+        self.assertFalse(scratch.exists())
 
 
 def _dead_pid() -> int:
@@ -153,43 +187,61 @@ class SweepReclaimsKilledRunCheckoutsTests(unittest.TestCase):
         self.root = Path(tempfile.mkdtemp(prefix="gate-sweep-test-")).resolve()
         self.addCleanup(subprocess.run, ["rm", "-rf", str(self.root)])
 
-    def _leftover(self, name: str, age_hours: float = 0.0) -> Path:
+    def _leftover(self, name: str, age_hours: float = 0.0, owner: str | None = None) -> Path:
         path = self.root / name
         (path / "head").mkdir(parents=True)
+        if owner is not None:
+            (path / mirror.GATE_OWNER_FILE).write_text(owner + "\n")
         (path / "head" / "big.bin").write_bytes(b"x" * 1024)
         if age_hours:
             old = time.time() - age_hours * 3600
             os.utime(path, (old, old))
         return path
 
-    def test_dead_run_removed_live_and_fresh_kept(self):
-        dead = self._leftover(f"pr-gate-head-{_dead_pid()}-abcd1234", age_hours=7)
-        dead_merged = self._leftover(f"pr-gate-merged-{_dead_pid()}-wxyz_678", age_hours=7)
-        live = self._leftover(f"pr-gate-head-{os.getpid()}-live1234", age_hours=7)
+    def _owned(self, label: str, age_hours: float = 7) -> Path:
+        pid = str(_dead_pid())
+        return self._leftover(f"pr-gate-{label}-{pid}-abcd1234", age_hours, owner=pid)
+
+    def test_dead_run_removed_live_fresh_unowned_and_legacy_kept(self):
+        dead = self._owned("head")
+        dead_merged = self._owned("merged")
+        live = self._leftover(f"pr-gate-head-{os.getpid()}-live1234", 7, owner=str(os.getpid()))
+        fresh = self._owned("head", age_hours=0)
+        no_owner = self._leftover(f"pr-gate-head-{_dead_pid()}-nownr123", age_hours=7)
+        wrong_owner = self._leftover(f"pr-gate-head-{_dead_pid()}-wrong123", 7, owner="1")
         legacy_old = self._leftover("pr-gate-head-g9snrm86", age_hours=7)
         legacy_fresh = self._leftover("pr-gate-merged-e67zmdcd")
         other_tool = self._leftover("pr-gate-minimax-abcd1234", age_hours=7)
         removed = mirror.sweep_stale([str(self.root)], 6.0)
-        for gone in (dead, dead_merged, legacy_old):
+        for gone in (dead, dead_merged):
             self.assertFalse(gone.exists(), f"a killed run's checkout was kept: {gone.name}")
-        for kept in (live, legacy_fresh, other_tool):
+        for kept in (live, fresh, no_owner, wrong_owner, legacy_old, legacy_fresh, other_tool):
             self.assertTrue(kept.exists(), f"swept something it must keep: {kept.name}")
-        self.assertEqual(len(removed), 3)
+        self.assertEqual(len(removed), 2)
 
     def test_checkout_a_process_is_using_is_kept(self):
-        busy = self._leftover("pr-gate-head-busy1234", age_hours=7)
+        busy = self._owned("head")
         holder = subprocess.Popen(["sleep", "60"], cwd=busy / "head")
         self.addCleanup(holder.kill)
         mirror.sweep_stale([str(self.root)], 6.0)
         self.assertTrue(busy.exists(), "removed a checkout a running process has as its cwd")
 
     def test_nothing_removed_when_lsof_cannot_say(self):
-        dead = self._leftover(f"pr-gate-head-{_dead_pid()}-abcd1234", age_hours=7)
+        dead = self._owned("head")
         real = mirror.open_paths
         mirror.open_paths = lambda: None
         self.addCleanup(setattr, mirror, "open_paths", real)
         self.assertEqual(mirror.sweep_stale([str(self.root)], 6.0), [])
         self.assertTrue(dead.exists())
+
+    def test_partial_lsof_output_counts_as_unknown(self):
+        real = mirror.subprocess.run
+
+        def partial(*args, **kwargs):
+            return subprocess.CompletedProcess(args[0], 1, "p1\nn/tmp/other\n", "partial")
+        mirror.subprocess.run = partial
+        self.addCleanup(setattr, mirror.subprocess, "run", real)
+        self.assertIsNone(mirror.open_paths(), "a failed lsof was read as a complete listing")
 
 
 if __name__ == "__main__":

@@ -78,8 +78,8 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
 
 4. **Independent review, discovery first** ([how](references/discovery-first.md)): lanes sweep
    in parallel, fix all, ONE verdict round. Lint, type-check (`--static-check`) and the
-   tests the change can affect (`--heavy-lock`, the same strings `issue --affected-tests`
-   takes, or a recorded `--skip-tests`) pass first or no lane runs. Fresh context, never the implementing agent or
+   tests the change can affect (on the heavy lock derived from origin, the same file
+   `issue --affected-tests` uses, or a recorded `--skip-tests`) pass first or no lane runs. Fresh context, never the implementing agent or
    its subagents. **Subscription accounts only, never API keys** (founder,
    26/10/2026: "We are using Accounts not API calls"). Pick in this order:
 
@@ -129,8 +129,10 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
      --review-report <absolute-review-report.json> \
      --test '<repo type-check command>' \
      --test '<repo lint command>' \
-     --affected-tests --heavy-lock <repo heavy-lock file>
+     --affected-tests
    ```
+
+   The heavy lock is derived from origin (`heavy/<repo>.lock`); do not type it (L27).
 
    `--affected-tests` adds one recorded command that runs only the tests this change can
    affect. What it cannot trace (root config, `.github/`, deletion, JSON or docs, zero tests

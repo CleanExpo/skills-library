@@ -3673,8 +3673,15 @@ def run_ci_mirror(root: Path, head: str, full_suite_gaps: list[str] | tuple = ()
 
             pumping = threading.Thread(target=pump, daemon=True)
             pumping.start()
-            stdout = mirror.stdout.read()
-            mirror.wait()
+            try:
+                stdout = mirror.stdout.read()
+                mirror.wait()
+            except BaseException:
+                # Stopped (SIGTERM as Ctrl-C, see mirror_in_clean_checkout): the mirror must
+                # have ended before the caller removes the checkout it is running in.
+                # Popen's own exit waits a quarter second on Ctrl-C and then leaves it running.
+                _stop_mirror(mirror)
+                raise
             pumping.join()
         raw = working.read_bytes() if working.exists() else None
     finally:
@@ -3814,6 +3821,21 @@ def merge_with_main(root: Path, head: str) -> dict:
     return {"main_sha": main, "merged_tree": tree, "same_as_head": same}
 
 
+MIRROR_STOP_GRACE_SECONDS = 60
+
+
+def _stop_mirror(mirror: subprocess.Popen) -> None:
+    """SIGTERM the mirror (it removes its own scratch on that), then SIGKILL after the grace."""
+    if mirror.poll() is not None:
+        return
+    mirror.terminate()
+    try:
+        mirror.wait(timeout=MIRROR_STOP_GRACE_SECONDS)
+    except subprocess.TimeoutExpired:
+        mirror.kill()
+        mirror.wait()
+
+
 def remove_temporary_worktree(root: Path, worktree: Path) -> None:
     """Remove a worktree this gate added, whatever state it is in; never raises."""
     subprocess.run(["git", "worktree", "remove", "--force", "--force", str(worktree)],
@@ -3834,8 +3856,23 @@ def mirror_in_clean_checkout(root: Path, commit: str, label: str, run) -> dict:
     were gitignored and installed there by other tooling: not in the tree at the head, not on
     main. The mirror removed only gitignored files a mirrored job WROTE; a file on disk before
     it started stayed. A clean checkout has neither. Nothing in the installed tree is touched.
+
+    A killed run (queue job 62, 20/12/2026): about 9 GB of pr-gate-head-*/pr-gate-merged-*
+    checkouts sat in the Mini's temp folder, because a queue time limit ends the gate with
+    SIGTERM, whose default action skips every `finally`. While the checkout exists SIGTERM and
+    SIGHUP now end the run as Ctrl-C does (ci_mirror's handler, the one owner of that rule),
+    so the removal below runs and the run still fails. SIGKILL cannot be caught: the name
+    carries this pid, and ci_mirror's stale sweep (SCRATCH_NAME) reclaims a dead run's
+    checkout and never a live one's or one any process has open.
     """
-    scratch = Path(tempfile.mkdtemp(prefix=f"pr-gate-{label}-"))
+    signals = _ci_mirror_module()
+    main_thread = threading.current_thread() is threading.main_thread()
+    held = signals._block_cleanup_signals() if main_thread else None
+    try:
+        scratch = Path(tempfile.mkdtemp(prefix=f"pr-gate-{label}-{os.getpid()}-"))
+        replaced = signals.install_signal_handlers() if main_thread else {}
+    finally:
+        signals._restore_signals(held)
     worktree = scratch / label
     try:
         added = subprocess.run(
@@ -3847,8 +3884,23 @@ def mirror_in_clean_checkout(root: Path, commit: str, label: str, run) -> dict:
         provision(worktree)
         return run(worktree)
     finally:
-        remove_temporary_worktree(root, worktree)
-        shutil.rmtree(scratch, ignore_errors=True)
+        try:
+            remove_temporary_worktree(root, worktree)
+            shutil.rmtree(scratch, ignore_errors=True)
+            if scratch.exists():
+                sys.stderr.write(f"PR release gate: could not remove the temporary checkout "
+                                 f"{scratch}; ci_mirror's stale sweep reclaims it once this "
+                                 "run has ended\n")
+        finally:
+            signals.restore_signal_handlers(replaced)
+
+
+def _ci_mirror_module():
+    """ci_mirror.py loaded beside this file, for its signal and scratch rules (one owner)."""
+    spec = importlib.util.spec_from_file_location("ci_mirror_for_gate", CI_MIRROR)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def run_branch_mirror(root: Path, head: str, branch: str,

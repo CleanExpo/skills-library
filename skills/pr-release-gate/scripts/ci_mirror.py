@@ -150,7 +150,10 @@ SWEEP_EVERY_S = 3600
 # What this file names its scratch dirs, pid included since 12/10/2026 (group 1). The
 # legacy shapes carry no pid; tempfile's random tail is always 8 of [a-z0-9_].
 # exec- is the per-job Playwright copy on the internal disk (not the scratch volume).
-SCRATCH_NAME = re.compile(r"ci-mirror-(?:home-|job-|runner-temp-|rt-|timeout-|sudo-|artifacts-|venv-|exec-|origin-)?(?:(\d+)-)?[a-z0-9_]{8}")
+# pr-gate-head-/pr-gate-merged- are pr_release_gate.py's clean checkouts (mirror_in_clean_checkout),
+# pid included since 21/12/2026: a time-limit kill left ~9 GB of them in the Mini's temp folder
+# (queue job 62). Only those two labels: pr-gate-minimax- belongs to independent_review.py.
+SCRATCH_NAME = re.compile(r"(?:ci-mirror-(?:home-|job-|runner-temp-|rt-|timeout-|sudo-|artifacts-|venv-|exec-|origin-)?|pr-gate-(?:head|merged)-)(?:(\d+)-)?[a-z0-9_]{8}")
 _scratch: list[str] = []
 # Isolated browser copies must not live under /Volumes: launching a Chromium binary from a
 # removable volume triggers TCC kTCCServiceSystemPolicyRemovableVolumes on every exec, and

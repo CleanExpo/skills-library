@@ -167,6 +167,7 @@ run  skills/pr-release-gate/tests/test_release_copy.py
 run  skills/pr-release-gate/tests/test_state_write.py
 run  skills/pr-release-gate/tests/test_ci_mirror_command_files.py
 run  skills/pr-release-gate/tests/test_clean_env.py
+run  skills/pr-release-gate/tests/test_gate_scratch_cleanup.py
 run  skills/pr-release-gate/tests/test_gate_windows_faults.py
 run  skills/pr-release-gate/tests/test_gate_windows_shell.py
 run  skills/pr-release-gate/tests/test_ci_mirror_e2e_ports.py

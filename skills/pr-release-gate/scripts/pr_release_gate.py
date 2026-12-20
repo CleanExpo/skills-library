@@ -3673,8 +3673,15 @@ def run_ci_mirror(root: Path, head: str, full_suite_gaps: list[str] | tuple = ()
 
             pumping = threading.Thread(target=pump, daemon=True)
             pumping.start()
-            stdout = mirror.stdout.read()
-            mirror.wait()
+            try:
+                stdout = mirror.stdout.read()
+                mirror.wait()
+            except BaseException:
+                # Stopped (SIGTERM as Ctrl-C, see mirror_in_clean_checkout): the mirror must
+                # have ended before the caller removes the checkout it is running in.
+                # Popen's own exit waits a quarter second on Ctrl-C and then leaves it running.
+                _stop_mirror(mirror)
+                raise
             pumping.join()
         raw = working.read_bytes() if working.exists() else None
     finally:
@@ -3814,6 +3821,21 @@ def merge_with_main(root: Path, head: str) -> dict:
     return {"main_sha": main, "merged_tree": tree, "same_as_head": same}
 
 
+MIRROR_STOP_GRACE_SECONDS = 60
+
+
+def _stop_mirror(mirror) -> None:
+    """SIGTERM the mirror (it removes its own scratch on that), then SIGKILL after the grace."""
+    if mirror.poll() is not None:
+        return
+    mirror.terminate()
+    try:
+        mirror.wait(timeout=MIRROR_STOP_GRACE_SECONDS)
+    except subprocess.TimeoutExpired:
+        mirror.kill()
+        mirror.wait()
+
+
 def remove_temporary_worktree(root: Path, worktree: Path) -> None:
     """Remove a worktree this gate added, whatever state it is in; never raises."""
     subprocess.run(["git", "worktree", "remove", "--force", "--force", str(worktree)],
@@ -3834,10 +3856,31 @@ def mirror_in_clean_checkout(root: Path, commit: str, label: str, run) -> dict:
     were gitignored and installed there by other tooling: not in the tree at the head, not on
     main. The mirror removed only gitignored files a mirrored job WROTE; a file on disk before
     it started stayed. A clean checkout has neither. Nothing in the installed tree is touched.
+
+    A killed run (queue job 62, 20/12/2026): about 9 GB of pr-gate-head-*/pr-gate-merged-*
+    checkouts sat in the Mini's temp folder, because a queue time limit ends the gate with
+    SIGTERM, whose default action skips every `finally`. While the checkout exists SIGTERM and
+    SIGHUP now end the run as Ctrl-C does (ci_mirror's handler, the one owner of that rule),
+    so the removal below runs and the run still fails. SIGKILL cannot be caught: the name
+    carries this pid, and ci_mirror's stale sweep (SCRATCH_NAME) reclaims a dead run's
+    checkout and never a live one's or one any process has open.
     """
-    scratch = Path(tempfile.mkdtemp(prefix=f"pr-gate-{label}-"))
-    worktree = scratch / label
+    signals = _ci_mirror_module()
+    main_thread = threading.current_thread() is threading.main_thread()
+    held = signals._block_cleanup_signals() if main_thread else None
     try:
+        scratch = Path(tempfile.mkdtemp(prefix=f"pr-gate-{label}-{os.getpid()}-"))
+        (scratch / signals.GATE_OWNER_FILE).write_text(f"{os.getpid()}\n", encoding="ascii")
+        replaced = signals.install_signal_handlers() if main_thread else {}
+    except BaseException:
+        signals._restore_signals(held)
+        raise
+    worktree = scratch / label
+    stopped = False
+    try:
+        # Unblocked inside the try: a stop that arrived while blocked lands here, where the
+        # cleanup below is already armed (review of e162def6).
+        signals._restore_signals(held)
         added = subprocess.run(
             ["git", "-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach", "--quiet",
              str(worktree), commit], cwd=root, capture_output=True, text=True)
@@ -3846,9 +3889,43 @@ def mirror_in_clean_checkout(root: Path, commit: str, label: str, run) -> dict:
                              f"CI mirror: {added.stderr.strip()[-300:]}")
         provision(worktree)
         return run(worktree)
+    except BaseException as exc:
+        stopped = not isinstance(exc, Exception)  # a signal or Ctrl-C, not a failed step
+        raise
     finally:
-        remove_temporary_worktree(root, worktree)
-        shutil.rmtree(scratch, ignore_errors=True)
+        try:
+            if stopped and _still_in_use(signals, scratch):
+                # Stopped while something (an orphaned step) may still use the checkout: leave
+                # it. ci_mirror's sweep removes it once this pid is dead and nothing has it open.
+                sys.stderr.write(f"PR release gate: stopped; {scratch} is still open in another "
+                                 "process (or lsof could not say), so it was left for "
+                                 "ci_mirror's stale sweep\n")
+            else:
+                remove_temporary_worktree(root, worktree)
+                shutil.rmtree(scratch, ignore_errors=True)
+                if scratch.exists():
+                    sys.stderr.write(f"PR release gate: could not remove the temporary checkout "
+                                     f"{scratch}; ci_mirror's stale sweep reclaims it once this "
+                                     "run has ended\n")
+        finally:
+            signals.restore_signal_handlers(replaced)
+
+
+def _still_in_use(signals, scratch: Path) -> bool:
+    """True unless lsof positively shows nothing open, or as a cwd, under `scratch`."""
+    held = signals.open_paths()
+    if held is None:
+        return True
+    real = os.path.realpath(scratch)
+    return any(h == real or h.startswith(real + os.sep) for h in held)
+
+
+def _ci_mirror_module():
+    """ci_mirror.py loaded beside this file, for its signal and scratch rules (one owner)."""
+    spec = importlib.util.spec_from_file_location("ci_mirror_for_gate", CI_MIRROR)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def stated_parent(root: Path, head: str, branch: str, number: int) -> dict:

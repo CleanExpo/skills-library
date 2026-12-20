@@ -146,7 +146,10 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
 
    **Queue on a heavy lock through the gate, not in front of it (RA-8585).** Where checks
    share a machine lock (RestoreAssist: `ra-heavy.lock`), add `--heavy-lock <lock-file>` and
-   `--lock-timeout <seconds>` to `issue` instead of wrapping it in `lockf` yourself. The gate
+   `--lock-timeout <seconds>` to `issue` instead of wrapping it in `lockf` yourself. With
+   `--affected-tests`, do NOT type the lock: `issue`, the review's test step and the bot lane
+   all derive it from origin (`pr_release_gate.heavy_lock_for`, `~/.local/state/pr-release-gate/heavy/<repo>.lock`).
+   A typed path that differs is warned about, because runs on two files are not serialised (L27). The gate
    first runs every cheap check (HEAD on a branch, `--expect-branch` when given, a clean
    tree, a branch name no closed or merged PR used, a PASS review for this exact head and
    under 24 h old) and refuses within seconds if one fails, without queueing. Only then does

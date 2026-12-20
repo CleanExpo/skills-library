@@ -4399,7 +4399,8 @@ def affected_tests_command(args: argparse.Namespace, root: Path, base: str, head
     module = _affected_module()
     lock = getattr(args, "heavy_lock", None) or getattr(args, "held_heavy_lock", None)
     if not lock:
-        raise ValueError("--affected-tests needs --heavy-lock <the repo's heavy-lock file>: an "
+        raise ValueError("--affected-tests needs --heavy-lock (the command line derives it with "
+                         "heavy_lock_for; a direct caller passes that path): an "
                          "affected run can fall back to the full suite, which must hold it "
                          "(UNI-3541). Nothing was queued and no test ran")
     words = [sys.executable, str(AFFECTED_TESTS), "run", "--base", base, "--head", head,
@@ -4423,6 +4424,58 @@ def preflight(args: argparse.Namespace) -> int:
 
 
 HEAVY_LOCK_BUSY_EXIT = 75  # EX_TEMPFAIL: what lockf (and `flock -E 75` below) exit when the lock is not won
+
+
+# L27 (21/12/2026): ONE owner for the per-repo heavy-lock path. On 20/12 CARSI receipts ran on
+# three spellings of "the CARSI lock" (release_precheck advised <state>/CARSI-heavy.lock,
+# bot_receipt built <pr-shepherd>/bot-receipt/heavy/CARSI.lock, queue jobs typed
+# <state>/heavy/CARSI.lock), so the lock serialised nothing. The path is derived from the origin
+# slug, never the worktree folder (carsi-1480-p1 must not get a lock of its own), and every
+# caller asks this function; nobody types it. The spelling kept is the one queue jobs already
+# hold, so receipts issued before this change still queue on the same file.
+def heavy_lock_path(name: str) -> Path:
+    """THE heavy-lock file for the repository whose origin slug ends in `name`."""
+    if not name or name in (".", "..") or "/" in name or "\\" in name:
+        raise ValueError(f"cannot name a heavy lock for repository {name!r}")
+    folder = Path(os.path.abspath(Path(STATE_DIR).expanduser() / "heavy"))
+    folder.mkdir(parents=True, exist_ok=True)  # lockf makes the file, not its folder
+    return folder / f"{name}.lock"
+
+
+def repo_slug_name(origin_url: str) -> str:
+    """CARSI for https://github.com/CleanExpo/CARSI.git, git@github.com:CleanExpo/CARSI.git
+    and their slash-ended or suffix-less forms."""
+    tail = re.split(r"[/:]", origin_url.strip().rstrip("/"))[-1]
+    return tail[:-4] if tail.endswith(".git") else tail
+
+
+def heavy_lock_for(root: Path) -> Path:
+    """The heavy-lock file for the repository checked out at `root`, from its origin."""
+    try:
+        url = run_git("remote", "get-url", "origin", cwd=Path(root))
+    except RuntimeError as exc:
+        raise ValueError(f"no heavy lock for {root}: it has no origin remote to name it by "
+                         f"({exc}); the lock is never guessed from the folder name") from exc
+    return heavy_lock_path(repo_slug_name(url))
+
+
+def derive_heavy_lock(args: argparse.Namespace, root: Path) -> None:
+    """`issue`/`preflight --affected-tests` with no typed --heavy-lock take the owner's path.
+    A child already holding the lock (--held-heavy-lock) is left alone: deriving there would
+    make it wait on its own parent. A typed path that differs is used (a lead may share a lock
+    with other tools) but named on stderr, so a second spelling cannot hide."""
+    if not getattr(args, "affected_tests", False) or getattr(args, "held_heavy_lock", None):
+        return
+    owner = heavy_lock_for(root)
+    typed = getattr(args, "heavy_lock", None)
+    if not typed:
+        args.heavy_lock = str(owner)
+        print(f"PR release gate: heavy lock {owner} (derived from origin)", file=sys.stderr,
+              flush=True)
+    elif Path(os.path.abspath(Path(typed).expanduser())) != owner:
+        print(f"PR release gate: WARNING --heavy-lock {typed} is not this repository's heavy "
+              f"lock {owner}; runs that use the other file are NOT serialised with this one. "
+              "Drop --heavy-lock to use the derived path (L27).", file=sys.stderr, flush=True)
 
 
 def heavy_lock_prefix(lock: str, timeout: float) -> list[str]:
@@ -6396,10 +6449,13 @@ def main() -> int:
         return take_main(args)
     if args.action == "resign-after-update":
         return resign_after_update(args)
-    if args.action == "issue":
-        return issue(args)
-    if args.action == "preflight":
-        return preflight(args)
+    if args.action in ("issue", "preflight"):
+        try:
+            derive_heavy_lock(args, provision_root(None))
+        except ValueError as exc:
+            print(f"PR release gate refused: {exc}", file=sys.stderr)
+            return 1
+        return issue(args) if args.action == "issue" else preflight(args)
     if args.action == "verify":
         return verify_receipt(destinations=pre_push_branches(args.pre_push_refs)
                               if args.pre_push_refs else (),

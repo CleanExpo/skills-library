@@ -3851,8 +3851,103 @@ def mirror_in_clean_checkout(root: Path, commit: str, label: str, run) -> dict:
         shutil.rmtree(scratch, ignore_errors=True)
 
 
+def stated_parent(root: Path, head: str, branch: str, number: int) -> dict:
+    """The open pull request this branch is built on, proven, or a refusal (UNI-4133).
+
+    The one owner of the rule: `issue` asks before anything slow, and verify_receipt asks again
+    for a receipt that names a parent, because the count stops describing this pull request once
+    the parent moves, closes or merges. What it decides is ONE number the mirror hands the
+    repository's own checks, github.event.pull_request.changed_files. The review range, the
+    tests, the path filters and the merge with main never read it.
+
+    The parent's receipt is the published status on its exact head, judged by the shared reader
+    (pr_merge_ready.codex_blockers), so a repository that publishes none cannot use this."""
+    def refusal(why: str) -> ValueError:
+        return ValueError(f"parent pull request #{number} refused: {why}. No receipt can count "
+                          "this branch's files against it")
+
+    owner_repo = origin_github_repo(run_git("config", "--local", "--get", "remote.origin.url", cwd=root))
+    published = origin_upstream_branch(root, branch)
+    pull = _publication_api(f"repos/{owner_repo}/pulls/{number}", root)
+    pull = pull if isinstance(pull, dict) else {}
+    sides = {side: pull.get(side) if isinstance(pull.get(side), dict) else {} for side in ("head", "base")}
+    sha, ref = sides["head"].get("sha"), sides["head"].get("ref")
+    if (pull.get("number") != number or not isinstance(sha, str) or not SHA40.fullmatch(sha)
+            or not isinstance(ref, str) or not ref):
+        raise refusal("GitHub's answer does not name this pull request, its head and its branch")
+    if pull.get("state") != "open" or pull.get("merged"):
+        raise refusal("it is not open; once a parent has merged or closed, GitHub counts this "
+                      "branch against main, so issue without --parent-pr")
+    for side in sides.values():
+        name = side["repo"].get("full_name") if isinstance(side.get("repo"), dict) else None
+        if not isinstance(name, str) or name.casefold() != owner_repo.casefold():
+            raise refusal(f"its head and base must both be in the same repository, {owner_repo}")
+    if ref in (branch, published):
+        raise refusal("it is this branch's own pull request, not one this branch is built on")
+    if sha == head:
+        raise refusal(f"its head {sha[:12]} is this branch's own head")
+    if subprocess.run(["git", "merge-base", "--is-ancestor", sha, head], cwd=root,
+                      capture_output=True).returncode:
+        raise refusal(f"its head {sha[:12]} is not an ancestor of {head[:12]}, or is not in this "
+                      "clone (git fetch origin); bring the parent's current head in first")
+    statuses = _publication_api(f"repos/{owner_repo}/commits/{sha}/statuses?per_page=100", root)
+    actor = _publication_api("user", root)
+    if (not isinstance(statuses, list) or any(not isinstance(s, dict) for s in statuses)
+            or not isinstance(actor, dict) or type(actor.get("id")) is not int):
+        raise refusal("could not read its release receipt")
+    hard, pending = _merge_ready_module().codex_blockers(
+        {"headRefOid": sha, "publisherId": actor["id"],
+         "receiptStatuses": [s for s in statuses if s.get("context") == RECEIPT_STATUS_CONTEXT]}, None)
+    if hard or pending:
+        raise refusal("its release receipt does not hold: " + "; ".join([*hard, *pending]))
+    # GitHub's count follows the pull request's base, so one already open elsewhere has another.
+    owner = owner_repo.split("/", 1)[0]
+    mine = _publication_api(f"repos/{owner_repo}/pulls?state=open&per_page=100&head="
+                            f"{owner}:{quote(published, safe='')}", root)
+    if not isinstance(mine, list) or any(
+            not isinstance(p, dict) or not isinstance(p.get("base"), dict) for p in mine):
+        raise refusal("could not read this branch's own open pull requests")
+    for other in mine:
+        if other["base"].get("ref") != ref:
+            raise refusal(f"this branch's pull request #{other.get('number')} is open against "
+                          f"{other['base'].get('ref')!r}, not the parent's branch {ref!r}")
+    return {"number": number, "head_sha": sha, "head_ref": ref}
+
+
+def stacked_mirror_args(stacked_on: dict | None, head: str) -> tuple[str, ...]:
+    """What both mirror runs are told about a stated parent: two commits, never a number."""
+    return ("--stacked-parent", stacked_on["head_sha"], "--stacked-head", head) if stacked_on else ()
+
+
+STACKED_NOT_CARRIED = ("a stacked receipt (--parent-pr) cannot follow an update-branch merge: the file "
+                       "count was taken for the reviewed head; review and issue the new head")
+
+
+def check_stacked_receipt(root: Path, head: str, receipt: dict) -> None:
+    """The parent a receipt was counted against must still be exactly what it was at issue."""
+    stacked = receipt.get("stacked_on")
+    if stacked is None:
+        return
+    branch = run_git("symbolic-ref", "--short", "HEAD", cwd=root)
+    if stated_parent(root, head, branch, stacked["number"]) != stacked:
+        raise ValueError(f"parent pull request #{stacked['number']} changed since this receipt was "
+                         "issued; re-issue it")
+
+
+def check_create_base(receipt: dict, base: str | None) -> None:
+    """A receipt that names a parent opens a pull request against that parent's branch only:
+    against any other, GitHub's count is not the one the mirror checked. `base` None is a
+    typed creation command, whose base this gate does not read."""
+    stacked = receipt.get("stacked_on")
+    if stacked and base != stacked["head_ref"]:
+        raise ValueError(f"this receipt was issued on parent pull request #{stacked['number']}; open "
+                         f"the pull request with pr_release_gate.py pr-create --base "
+                         f"{shlex.quote(stacked['head_ref'])}")
+
+
 def run_branch_mirror(root: Path, head: str, branch: str,
-                      full_suite_gaps: list[str] | tuple = ()) -> dict:
+                      full_suite_gaps: list[str] | tuple = (),
+                      stacked_on: dict | None = None) -> dict:
     """The branch's own CI mirror run, on a clean checkout of HEAD (see mirror_in_clean_checkout).
 
     HEAD is detached there, so the branch name GitHub's `github.head_ref` would carry is
@@ -3863,11 +3958,13 @@ def run_branch_mirror(root: Path, head: str, branch: str,
     return mirror_in_clean_checkout(
         root, head, "head",
         lambda worktree: run_ci_mirror(worktree, head, full_suite_gaps,
-                                       mirror_args=("--head-ref", branch)))
+                                       mirror_args=("--head-ref", branch,
+                                                    *stacked_mirror_args(stacked_on, head))))
 
 
 def verify_merged_with_main(root: Path, head: str, branch: str, merge: dict,
-                            full_suite_gaps: list[str] | tuple = ()) -> dict:
+                            full_suite_gaps: list[str] | tuple = (),
+                            stacked_on: dict | None = None) -> dict:
     """Run the CI mirror on HEAD merged with main, as GitHub's pull_request run will.
 
     The cheaper sound case first: when the merged tree IS HEAD's tree (main already in the
@@ -3901,7 +3998,8 @@ def verify_merged_with_main(root: Path, head: str, branch: str, merge: dict,
         try:
             return run_ci_mirror(worktree, merged, full_suite_gaps,
                                  stem=f"{head}-merged-{main[:12]}",
-                                 mirror_args=("--base", main, "--pull-request-only", "--head-ref", branch))
+                                 mirror_args=("--base", main, "--pull-request-only", "--head-ref", branch,
+                                              *stacked_mirror_args(stacked_on, head)))
         except ValueError as exc:
             raise ValueError(f"this branch passes alone but NOT merged with current main "
                              f"({main[:12]}), which is what GitHub's pull_request run tests. "
@@ -3911,11 +4009,21 @@ def verify_merged_with_main(root: Path, head: str, branch: str, merge: dict,
 
 
 def check_ci_mirror(receipt: dict, head: str) -> None:
-    check_mirror_result(receipt.get("ci_mirror") or {}, head)
+    stacked = receipt.get("stacked_on")
+    mirrors = [(receipt.get("ci_mirror") or {}, head)]
     merged = receipt.get("merged_with_main") or {}
-    if merged.get("verdict") == ADVISORY_PASS:
-        # An advisory result is judged again wherever the receipt holds one.
-        check_mirror_result(merged, str(merged.get("merged_commit")))
+    # An advisory result is judged again wherever the receipt holds one; so is a merged run whose
+    # file count was taken from a stated parent.
+    if merged.get("verdict") == ADVISORY_PASS or (stacked and merged.get("verdict") != "SAME-TREE"):
+        mirrors.append((merged, str(merged.get("merged_commit"))))
+    # A receipt and its stored reports name the same parent, or none (UNI-4133).
+    parent = (stacked["head_sha"], head) if stacked else (None, None)
+    for mirror, commit in mirrors:
+        check_mirror_result(mirror, commit)
+        report = json.loads(Path(mirror["report_path"]).read_text(encoding="utf-8"))
+        if (report.get("stacked_parent"), report.get("stacked_head")) != parent:
+            raise ValueError("the receipt and its ci-mirror report do not name the same stacked "
+                             "parent and head; re-issue it")
 
 
 def check_mirror_result(mirror: dict, head: str) -> None:
@@ -4340,7 +4448,9 @@ def issue_preflight(args: argparse.Namespace) -> dict:
       - the engineering requirements, when the branch writes a spec;
       - the review report exists, is a PASS for this exact base and head, and is under 24 h old;
       - the repository's declared Node, picking a matching installed one (UNI-3544);
-      - with --affected-tests, the R1 command that runs the tests this change can affect.
+      - with --affected-tests, the R1 command that runs the tests this change can affect;
+      - with --parent-pr, that pull request is one this branch may be counted against
+        (stated_parent);
       - origin main is fetched and HEAD merges with it without conflicts (merge_with_main);
         a conflicting PR gets no CI on GitHub, so it is refused here, before any wait.
     Returns what `issue` needs afterwards; persists nothing but the fetched origin/main."""
@@ -4373,10 +4483,13 @@ def issue_preflight(args: argparse.Namespace) -> dict:
     if not tests:
         raise ValueError("at least one repository verification command is required")
     check_recorded_tests(tests)  # an empty or no-op command refuses here, before any queue
+    parent = getattr(args, "parent_pr", None)
+    stacked_on = stated_parent(root, head, branch, parent) if parent is not None else None
     merge = merge_with_main(root, head)
     return {"root": root, "head": head, "base": base, "branch": branch, "review": review,
             "review_path": review_path, "tests": tests, "disk_free_start": disk_free_start,
-            "affected_plan": getattr(args, "_affected_plan", None), "merge": merge}
+            "affected_plan": getattr(args, "_affected_plan", None), "merge": merge,
+            "stacked_on": stacked_on}
 
 
 AFFECTED_TESTS = Path(__file__).resolve().parent / "affected_tests.py"
@@ -4473,6 +4586,8 @@ def issue_command(args: argparse.Namespace) -> list[str]:
         command += ["--affected-tests"]
     if getattr(args, "full_command", None):
         command += ["--full-command", args.full_command]
+    if getattr(args, "parent_pr", None) is not None:
+        command += ["--parent-pr", str(args.parent_pr)]
     # The child records the lock it runs under, so the pre-push re-run takes it too (UNI-3541).
     command += ["--held-heavy-lock", str(Path(args.heavy_lock).expanduser()),
                 "--lock-timeout", f"{getattr(args, 'lock_timeout', 14400.0):g}"]
@@ -4510,7 +4625,7 @@ def issue_after_preflight(args: argparse.Namespace, found: dict) -> int:
     # Any plan but a local full run ("affected", or "github" for nothing here, UNI-3681) leaves
     # the declared full-suite job to GitHub, so the mirror must not run it whole either.
     gaps = declared if plan and plan["mode"] != "full" else []
-    mirror = run_branch_mirror(root, head, found["branch"], gaps)
+    mirror = run_branch_mirror(root, head, found["branch"], gaps, found["stacked_on"])
     if not mirror.get("full_suite", True) and not declared and not (plan and plan["mode"] == "full"):
         raise ValueError(
             "the mirror ran a sharded test job partially (one shard, never the full suite) and "
@@ -4518,7 +4633,8 @@ def issue_after_preflight(args: argparse.Namespace, found: dict) -> int:
             ".github/pr-release-gate-full-suite, so nothing would prove the full suite. Declare "
             "the aggregate required check there (RA-8625), or run with --affected-tests so a "
             "full plan runs the whole suite here; no receipt was issued")
-    merged = verify_merged_with_main(root, head, found["branch"], found["merge"], gaps)
+    merged = verify_merged_with_main(root, head, found["branch"], found["merge"], gaps,
+                                     found["stacked_on"])
     current_root, current_head, current_base = repo_state()
     if current_root != root or current_head != head or current_base != base or not clean(root):
         raise ValueError("repo changed while verification was running; review is stale")
@@ -4535,6 +4651,8 @@ def issue_after_preflight(args: argparse.Namespace, found: dict) -> int:
         "merged_with_main": merged,
         "issued_at": datetime.now(timezone.utc).isoformat(),
     }
+    if found["stacked_on"]:
+        receipt["stacked_on"] = found["stacked_on"]  # read again by check_stacked_receipt
     if getattr(args, "held_heavy_lock", None):
         receipt["heavy_lock"] = {"path": args.held_heavy_lock,
                                  "timeout": float(getattr(args, "lock_timeout", 14400.0))}
@@ -4745,6 +4863,7 @@ def verify_receipt(root: Path | None = None, rerun_tests: bool = True,
         raise ValueError("independent review report changed after receipt issue")
     load_review(review_path, receipt["primary_agent"], review_base, review_head, root)
     check_ci_mirror(receipt, review_head)
+    check_stacked_receipt(root, review_head, receipt)
     check_engineering_requirements(root, base, head)
     if not clean(root) or not has_content_delta(root, base, head):
         raise ValueError("dirty worktree or empty effective content delta")
@@ -5367,7 +5486,11 @@ def _hook_command(command: str, tool: str, hook_cwd: str | None) -> int:
         target = Path(str(targets[0])).expanduser()
         os.chdir(target)
         # A PR action publishes no commit: GitHub's checks on the head are read below.
-        status = verify_receipt(**({"push_command": command} if is_push else {"published": []}))
+        validated: dict = {}
+        status = verify_receipt(validated=validated,
+                                **({"push_command": command} if is_push else {"published": []}))
+        if status == 0 and "create" in gh_actions:
+            check_create_base(validated.get("receipt") or {}, None)
         if status == 0 and any(a in ("create", "ready") for a in gh_actions):
             status = publish_if_required(target)
         if status == 0 and "create" in gh_actions:
@@ -5610,6 +5733,8 @@ def resign_after_update(args) -> int:
         root, old_head, old_base = repo_state(root)
         if old.get("head_sha") != old_head:
             raise ValueError("the receipt is not for the local HEAD")
+        if "stacked_on" in old:
+            raise ValueError(STACKED_NOT_CARRIED)
         repo = origin_github_repo(run_git("config", "--local", "--get", "remote.origin.url", cwd=root))
         branch = origin_upstream_branch(root, run_git("symbolic-ref", "--short", "HEAD", cwd=root))
         run_git("check-ref-format", "--branch", branch, cwd=root)
@@ -5901,8 +6026,10 @@ def pr_create(args) -> int:
         sys.stderr.write(f"PR release gate BLOCKED: repo path does not exist: {root}\n")
         return 2
     os.chdir(root)
+    validated: dict = {}
     try:
-        rc = verify_receipt(root, rerun_tests=False)
+        rc = verify_receipt(root, rerun_tests=False, validated=validated)
+        check_create_base(validated.get("receipt") or {}, args.base)
     except Exception as exc:
         sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
         return 2
@@ -6339,6 +6466,12 @@ def attest(args) -> int:
     return 0
 
 
+def pull_request_number(text: str) -> int:
+    if not re.fullmatch(r"[1-9][0-9]{0,9}", text):
+        raise argparse.ArgumentTypeError(f"{text!r} is not a pull request number")
+    return int(text)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="action", required=True)
@@ -6351,6 +6484,10 @@ def main() -> int:
         each.add_argument("--test", action="append", default=[])
         each.add_argument("--expect-branch", default=None,
                           help="refuse unless HEAD is on exactly this branch")
+        each.add_argument("--parent-pr", type=pull_request_number, default=None,
+                          help="number of the open pull request this branch is built on: the CI "
+                               "mirror counts changed files from its receipted head, as GitHub "
+                               "does (UNI-4133). Nothing else is measured from it")
     issue_parser.add_argument(
         "--heavy-lock", default=None,
         help="flock this file for the --test commands and the mirror, after the cheap checks "

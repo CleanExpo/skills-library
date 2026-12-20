@@ -5012,6 +5012,11 @@ def _parser() -> argparse.ArgumentParser:
     ap.add_argument("--pull-request-only", action="store_true",
                     help="skip push-only workflows (they test the branch alone, not the merge)")
     ap.add_argument("--head-ref", help="branch name for github.head_ref when HEAD is detached")
+    # UNI-4133: pr_release_gate.py issue --parent-pr proves the parent and passes both.
+    ap.add_argument("--stacked-parent", help="full SHA of the open parent pull request's head: "
+                    "only github.event.pull_request.changed_files is counted from it")
+    ap.add_argument("--stacked-head", help="full SHA of this pull request's own head "
+                    "(required with --stacked-parent; HEAD may be its merge with main)")
     return ap
 
 
@@ -5112,16 +5117,43 @@ def _clean_ignored_since(root: Path, before: set[str]) -> None:
         print(f"cleaned   {rel} (gitignored, written by an earlier mirrored job)")
 
 
+def pull_request_files(root: Path, parent: str | None, pr_head: str | None) -> int | None:
+    """The file count GitHub gives a pull request built on another one; None when none is stated.
+
+    GitHub counts a pull request's files against its base BRANCH. For a stacked pull request
+    that is the parent's branch, not main (UNI-4133: RestoreAssist 00b6bfa3 read 101 files, 78
+    of them the parent's). One pull request has one count, so the run on HEAD merged with main
+    uses it too: it is measured to the pull request's own head, never to the merge commit,
+    which would add every file main gained. Callers keep main for everything else."""
+    if parent is None and pr_head is None:
+        return None
+    for name, sha in (("parent", parent), ("head", pr_head)):
+        if not re.fullmatch(r"[0-9a-f]{40}", sha or ""):
+            raise RuntimeError(f"stacked {name} must be a full commit SHA, got {sha!r}")
+    if parent == pr_head:
+        raise RuntimeError("stacked parent is the pull request's own head")
+    for older, newer in ((parent, pr_head), (pr_head, "HEAD")):
+        if subprocess.run(["git", "-C", str(root), "merge-base", "--is-ancestor", older, newer],
+                          capture_output=True).returncode:
+            raise RuntimeError(f"stacked parent not usable: {older} is not an ancestor of {newer}")
+    return len([c for c in git(root, "diff", "--name-only", f"{parent}...{pr_head}").splitlines() if c])
+
+
 def _mirror(args, root: Path, head: str, out: Path) -> int:
     base = git(root, "merge-base", args.base, "HEAD")
     branch = getattr(args, "head_ref", None) or git(root, "rev-parse", "--abbrev-ref", "HEAD")
     base_branch = github_base_branch(root, args.base)
     changed = [c for c in git(root, "diff", "--name-only", f"{base}...HEAD").splitlines() if c]
+    stacked_parent = getattr(args, "stacked_parent", None)
+    stacked_head = getattr(args, "stacked_head", None)
+    pr_files = pull_request_files(root, stacked_parent, stacked_head)
     ctx = Ctx(root, base, head, branch, base_branch)
     ctx.full_suite_gaps = frozenset(getattr(args, "full_suite_gap", None) or ())
     stat = git(root, "diff", "--numstat", f"{base}...HEAD").splitlines()
     ctx.values.update({
-        "github.event.pull_request.changed_files": str(len(changed)),
+        # The only value a stated parent changes. `changed` also drives the path filters and
+        # stays against main, so no workflow is skipped because the parent holds its files.
+        "github.event.pull_request.changed_files": str(len(changed) if pr_files is None else pr_files),
         "github.event.pull_request.additions": str(sum(int(x.split()[0]) for x in stat if x.split()[0].isdigit())),
         "github.event.pull_request.deletions": str(sum(int(x.split()[1]) for x in stat if x.split()[1].isdigit())),
         "github.event.pull_request.draft": "false",
@@ -5198,6 +5230,9 @@ def _mirror(args, root: Path, head: str, out: Path) -> int:
                                 "readable_under_home": ctx.seal.allowed,
                                 "path_tools_hidden": [list(pair) for pair in ctx.seal.hidden]},
               "host": {"platform": sys.platform, "hostname": socket.gethostname()}}
+    if pr_files is not None:
+        report.update(pull_request_files=pr_files, stacked_parent=stacked_parent,
+                      stacked_head=stacked_head)
     STATE.mkdir(parents=True, exist_ok=True)
     # The caller names the path; it does not have to have created the directory. Before
     # this, a --json under a fresh directory raised FileNotFoundError after every step had

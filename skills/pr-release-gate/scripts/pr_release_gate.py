@@ -3824,7 +3824,7 @@ def merge_with_main(root: Path, head: str) -> dict:
 MIRROR_STOP_GRACE_SECONDS = 60
 
 
-def _stop_mirror(mirror: subprocess.Popen) -> None:
+def _stop_mirror(mirror) -> None:
     """SIGTERM the mirror (it removes its own scratch on that), then SIGKILL after the grace."""
     if mirror.poll() is not None:
         return

@@ -358,3 +358,7 @@ run  skills/slop-sweep/tests/test_slop_sweep.py
 run  skills/proving-ground/tests/test_lab.py
 run  skills/resume-from-handoff/tests/test_handoff_claim.py
 run  skills/resume-from-handoff/tests/test_model_routing_carried.py
+run  tests/test_full_journey_audit_suites.py
+skip skills/full-journey-audit/scripts/test_inventory.py           # pytest-only, no __main__; run by tests/test_full_journey_audit_suites.py
+skip skills/full-journey-audit/scripts/test_signoff_gate.py        # pytest-only, no __main__; run by tests/test_full_journey_audit_suites.py
+skip skills/full-journey-audit/scripts/test_signoff_gate_model.py  # pytest-only, no __main__; run by tests/test_full_journey_audit_suites.py

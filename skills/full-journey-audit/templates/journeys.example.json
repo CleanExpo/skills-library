@@ -1,0 +1,43 @@
+{
+  "app": "restoreassist",
+  "health_url": "https://restoreassist.app/api/health",
+  "roles": [
+    {"id": "owner", "login": {"url": "/login", "env_user": "AUDIT_OWNER_EMAIL", "env_pass": "AUDIT_OWNER_PASSWORD"}},
+    {"id": "technician", "login": {"url": "/login", "env_user": "AUDIT_TECH_EMAIL", "env_pass": "AUDIT_TECH_PASSWORD"}}
+  ],
+  "journeys": [
+    {
+      "id": "owner-creates-job",
+      "title": "Owner creates a job, it is still there after a reload and after logging back in",
+      "role": "owner",
+      "covers": {"pages": ["/dashboard", "/jobs/new", "/jobs/[id]"], "api_routes": ["/api/jobs"]},
+      "steps": [
+        {"goto": "/jobs/new"},
+        {"fill": "Job name", "value": "AUDIT test job (safe to ignore)"},
+        {"click": "Create job", "wait_for_api": "/api/jobs"},
+        {"expect_text": "AUDIT test job"},
+        {"reload": true, "expect_text": "AUDIT test job"},
+        {"logout": true},
+        {"login": "owner"},
+        {"goto": "/dashboard"},
+        {"expect_text": "AUDIT test job"},
+        {"expect_no_console_errors": true}
+      ]
+    },
+    {
+      "id": "owner-pays-invoice",
+      "title": "Owner pays a subscription invoice",
+      "role": "owner",
+      "money": true,
+      "covers": {"pages": ["/billing"], "api_routes": ["/api/billing/checkout"]},
+      "steps": [{"goto": "/billing"}, {"click": "Upgrade", "wait_for_api": "/api/billing/checkout"}]
+    },
+    {
+      "id": "admin-tools",
+      "title": "Internal admin pages",
+      "out_of_scope": "Staff-only tools, covered by the admin audit; no customer reaches them",
+      "covers": {"pages": ["/admin/**"], "api_routes": ["/api/admin/**"]},
+      "steps": []
+    }
+  ]
+}

@@ -67,6 +67,7 @@ Read on demand when selecting a workflow; keep routing descriptions concise. Int
 | "install this repo/skills" / "are we bloating the context" · "write a skill" · "/forge" · "which skills do I need" | `skill-watch` · `skill-authoring-standard` · `forge` · `skill-selector` |
 | "/context-cockpit" / "why is this session heavy" · Mac Mini disk full | `context-cockpit` · `mac-mini-external-storage` |
 | "ingest wiki" / "update brain" · "/wiki-growth" · "adopt the second brain standard" | `wiki-ingest` · `wiki-growth` · `second-brain-adopt` |
+| "full journey audit" / "test everything end to end" / "is it live and proven" / before signing off a release | `full-journey-audit` |
 | "QA gate" / "PASS or FAIL" · "/build-tournament" · "/gauntlet-loop" / "loop until it beats X" | `qa-lead` · `build-tournament` · `gauntlet-loop` |
 | "make X better" / improve, upgrade, migrate, swap the model, rewrite the prompt or copy, lift conversions, cut the cost of something that exists · "prove it" / "prove it better" / "beat the current version" | `gauntlet-loop` |
 | "morning brief" · "triage my inbox" · "reticle" / "verify the flow" (CARSI) | `daily-intel-brief` · `inbox-triage` · `reticle-verify` |

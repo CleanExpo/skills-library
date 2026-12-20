@@ -358,3 +358,4 @@ run  skills/slop-sweep/tests/test_slop_sweep.py
 run  skills/proving-ground/tests/test_lab.py
 run  skills/resume-from-handoff/tests/test_handoff_claim.py
 run  skills/resume-from-handoff/tests/test_model_routing_carried.py
+run  skills/full-journey-audit/tests/test_full_journey_audit.py

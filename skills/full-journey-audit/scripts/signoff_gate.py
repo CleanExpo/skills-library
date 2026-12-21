@@ -5,6 +5,7 @@ Exit codes: 0 = signed off, 1 = not proven (failures listed), 2 = all proven exc
 Usage: signoff_gate.py <coverage-matrix.json> [--report]
        signoff_gate.py --check-model <name>   (exit 0 when the model may run lane B; cursor_verify.sh asks this)
 """
+import hashlib
 import json
 import os
 import re
@@ -73,6 +74,32 @@ def repro_test_exists(base, ref):
     return False
 
 
+def device_evidence_problems(base, who, verdict, devices):
+    """Each listed device needs its own non-empty file: one file, or a byte-for-byte copy of it, cannot stand for two."""
+    by_device = verdict.get("viewport_evidence")
+    if not isinstance(by_device, dict):
+        by_device = {}
+    problems, seen = [], {}
+    for device in sorted(devices):
+        files = by_device.get(device)
+        if not files or not isinstance(files, list):
+            problems.append(f"{who} device evidence missing for {device} (viewport_evidence.{device} must list files)")
+            continue
+        for p in files:
+            fp = os.path.join(base, str(p))
+            if not os.path.isfile(fp) or os.path.getsize(fp) == 0:
+                problems.append(f"{who} device evidence for {device} missing or empty: {p}")
+                continue
+            with open(fp, "rb") as f:
+                digest = hashlib.sha256(f.read()).hexdigest()
+            seen.setdefault(digest, []).append((device, p))
+    for uses in seen.values():
+        if len({device for device, _ in uses}) > 1:
+            problems.append(f"{who} device evidence is one file for several devices: "
+                            + ", ".join(f"{device} {p}" for device, p in uses))
+    return problems
+
+
 def check(matrix_path):
     base = os.path.dirname(os.path.abspath(matrix_path))
     with open(matrix_path) as f:
@@ -92,6 +119,7 @@ def check(matrix_path):
         jid = j.get("id", "?")
         jf = []
         v = j.get("verdicts") or {}
+        vps = set(j.get("viewports") or [])
         for who in VERIFIERS:
             d = v.get(who)
             if not d:
@@ -114,7 +142,7 @@ def check(matrix_path):
                 fp = os.path.join(base, p)
                 if not os.path.isfile(fp) or os.path.getsize(fp) == 0:
                     jf.append(f"{who} evidence missing or empty: {p}")
-        vps = set(j.get("viewports") or [])
+            jf += device_evidence_problems(base, who, d, vps)
         missing = VIEWPORTS - vps
         waiver = j.get("viewports_waiver")
         if missing and not waiver:

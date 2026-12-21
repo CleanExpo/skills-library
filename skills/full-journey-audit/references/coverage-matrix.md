@@ -21,6 +21,8 @@ One row per journey and per feature. Copy this table into `docs/audit/full-journ
 
 ## coverage-matrix.json (input to scripts/signoff_gate.py)
 `claude` = lane A, `cursor` = lane B (record Codex as `cursor` when Codex ran lane B); lane B must name its `model`.
+`viewport_evidence` is required in both verdicts: for every device in `viewports`, at least one file of its own (never one
+file, or a copy of it, for two devices).
 Severity: S1/S2 map to the gate's P0/P1 (never won't-fix). `defects` and `disagreements` are always written, `[]` when empty.
 `resolved_by` is the path of an existing test file, from the repo root or the matrix folder.
 ```json
@@ -32,8 +34,10 @@ Severity: S1/S2 map to the gate's P0/P1 (never won't-fix). `defects` and `disagr
     "handoffs": [{"from": "signup form", "to": "users table", "check": "api readback", "status": "proven"}],
     "built_by": "claude",
     "verdicts": {
-      "claude": {"result": "PASS", "sha": "abc1234", "url": "https://restoreassist.app", "evidence": ["evidence/lane-a/J01.zip"]},
-      "cursor": {"result": "PASS", "sha": "abc1234", "url": "https://restoreassist.app", "model": "grok-4.7-high", "evidence": ["evidence/lane-b/J01.zip"]}
+      "claude": {"result": "PASS", "sha": "abc1234", "url": "https://restoreassist.app", "evidence": ["evidence/lane-a/J01.zip"],
+        "viewport_evidence": {"desktop": ["evidence/lane-a/J01-desktop.png"], "tablet": ["evidence/lane-a/J01-tablet.png"], "mobile": ["evidence/lane-a/J01-mobile.png"]}},
+      "cursor": {"result": "PASS", "sha": "abc1234", "url": "https://restoreassist.app", "model": "grok-4.7-high", "evidence": ["evidence/lane-b/J01.zip"],
+        "viewport_evidence": {"desktop": ["evidence/lane-b/J01-desktop.png"], "tablet": ["evidence/lane-b/J01-tablet.png"], "mobile": ["evidence/lane-b/J01-mobile.png"]}}
     }
   }],
   "defects": [{"id": "UNI-5001", "severity": "P1", "status": "fixed", "found_by": "cursor", "fixed_by": "claude", "verified_by": "cursor", "regression_test": "e2e/journeys/j01.spec.ts"}],

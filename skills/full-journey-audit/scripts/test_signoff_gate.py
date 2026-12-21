@@ -10,6 +10,10 @@ import pytest
 HERE = os.path.dirname(os.path.abspath(__file__))
 GATE = os.path.join(HERE, "signoff_gate.py")
 
+# One evidence file per device per lane, added 21/12/2026 (Phill, queue/DECISIONS.md section 21 item 5).
+DEVICES = ("desktop", "tablet", "mobile")
+DEVICE_EVIDENCE = {a: {v: [f"ev/{a}-{v}.png"] for v in DEVICES} for a in ("claude", "cursor")}
+
 GOOD = {
     "app": "demo",
     "production": {"url": "https://demo.example", "sha": "abc1234", "sha_source": "vercel dpl_x"},
@@ -18,8 +22,8 @@ GOOD = {
         "handoffs": [{"from": "form", "to": "db", "check": "api readback", "status": "proven"}],
         "built_by": "claude",
         "verdicts": {
-            "claude": {"result": "PASS", "sha": "abc1234", "url": "https://demo.example", "evidence": ["ev/claude.zip"]},
-            "cursor": {"result": "PASS", "sha": "abc1234", "url": "https://demo.example", "evidence": ["ev/cursor.zip"], "model": "grok-4.7-high"},  # model added 21/12 (stricter gate, see test_signoff_gate_model.py)
+            "claude": {"result": "PASS", "sha": "abc1234", "url": "https://demo.example", "evidence": ["ev/claude.zip"], "viewport_evidence": DEVICE_EVIDENCE["claude"]},
+            "cursor": {"result": "PASS", "sha": "abc1234", "url": "https://demo.example", "evidence": ["ev/cursor.zip"], "viewport_evidence": DEVICE_EVIDENCE["cursor"], "model": "grok-4.7-high"},  # model added 21/12 (stricter gate, see test_signoff_gate_model.py)
         },
     }],
     "defects": [{"id": "UNI-1", "severity": "P1", "status": "fixed", "fixed_by": "claude", "verified_by": "cursor", "regression_test": "t.spec.ts"}],
@@ -31,6 +35,8 @@ def run(tmp_path, m):
     (tmp_path / "ev").mkdir(exist_ok=True)
     for n in ("claude.zip", "cursor.zip"):
         (tmp_path / "ev" / n).write_text("x")
+    for files in (f for lane in DEVICE_EVIDENCE.values() for f in lane.values()):
+        (tmp_path / files[0]).write_text(files[0])
     p = tmp_path / "m.json"
     p.write_text(json.dumps(m))
     r = subprocess.run([sys.executable, GATE, str(p)], capture_output=True, text=True)

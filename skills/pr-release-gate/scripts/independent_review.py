@@ -2668,12 +2668,16 @@ def _test_command(root: Path, base: str, head: str,
     if skip is not None:
         print(f"[test precheck] skipped: {skip.strip()}", flush=True)
         return {"skipped": skip.strip()}, None, None
-    if not tests.get("heavy_lock"):
-        return {}, None, (
-            "no --heavy-lock given, so the tests this change can affect cannot run before "
-            "the review. Pass the same --heavy-lock (and --full-command, if any) you will give "
-            "`issue --affected-tests`, or --skip-tests \"<reason>\" (written into the report)")
-    ns = argparse.Namespace(heavy_lock=tests["heavy_lock"],
+    lock = tests.get("heavy_lock")
+    if not lock:
+        # L27: the gate's one owner names the lock from origin, the same file `issue` derives.
+        try:
+            lock = str(gate.heavy_lock_for(root))
+        except ValueError as exc:
+            return {}, None, (
+                f"{exc}. Pass --heavy-lock (the path `issue --affected-tests` will use), or "
+                "--skip-tests \"<reason>\" (written into the report)")
+    ns = argparse.Namespace(heavy_lock=lock,
                             full_command=tests.get("full_command"),
                             lock_timeout=tests.get("lock_timeout", 14400.0))
     try:
@@ -2948,7 +2952,7 @@ def main() -> int:
               "come back for one verdict round:")
         print(f"  python3 {Path(__file__).resolve().parent / 'discovery_sweep.py'} "
               f"--brief {args.brief} --base {args.base} --head {args.head} "
-              f"--repo {workdir} --out-dir <dir> --heavy-lock <the repo's heavy-lock file>")
+              f"--repo {workdir} --out-dir <dir>  (the heavy lock is derived from origin)")
         print('Or, when a sweep genuinely does not apply, pass --skip-discovery "<reason>"; '
               "the reason is written into the report.")
         return 3

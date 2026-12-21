@@ -20,8 +20,9 @@ One row per journey and per feature. Copy this table into `docs/audit/full-journ
 - The `Seen to fail` column records the date the regression test was watched going red on purpose.
 
 ## coverage-matrix.json (input to scripts/signoff_gate.py)
-`claude` = lane A, `cursor` = lane B (record Codex as `cursor` when Codex ran lane B, and name the model in the evidence).
-Severity: S1/S2 map to the gate's P0/P1 (never won't-fix).
+`claude` = lane A, `cursor` = lane B (record Codex as `cursor` when Codex ran lane B); lane B must name its `model`.
+Severity: S1/S2 map to the gate's P0/P1 (never won't-fix). `defects` and `disagreements` are always written, `[]` when empty.
+`resolved_by` is the path of an existing test file, from the repo root or the matrix folder.
 ```json
 {
   "app": "restoreassist",
@@ -32,7 +33,7 @@ Severity: S1/S2 map to the gate's P0/P1 (never won't-fix).
     "built_by": "claude",
     "verdicts": {
       "claude": {"result": "PASS", "sha": "abc1234", "url": "https://restoreassist.app", "evidence": ["evidence/lane-a/J01.zip"]},
-      "cursor": {"result": "PASS", "sha": "abc1234", "url": "https://restoreassist.app", "evidence": ["evidence/lane-b/J01.zip"]}
+      "cursor": {"result": "PASS", "sha": "abc1234", "url": "https://restoreassist.app", "model": "grok-4.7-high", "evidence": ["evidence/lane-b/J01.zip"]}
     }
   }],
   "defects": [{"id": "UNI-5001", "severity": "P1", "status": "fixed", "found_by": "cursor", "fixed_by": "claude", "verified_by": "cursor", "regression_test": "e2e/journeys/j01.spec.ts"}],

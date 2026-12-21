@@ -3,13 +3,74 @@
 
 Exit codes: 0 = signed off, 1 = not proven (failures listed), 2 = all proven except BLOCKED-EXTERNAL items.
 Usage: signoff_gate.py <coverage-matrix.json> [--report]
+       signoff_gate.py --check-model <name>   (exit 0 when the model may run lane B; cursor_verify.sh asks this)
 """
 import json
 import os
+import re
 import sys
 
 VERIFIERS = ("claude", "cursor")
 VIEWPORTS = {"desktop", "tablet", "mobile"}
+CLAUDE_NAMES = ("claude", "anthropic", "opus", "sonnet", "haiku", "fable")
+# Lane B is an allow-list: a model family nobody has added here is refused, however new its name is.
+LANE_B_MODEL = re.compile(r"^([\w.-]+/)?(grok|gpt|gemini|composer|deepseek)(?![a-z])")
+TEST_FILE = re.compile(r"(\.(spec|test)\.\w+|_test\.\w+)$|^test_.+\.\w+$")
+# Written only on Phill's word. Fixed here on purpose: a path taken from the matrix would let its author write the ruling.
+# One line per waiver: VIEWPORT-WAIVER <app> <journey id> <device,device> Phill <date>: "<his words>"
+RULINGS = os.path.join("~", "session-handoffs", "FOUNDER-GO.md")
+
+
+def name_of(value):
+    return str(value or "").strip().lower()
+
+
+def is_claude(name):
+    return any(c in name_of(name) for c in CLAUDE_NAMES)
+
+
+def lane_b_model_problem(model):
+    """Why this model may not run lane B, or None when it may."""
+    mdl = name_of(model)
+    if is_claude(mdl):
+        return f"cursor ran {model}: Claude checking Claude is self-approval"
+    if not mdl or "auto" in re.split(r"[^a-z0-9]+", mdl) or mdl in ("default", "unknown"):
+        return "cursor model not named (auto/default can route to a Claude model)"
+    if not LANE_B_MODEL.match(mdl):
+        return f"cursor model {model} is not a listed non-Claude family (grok, gpt, gemini, composer, deepseek)"
+    return None
+
+
+def waiver_ruled(app, jid, missing):
+    try:
+        with open(os.path.expanduser(RULINGS), encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except (OSError, UnicodeDecodeError):
+        return False
+    for line in lines:
+        w = line.split()
+        if len(w) >= 4 and w[0] == "VIEWPORT-WAIVER" and w[1:3] == [str(app), str(jid)] and missing <= set(w[3].split(",")):
+            return True
+    return False
+
+
+def repro_test_exists(base, ref):
+    """ref is a non-empty test file, relative to the matrix folder or any folder up to the repo root."""
+    if not isinstance(ref, str) or os.path.isabs(ref) or not TEST_FILE.search(os.path.basename(ref)):
+        return False
+    folders, d = [os.path.realpath(base)], os.path.realpath(base)
+    while not os.path.exists(os.path.join(d, ".git")):
+        if os.path.dirname(d) == d:  # not in a repo: trust the matrix folder only
+            folders = folders[:1]
+            break
+        d = os.path.dirname(d)
+        folders.append(d)
+    top = folders[-1]
+    for folder in folders:
+        fp = os.path.realpath(os.path.join(folder, ref))
+        if fp.startswith(top + os.sep) and os.path.isfile(fp) and os.path.getsize(fp) > 0:
+            return True
+    return False
 
 
 def check(matrix_path):
@@ -43,11 +104,9 @@ def check(matrix_path):
             if d.get("url") != url:
                 jf.append(f"{who} tested {d.get('url')} not production {url}")
             if who == "cursor":
-                mdl = str(d.get("model") or "").strip().lower()
-                if not mdl or mdl in ("auto", "default", "unknown"):
-                    jf.append("cursor model not named (auto/default can route to a Claude model)")
-                elif "claude" in mdl or "anthropic" in mdl or "opus" in mdl or "sonnet" in mdl:
-                    jf.append(f"cursor ran {d.get('model')}: Claude checking Claude is self-approval")
+                problem = lane_b_model_problem(d.get("model"))
+                if problem:
+                    jf.append(problem)
             ev = d.get("evidence") or []
             if not ev:
                 jf.append(f"{who} gave no evidence")
@@ -56,8 +115,12 @@ def check(matrix_path):
                 if not os.path.isfile(fp) or os.path.getsize(fp) == 0:
                     jf.append(f"{who} evidence missing or empty: {p}")
         vps = set(j.get("viewports") or [])
-        if not VIEWPORTS <= vps and not j.get("viewports_waiver"):
-            jf.append(f"viewports missing {sorted(VIEWPORTS - vps)}")
+        missing = VIEWPORTS - vps
+        waiver = j.get("viewports_waiver")
+        if missing and not waiver:
+            jf.append(f"viewports missing {sorted(missing)}")
+        if waiver and not waiver_ruled(m.get("app"), jid, missing):
+            jf.append(f"viewports_waiver has no founder ruling naming it in {RULINGS} (missing {sorted(missing)})")
         hs = j.get("handoffs") or []
         if not hs:
             jf.append("no data handoffs traced")
@@ -70,7 +133,11 @@ def check(matrix_path):
             fails += [f"[{jid}] {x}" for x in jf]
         else:
             proven += 1
-    for d in m.get("defects") or []:
+    for key in ("defects", "disagreements"):
+        if not isinstance(m.get(key), list):
+            fails.append(f"{key} list missing (write [] when there are none)")
+            m[key] = []
+    for d in m["defects"]:
         did = d.get("id", "?")
         st = d.get("status")
         if st not in ("fixed", "wontfix-approved"):
@@ -78,12 +145,13 @@ def check(matrix_path):
         if st == "wontfix-approved" and d.get("severity") in ("P0", "P1"):
             fails.append(f"[defect {did}] {d.get('severity')} cannot be wontfix")
         if st == "fixed":
-            if not d.get("verified_by") or d.get("verified_by") == d.get("fixed_by"):
+            fixer, checker = name_of(d.get("fixed_by")), name_of(d.get("verified_by"))
+            if not fixer or not checker or fixer == checker or (is_claude(fixer) and is_claude(checker)):
                 fails.append(f"[defect {did}] fixed_by {d.get('fixed_by')} cannot verify its own fix")
             if not d.get("regression_test"):
                 fails.append(f"[defect {did}] no regression test")
-    for x in m.get("disagreements") or []:
-        if not x.get("resolved_by") or not x.get("outcome"):
+    for x in m["disagreements"]:
+        if not x.get("outcome") or not repro_test_exists(base, x.get("resolved_by")):
             fails.append(f"[disagreement {x.get('journey')}] not resolved by a repro test")
     blocked = m.get("blocked_external") or []
     return fails, blocked, proven, len(journeys)
@@ -93,6 +161,10 @@ def main(argv):
     if len(argv) < 2:
         print(__doc__)
         return 1
+    if argv[1] == "--check-model":
+        problem = lane_b_model_problem(argv[2] if len(argv) > 2 else "")
+        print(problem or "OK")
+        return 1 if problem else 0
     fails, blocked, proven, total = check(argv[1])
     print(f"proven ratio: {proven}/{total}")
     for f in fails:

@@ -108,7 +108,7 @@ Follow `references/cross-check.md` exactly. In short:
   in `disagreements.md`. The test decides, not either agent.
 
 - Lane B runs with a NAMED non-Claude model: `CURSOR_MODEL=<grok or gpt model from lane-notes.txt> scripts/cursor_verify.sh ...`.
-  `cursor_verify.sh` refuses unset, `auto` or Claude models, and `signoff_gate.py` refuses a cursor verdict without one:
+  `cursor_verify.sh` and `signoff_gate.py` share one rule and refuse unset, `auto`, Claude and unlisted models:
   Cursor `auto` (or no `--model`) can route to a Claude model, which would be Claude approving Claude.
 
 ## Phase 7: prove completion
@@ -130,8 +130,15 @@ Exit 0 = LIVE AND PROVEN. Exit 1 = not proven (each failure listed). Exit 2 = pr
 (one PHILL.md line each). The gate refuses: a missing lane A or lane B verdict, either lane on a different SHA or URL from
 production, a SHA with no `sha_source` (it must be read from the deployment), missing or empty evidence files, a device not
 tested, a handoff that is `ui-only`, a fix verified by the agent that wrote it, an open defect, an S1/S2 marked won't-fix, a
-fix with no regression test, and a disagreement with no repro test. Its 17 locked tests are in
-`scripts/test_signoff_gate.py` (each refusal is a positive control). Nobody edits those tests to make a gate pass.
+fix with no regression test, a missing `defects` or `disagreements` list (write `[]` when there are none), a lane B model
+outside the allow-list (grok, gpt, gemini, composer, deepseek), and a disagreement whose `resolved_by` is not an existing
+repro test file. A `viewports_waiver` counts only when `~/session-handoffs/FOUNDER-GO.md` has a line
+`VIEWPORT-WAIVER <app> <journey id> <device,device> Phill <date>: "<his words>"`; agents never write that line without his word.
+The skill has 85 locked tests in `scripts/test_*.py` (each refusal is a positive control). Nobody edits those tests to
+make a gate pass.
+
+**Known limit:** the gate does not yet check evidence per device. A row that lists desktop, tablet and mobile passes with any
+non-empty evidence file, so open the evidence for each device by hand before trusting exit 0 (also UNI-4157).
 
 Helpers: `templates/playwright/` (a config with desktop, tablet and mobile projects, `retries: 0` so a flake is never
 retried to green, plus persistence, handoff-readback and double-submit helpers; copy to `e2e/journeys/`) and

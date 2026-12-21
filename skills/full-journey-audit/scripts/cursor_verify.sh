@@ -4,9 +4,10 @@
 # Lane B per references/cross-check.md: non-Claude model, blind to lane A.
 set -euo pipefail
 MODEL="${CURSOR_MODEL:-}"
-case "$(echo "$MODEL" | tr A-Z a-z)" in
-  ""|auto|default|*claude*|*opus*|*sonnet*) echo "CURSOR_MODEL must name a non-Claude model (e.g. grok or gpt from ~/session-handoffs/queue/lane-notes.txt); got: ${MODEL:-unset}" >&2; exit 5;;
-esac
+# The model rule lives in signoff_gate.py only, so the two can never disagree.
+if ! python3 "$(dirname "${BASH_SOURCE[0]}")/signoff_gate.py" --check-model "$MODEL" >&2; then
+  echo "CURSOR_MODEL must name a non-Claude model (e.g. grok or gpt from ~/session-handoffs/queue/lane-notes.txt); got: ${MODEL:-unset}" >&2; exit 5
+fi
 DIR="$1"; URL="$2"; SHA="$3"
 OUT="$DIR/evidence/lane-b"; mkdir -p "$OUT"
 HEAD_SHA="$(git rev-parse --short=7 HEAD)"

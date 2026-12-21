@@ -113,6 +113,15 @@ the failing command. The affected tests run in the same step, after these (next 
 - `--skip-static-check "<reason>"` runs nothing and writes the reason into the report as
   `"static_precheck": {"skipped": ...}`; the sweep passes it to each lane with its own result.
 
+## A review that needs longer than the lane's own limit (UNI-4186)
+
+`independent_review.py --lane-timeout SECONDS` sets how long the reviewer process may run in the
+cursor lane (default 2400) and the codex lane (default 3600). An outer `timeout` cannot lengthen
+those limits; it must be longer than the flag, because it also covers the checks before the lane.
+The report records what applied: `"lane_timeout": {"lane", "seconds", "source"}`. The flag is
+refused when no lane in the run honours it. `discovery_sweep.py --timeout` is a separate outer
+limit: it does not raise these.
+
 ## Test precheck: the affected tests before any lane (UNI-4023)
 
 On 14/12/2026 Unite-Group PR 1485 spent a whole Codex verdict round (round 4, FAIL) on a

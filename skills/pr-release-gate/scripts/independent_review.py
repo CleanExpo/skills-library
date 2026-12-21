@@ -467,6 +467,39 @@ CURSOR_TIMEOUT_S = 2400
 CURSOR_MODEL = "auto"
 
 
+CODEX_TIMEOUT_S = 3600
+# UNI-4186 (21/12/2026): two reviews of RestoreAssist PR 2831 ended with no report, one logged as
+# "cursor timed out after 2400s", and the caller's longer outer `timeout` could not lengthen the
+# limit in here. --lane-timeout does, for the lanes in this table. main() sets the override on
+# every run, None included.
+LANE_TIMEOUT_DEFAULTS_S = {"cursor": CURSOR_TIMEOUT_S, "codex": CODEX_TIMEOUT_S}
+LANE_TIMEOUT_OVERRIDE_S: int | None = None
+
+
+def lane_timeout_s(lane: str) -> int:
+    """Seconds the reviewer process of `lane` may run. ONE OWNER: the lane, its timeout message
+    and the report's `lane_timeout` all read it here."""
+    return LANE_TIMEOUT_OVERRIDE_S or LANE_TIMEOUT_DEFAULTS_S[lane]
+
+
+def _lane_timeout_stamp(lane: str) -> dict:
+    """The report's record of the limit `lane` ran under; {} for a lane the flag cannot reach."""
+    if lane not in LANE_TIMEOUT_DEFAULTS_S:
+        return {}
+    source = "--lane-timeout" if LANE_TIMEOUT_OVERRIDE_S else "default"
+    return {"lane_timeout": {"lane": lane, "seconds": lane_timeout_s(lane), "source": source}}
+
+
+def _positive_seconds(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        value = 0
+    if value <= 0:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a whole number of seconds above 0")
+    return value
+
+
 class ReviewTempError(RuntimeError):
     """No safe temp folder can be made for the lane, so the lane must not be launched."""
 
@@ -1058,13 +1091,13 @@ def lane_cursor(brief: str, workdir: Path, out: Path, base: str, head: str) -> t
                 [exe, "--print", "--force", "--model", CURSOR_MODEL, "--output-format", "text",
                  brief + _shell_run_facts(base, head, "cursor", temp_folder=_tmp)],
                 cwd=str(workdir), text=True, stdin=subprocess.DEVNULL, env=env,
-                capture_output=True, timeout=CURSOR_TIMEOUT_S,
+                capture_output=True, timeout=lane_timeout_s("cursor"),
             )
     except ReviewTempError as exc:
         return False, f"cursor not launched: {exc}"
     except subprocess.TimeoutExpired:
         _restore_head(workdir, start)
-        return False, f"cursor timed out after {CURSOR_TIMEOUT_S}s"
+        return False, f"cursor timed out after {lane_timeout_s('cursor')}s"
     _restore_head(workdir, start)
     for candidate in (workdir / "reviewer-report.json", out):
         ok, why = validate_report(candidate, base, head, "cursor")
@@ -1176,12 +1209,12 @@ def lane_codex(brief: str, workdir: Path, out: Path, base: str, head: str) -> tu
                         brief + _shell_run_facts(base, head, "codex", temp_folder=tmp,
                                                  deps=deps),
                         cwd=str(copy), env=env,
-                        capture_output=True, timeout=3600,
+                        capture_output=True, timeout=lane_timeout_s("codex"),
                     )
             except subprocess.TimeoutExpired:
                 _evict_new_untracked(copy, before, out)
                 _keep_copy_report(report, out, "reviewer-report.unvalidated.json")
-                return False, "codex timed out after 3600s"
+                return False, f"codex timed out after {lane_timeout_s('codex')}s"
             _evict_new_untracked(copy, before, out)
             # The report is the verdict, NOT proc.returncode — codex exits 0 on quota exhaustion.
             # Judged while the copy still exists; it is removed when this block ends.
@@ -2737,6 +2770,12 @@ def main() -> int:
                          "in a disposable copy of it at --head; the cursor lane runs in it)")
     ap.add_argument("--lane", action="append",
                     help="restrict to these lanes, in order (repeatable)")
+    ap.add_argument("--lane-timeout", type=_positive_seconds, metavar="SECONDS",
+                    help="how long the reviewer process may run, for the lanes "
+                         f"{', '.join(LANE_TIMEOUT_DEFAULTS_S)} (defaults: "
+                         f"{', '.join(f'{k} {v}' for k, v in LANE_TIMEOUT_DEFAULTS_S.items())}); "
+                         "recorded in the report as lane_timeout. An outer `timeout` around this "
+                         "script must be longer: it also covers the checks before the lane")
     ap.add_argument("--b2-evidence", help="explicit Claude B2 exact-SHA test-result manifest")
     ap.add_argument("--implementation-agent", choices=("codex", "claude"),
                     help="required for B2 different-vendor admission")
@@ -2763,6 +2802,8 @@ def main() -> int:
                          "in the report")
     add_test_precheck_args(ap)
     args = ap.parse_args()
+    global LANE_TIMEOUT_OVERRIDE_S
+    LANE_TIMEOUT_OVERRIDE_S = args.lane_timeout
 
     b2 = args.b2_evidence is not None
     if b2 and (args.lane != ["claude"] or args.implementation_agent != "codex"
@@ -2770,6 +2811,10 @@ def main() -> int:
         ap.error("B2 needs --lane claude, --implementation-agent codex, verdict mode and whole diff")
     if args.lane == ["claude"] and not b2:
         ap.error("registered Claude lane requires --b2-evidence and --implementation-agent codex")
+    if args.lane_timeout is not None and not (
+            set(args.lane or [n for n, _ in LANES]) & set(LANE_TIMEOUT_DEFAULTS_S)):
+        ap.error("--lane-timeout applies to the lanes "
+                 f"{', '.join(LANE_TIMEOUT_DEFAULTS_S)} only, and this run uses none of them")
 
     if args.list_lanes:
         # Derived from LANES, never hardcoded. The hardcoded version of this
@@ -2944,7 +2989,7 @@ def main() -> int:
             # The runner, not the model, says what kind of report this is. If the mark
             # cannot be written, the report is moved aside: an unmarked discover report
             # would read as verdict evidence.
-            problem = _stamp_report(out, stamp)
+            problem = _stamp_report(out, {**stamp, **_lane_timeout_stamp(name)})
             if problem:
                 set_aside(out, ".unstamped")
                 print(f"[lane] {name} report could not be marked {stamp}: {problem}")

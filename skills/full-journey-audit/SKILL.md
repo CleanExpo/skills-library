@@ -129,21 +129,22 @@ python3 <skill>/scripts/signoff_gate.py docs/audit/full-journey/<date>/coverage-
 Exit 0 = LIVE AND PROVEN. Exit 1 = not proven (each failure listed). Exit 2 = proven except BLOCKED-EXTERNAL items
 (one PHILL.md line each). The gate refuses: a missing lane A or lane B verdict, either lane on a different SHA or URL from
 production, a SHA with no `sha_source` (it must be read from the deployment), missing or empty evidence files, a device not
-tested, a handoff that is `ui-only`, a fix verified by the agent that wrote it, an open defect, an S1/S2 marked won't-fix, a
+tested, a listed device without its own file in `viewport_evidence` (one file, or a copy of it, cannot cover two devices), a handoff that is `ui-only`, a fix verified by the agent that wrote it, an open defect, an S1/S2 marked won't-fix, a
 fix with no regression test, a missing `defects` or `disagreements` list (write `[]` when there are none), a lane B model
 outside the allow-list (grok, gpt, gemini, composer, deepseek), and a disagreement whose `resolved_by` is not an existing
 repro test file. A `viewports_waiver` counts only when `~/session-handoffs/FOUNDER-GO.md` has a line
 `VIEWPORT-WAIVER <app> <journey id> <device,device> Phill <date>: "<his words>"`; agents never write that line without his word.
-The skill has 85 locked tests in `scripts/test_*.py` (each refusal is a positive control). Nobody edits those tests to
+The skill has 114 locked tests in `scripts/test_*.py` (each refusal is a positive control). Nobody edits those tests to
 make a gate pass.
 
-**Known limit:** the gate does not yet check evidence per device. A row that lists desktop, tablet and mobile passes with any
-non-empty evidence file, so open the evidence for each device by hand before trusting exit 0 (also UNI-4157).
+**Known limit:** the gate proves each device has its own file, not what the file shows. A desktop screenshot taken again and
+saved under a mobile name can still pass, so open the evidence for each device before trusting exit 0 (also UNI-4157).
 
 Helpers: `templates/playwright/` (a config with desktop, tablet and mobile projects, `retries: 0` so a flake is never
 retried to green, plus persistence, handoff-readback and double-submit helpers; copy to `e2e/journeys/`) and
 `scripts/cursor_verify.sh` (runs lane B with `cursor-agent` headless, records the model it actually used, refuses to run
-on a checkout that is not the production SHA).
+on a checkout that is not the production SHA). It passes `--trust` for its own worktree only, and exits 6 unless run from the
+top of a worktree under `~/session-handoffs` or `/Volumes/Mini Mini 2T Storage/worktrees` (Phill, 21/12/2026).
 
 ## Ratchet: when to stop
 Run in rounds. Each round re-runs the full matrix on both lanes.

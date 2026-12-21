@@ -24,7 +24,7 @@ Give lane B only:
 > trust its work. For every row in the matrix, run the journey yourself in a real browser with Playwright on desktop, tablet and
 > mobile, for each listed role. Try to break it: wrong inputs, double-submits, back button, refresh mid-flow, logout and return,
 > slow network. Trace the data to the database and to every output (email in the test inbox, PDF, report, invoice). Record
-> PASS or FAIL per row with a screenshot or trace path and one line of reason. Also list anything you found that is not in the
+> PASS or FAIL per row with a separate screenshot or trace path for each device and one line of reason. Also list anything you found that is not in the
 > matrix: pages, buttons, journeys or integrations it missed. Never charge a real card or contact a real person. Do not fix
 > anything; report only. Write your results to `docs/audit/full-journey/<date>/lane-b.md`.
 

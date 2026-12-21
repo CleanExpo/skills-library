@@ -363,3 +363,5 @@ skip skills/full-journey-audit/scripts/test_inventory.py           # pytest-only
 skip skills/full-journey-audit/scripts/test_signoff_gate.py        # pytest-only, no __main__; run by tests/test_full_journey_audit_suites.py
 skip skills/full-journey-audit/scripts/test_signoff_gate_model.py  # pytest-only, no __main__; run by tests/test_full_journey_audit_suites.py
 skip skills/full-journey-audit/scripts/test_signoff_gate_holes.py  # pytest-only, no __main__; run by tests/test_full_journey_audit_suites.py
+skip skills/full-journey-audit/scripts/test_signoff_gate_devices.py  # pytest-only, no __main__; run by tests/test_full_journey_audit_suites.py
+skip skills/full-journey-audit/scripts/test_cursor_verify_trust.py  # pytest-only, no __main__; run by tests/test_full_journey_audit_suites.py

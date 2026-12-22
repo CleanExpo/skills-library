@@ -524,10 +524,10 @@ KNOWN FACTS (computed by the shepherd's general lane, not by a person; re-check 
 
 def heavy_lock(repo: str) -> Path:
     """The per-repo lock `issue --affected-tests` needs for a full-suite fallback (UNI-3541).
-    BOT_RECEIPT_HEAVY_LOCK_DIR names the directory where a machine shares one with its lead."""
-    root = Path(os.environ.get("BOT_RECEIPT_HEAVY_LOCK_DIR") or (STATE / "heavy")).expanduser()
-    root.mkdir(parents=True, exist_ok=True)
-    return root / f"{repo.split('/')[-1]}.lock"
+    pr_release_gate.heavy_lock_path owns the path (L27): this lane, a lead's `issue` and a queue
+    job must queue on ONE file, so there is no lane-local directory or override here."""
+    import pr_release_gate as gate  # lazy, as below: the gate never imports us
+    return gate.heavy_lock_path(repo.split("/")[-1])
 
 
 # ---------------------------------------------------------------- board card

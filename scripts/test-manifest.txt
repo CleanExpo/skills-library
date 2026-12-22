@@ -82,6 +82,7 @@ run  scripts/test_check_skill_freshness.py
 run  scripts/test_check_enforcement_wiring.py
 run  scripts/test_control_block_report.py
 run  scripts/test_run_estate_checks.py
+run  scripts/test_verify_estate_shards.py
 run  scripts/test_preflight.py
 run  skills/capture-intent/tests/test_stage_intent.py
 run  skills/upgrade-system/tests/test_repeat_rate.py
@@ -89,6 +90,8 @@ run  skills/grill-me/tests/test_check_grill_sources.py
 run  skills/cloudroom-router/tests/test_board.py
 run  skills/cloudroom-router/tests/test_watchdog.py
 run  skills/cloudroom-router/tests/test_docs.py
+run  skills/context-cockpit/tests/test_check_model_pins.py
+run  skills/context-cockpit/tests/test_estate_registry.py
 run  skills/done-harness/install/test_done_mutation_gate.py
 run  skills/tandem/scripts/test_tandem.py
 run  skills/done-harness/install/test_kill_switch.py
@@ -117,6 +120,7 @@ run  skills/estate-sync/scripts/test_strip_autogit_hooks.py
 run  skills/shared-knowledge/tests/test_sot.py
 run  skills/shared-knowledge/tests/test_sot_portable.py
 run  skills/skill-watch/tests/test_capability_passport.py
+run  skills/estate-watch/tests/test_estate_watch.py
 run  skills/estate-sync/scripts/test_symlinks.py
 run  skills/estate-tidy/tests/test_estate_tidy.py
 run  skills/estate-tidy/tests/test_move_worktrees.py
@@ -124,6 +128,7 @@ run  skills/fleet-compute/scripts/test_fleet.py
 run  skills/handover-commands/scripts/test_check_handover_cmd.py
 run  skills/draft-guard/scripts/test_check_draft.py
 run  scripts/test_weekly_failure_review.py
+run  scripts/test_launchd_health.py
 run  skills/forge/tests/test_evidence_gate.py
 run  skills/guardian/tests/test_guardian_watcher.py
 skip skills/guardian/tests/test_install_guardian.py     # macOS only: installs launchd jobs into ~/Library; run by the Done contract on the Mini
@@ -162,10 +167,12 @@ run  skills/pr-release-gate/tests/test_release_copy.py
 run  skills/pr-release-gate/tests/test_state_write.py
 run  skills/pr-release-gate/tests/test_ci_mirror_command_files.py
 run  skills/pr-release-gate/tests/test_clean_env.py
+run  skills/pr-release-gate/tests/test_gate_scratch_cleanup.py
 run  skills/pr-release-gate/tests/test_gate_windows_faults.py
 run  skills/pr-release-gate/tests/test_gate_windows_shell.py
 run  skills/pr-release-gate/tests/test_ci_mirror_e2e_ports.py
 run  skills/pr-release-gate/tests/test_cursor_lane_model.py
+run  skills/pr-release-gate/tests/test_review_lane_timeout.py
 run  tests/test_cursor_lane_removed.py
 run  skills/pr-release-gate/tests/test_ci_mirror_exemptions.py
 run  skills/pr-release-gate/tests/test_ci_mirror_unshallow_error.py
@@ -196,9 +203,11 @@ run  skills/pr-release-gate/tests/test_ci_mirror_queue.py
 run  skills/pr-release-gate/tests/test_ci_mirror_reap.py
 run  skills/pr-release-gate/tests/test_ci_mirror_runtime.py
 run  skills/pr-release-gate/tests/test_ci_mirror_runtime_parity.py
+run  skills/pr-release-gate/tests/test_ci_mirror_seal_path.py
 run  skills/pr-release-gate/tests/test_ci_mirror_services.py
 run  skills/pr-release-gate/tests/test_ci_mirror_reserved_ports.py
 run  skills/pr-release-gate/tests/test_ci_mirror_sudo.py
+run  skills/pr-release-gate/tests/test_ci_mirror_stacked_parent.py
 run  skills/pr-release-gate/tests/test_ci_mirror_stall_watchdog.py
 run  skills/pr-release-gate/tests/test_codex_lane_writable_out.py
 run  skills/pr-release-gate/tests/test_codex_review_default_model.py
@@ -223,6 +232,7 @@ run  skills/pr-release-gate/tests/test_issue_preflight.py
 run  skills/pr-release-gate/tests/test_issue_merged_with_main.py
 run  skills/pr-release-gate/tests/test_issue_mirror_clean_worktree.py
 run  skills/pr-release-gate/tests/test_affected_tests.py
+run  skills/pr-release-gate/tests/test_heavy_lock_owner.py
 run  skills/pr-release-gate/tests/test_pr_word_in_filename.py
 run  skills/pr-release-gate/tests/test_inert_text.py
 run  skills/pr-release-gate/tests/test_hook_matchers.py
@@ -236,6 +246,7 @@ run  skills/pr-release-gate/tests/test_receipt_not_retested.py
 run  skills/pr-release-gate/tests/test_first_push_empty_private_remote.py
 run  skills/pr-release-gate/tests/test_push_refuses_merged_branch.py
 run  skills/pr-release-gate/tests/test_receipt_autopublish.py
+run  skills/pr-release-gate/tests/test_receipt_sweep.py
 run  skills/pr-release-gate/tests/test_verify_reviewer_citations.py
 run  skills/pr-release-gate/tests/test_ci_mirror_timeout_probe.py
 run  skills/pr-release-gate/tests/test_ci_mirror_job_timeout.py
@@ -277,6 +288,7 @@ run  tests/test_cloud_secrets_gate_author_cleanup.py
 run  tests/test_cloud_secrets_gate_shipped.py
 run  tests/test_cloud_secrets_gate_single_line.py
 run  tests/test_cloud_secrets_gate_false_positives.py
+run  tests/test_cloud_secrets_gate_executables.py
 run  skills/permission-bench/tests/test_permission_bench.py
 run  tests/test_harness_skill_slots.py
 run  tests/test_py39_floor.py

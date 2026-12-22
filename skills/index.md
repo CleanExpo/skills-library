@@ -25,6 +25,7 @@ Read on demand when selecting a workflow; keep routing descriptions concise. Int
 | "tests pass" / "it's green" / "verified" / "done" / "fixed" / "shipped" — before marking anything passing | `proof-discipline` |
 | start of ANY task on Phill's machines · "claim before work" / hand off with a result and a lesson | `source-of-truth` |
 | session start · "where are we" / "what's in flight" / "system state" / SYSTEM_STATE.md · WIP limit | `system-state` |
+| "which mains are red" / "red mains" / "key health" / "which keys are dead" / "what needs my decision" / "decision card" · RED-MAINS.md, KEY-HEALTH.md, DECISIONS.md | `estate-watch` |
 | tidy report shows LOST / STALLED · "why was this worktree / process / temp file removed" · the 2-hourly tidy schedule | `estate-tidy` |
 | factual reports, inspection scopes, training, research · "verify this report" / source authentication before publishing | `trd-truth-research-deliver` |
 | "add a check" / "write a test for" / "gate this" / "guard against" — before the control exists | `control-design` |
@@ -72,7 +73,7 @@ Read on demand when selecting a workflow; keep routing descriptions concise. Int
 | "/context-cockpit" / "why is this session heavy" · Mac Mini disk full | `context-cockpit` · `mac-mini-external-storage` |
 | "ingest wiki" / "update brain" · "/wiki-growth" · "adopt the second brain standard" | `wiki-ingest` · `wiki-growth` · `second-brain-adopt` |
 | "QA gate" / "PASS or FAIL" · "/build-tournament" · "/gauntlet-loop" / "loop until it beats X" | `qa-lead` · `build-tournament` · `gauntlet-loop` |
-| "make X better" / improve, upgrade, migrate, swap the model, rewrite the prompt or copy, lift conversions, cut the cost of something that exists · "prove it" / "prove it better" / "beat the current version" | `gauntlet-loop` |
+| "make X better" / improve, upgrade, migrate, swap the model, rewrite the prompt or copy, lift conversions, cut the cost of something that exists · "prove it" / "prove it better" / "beat the current version" · "10x" / "ratchet" / "push it past passing" | `gauntlet-loop` |
 | "morning brief" · "triage my inbox" · "reticle" / "verify the flow" (CARSI) | `daily-intel-brief` · `inbox-triage` · `reticle-verify` |
 | "council" / specialists consult each other · "nexus prompt" · "actions vs services" | `specialist-council` · `nexus` · `code-structure` |
 

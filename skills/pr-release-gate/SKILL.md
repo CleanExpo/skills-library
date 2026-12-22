@@ -78,8 +78,8 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
 
 4. **Independent review, discovery first** ([how](references/discovery-first.md)): lanes sweep
    in parallel, fix all, ONE verdict round. Lint, type-check (`--static-check`) and the
-   tests the change can affect (`--heavy-lock`, the same strings `issue --affected-tests`
-   takes, or a recorded `--skip-tests`) pass first or no lane runs. Fresh context, never the implementing agent or
+   tests the change can affect (on the heavy lock derived from origin, the same file
+   `issue --affected-tests` uses, or a recorded `--skip-tests`) pass first or no lane runs. Fresh context, never the implementing agent or
    its subagents. **Subscription accounts only, never API keys** (founder,
    26/10/2026: "We are using Accounts not API calls"). Pick in this order:
 
@@ -129,8 +129,10 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
      --review-report <absolute-review-report.json> \
      --test '<repo type-check command>' \
      --test '<repo lint command>' \
-     --affected-tests --heavy-lock <repo heavy-lock file>
+     --affected-tests
    ```
+
+   The heavy lock is derived from origin (`heavy/<repo>.lock`); do not type it (L27).
 
    `--affected-tests` adds one recorded command that runs only the tests this change can
    affect. What it cannot trace (root config, `.github/`, deletion, JSON or docs, zero tests
@@ -146,7 +148,10 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
 
    **Queue on a heavy lock through the gate, not in front of it (RA-8585).** Where checks
    share a machine lock (RestoreAssist: `ra-heavy.lock`), add `--heavy-lock <lock-file>` and
-   `--lock-timeout <seconds>` to `issue` instead of wrapping it in `lockf` yourself. The gate
+   `--lock-timeout <seconds>` to `issue` instead of wrapping it in `lockf` yourself. With
+   `--affected-tests`, do NOT type the lock: `issue`, the review's test step and the bot lane
+   all derive it from origin (`pr_release_gate.heavy_lock_for`, `~/.local/state/pr-release-gate/heavy/<repo>.lock`).
+   A typed path that differs is warned about, because runs on two files are not serialised (L27). The gate
    first runs every cheap check (HEAD on a branch, `--expect-branch` when given, a clean
    tree, a branch name no closed or merged PR used, a PASS review for this exact head and
    under 24 h old) and refuses within seconds if one fails, without queueing. Only then does
@@ -169,6 +174,18 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    detached worktree (removed afterwards, no ref changed); an identical tree skips that run.
    `publish` names a conflicting PR ("PR conflicts with main; GitHub cannot run CI") instead
    of "absent or wrong publisher".
+
+   **A branch built on another open pull request: `issue --parent-pr <number>` (UNI-4133).**
+   GitHub counts a stacked PR's files against the parent's branch, so the mirror must too. The
+   flag changes that one number, `github.event.pull_request.changed_files`, in the branch run
+   and in the run merged with main (one PR has one count, so main's newer files are not added).
+   Review range, tests, path filters and every other check stay against main. Refused unless
+   the parent is open, in the same repository, its head is an ancestor of HEAD, and that exact
+   head carries a valid published `nexus/release-receipt`; a parent that publishes none cannot
+   be used. `verify` asks again, so when the parent moves, merges or closes, issue a new
+   receipt (after a merge, without the flag). Open the PR with
+   `pr-create --base <parent's branch>`; any other base, a typed create command and
+   `resign-after-update` are refused.
 
    `issue` copies the reviewer's report into `~/.local/state/pr-release-gate/reviews/`
    before it signs the receipt (RA-7534). The disposable review worktree from step 4 is

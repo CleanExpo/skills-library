@@ -4,11 +4,23 @@ Read this before planning work or handing any of it to another model. `~/.claude
 points here from its Orchestration section (kept short there to stay under the size cap
 checked by `tests/test_context_entrypoint.py`). Ticket: UNI-3945.
 
-Only these models exist on our plans (checked 13/12/2026; recheck before naming a new one):
-Claude `claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`
-(effort low / medium / high / xhigh / max). Codex `gpt-6.3-astra` (confirmed on the PC 15/12/2026,
-codex-cli 0.177.4), `gpt-6-sol`, `gpt-6-luna` and the older ids in `~/.codex/models_cache.json`
-(effort low to ultra; luna to max). All run on subscription logins only.
+Latest IDs are recorded in `estate-latest.json` beside this file (vendor sources and
+retrieval dates per row; rechecked 19/12/2026 against Anthropic's model overview, OpenAI's
+model list and Codex changelog, and Google's Gemini model pages).
+Read that file before naming a model; never name one from memory. A pin older than the
+registry fails `skills/context-cockpit/scripts/check_model_pins.py` when that check is run on a
+repository; no repository's CI runs it yet, so a stale pin is only caught when someone runs it.
+
+On our plans, 19/12/2026: Claude `claude-fable-5-2` (top tier), `claude-opus-5-5`,
+`claude-sonnet-5-5`, `claude-haiku-5-5` (effort low / medium / high / xhigh / max). Codex
+`gpt-6.3-astra` (bundled default since codex-cli 0.177.3, 11/12/2026; latest codex-cli is
+0.179.0, 17/12/2026). OpenAI's model list now names `gpt-6.2-sol` (successor to `gpt-6-sol`),
+`gpt-6.1-terra` and `gpt-6-luna`. Whether `codex` on the ChatGPT login accepts `gpt-6.2-sol`
+is UNVERIFIED: probe it once (`codex exec -m gpt-6.2-sol` on a scratch prompt) before using
+it. Until that probe passes, the routine lane stays on `gpt-6-sol`; when it passes, change the
+routine rule below and the session-handoff table together (a test ties them). All run on subscription logins
+only. TypeSafe Jev's newest model is Jev 1.16 (16/12/2026, 24-month LTS); `jev-latest`
+resolves to it, and the exact pinned ID is UNVERIFIED.
 
 - **Orchestrator: `claude-opus-5-5` (this session).** Planning, architecture, briefs,
   verification and the final report. Never delegated.
@@ -21,7 +33,7 @@ codex-cli 0.177.4), `gpt-6-sol`, `gpt-6-luna` and the older ids in `~/.codex/mod
   Never writes code.
 - **Review: a different model family from the writer.** Codex-written code is reviewed by
   Claude; Claude-written code is reviewed by Codex. The codex review lane runs
-  `gpt-6.3-astra` for every tier (UNI-3954); set `CODEX_REVIEW_MODEL=gpt-6-sol` only when the
+  `gpt-6.3-astra` for every tier (UNI-3954); set `CODEX_REVIEW_MODEL` to the Sol ID that passed the probe only when the
   ChatGPT allowance runs short, and say so on the card. The release-gate rules in CLAUDE.md
   still apply.
 
@@ -42,7 +54,7 @@ new session never loads another folder's memory.
   this (UNI-3971, staged), read `lanes_with_report` in the discovery record yourself before
   every verdict round. If fewer than two families answered, add a second family before the
   round: fix the dead lane, or on the Mini use the parallel Claude reviewer described below.
-- **What counts as a family:** the vendor behind the model. GPT-6.3-Astra, gpt-6-sol and the
+- **What counts as a family:** the vendor behind the model. GPT-6.3-Astra, the Sol models and the
   codex review lane all run on the same codex CLI and ChatGPT account. They are one family
   (OpenAI). Astra plus the codex lane is still a one-family sweep.
 - **Review:** the built code is reviewed by a family other than the writer's, as above.
@@ -69,3 +81,4 @@ in `RUNLOG.md` in the task's working folder (not committed to a public repo).
 Escalation ladder: `gpt-6-sol` medium, then `gpt-6.3-astra` medium, then `gpt-6.3-astra`
 high, then `gpt-6.3-astra` xhigh. A task that fails verification twice on one rung moves
 up one rung before the next try. Each failed attempt still counts under RELIABILITY-RULE.md.
+

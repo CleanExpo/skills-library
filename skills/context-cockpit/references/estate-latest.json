@@ -1,0 +1,426 @@
+{
+  "schema": "estate-latest/1",
+  "checked_at": "2026-12-19",
+  "rule": "A pin older than latest_version in its family fails check_model_pins.py; aliases (-latest, ~vendor/x-latest) are refused where a pin is required.",
+  "entries": [
+    {
+      "tool": "claude-top",
+      "vendor": "anthropic",
+      "kind": "model",
+      "latest_version": "claude-fable-5-2",
+      "released": null,
+      "source_url": "https://platform.claude.com/docs/en/about-claude/models/overview.md",
+      "checked_at": "2026-12-19",
+      "note": "Top tier; demanding reasoning. Retirement not before 2027-11-09.",
+      "family": "claude",
+      "role": "frontier"
+    },
+    {
+      "tool": "claude-opus",
+      "vendor": "anthropic",
+      "kind": "model",
+      "latest_version": "claude-opus-5-5",
+      "released": null,
+      "source_url": "https://platform.claude.com/docs/en/about-claude/models/overview.md",
+      "checked_at": "2026-12-19",
+      "note": "Docs default recommendation. Retirement not before 2027-09-22.",
+      "family": "claude",
+      "role": "orchestrator"
+    },
+    {
+      "tool": "claude-sonnet",
+      "vendor": "anthropic",
+      "kind": "model",
+      "latest_version": "claude-sonnet-5-5",
+      "released": null,
+      "source_url": "https://platform.claude.com/docs/en/about-claude/models/overview.md",
+      "checked_at": "2026-12-19",
+      "note": "Retirement not before 2027-09-28.",
+      "family": "claude",
+      "role": "general"
+    },
+    {
+      "tool": "claude-haiku",
+      "vendor": "anthropic",
+      "kind": "model",
+      "latest_version": "claude-haiku-5-5",
+      "released": null,
+      "source_url": "https://platform.claude.com/docs/en/about-claude/models/overview.md",
+      "checked_at": "2026-12-19",
+      "note": "Retirement not before 2027-10-07.",
+      "family": "claude",
+      "role": "cheap"
+    },
+    {
+      "tool": "claude-retired",
+      "vendor": "anthropic",
+      "kind": "model",
+      "latest_version": null,
+      "released": null,
+      "source_url": "https://platform.claude.com/docs/en/about-claude/models/overview.md",
+      "checked_at": "2026-12-20",
+      "note": "Retired on Claude API: claude-opus-4, claude-opus-4-1, claude-sonnet-4, claude-sonnet-4-5 (and their dated snapshots), all claude-3*. claude-sonnet-4-6 and claude-opus-4-5 to 4-8 are still listed (older than latest, not retired). Plain IDs never retire by prefix; only retired_prefixes do.",
+      "family": "claude",
+      "role": "retired",
+      "retired": [
+        "claude-opus-4",
+        "claude-opus-4-1",
+        "claude-sonnet-4",
+        "claude-sonnet-4-5"
+      ],
+      "retired_prefixes": [
+        "claude-3-",
+        "claude-3."
+      ]
+    },
+    {
+      "tool": "openai-flagship",
+      "vendor": "openai",
+      "kind": "model",
+      "latest_version": "gpt-6.3-astra",
+      "released": "2026-12-11 (Codex default)",
+      "source_url": "https://developers.openai.com/api/docs/models",
+      "checked_at": "2026-12-19",
+      "note": "Codex CLI 0.177.3 made it the bundled default (learn.chatgpt.com/docs/changelog).",
+      "family": "openai",
+      "role": "frontier"
+    },
+    {
+      "tool": "openai-general",
+      "vendor": "openai",
+      "kind": "model",
+      "latest_version": "gpt-6.2-sol",
+      "released": null,
+      "source_url": "https://developers.openai.com/api/docs/models",
+      "checked_at": "2026-12-19",
+      "note": "Succeeds gpt-6-sol. Codex+ChatGPT-login acceptance UNVERIFIED: probe before routing.",
+      "family": "openai",
+      "role": "general"
+    },
+    {
+      "tool": "openai-fast",
+      "vendor": "openai",
+      "kind": "model",
+      "latest_version": "gpt-6.1-terra",
+      "released": null,
+      "source_url": "https://developers.openai.com/api/docs/models",
+      "checked_at": "2026-12-19",
+      "family": "openai",
+      "role": "fast"
+    },
+    {
+      "tool": "openai-cheap",
+      "vendor": "openai",
+      "kind": "model",
+      "latest_version": "gpt-6-luna",
+      "released": null,
+      "source_url": "https://developers.openai.com/api/docs/models",
+      "checked_at": "2026-12-19",
+      "family": "openai",
+      "role": "cheap"
+    },
+    {
+      "tool": "openai-image",
+      "vendor": "openai",
+      "kind": "model",
+      "latest_version": "gpt-image-2.6-sunburst",
+      "released": null,
+      "source_url": "https://developers.openai.com/api/docs/models",
+      "checked_at": "2026-12-19",
+      "note": "Also gpt-image-2.6-flare. Higgsfield id gpt_image_2_6 is its default image model.",
+      "family": "openai",
+      "role": "image"
+    },
+    {
+      "tool": "openai-image-flare",
+      "vendor": "openai",
+      "kind": "model",
+      "latest_version": "gpt-image-2.6-flare",
+      "released": null,
+      "source_url": "https://developers.openai.com/api/docs/models",
+      "checked_at": "2026-12-19",
+      "note": "Sibling of gpt-image-2.6-sunburst (same release), listed so a flare pin is not reported as older.",
+      "family": "openai",
+      "role": "image"
+    },
+    {
+      "tool": "gemini-flagship",
+      "vendor": "google",
+      "kind": "model",
+      "latest_version": "gemini-4-carbon",
+      "released": null,
+      "source_url": "https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/model-versions",
+      "checked_at": "2026-12-20",
+      "note": "Gemini API flagship. gemini-4-argon is deprecated on the Gemini API since 2026-12-15 (requests re-routed to gemini-4-carbon); see gemini-vertex-flagship. Correction relayed 20/12/2026 from the retired-ID fix run's vendor-page read; that run's page URL is not recorded here, and source_url is the Vertex versions page, not a Gemini API deprecation page (UNVERIFIED here).",
+      "family": "google",
+      "role": "frontier"
+    },
+    {
+      "tool": "gemini-vertex-flagship",
+      "vendor": "google",
+      "kind": "model",
+      "latest_version": "gemini-4-argon",
+      "released": "2026-10-13",
+      "source_url": "https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/model-versions",
+      "checked_at": "2026-12-20",
+      "note": "Vertex-only: GA flagship on Vertex; deprecated on the Gemini API since 2026-12-15. The pin check cannot tell surfaces apart, so an argon pin passes on either.",
+      "family": "google",
+      "role": "frontier-vertex",
+      "surface": "vertex"
+    },
+    {
+      "tool": "gemini-flash",
+      "vendor": "google",
+      "kind": "model",
+      "latest_version": "gemini-3.8-flash",
+      "released": "2026-09-02",
+      "source_url": "https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/model-versions",
+      "checked_at": "2026-12-19",
+      "note": "gemini-3.6/3.7-flash retire 2027-01-28; gemini-2.5-* retired on Vertex 2026-10-20 and limited to past users on Gemini API; 1.x/2.0/3-pro-preview shut down.",
+      "family": "google",
+      "role": "general"
+    },
+    {
+      "tool": "gemini-flash-lite",
+      "vendor": "google",
+      "kind": "model",
+      "latest_version": "gemini-3.5-flash-lite",
+      "released": "2026-07-21",
+      "source_url": "https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/model-versions",
+      "checked_at": "2026-12-19",
+      "family": "google",
+      "role": "cheap"
+    },
+    {
+      "tool": "gemini-image",
+      "vendor": "google",
+      "kind": "model",
+      "latest_version": "gemini-nano-banana-3",
+      "released": "2026-12-08",
+      "source_url": "https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/model-versions",
+      "checked_at": "2026-12-19",
+      "note": "Older GA image models still served: gemini-3-pro-image, gemini-3.1-flash-image. A pin of one is reported as older than registry; keep it with a model-pins.json reason if intended.",
+      "family": "google",
+      "role": "image"
+    },
+    {
+      "tool": "jev",
+      "vendor": "typesafe",
+      "kind": "model",
+      "latest_version": "Jev 1.16",
+      "released": "2026-12-16",
+      "source_url": "https://ai.info/tracker/models/jev-1-16",
+      "checked_at": "2026-12-19",
+      "note": "Exact pinned API ID UNVERIFIED (estate uses jev-latest alias and jev-1.13.0). 24-month LTS. match_id jev-1.16 is the comparison key for check_model_pins.py (a jev-1.16.x pin counts as latest); it is not a verified API ID.",
+      "family": "typesafe",
+      "role": "decision",
+      "match_id": "jev-1.16"
+    },
+    {
+      "tool": "grok",
+      "vendor": "xai",
+      "kind": "model",
+      "latest_version": "grok-4.7",
+      "released": "2026-09-21",
+      "source_url": "https://releases.sh/xai/grok-api",
+      "checked_at": "2026-12-19",
+      "note": "Grok 4.8 not released as of 2026-12-10 per trackers; grok-build-0.1 ended 2026-11-19.",
+      "family": "xai",
+      "role": "general"
+    },
+    {
+      "tool": "cursor-cli",
+      "vendor": "xai/cursor",
+      "kind": "tool",
+      "latest_version": "grok (Grok Build 2.0.13)",
+      "released": "2026-12-05",
+      "source_url": "https://grok.com/product/build/changelog",
+      "checked_at": "2026-12-19",
+      "note": "cursor.com CLI changelog now redirects to Grok Build; Cursor CLI described as legacy; cursor-agent shim created if name free. Cursor removed from estate by founder rule."
+    },
+    {
+      "tool": "claude-code",
+      "kind": "tool",
+      "latest_version": "2.1.353",
+      "released": "2026-12-18",
+      "source_url": "https://registry.npmjs.org/@anthropic-ai/claude-code",
+      "installer": "npm",
+      "checked_at": "2026-12-19"
+    },
+    {
+      "tool": "claude-agent-sdk",
+      "kind": "tool",
+      "latest_version": "0.3.353",
+      "released": "2026-12-18",
+      "source_url": "https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk",
+      "installer": "npm",
+      "checked_at": "2026-12-19"
+    },
+    {
+      "tool": "codex",
+      "kind": "tool",
+      "latest_version": "0.179.0",
+      "released": "2026-12-17",
+      "source_url": "https://registry.npmjs.org/@openai/codex",
+      "installer": "npm",
+      "checked_at": "2026-12-19"
+    },
+    {
+      "tool": "openai-agents-sdk-js",
+      "kind": "tool",
+      "latest_version": "0.24.0",
+      "released": "2026-12-18",
+      "source_url": "https://registry.npmjs.org/@openai/agents",
+      "installer": "npm",
+      "checked_at": "2026-12-19"
+    },
+    {
+      "tool": "vercel",
+      "kind": "tool",
+      "latest_version": "69.5.1",
+      "released": "2026-12-18",
+      "source_url": "https://registry.npmjs.org/vercel",
+      "installer": "npm",
+      "checked_at": "2026-12-19"
+    },
+    {
+      "tool": "supabase",
+      "kind": "tool",
+      "latest_version": "3.7.0",
+      "released": "2026-12-17",
+      "source_url": "https://registry.npmjs.org/supabase",
+      "installer": "npm/brew",
+      "checked_at": "2026-12-19"
+    },
+    {
+      "tool": "supabase-mcp",
+      "kind": "tool",
+      "latest_version": "0.22.0",
+      "released": "2026-12-16",
+      "source_url": "https://registry.npmjs.org/@supabase/mcp-server-supabase",
+      "installer": "npm",
+      "checked_at": "2026-12-19"
+    },
+    {
+      "tool": "gh",
+      "kind": "tool",
+      "latest_version": "2.108.0",
+      "released": null,
+      "source_url": "https://github.com/cli/cli/tags",
+      "installer": "brew",
+      "checked_at": "2026-12-19"
+    },
+    {
+      "tool": "doctl",
+      "kind": "tool",
+      "latest_version": "2.19.0",
+      "released": null,
+      "source_url": "https://github.com/digitalocean/doctl/tags",
+      "installer": "brew",
+      "checked_at": "2026-12-19"
+    },
+    {
+      "tool": "railway",
+      "kind": "tool",
+      "latest_version": "5.91.2",
+      "released": "2026-12-19",
+      "source_url": "https://registry.npmjs.org/@railway/cli",
+      "installer": "npm/brew",
+      "checked_at": "2026-12-19"
+    },
+    {
+      "tool": "linear-sdk",
+      "kind": "tool",
+      "latest_version": "104.3.0",
+      "released": "2026-12-17",
+      "source_url": "https://registry.npmjs.org/@linear/sdk",
+      "installer": "npm",
+      "checked_at": "2026-12-19"
+    },
+    {
+      "tool": "higgsfield-cli",
+      "kind": "tool",
+      "latest_version": "1.2.2",
+      "released": "2026-10-16",
+      "source_url": "https://registry.npmjs.org/@higgsfield/cli",
+      "installer": "npm",
+      "checked_at": "2026-12-19"
+    },
+    {
+      "tool": "t3code",
+      "kind": "tool",
+      "latest_version": "0.1.17",
+      "released": null,
+      "source_url": "https://github.com/pingdotgg/t3code/tags",
+      "installer": "manual",
+      "checked_at": "2026-12-19"
+    },
+    {
+      "tool": "node",
+      "kind": "tool",
+      "latest_version": "26.15.1",
+      "released": null,
+      "source_url": "https://github.com/nodejs/node/tags",
+      "installer": "brew",
+      "checked_at": "2026-12-19",
+      "note": "Current line. v24 latest tag v24.24.0. Repos pin Node 22.x/24 in engines: do not jump majors without CI."
+    },
+    {
+      "tool": "next",
+      "kind": "tool",
+      "latest_version": "16.5.3",
+      "released": "2026-12-17",
+      "source_url": "https://registry.npmjs.org/next",
+      "installer": "npm (per repo)",
+      "checked_at": "2026-12-19"
+    },
+    {
+      "tool": "prisma",
+      "kind": "tool",
+      "latest_version": "7.10.1",
+      "released": "2026-10-15",
+      "source_url": "https://registry.npmjs.org/prisma",
+      "installer": "npm (per repo)",
+      "checked_at": "2026-12-19",
+      "note": "npm 'latest' tag currently points at 8.0.0-rc.45; stable is 7.10.1. Do not take the RC."
+    },
+    {
+      "tool": "mcp-sdk",
+      "kind": "tool",
+      "latest_version": "1.32.3",
+      "released": "2026-12-17",
+      "source_url": "https://registry.npmjs.org/@modelcontextprotocol/sdk",
+      "installer": "npm",
+      "checked_at": "2026-12-19"
+    },
+    {
+      "tool": "colima",
+      "kind": "tool",
+      "latest_version": "0.10.3",
+      "released": null,
+      "source_url": "https://github.com/abiosoft/colima/tags",
+      "installer": "brew",
+      "checked_at": "2026-12-19"
+    },
+    {
+      "tool": "docker-cli",
+      "kind": "tool",
+      "latest_version": "29.10.2",
+      "released": null,
+      "source_url": "https://github.com/docker/cli/tags",
+      "installer": "brew",
+      "checked_at": "2026-12-19"
+    },
+    {
+      "tool": "grok-build (ex-Cursor CLI)",
+      "kind": "tool",
+      "latest_version": "2.0.13",
+      "released": "2026-12-05",
+      "source_url": "https://grok.com/product/build/changelog",
+      "installer": "n/a",
+      "checked_at": "2026-12-19",
+      "note": "Cursor removed from estate; do not install."
+    }
+  ],
+  "note": "The third-party gateway's model catalogue is kept out of skills/ until the founder adds this file to the gateway allow-list test. Full list: the 19/12/2026 audit."
+}

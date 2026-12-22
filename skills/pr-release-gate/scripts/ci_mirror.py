@@ -150,7 +150,15 @@ SWEEP_EVERY_S = 3600
 # What this file names its scratch dirs, pid included since 12/10/2026 (group 1). The
 # legacy shapes carry no pid; tempfile's random tail is always 8 of [a-z0-9_].
 # exec- is the per-job Playwright copy on the internal disk (not the scratch volume).
-SCRATCH_NAME = re.compile(r"ci-mirror-(?:home-|job-|runner-temp-|rt-|timeout-|sudo-|artifacts-|venv-|exec-|origin-)?(?:(\d+)-)?[a-z0-9_]{8}")
+# pr-gate-head-/pr-gate-merged- are pr_release_gate.py's clean checkouts (mirror_in_clean_checkout),
+# pid included since 21/12/2026: a time-limit kill left ~9 GB of them in the Mini's temp folder
+# (queue job 62). Only those two labels: pr-gate-minimax- belongs to independent_review.py.
+# A pr-gate- folder is the gate's only when it also holds GATE_OWNER_FILE naming the same pid
+# (review of e162def6: a name alone is not ownership, and a pid-less legacy name is never
+# provably dead, so sweep_stale keeps both).
+GATE_SCRATCH_PREFIX = "pr-gate-"
+GATE_OWNER_FILE = ".pr-gate-owner"
+SCRATCH_NAME = re.compile(r"(?:ci-mirror-(?:home-|job-|runner-temp-|rt-|timeout-|sudo-|artifacts-|venv-|exec-|origin-)?|pr-gate-(?:head|merged)-)(?:(\d+)-)?[a-z0-9_]{8}")
 _scratch: list[str] = []
 # Isolated browser copies must not live under /Volumes: launching a Chromium binary from a
 # removable volume triggers TCC kTCCServiceSystemPolicyRemovableVolumes on every exec, and
@@ -633,8 +641,22 @@ def open_paths() -> set[str] | None:
                               capture_output=True, text=True, errors="replace", timeout=120)
     except (OSError, subprocess.TimeoutExpired):
         return None
+    if proc.returncode != 0:
+        return None  # a partial listing is not "nothing else is open" (review of e162def6)
     paths = {ln[1:] for ln in proc.stdout.splitlines() if ln.startswith("n/")}
     return paths or None
+
+
+def _gate_owned(path: str, pid: str | None) -> bool:
+    """Whether `path` is a pr_release_gate checkout folder: a pid in its name and the owner
+    file the gate wrote naming that same pid. Anything else of that name is kept."""
+    if not pid:
+        return False
+    try:
+        with open(os.path.join(path, GATE_OWNER_FILE), encoding="ascii") as handle:
+            return handle.read().strip() == pid
+    except (OSError, ValueError):
+        return False
 
 
 def sweep_stale(roots: list[str], hours: float) -> list[str]:
@@ -658,6 +680,8 @@ def sweep_stale(roots: list[str], hours: float) -> list[str]:
             except OSError:
                 continue
             if m.group(1) and _pid_alive(int(m.group(1))):
+                continue
+            if entry.name.startswith(GATE_SCRATCH_PREFIX) and not _gate_owned(entry.path, m.group(1)):
                 continue
             stale.append(os.path.realpath(entry.path))  # lsof reports resolved paths
     if not stale:
@@ -2538,7 +2562,8 @@ def with_sudo_refused(env: dict) -> dict:
 # libraries its own load commands name, file by file (_open_libraries). Elsewhere nothing
 # is hidden and the report says so.
 #
-# Named limits. Reads only, and only by a path under the account home: files outside it (an
+# Named limits. Reads, and running what cannot be read (UNI-4100), only by a path under the
+# account home: files outside it (an
 # external volume), writes into it, and whatever a service reads on a step's behalf
 # (keychain, launchd, Docker, any socket) are not covered. Open whole, wherever a link at
 # that name leads: the toolchain folders below, and the folders this run made or is configured
@@ -2560,12 +2585,20 @@ TOOLCHAIN_HOME = (".local/opt", ".local/share/uv/python", ".local/share/node",
                   ".docker/run", "Library/Caches/ms-playwright")
 # Folders under the home that must read as absent once sealed, as the home itself must.
 SEAL_CANARIES = (".claude", "Library/LaunchAgents")
+# Running follows reading under the home (UNI-4100); the probe proves it held.
+SEAL_EXEC_DENY = '(deny process-exec (with errno 2) (subpath (param "HOME")))'
 # The first four bytes of a compiled macOS program: thin either way round, or universal.
 MACH_O = tuple(bytes.fromhex(magic) for magic in
                ("feedface", "cefaedfe", "feedfacf", "cffaedfe", "cafebabe", "cafebabf"))
-SEAL_PROBE = ("import os,sys\n"
+# A harmless program the probe must fail to run, under the home where the gate keeps state.
+SEAL_EXEC_CANARY = (".local", "state", "pr-release-gate", "seal-exec-canary")
+SEAL_PROBE = ("import os,subprocess,sys\n"
               "os.listdir(sys.argv[1])\n"
-              "for path in sys.argv[2:]:\n"
+              "if sys.argv[2]:\n"
+              " try: subprocess.run([sys.argv[2]], timeout=20)\n"
+              " except FileNotFoundError: pass\n"
+              " else: sys.exit('still runnable: ' + sys.argv[2])\n"
+              "for path in sys.argv[3:]:\n"
               " try: os.listdir(path)\n"
               " except FileNotFoundError: continue\n"
               " sys.exit('still readable: ' + path)\n"
@@ -2869,7 +2902,14 @@ def account_seal(root: Path, ctx: "Ctx", environ: dict | None = None,
             _open_path_folder(opened, folder)
 
     params = [("HOME", home)]
-    rules = ['(version 1)(allow default)(deny file-read* (with errno 2) (subpath (param "HOME")))']
+    # What cannot be read cannot be run either (UNI-4100). With reads alone shut, execve still
+    # started a hidden script: a shell's own PATH lookup checks the file first and skips it,
+    # but `find -exec`, `env` and Python's subprocess try execve on each PATH entry, so a
+    # session's rm-guard shim stood in front of /bin/rm and its /bin/sh could not read it.
+    # Refused as "no such file", execve moves on to the next PATH entry, as on a runner.
+    rules = ['(version 1)(allow default)(deny file-read* (with errno 2) (subpath (param "HOME")))'
+             + SEAL_EXEC_DENY]
+    runnable = []
     for tag, operation, kind, paths in (("T", "file-read*", "subpath", opened.trees),
                                         ("F", "file-read*", "literal", opened.files),
                                         ("N", "file-read-metadata", "literal", opened.names)):
@@ -2879,6 +2919,10 @@ def account_seal(root: Path, ctx: "Ctx", environ: dict | None = None,
             named.append(f'({kind} (param "{tag}{index}"))')
         if named:
             rules.append(f"(allow {operation} {' '.join(named)})")
+            if operation == "file-read*":
+                runnable += named
+    if runnable:  # the same paths, so running follows reading with one owner
+        rules.append(f"(allow process-exec {' '.join(runnable)})")
     unsealed = " ".join(f'(literal "{program}")' for program in SEAL_UNSEALED)
     rules.append(f"(allow process-exec {unsealed} (with no-sandbox))")
     prefix = [SANDBOX_EXEC]
@@ -2892,10 +2936,37 @@ def account_seal(root: Path, ctx: "Ctx", environ: dict | None = None,
     # step sees none of them, and it too must prove the profile it is about to apply.
     canaries = [home] + [path for path in (os.path.join(home, name) for name in SEAL_CANARIES)
                          if not any(_within(path, top) for top in essential)]
+    # Reads shut prove nothing about running (UNI-4100): the probe must also fail to run a
+    # program of the home's that nothing opened. Written, never read, so a mirror inside a
+    # sealed step can make it too. One the run opens anyway is not a canary, so none is asked.
+    runner = os.path.join(home, *SEAL_EXEC_CANARY)
     try:
+        if opened.holds(os.path.realpath(runner)) or any(_within(runner, top) for top in essential):
+            runner = ""
+        else:
+            # Not makedirs: its exist_ok check reads the folder, which a seal refuses.
+            for depth in range(1, len(SEAL_EXEC_CANARY)):
+                try:
+                    os.mkdir(os.path.join(home, *SEAL_EXEC_CANARY[:depth]))
+                except FileExistsError:
+                    pass
+            # A new file swapped into place, never the one already there: opening the fixed
+            # name wrote through any link left at it, into that link's target (Cursor review
+            # of 2f0fae35). Write-only, because a seal refuses the read mkstemp asks for. The
+            # swap also means a second mirror never runs a half-written canary.
+            fresh = f"{runner}.{os.getpid()}.{os.urandom(8).hex()}"
+            fd = os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o700)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    os.fchmod(fh.fileno(), 0o700)  # whatever the umask is
+                    fh.write("#!/bin/sh\nexit 0\n")
+                os.replace(fresh, runner)
+            except OSError:
+                os.unlink(fresh)
+                raise
         probe = subprocess.run([*prefix, sys.executable, "-I", "-c", SEAL_PROBE, checkout,
-                                *canaries], cwd=checkout, capture_output=True, text=True,
-                               timeout=60)
+                                runner, *canaries], cwd=checkout, capture_output=True,
+                               text=True, timeout=60)
         why = "" if probe.returncode == 0 and probe.stdout.strip() == "SEALED" else (
             (probe.stderr or probe.stdout).strip() or f"the probe exited {probe.returncode}")
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -2903,7 +2974,7 @@ def account_seal(root: Path, ctx: "Ctx", environ: dict | None = None,
     if why:
         why = why.splitlines()[-1][:300]
         return AccountSeal([], "failed", f"the seal over {home} did not hold: {why}. The steps "
-                           "ran able to read this account's files, so a test that depends on "
+                           "ran able to read or run this account's files, so a test that depends on "
                            "them is not caught here. Run the gate outside any other sandbox",
                            allowed, hidden)
     return AccountSeal(prefix, "sealed", f"steps cannot read {home} except what is listed",
@@ -4965,6 +5036,11 @@ def _parser() -> argparse.ArgumentParser:
     ap.add_argument("--pull-request-only", action="store_true",
                     help="skip push-only workflows (they test the branch alone, not the merge)")
     ap.add_argument("--head-ref", help="branch name for github.head_ref when HEAD is detached")
+    # UNI-4133: pr_release_gate.py issue --parent-pr proves the parent and passes both.
+    ap.add_argument("--stacked-parent", help="full SHA of the open parent pull request's head: "
+                    "only github.event.pull_request.changed_files is counted from it")
+    ap.add_argument("--stacked-head", help="full SHA of this pull request's own head "
+                    "(required with --stacked-parent; HEAD may be its merge with main)")
     return ap
 
 
@@ -5065,16 +5141,43 @@ def _clean_ignored_since(root: Path, before: set[str]) -> None:
         print(f"cleaned   {rel} (gitignored, written by an earlier mirrored job)")
 
 
+def pull_request_files(root: Path, parent: str | None, pr_head: str | None) -> int | None:
+    """The file count GitHub gives a pull request built on another one; None when none is stated.
+
+    GitHub counts a pull request's files against its base BRANCH. For a stacked pull request
+    that is the parent's branch, not main (UNI-4133: RestoreAssist 00b6bfa3 read 101 files, 78
+    of them the parent's). One pull request has one count, so the run on HEAD merged with main
+    uses it too: it is measured to the pull request's own head, never to the merge commit,
+    which would add every file main gained. Callers keep main for everything else."""
+    if parent is None and pr_head is None:
+        return None
+    for name, sha in (("parent", parent), ("head", pr_head)):
+        if not re.fullmatch(r"[0-9a-f]{40}", sha or ""):
+            raise RuntimeError(f"stacked {name} must be a full commit SHA, got {sha!r}")
+    if parent == pr_head:
+        raise RuntimeError("stacked parent is the pull request's own head")
+    for older, newer in ((parent, pr_head), (pr_head, "HEAD")):
+        if subprocess.run(["git", "-C", str(root), "merge-base", "--is-ancestor", older, newer],
+                          capture_output=True).returncode:
+            raise RuntimeError(f"stacked parent not usable: {older} is not an ancestor of {newer}")
+    return len([c for c in git(root, "diff", "--name-only", f"{parent}...{pr_head}").splitlines() if c])
+
+
 def _mirror(args, root: Path, head: str, out: Path) -> int:
     base = git(root, "merge-base", args.base, "HEAD")
     branch = getattr(args, "head_ref", None) or git(root, "rev-parse", "--abbrev-ref", "HEAD")
     base_branch = github_base_branch(root, args.base)
     changed = [c for c in git(root, "diff", "--name-only", f"{base}...HEAD").splitlines() if c]
+    stacked_parent = getattr(args, "stacked_parent", None)
+    stacked_head = getattr(args, "stacked_head", None)
+    pr_files = pull_request_files(root, stacked_parent, stacked_head)
     ctx = Ctx(root, base, head, branch, base_branch)
     ctx.full_suite_gaps = frozenset(getattr(args, "full_suite_gap", None) or ())
     stat = git(root, "diff", "--numstat", f"{base}...HEAD").splitlines()
     ctx.values.update({
-        "github.event.pull_request.changed_files": str(len(changed)),
+        # The only value a stated parent changes. `changed` also drives the path filters and
+        # stays against main, so no workflow is skipped because the parent holds its files.
+        "github.event.pull_request.changed_files": str(len(changed) if pr_files is None else pr_files),
         "github.event.pull_request.additions": str(sum(int(x.split()[0]) for x in stat if x.split()[0].isdigit())),
         "github.event.pull_request.deletions": str(sum(int(x.split()[1]) for x in stat if x.split()[1].isdigit())),
         "github.event.pull_request.draft": "false",
@@ -5151,6 +5254,9 @@ def _mirror(args, root: Path, head: str, out: Path) -> int:
                                 "readable_under_home": ctx.seal.allowed,
                                 "path_tools_hidden": [list(pair) for pair in ctx.seal.hidden]},
               "host": {"platform": sys.platform, "hostname": socket.gethostname()}}
+    if pr_files is not None:
+        report.update(pull_request_files=pr_files, stacked_parent=stacked_parent,
+                      stacked_head=stacked_head)
     STATE.mkdir(parents=True, exist_ok=True)
     # The caller names the path; it does not have to have created the directory. Before
     # this, a --json under a fresh directory raised FileNotFoundError after every step had

@@ -143,9 +143,9 @@ the defaults, and read his newest pick back before building on any of them.
     request ("plan this", "spec it") stops at the spec and offers the build. At APPROVE EXPERIMENT, build
     only the named local experiment. Protected actions are queued for Phill in **one batch** (or a signed
     standing mandate where one exists) — never asked one at a time. The PR leg runs `full-stop` (`file-pr` → `pr-release-gate` → `babysit-pr`, never merges); someone else's PR: `takeover`.
-13. **Post-build review** (`references/post-build-review.md`): `crew-reviewer`, `crew-security` and
-    `eng-performance` read the built diff in parallel; re-run each high finding's proof yourself. A
-    pre-check only: it never replaces the pr-release-gate independent review lane.
+12a. **Ratchet past pass** (founder 20/12/2026). For a Full-lane T2+ build the first verified pass is the floor, not Done: spec §4 names one metric, its measured baseline (and how it was measured) and a ×10 target, and after the first pass the build goes to the `gauntlet-loop` ratchet in `references/harnesses.md`. Micro lane, T0–T1 and protected areas (payments, logins, customer data, migrations, secrets) skip it.
+13. **Post-build review** (`references/post-build-review.md`): `crew-reviewer`, `crew-security` and `eng-performance` read the
+    built diff in parallel; re-run each high finding's proof yourself. A pre-check only: it never replaces the pr-release-gate independent review lane.
 14. **Design gate (client-facing visuals) and browser check.** Any screen, prototype, canvas or mock-up a client or Phill will see is never a micro lane and is never shown until `scripts/design_gate.py <brief>` exits 0: house tokens and shell cited, owned images, a bright ground, desktop and phone renders recorded with `playwright-cli`, blind `design-critic` PASS (`references/design-gate.md`). Other UI work: one real browser check in the Done contract (`reticle-verify` where `.reticle.json` exists, else `playwright-cli`).
 15. **Close** (`references/close.md`): memory (one file per fact, one `MEMORY.md` line), `wiki-ingest` for
     durable learnings, check in by name each skill this run checked out (0b step 5), one journal event.
@@ -166,7 +166,7 @@ be proven right; bench to the tier: `references/moa-board.md` seats, `ceo-board`
 | **Pi Durable agents** | long-running, resumable, crash-safe jobs that outlive a session: estate audits, batch passes, overnight runs | `@unite/durable-spike` (UNI-2780). **Status today: spike under review, flag `PI_DURABLE_SPIKE=1`, no model calls.** Check it has merged before planning on it; until then mark `UNAVAILABLE` in §17 and use the fallback below | API-credit key only — never Max OAuth in a third-party harness |
 | **Off-Claude lanes** | gates, heavy runs, independent review | gates/CI-mirror on the Mac mini (`fleet-compute`, mini-gate pattern); review via `lane_registry.py` — Codex first, fresh-context Claude only as a recorded degradation | — |
 
-Harnesses (`references/harnesses.md`): repeat job → a piloted `.claude/workflows/` script · new capability → `forge` · "beat X" → `gauntlet-loop` · overnight backlog → `shipyard` · substantial or risky build → `tandem` (from step 2: Astra and Claude plan blind, one builds, the other attacks) · stuck `/goal` → `goal-circuit-breaker`.
+Harnesses (`references/harnesses.md`): repeat job → a piloted `.claude/workflows/` script · new capability → `forge` · "beat X", or any T2+ build after its first pass (step 12a) → `gauntlet-loop` · overnight backlog → `shipyard` · substantial or risky build → `tandem` (from step 2: Astra and Claude plan blind, one builds, the other attacks) · stuck `/goal` → `goal-circuit-breaker`.
 Rules: a sub-agent's green is `[UNCONFIRMED]` until re-run on the integrated tree; one opinion polled three ways is one opinion; never a
 reviewer from the builder's own lane; no polling. Honour `~/.claude/HARD_STOP` and `TAO_MAX_COST_USD`; narrow the bench before breaching either, never dropping a mandatory seat.
 

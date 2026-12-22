@@ -320,7 +320,8 @@ def _verify_with_recipe_that(repo, action):
 def test_a_lock_identity_changed_mid_run_cannot_pass(repo):
     edit = ("import json,glob; p=glob.glob('.claude/done/work/*/lock.json')[0]; "
             "d=json.load(open(p)); d['identity_key']='other@/elsewhere'; json.dump(d,open(p,'w'))")
-    out, rc = _verify_with_recipe_that(repo, "%s -c %s" % (sys.executable, shlex.quote(edit)))
+    # Quote the interpreter: the Mini's CI mirror runs it from a path with spaces (UNI-4051).
+    out, rc = _verify_with_recipe_that(repo, "%s -c %s" % (shlex.quote(sys.executable), shlex.quote(edit)))
     assert rc == 1 and out["verification_status"] == "BLOCKED", out
 
 
@@ -330,7 +331,7 @@ def test_a_revise_mid_run_cannot_pass(repo):
     # CI mirror, where the account home is sealed).
     home = os.environ["HOME"]
     cmd = "HOME=%s %s %s revise 'second goal'" % (
-        shlex.quote(home), sys.executable, shlex.quote(donectl.__file__))
+        shlex.quote(home), shlex.quote(sys.executable), shlex.quote(donectl.__file__))
     out, rc = _verify_with_recipe_that(repo, cmd)
     assert out["matrix"][0]["exit_code"] == 0, out["matrix"][0].get("output_tail")
     assert donectl.status().get("work_id") != out["work_id"], "revise opened no new item"

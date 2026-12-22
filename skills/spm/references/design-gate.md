@@ -36,7 +36,7 @@ C. **Render and record.** `playwright-cli` (or the browser pane on a served copy
    390 wide; save both PNGs and record them under `## Renders` as `desktop:` and `phone:`. Look at
    every section. A page that cannot be rendered cannot be shown.
 
-D. **Blind critic.** Dispatch the `design-critic` agent with only the brief, the renders and a
+D. **Blind critic.** Dispatch the `design-critic` agent (`~/.claude/agents/design-critic.md`, read-only) with only the brief, the renders and a
    screenshot of the live product it must sit inside. Record `verdict:` and `score:` under
    `## Critic`. Below 85 or FAIL: fix and return to C. Then run
    `python3 ~/.claude/skills/spm/scripts/design_gate.py design-brief.md`; exit 0 is the only

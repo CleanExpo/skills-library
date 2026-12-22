@@ -66,7 +66,9 @@ JOB_KEYS = {"name", "runs-on", "timeout-minutes", "steps"}
 # (workflow, job) -> sha256 of header() for each reviewed job that `pull_request` starts.
 # Change one only after reading what changed; the failure prints the new text and hash.
 PULL_REQUEST_JOBS = {
-    ("estate-checks.yml", "checks"): "4b7dc3747e2e378fedf86ce22a13d0d2eda7bb54a007f6f0cf9ef407afd9dff6",
+    # 19/12/2026: the only change is workflow permissions gaining `actions: read`, so `checks`
+    # can read its own run's shard jobs and reports (scripts/verify-estate-shards.py).
+    ("estate-checks.yml", "checks"): "0d3091ffb288151d720960bf3208be77fac49a453b165d90e592dd1a3d3104a6",
     ("enforcement-loop.yml", "installer"): "09ced15d678cbad5ee816752a441ecd85074c4cb89df1c46af99c3a87e252d63",
 }
 # (workflow, job) -> the reviewed form of a job that other events start. The hashes are of the

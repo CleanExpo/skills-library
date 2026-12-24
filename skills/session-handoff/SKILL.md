@@ -119,7 +119,7 @@ any repo), then write one row for each remaining task in §7 and §8:
 |---|---|---|---|---|
 | <task> | Codex `gpt-6.3-astra` | high | hard implementation, or review of Claude-written code | now |
 | <task> | Codex `gpt-6-sol` | medium | routine implementation: boilerplate, simple tests, renames | after <step> |
-| <task> | Claude `claude-opus-5-5` (this role) | n/a | orchestrate, brief, verify, commit, report; build only under that file's interim rule | now |
+| <task> | Claude `claude-opus-5-6` (this role) | n/a | orchestrate, brief, verify, commit, report; build only under that file's interim rule | now |
 
 Take every model id and effort from that file, never from memory; the rows above show its
 13/12/2026 values. While its interim rule holds (the Claude verdict lane is held), Claude builds

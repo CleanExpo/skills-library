@@ -17,9 +17,10 @@ What it checks (runtime source only: docs, tests, fixtures, lockfiles and archiv
   * a model ID in a family the registry tracks that is not one of the family's latest IDs
     (a patch release or a dated snapshot of a latest ID counts as latest);
   * an ID the registry marks retired, in any family, whether or not the family has a latest;
-  * any ID in scripts/retired-models.txt (vendor deprecation pages) whose shutdown date has
-    passed, matched exactly wherever it appears, whatever its family (the old completion and
-    reasoning models no family pattern covers);
+  * any ID in scripts/retired-models.txt (vendor deprecation pages), matched exactly wherever it
+    appears, whatever its family (the old completion and speech models no family pattern covers).
+    Before its shutdown date the finding gives the date and the days left; the soonest is printed
+    first and `shutting_down=` counts them;
   * an unpinned alias (`-latest`, `~vendor/x-latest`) in a model-setting line.
 Every family in the registry must have a pattern here and a latest ID there; otherwise the run
 stops (exit 2), so a clean result always covers every family the registry names. The checker
@@ -106,9 +107,9 @@ def _strings(val, what: str) -> list[str]:
 
 
 def load_vendor_retired(path: Path, today: dt.date) -> dict:
-    """IDs from scripts/retired-models.txt whose shutdown date has passed, and the matcher for
-    them, both from scripts/check-skill-freshness.py (one owner; never copied here). Exact IDs
-    match anywhere, whatever the family patterns can see."""
+    """Every ID in scripts/retired-models.txt with its shutdown date, past or announced, and the
+    matcher for them, both from scripts/check-skill-freshness.py (one owner; never copied here).
+    Exact IDs match anywhere, whatever the family patterns can see."""
     owner = REPO_SCRIPTS / "check-skill-freshness.py"
     try:
         spec = importlib.util.spec_from_file_location("check_skill_freshness", owner)
@@ -119,8 +120,15 @@ def load_vendor_retired(path: Path, today: dt.date) -> dict:
         raise Unavailable(f"vendor retired list unreadable ({path}, parser {owner}): {exc}") from exc
     if errors or not ids:
         raise Unavailable(f"vendor retired list malformed or empty: {path}: {errors[:3]}")
-    gone = {i: d for i, d in ids.items() if d <= today}
-    return {"ids": gone, "rx": mod.matcher(gone) if gone else None}
+    return {"ids": ids, "rx": mod.matcher(ids), "today": today}
+
+
+def shutdown_reason(day: dt.date, today: dt.date) -> str:
+    if day <= today:
+        return f"retired; shut down {day:%d/%m/%Y} per scripts/retired-models.txt"
+    left = (day - today).days
+    return (f"shuts down {day:%d/%m/%Y}, {left} day{'s' if left != 1 else ''} left, "
+            f"per scripts/retired-models.txt")
 
 
 def load_registry(path: Path) -> dict:
@@ -217,6 +225,7 @@ def scan(root: Path, reg: dict, allow: set[str], skip: frozenset = frozenset()) 
     if not root.is_dir():
         raise Unavailable(f"--repo is not a directory: {root}")
     findings: list[str] = []
+    dated: list[tuple[dt.date, str]] = []
     allowed: list[str] = []
     for p in iter_files(root):
         if p.resolve() in skip:
@@ -231,11 +240,11 @@ def scan(root: Path, reg: dict, allow: set[str], skip: frozenset = frozenset()) 
             vendor_hits = [m for m in (vendor["rx"].findall(line) if vendor["rx"] else [])
                            if not bare_variable(m, line)]
             for mid in vendor_hits:
-                why = f"retired; shut down {vendor['ids'][mid]:%d/%m/%Y} per scripts/retired-models.txt"
+                why = shutdown_reason(vendor["ids"][mid], vendor["today"])
                 if f"{rel}:{mid}" in allow or mid in allow:
                     allowed.append(f"ALLOWED {rel}:{n} {mid} ({why}; kept by the allow file)")
                 else:
-                    findings.append(f"STALE {rel}:{n} {mid} ({why})")
+                    dated.append((vendor["ids"][mid], f"STALE {rel}:{n} {mid} ({why})"))
             for fam, rx in FAMILIES.items():
                 keep = reg["latest"].get(fam, set())
                 for mid in rx.findall(line):
@@ -258,7 +267,8 @@ def scan(root: Path, reg: dict, allow: set[str], skip: frozenset = frozenset()) 
                         allowed.append(f"ALLOWED {rel}:{n} {a} (alias; kept by the allow file)")
                     else:
                         findings.append(f"ALIAS {rel}:{n} {a} (unpinned alias where a pin is required)")
-    return findings, allowed
+    dated.sort(key=lambda d: d[0])
+    return [text for _, text in dated] + findings, allowed
 
 
 # Built by concatenation so the skill-freshness check does not read this file as naming it.
@@ -272,7 +282,8 @@ def selftest() -> int:
         root = Path(d)
         (root / "a.ts").write_text('const MODEL = "claude-sonnet-4-6";\n', encoding="utf-8")
         (root / "b.py").write_text('MODEL = "jev-latest"\n', encoding="utf-8")
-        (root / "c.ts").write_text('const MODEL = "claude-sonnet-5-5";\n', encoding="utf-8")
+        current = sorted(i for i in reg["latest"]["claude"] if i.startswith("claude-sonnet-"))[-1]
+        (root / "c.ts").write_text(f'const MODEL = "{current}";\n', encoding="utf-8")
         (root / "d.ts").write_text('const MODEL = "' + RETIRED_FIXTURE + '";\n', encoding="utf-8")
         (root / "e.py").write_text('MODEL = "grok-4.6"\n', encoding="utf-8")
         (root / "f.py").write_text('MODEL = "babbage-' + '002"\n', encoding="utf-8")
@@ -295,6 +306,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--vendor-retired", default=str(DEFAULT_VENDOR_RETIRED),
                     help="retired-models.txt (vendor shutdown list)")
     ap.add_argument("--allow", help="model-pins.json: {\"keep\": [{\"id\": ..., \"reason\": ...}]}")
+    ap.add_argument("--today", type=dt.date.fromisoformat, default=dt.date.today(),
+                    help="YYYY-MM-DD: count shutdowns from this day (default: today)")
     ap.add_argument("--selftest", action="store_true")
     a = ap.parse_args(argv)
     try:
@@ -303,7 +316,7 @@ def main(argv: list[str] | None = None) -> int:
         if not a.repo:
             ap.error("--repo is required")
         reg = load_registry(Path(a.registry))
-        reg["vendor"] = load_vendor_retired(Path(a.vendor_retired), dt.date.today())
+        reg["vendor"] = load_vendor_retired(Path(a.vendor_retired), a.today)
         allow = load_allow(Path(a.allow)) if a.allow else set()
         findings, allowed = scan(Path(a.repo), reg, allow,
                                  skip=frozenset({Path(a.registry).resolve(), Path(__file__).resolve()}))
@@ -313,6 +326,7 @@ def main(argv: list[str] | None = None) -> int:
     for line in allowed + findings:
         print(line)
     print(f"CHECK_MODEL_PINS {'FAIL' if findings else 'PASS'} findings={len(findings)} "
+          f"shutting_down={sum(' (shuts down ' in f for f in findings)} "
           f"allowed={len(allowed)} families={','.join(sorted(reg['families']))}")
     return 1 if findings else 0
 

@@ -199,7 +199,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [system-state](system-state/SKILL.md) — Generated ~/.claude/SYSTEM_STATE.md at session start: open and recently merged PRs, board and WIP limit, blocked queue, local work folders; failed sources print UNAVAILABLE, never an empty list.
 - [shared-knowledge](shared-knowledge/SKILL.md) — Use when changing, installing or debugging the fleet's session-start context and LESSON harvest (sot_hook.py, sot_compact.py), or when approving lessons into SHARED-KNOWLEDGE.
 - [genesis-orchestrator](genesis-orchestrator/SKILL.md) — Autonomous project orchestration protocol for Next.js full-stack builds.
-- [captain](captain/SKILL.md) — Takes one outcome from idea to proven live and accepted, using the specialist skills for each stage; includes the read-only jam finder (`jams.py`) and Forge, the merge planner (`forge.py`).
+- [captain](captain/SKILL.md) — Finds finished work that is not moving (`jams.py`) and plans which open pull requests can land together (Forge, `forge.py`); both only read, and the specialist skills do the work.
 - [repo-captain](repo-captain/SKILL.md) — Runs one CleanExpo repository's whole PR flow (CARSI, RestoreAssist, skills-library or Unite-Group) to draft PRs with published receipts, and sends the lead one exceptions digest with a ready-to-merge list.
 
 ## Agent Design & Autonomy

@@ -51,10 +51,12 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 import urllib.error
 from collections import Counter
 from contextlib import contextmanager
+from decimal import Decimal
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PureWindowsPath
@@ -1792,12 +1794,26 @@ four N/A, with a specific reason; more reads as a review that did not finish and
 """
 
 
-def _http_json(url: str, payload: dict, headers: dict, timeout: int = 900) -> dict:
+def _no_repeated_keys(pairs: list) -> dict:
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("a JSON object repeats a key")
+    return obj
+
+
+def _money_json(text: str | bytes) -> object:
+    """The one reader for JSON that holds money: decimals stay exact, and an object that
+    states a key twice is refused, because either figure could be the true one."""
+    return json.loads(text, parse_float=Decimal, object_pairs_hook=_no_repeated_keys)
+
+
+def _http_json(url: str, payload: dict, headers: dict, timeout: int = 900,
+               loads=json.loads) -> dict:
     req = urllib.request.Request(
         url, data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json", **headers})
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read())
+        return loads(r.read())
 
 
 REPORT_MARKERS = ("schema", "base_sha", "head_sha", "checklist", "coverage",
@@ -1871,36 +1887,170 @@ def _cap_check_failure(step: str, exc: BaseException, source: str) -> str:
     return f"spend cap could not be checked ({step}: {what}); refusing to spend"
 
 
-def _openrouter_cap_refusal(key: str, model: str, prompt: str, cap: float,
-                            max_tokens: int, source: str = "an unnamed source") -> str | None:
-    """Refuse unless today's spend plus this request's worst case stays under the cap.
+# Requests started together all read the same meter, and OpenRouter documents no delay for
+# it, so each request holds its worst case here before it is sent. A hold becomes the real
+# cost once that is known, and lasts an hour either way: four times the request timeout,
+# and long enough for the meter to show it. Counting both for a while only stops us early.
+# Named limit: another tool or another machine using the key is seen by the meter alone.
+OPENROUTER_HOLDS = Path.home() / ".local" / "state" / "pr-release-gate" / "openrouter-holds.json"
+OPENROUTER_HOLD_S = 3600
 
-    Fails CLOSED: if spend or pricing cannot be read, the request is refused, because
-    an unreadable meter is not evidence of headroom. Worst case = every prompt char as
-    a token (an overestimate) plus max_tokens of output, at the model's listed prices.
-    Two reviews started at the same moment each see the same spend, so concurrent runs
-    can exceed the cap by at most one worst-case request each.
+
+def _amount(value: object) -> Decimal:
+    """An exact amount of zero or more; the one check every figure passes. Anything else is
+    unreadable, like a missing figure: ValueError or TypeError, and the caller refuses. A
+    negative would cancel real spend, and one too small to store arrives as -0. Text is not
+    a number here. The upper bound is far above any price, cost or clock time."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
+        raise TypeError("not an amount")
+    number = Decimal(repr(value)) if isinstance(value, float) else Decimal(value)
+    if not number.is_finite() or number.is_signed() or number >= 10**12:
+        raise ValueError("not a finite amount of zero or more")
+    return number
+
+
+def _try_exclusive_lock(fd: int) -> None:
+    """Take an exclusive lock without waiting; OSError when it is held. Closing fd frees it."""
+    try:
+        import fcntl
+    except ImportError:  # Windows
+        import msvcrt
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        return
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+@contextmanager
+def _openrouter_holds():
+    """Yield the live holds, {id: {"usd", "until", "settled"}}, under a lock; saved on a
+    clean exit. "settled" is true once the real cost has replaced the worst case.
+    Raises on a held lock or an unreadable file: the caller then refuses to spend."""
+    OPENROUTER_HOLDS.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(OPENROUTER_HOLDS.with_suffix(".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                _try_exclusive_lock(fd)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
+        holds = {}
+        if OPENROUTER_HOLDS.exists():
+            holds = {k: {"usd": _amount(h["usd"]), "until": _amount(h["until"]),
+                         "settled": h.get("settled") is True}
+                     for k, h in _money_json(OPENROUTER_HOLDS.read_text(encoding="utf-8")).items()}
+            holds = {k: h for k, h in holds.items() if h["until"] > time.time()}
+        yield holds
+        state_write.write_atomic(OPENROUTER_HOLDS, json.dumps(holds, default=float).encode())
+    finally:
+        os.close(fd)
+
+
+def _openrouter_usage(reply: object) -> tuple[dict, dict]:
+    """The reply's usage and its output-token details, each {} when missing or misshapen."""
+    usage = reply.get("usage") if isinstance(reply, dict) else None
+    usage = usage if isinstance(usage, dict) else {}
+    details = usage.get("completion_tokens_details")
+    return usage, details if isinstance(details, dict) else {}
+
+
+def _settle_openrouter_hold(hold: str, reply: object) -> None:
+    """Log the host, tokens and cost of a paid reply, and replace the hold's worst case with
+    that cost. An unknown cost, or a ledger that cannot be written, leaves the worst case held
+    until it expires. A reply of the wrong shape never raises: the request is already paid."""
+    usage, details = _openrouter_usage(reply)
+    host = reply.get("provider") if isinstance(reply, dict) else None
+    cost = usage.get("cost")
+    print(f"[usage] host {host}: {usage.get('prompt_tokens')} in, {usage.get('completion_tokens')} "
+          f"out, of which {details.get('reasoning_tokens')} reasoning", flush=True)
+    try:
+        cost = _amount(cost)
+    except (TypeError, ValueError):
+        print("[cost] not reported by OpenRouter; the worst case stays held", flush=True)
+        return
+    print(f"[cost] ${cost:.6f}", flush=True)
+    try:
+        with _openrouter_holds() as holds:
+            if hold in holds and not holds[hold]["settled"]:
+                holds[hold].update(usd=cost, settled=True)
+    except Exception as exc:  # noqa: BLE001 - never lose a paid report over bookkeeping
+        print(f"[cost] hold not updated ({type(exc).__name__}); the worst case stays held",
+              flush=True)
+
+
+def _over_cap(limits: list, held: Decimal, worst: Decimal) -> str | None:
+    """The refusal for the first cap this request could pass, else None. Every figure here
+    has been through _amount, which refuses NaN, infinite and negative ones."""
+    for name, period, spent, cap in limits:
+        if spent + held + worst > cap:
+            return (f"{name} cap: ${spent:.4f} spent {period} + ${held:.4f} held for other "
+                    f"requests + ${worst:.4f} worst case for this request would exceed "
+                    f"${cap:.2f}; refused")
+        print(f"[cap] ${spent:.4f} spent {period}, ${held:.4f} held; this request at most "
+              f"${worst:.4f}; {name} cap ${cap:.2f}", flush=True)
+    return None
+
+
+def _openrouter_limits(policy: dict, model: str) -> tuple[dict, object, object]:
+    """The model's provider object, daily cap and monthly cap (None = no monthly cap).
+
+    Raises when the registry does not state them plainly. A model is without a monthly cap
+    only when no_monthly_cap names it: a missing or empty rule is a mistake, not a choice.
+    """
+    provider = policy["provider"][model]
+    if not isinstance(provider, dict) or not isinstance(provider["max_price"], dict):
+        raise TypeError("the price ceiling is not a mapping")
+    capped, exempt = policy["monthly_cap_usd"], policy["no_monthly_cap"]
+    if not isinstance(capped, dict) or not isinstance(exempt, list):
+        raise TypeError("the monthly rules are the wrong shape")
+    if (model in capped) == (model in exempt):
+        raise ValueError("a model needs exactly one monthly rule")
+    return (provider, _amount(policy["daily_cap_usd"]),
+            _amount(capped[model]) if model in capped else None)
+
+
+def _openrouter_cap_refusal(key: str, max_price: dict, prompt: str, cap: object,
+                            max_tokens: int, source: str, monthly_cap: object,
+                            hold: str) -> str | None:
+    """Refuse unless spend plus this request's worst case stays under every cap: today's,
+    and this UTC month's when the model has one.
+
+    Fails CLOSED: if spend, a cap or the ceiling cannot be read, the request is refused,
+    because an unreadable meter is not evidence of headroom. Worst case = every prompt char
+    as a token (an overestimate) plus max_tokens of output and any request fee, at max_price
+    (USD, per million tokens), the ceiling the request itself carries. Listed prices are not
+    a ceiling: hosts of one model differ many times over. Other requests' holds count as
+    spent, and this one is recorded under `hold` in the same locked step, so requests
+    started together cannot pass a cap between them.
     """
     step = CAP_KEY_STEP
     try:
         auth = {"Authorization": f"Bearer {key}"}
         req = urllib.request.Request("https://openrouter.ai/api/v1/key", headers=auth)
         with urllib.request.urlopen(req, timeout=30) as r:
-            spent = float(json.loads(r.read())["data"]["usage_daily"])
-        step = "GET /api/v1/models"
-        with urllib.request.urlopen("https://openrouter.ai/api/v1/models", timeout=30) as r:
-            models = {m["id"]: m for m in json.loads(r.read())["data"]}
-        step = f"pricing for {model}"
-        price = models[model]["pricing"]
-        worst = len(prompt) * float(price["prompt"]) + max_tokens * float(price["completion"])
+            meter = _money_json(r.read())["data"]
+        limits = [("daily", "today", _amount(meter["usage_daily"]), _amount(cap))]
+        if monthly_cap is not None:
+            limits.append(("monthly", "this month", _amount(meter["usage_monthly"]),
+                           _amount(monthly_cap)))
+        step = "the price ceiling in lane_registry"
+        price = {k: _amount(max_price[k]) for k in ("prompt", "completion", "request")}
+        worst = _amount((len(prompt) * price["prompt"] + max_tokens * price["completion"]) / 10**6
+                        + price["request"])
+        step = "the holds of other requests"
+        with _openrouter_holds() as holds:
+            if hold in holds:
+                raise ValueError("this hold is already in use")
+            refusal = _over_cap(limits, sum(h["usd"] for h in holds.values()), worst)
+            if refusal is None:
+                holds[hold] = {"usd": worst, "until": time.time() + OPENROUTER_HOLD_S,
+                               "settled": False}
+        return refusal
     except Exception as exc:  # noqa: BLE001 - fail closed on any unreadable meter
         return _cap_check_failure(step, exc, source)
-    if spent + worst > cap:
-        return (f"daily cap: ${spent:.4f} spent today + ${worst:.4f} worst case for this "
-                f"request would exceed ${cap:.2f}; refused")
-    print(f"[cap] ${spent:.4f} spent today; this request at most ${worst:.4f}; cap ${cap:.2f}",
-          flush=True)
-    return None
 
 
 # REPOSITORY CODE ONLY (founder scope for this lane, 19-20/11/2026). An allow-list, not a
@@ -1950,25 +2100,31 @@ def lane_openrouter(brief: str, workdir: Path, out: Path, base: str, head: str) 
     if not key:
         return False, (f"OPENROUTER_API_KEY not resolved: {source}" if source else
                        "OPENROUTER_API_KEY not found in env, Keychain or any known file")
-    # FOUNDER-NAMED MODELS ONLY, $5/DAY CAP (founder, 19-20/11/2026). The founder named
+    # FOUNDER-NAMED MODELS ONLY, $5/DAY CAP (founder, 19-20/11 and 25/12/2026). The founder named
     # exactly two review models: Kimi (moonshotai/kimi-k3.1-pro) and DeepSeek
     # (deepseek/deepseek-v4.1-flash-1017). This replaces the earlier free-models-only
     # rule (18/09/2026). The list and the cap live in lane_registry (one owner); any
     # other model, env override included, is refused before a request is made.
     policy = (lane_registry.lane("openrouter") or {}).get("usage_policy", {})
-    allowed = list(policy.get("allowed_models") or [])
-    cap = float(policy.get("daily_cap_usd") or 0)
-    if not allowed or cap <= 0:
-        return False, "openrouter lane has no allowed_models or daily_cap_usd in lane_registry"
+    allowed = policy.get("allowed_models")
+    if not isinstance(allowed, list) or not allowed:
+        return False, "openrouter lane has no allowed_models list in lane_registry; refused"
     model = os.environ.get("PR_GATE_OPENROUTER_MODEL", allowed[0])
     if model not in allowed:
         return False, (f"refused OpenRouter model {model!r}: only the founder-named review "
                        f"models are allowed ({', '.join(allowed)})")
+    try:
+        provider, cap, monthly_cap = _openrouter_limits(policy, model)
+    except Exception as exc:  # noqa: BLE001 - an unclear limit is not permission to spend
+        return False, _cap_check_failure(
+            "the price ceiling in lane_registry, or its caps", exc, source)
     diff_block, diff_note, coverage = _diff_block(workdir, base, head)
     if not diff_block:
         return False, diff_note
     prompt = brief + diff_block + _report_instruction(base, head, f"openrouter/{model}")
-    refusal = _openrouter_cap_refusal(key, model, prompt, cap, OPENROUTER_MAX_TOKENS, source)
+    hold = uuid.uuid4().hex
+    refusal = _openrouter_cap_refusal(key, provider["max_price"], prompt, cap,
+                                      OPENROUTER_MAX_TOKENS, source, monthly_cap, hold)
     if refusal:
         return False, refusal
     try:
@@ -1976,27 +2132,33 @@ def lane_openrouter(brief: str, workdir: Path, out: Path, base: str, head: str) 
             "https://openrouter.ai/api/v1/chat/completions",
             {"model": model, "messages": [{"role": "user", "content": prompt}],
              "temperature": 0.1, "max_tokens": OPENROUTER_MAX_TOKENS,
-             "reasoning": {"max_tokens": OPENROUTER_REASONING_MAX_TOKENS}},
+             "reasoning": {"max_tokens": OPENROUTER_REASONING_MAX_TOKENS},
+             "provider": provider},
             {"Authorization": f"Bearer {key}",
              "HTTP-Referer": "https://github.com/CleanExpo",
-             "X-Title": "pr-release-gate independent review"})
+             "X-Title": "pr-release-gate independent review"}, loads=_money_json)
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403):
             return False, f"key from {source} rejected ({exc.code}) by OpenRouter"
         return False, f"HTTP {exc.code}: {exc.read()[:200].decode(errors='replace')}"
     except Exception as exc:  # noqa: BLE001 - report the blocker, never swallow it
         return False, f"{type(exc).__name__}: {exc}"
+    _settle_openrouter_hold(hold, d)
     try:
         text = d["choices"][0]["message"]["content"]
-    except (KeyError, IndexError):
-        return False, f"unexpected response shape: {json.dumps(d)[:200]}"
-    obj = _extract_json(text or "")
+        if not isinstance(text, (str, type(None))):
+            raise TypeError("content is not text")
+    except (KeyError, IndexError, TypeError):
+        return False, f"unexpected response shape: {json.dumps(d, default=str)[:200]}"
+    try:
+        obj = _extract_json(text or "")
+    except (ValueError, RecursionError):  # digits or nesting past the parser's limits
+        obj = None
     if obj is None:
         # Name the cause: an empty reply with finish_reason "length" means the model
         # spent the whole output allowance reasoning, a sizing fault, not a verdict.
         finish = d["choices"][0].get("finish_reason")
-        usage = d.get("usage") or {}
-        details = usage.get("completion_tokens_details") or {}
+        usage, details = _openrouter_usage(d)
         return False, (f"no JSON object in the response (finish_reason={finish}, "
                        f"completion_tokens={usage.get('completion_tokens')}, "
                        f"reasoning_tokens={details.get('reasoning_tokens')}, "

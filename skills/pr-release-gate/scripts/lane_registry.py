@@ -147,10 +147,25 @@ LANES: list[dict] = [
         "usage_policy": {
             "allowed_models": ["moonshotai/kimi-k3.1-pro", "deepseek/deepseek-v4.1-flash-1017"],
             "daily_cap_usd": 5,
+            # Founder 25/12/2026 ("Yes, US$20 a month in total", for DeepSeek on this key):
+            # DeepSeek stops when the key's spend this UTC month plus a request's worst case
+            # would pass this. A second limit beside the daily cap. Every allowed model is
+            # named in exactly one of these two rules, or the lane refuses it.
+            "monthly_cap_usd": {"deepseek/deepseek-v4.1-flash-1017": 20},
+            "no_monthly_cap": ["moonshotai/kimi-k3.1-pro"],
+            # Sent as the request's `provider` object. Hosts of one model differ many times in
+            # price, so the ceiling (USD: per million tokens, and per request) is what makes
+            # the worst case real. A model with no ceiling here is refused.
+            "provider": {
+                "moonshotai/kimi-k3.1-pro": {
+                    "max_price": {"prompt": 2, "completion": 10, "request": 0}},
+                "deepseek/deepseek-v4.1-flash-1017": {
+                    "max_price": {"prompt": 0.3, "completion": 1.2, "request": 0}}},
         },
         "note": "Corroboration only: no shell, so it cannot discharge mutation-control. "
                 "Any model not in allowed_models is refused by the lane itself; each request "
-                "is refused if today's spend plus its worst case would pass daily_cap_usd. "
+                "is refused if today's spend plus its worst case would pass daily_cap_usd, or the "
+                "month's spend would pass the model's monthly_cap_usd. "
                 "Checked 19/12/2026: newer deepseek/deepseek-v4.1-flash-1214 exists; the swap "
                 "waits for the founder (list fixed 20/11/2026). Recorded in the 19/12/2026 "
                 "audit only: estate-latest.json keeps the gateway catalogue out.",

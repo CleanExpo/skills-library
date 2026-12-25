@@ -80,6 +80,21 @@
       "line": "- A PR is never left waiting on Phill for review rounds, an open review thread, or a receipt. Fix valid review comments (or reply with a reason) and resolve them; keep the job running until nexus/release-receipt reads success. There are two exceptions. The 3-attempt stop above is a report, not a request for another review round. The total cap (repeat-finding rule 7 below) is a real stop: after the third failed round the work waits for Phill's ruling on the pass rule.",
       "ticket": "UNI-4030",
       "reason": "same two exceptions, fewer words: the 3-attempt stop is a report and the total cap waits for Phill's ruling; byte cap"
+    },
+    {
+      "line": "- Give one recommendation and ask once. Never an option list.",
+      "ticket": "UNI-4307",
+      "reason": "Phill, 25/12/2026: stop asking questions whose answer is a clear benefit; decide by multi-model challenge"
+    },
+    {
+      "line": "- When he says \"go\" or \"keep going\", do every remaining step without asking to continue, until the safe backlog is empty or a gate blocks it.",
+      "ticket": "UNI-4307",
+      "reason": "shortened to make room for the rule above; same meaning"
+    },
+    {
+      "line": "Phill explicitly requires agents to keep working within guardrails instead of repeatedly stopping to ask. Apply the existing user authorisation across turns and handoffs. Before asking, check whether the exact scope is already approved and whether an actual unsafe or unavailable action is next.",
+      "ticket": "UNI-4307",
+      "reason": "shortened; the requirement now has its own rule under How to talk to Phill"
     }
   ]
 }

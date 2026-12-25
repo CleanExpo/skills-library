@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SKILL = ROOT / "skills" / "full-journey-audit"
 SUITES = ("test_inventory.py", "test_signoff_gate.py", "test_signoff_gate_model.py", "test_signoff_gate_holes.py",
           "test_signoff_gate_devices.py", "test_cursor_verify_trust.py", "test_signoff_gate_rereview.py")
-MIN_TESTS = 146  # the count at canonical commit 650a037 (114 at 7d35e99, 85 at c816f8b, 32 at dbd70f3); fewer means a suite went missing
+MIN_TESTS = 175  # the count at canonical commit 1f6d4e4 (114 at 7d35e99, 85 at c816f8b, 32 at dbd70f3); fewer means a suite went missing
 
 
 def main() -> int:

@@ -64,6 +64,24 @@ def test_a_lane_may_list_several_files_for_one_device(tmp_path):
     assert code == 0, out
 
 
+@pytest.mark.parametrize("who", LANES)
+@pytest.mark.parametrize("entry", [None, 7, True, "", " ", ["ev/claude.zip"], "m.json", "./m.json", "None", "ev/notes.txt", "ev/png"])
+def test_device_entry_that_is_not_a_picture_video_or_trace_refused(tmp_path, who, entry):
+    (tmp_path / "ev").mkdir()
+    for name in ("None", "7", "True", "ev/notes.txt", "ev/png"):
+        (tmp_path / name).write_text(name)
+    code, out = run(tmp_path, mobile_is(who, entry))
+    assert code == 1 and f"{who} device evidence for mobile" in out, out
+
+
+@pytest.mark.parametrize("name", ["a.png", "a.JPG", "a.jpeg", "a.webp", "a.webm", "a.mp4", "trace.zip"])
+def test_pictures_videos_and_traces_accepted(tmp_path, name):
+    (tmp_path / "ev").mkdir()
+    (tmp_path / "ev" / name).write_text(name)
+    code, out = run(tmp_path, mobile_is("cursor", f"ev/{name}"))
+    assert code == 0, out
+
+
 def wontfix(severity):
     return mutate(lambda m: m["defects"][0].update(severity=severity, status="wontfix-approved"))
 

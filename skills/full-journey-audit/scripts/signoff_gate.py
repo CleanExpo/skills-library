@@ -13,6 +13,8 @@ import sys
 
 VERIFIERS = ("claude", "cursor")
 VIEWPORTS = {"desktop", "tablet", "mobile"}
+# What may stand as device evidence. An allow-list: the matrix itself, notes, reports and non-text entries are refused.
+DEVICE_EVIDENCE_TYPES = (".png", ".jpg", ".jpeg", ".webp", ".webm", ".mp4", ".zip")
 # Only these may be won't-fix. S1/S2 (SKILL.md Phase 5), P0/P1 and any severity not listed here are refused.
 WONTFIX_SEVERITIES = ("s3", "s4", "p2", "p3")
 CLAUDE_NAMES = ("claude", "anthropic", "opus", "sonnet", "haiku", "fable")
@@ -94,7 +96,10 @@ def device_evidence_problems(base, verdicts, devices):
                 problems.append(f"{who} device evidence missing for {device} (viewport_evidence.{device} must list files)")
                 continue
             for p in files:
-                fp = os.path.join(base, str(p))
+                if not isinstance(p, str) or os.path.splitext(p)[1].lower() not in DEVICE_EVIDENCE_TYPES:
+                    problems.append(f"{who} device evidence for {device} is not a picture, video or trace: {p}")
+                    continue
+                fp = os.path.join(base, p)
                 if not os.path.isfile(fp) or os.path.getsize(fp) == 0:
                     problems.append(f"{who} device evidence for {device} missing or empty: {p}")
                     continue

@@ -13,6 +13,8 @@ import sys
 
 VERIFIERS = ("claude", "cursor")
 VIEWPORTS = {"desktop", "tablet", "mobile"}
+# Only these may be won't-fix. S1/S2 (SKILL.md Phase 5), P0/P1 and any severity not listed here are refused.
+WONTFIX_SEVERITIES = ("s3", "s4", "p2", "p3")
 CLAUDE_NAMES = ("claude", "anthropic", "opus", "sonnet", "haiku", "fable")
 # Lane B is an allow-list: a model family nobody has added here is refused, however new its name is.
 LANE_B_MODEL = re.compile(r"^([\w.-]+/)?(grok|gpt|gemini|composer|deepseek)(?![a-z])")
@@ -74,29 +76,38 @@ def repro_test_exists(base, ref):
     return False
 
 
-def device_evidence_problems(base, who, verdict, devices):
-    """Each listed device needs its own non-empty file: one file, or a byte-for-byte copy of it, cannot stand for two."""
-    by_device = verdict.get("viewport_evidence")
-    if not isinstance(by_device, dict):
-        by_device = {}
-    problems, seen = [], {}
-    for device in sorted(devices):
-        files = by_device.get(device)
-        if not files or not isinstance(files, list):
-            problems.append(f"{who} device evidence missing for {device} (viewport_evidence.{device} must list files)")
-            continue
-        for p in files:
-            fp = os.path.join(base, str(p))
-            if not os.path.isfile(fp) or os.path.getsize(fp) == 0:
-                problems.append(f"{who} device evidence for {device} missing or empty: {p}")
+def device_evidence_problems(base, verdicts, devices):
+    """Judged once per journey, across both lanes. Each lane needs its own non-empty file for each listed device:
+    one file, or a byte-for-byte copy of it, cannot stand for two devices, and the lanes cannot share a file."""
+    problems, uses = [], []
+    for who in VERIFIERS:
+        verdict = verdicts.get(who)
+        if not verdict:
+            continue  # check() already reports the missing verdict
+        by_device = verdict.get("viewport_evidence")
+        if not isinstance(by_device, dict):
+            by_device = {}
+        for device in sorted(devices):
+            files = by_device.get(device)
+            if not files or not isinstance(files, list):
+                problems.append(f"{who} device evidence missing for {device} (viewport_evidence.{device} must list files)")
                 continue
-            with open(fp, "rb") as f:
-                digest = hashlib.sha256(f.read()).hexdigest()
-            seen.setdefault(digest, []).append((device, p))
-    for uses in seen.values():
-        if len({device for device, _ in uses}) > 1:
-            problems.append(f"{who} device evidence is one file for several devices: "
-                            + ", ".join(f"{device} {p}" for device, p in uses))
+            for p in files:
+                fp = os.path.join(base, str(p))
+                if not os.path.isfile(fp) or os.path.getsize(fp) == 0:
+                    problems.append(f"{who} device evidence for {device} missing or empty: {p}")
+                    continue
+                with open(fp, "rb") as f:
+                    digest = hashlib.sha256(f.read()).hexdigest()
+                uses.append((who, device, p, digest, os.path.realpath(fp)))
+    for digest in sorted({u[3] for u in uses}):
+        same = [u for u in uses if u[3] == digest]
+        listed = ", ".join(f"{who} {device} {p}" for who, device, p, _, _ in same)
+        lanes = " and ".join(sorted({u[0] for u in same}))
+        if len({u[1] for u in same}) > 1:
+            problems.append(f"{lanes} device evidence is one file for several devices: {listed}")
+        elif any(x[0] != y[0] and x[4] == y[4] for x in same for y in same):
+            problems.append(f"{lanes} device evidence is one file for both lanes: {listed}")
     return problems
 
 
@@ -142,7 +153,7 @@ def check(matrix_path):
                 fp = os.path.join(base, p)
                 if not os.path.isfile(fp) or os.path.getsize(fp) == 0:
                     jf.append(f"{who} evidence missing or empty: {p}")
-            jf += device_evidence_problems(base, who, d, vps)
+        jf += device_evidence_problems(base, v, vps)
         missing = VIEWPORTS - vps
         waiver = j.get("viewports_waiver")
         if missing and not waiver:
@@ -170,7 +181,7 @@ def check(matrix_path):
         st = d.get("status")
         if st not in ("fixed", "wontfix-approved"):
             fails.append(f"[defect {did}] status {st}")
-        if st == "wontfix-approved" and d.get("severity") in ("P0", "P1"):
+        if st == "wontfix-approved" and name_of(d.get("severity")) not in WONTFIX_SEVERITIES:
             fails.append(f"[defect {did}] {d.get('severity')} cannot be wontfix")
         if st == "fixed":
             fixer, checker = name_of(d.get("fixed_by")), name_of(d.get("verified_by"))

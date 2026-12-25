@@ -1,7 +1,7 @@
 """Runs the full-journey-audit skill's own pytest suites in CI (UNI-4148).
 
 WHY A SEPARATE RUNNER. scripts/run-estate-checks.py runs every listed suite as
-`python <file>`. The six suites in skills/full-journey-audit/scripts/ are plain
+`python <file>`. The seven suites in skills/full-journey-audit/scripts/ are plain
 pytest files with no `__main__` block, so run that way they collect nothing and exit 0:
 a check that cannot fail. The skill is a word-for-word copy of the canonical
 engine/skills/full-journey-audit, and its tests are locked (nobody edits them to pass a
@@ -19,8 +19,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SKILL = ROOT / "skills" / "full-journey-audit"
 SUITES = ("test_inventory.py", "test_signoff_gate.py", "test_signoff_gate_model.py", "test_signoff_gate_holes.py",
-          "test_signoff_gate_devices.py", "test_cursor_verify_trust.py")
-MIN_TESTS = 114  # the count at canonical commit 7d35e99 (85 at c816f8b, 32 at dbd70f3); fewer means a suite went missing
+          "test_signoff_gate_devices.py", "test_cursor_verify_trust.py", "test_signoff_gate_rereview.py")
+MIN_TESTS = 134  # the count at canonical commit 4629b52 (114 at 7d35e99, 85 at c816f8b, 32 at dbd70f3); fewer means a suite went missing
 
 
 def main() -> int:

@@ -139,42 +139,6 @@ class ApiKeyLanesDisabledTests(unittest.TestCase):
         self.assertIn("finish_reason=stop", msg)
         self.assertLess(sent["reasoning"]["max_tokens"], sent["max_tokens"])
 
-    def test_cap_check_fails_closed_and_counts_worst_case(self):
-        import independent_review as ir
-        from unittest import mock
-
-        class Resp:
-            def __init__(self, body):
-                self.body = body
-
-            def read(self):
-                return json.dumps(self.body).encode()
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *a):
-                return False
-
-        def fake_urlopen(spent):
-            def _open(req, timeout=30):
-                url = req if isinstance(req, str) else req.full_url
-                if url.endswith("/key"):
-                    return Resp({"data": {"usage_daily": spent}})
-                return Resp({"data": [{"id": "m", "pricing": {"prompt": "0.001", "completion": "0.0001"}}]})
-            return _open
-
-        # 1000 chars * 0.001 + 1000 tokens * 0.0001 = 1.10 worst case.
-        with mock.patch.object(ir.urllib.request, "urlopen", fake_urlopen(3.80)):
-            self.assertIsNone(ir._openrouter_cap_refusal("k", "m", "x" * 1000, 5.0, 1000))
-        with mock.patch.object(ir.urllib.request, "urlopen", fake_urlopen(3.95)):
-            self.assertIn("would exceed $5.00", ir._openrouter_cap_refusal("k", "m", "x" * 1000, 5.0, 1000))
-
-        def broken(*a, **k):
-            raise OSError("meter down")
-        with mock.patch.object(ir.urllib.request, "urlopen", broken):
-            self.assertIn("refusing to spend", ir._openrouter_cap_refusal("k", "m", "x", 5.0, 10))
-
 
 if __name__ == "__main__":
     unittest.main()

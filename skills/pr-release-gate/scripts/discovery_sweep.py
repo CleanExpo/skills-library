@@ -147,7 +147,9 @@ def run_job(job: dict, args, repo: Path, out_dir: Path, scratch: Path) -> dict:
         _remove_worktree(repo, wt)
     if code == 0 and out.is_file():
         return {"job": job["id"], "lane": job["lane"], "status": "report", "report": str(out)}
-    reason = tail.strip().splitlines()[-1] if tail.strip() else "no output"
+    text = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
+    said = re.findall(r"^\[lane\] \S+ unavailable: (.+)$", text, flags=re.MULTILINE)
+    reason = said[-1] if said else tail.strip().splitlines()[-1] if tail.strip() else "no output"
     return {"job": job["id"], "lane": job["lane"], "status": "unavailable",
             "reason": f"exit {code}: {reason}" if code is not None else tail}
 

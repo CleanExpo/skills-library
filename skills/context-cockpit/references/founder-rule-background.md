@@ -47,6 +47,6 @@ Phill said these rules apply globally: every machine, every repo, every agent. T
 
 ## Binding text of the 20/11/2026 rules (moved out of CLAUDE.md for the byte budget; these still bind)
 
-- **Standing exception to the subscription-only rule: OpenRouter (founder, 19-20/11/2026).** Only `moonshotai/kimi-k3.1-pro` and `deepseek/deepseek-v4.1-flash-1017`: code review at $5/day, CARSI course research at $20/day. Corroboration only; never the independent shell-capable review. Every other OpenRouter use stays closed.
+- **Standing exception to the subscription-only rule: OpenRouter (founder, 19-20/11/2026).** Only `moonshotai/kimi-k3.1-pro` and `deepseek/deepseek-v4.1-flash-1017`: code review at $5/day, with DeepSeek also stopped at $20 a calendar month (founder, 25/12/2026), CARSI course research at $20/day. Corroboration only; never the independent shell-capable review. Every other OpenRouter use stays closed.
 - **Solo founder (20/11/2026):** Phill is the only human gate; never ask for a second human approver. Gates, receipt and Never self-certify are unchanged.
 - **Ownership, Supabase and production identity (20/11/2026):** own work from idea to shipped; ask Phill only for founder-only steps, in one list. Supabase authority is given: use reviewed migrations, never create the break-glass file. Prove production from the live app: `restoreassist-prod-2026` is the RestoreAssist sandbox.

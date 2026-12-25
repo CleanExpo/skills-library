@@ -19,7 +19,8 @@ this list, where a reviewer sees the decision. Print the current values with
 Open Router, open-router, open_router, OPENROUTER_API_KEY.
 
 Uses:
-  review          the approved code-review lane (two models, $5/day cap in lane_registry.py)
+  review          the approved code-review lane (two models, $5/day cap and DeepSeek's
+                  $20/month cap in lane_registry.py)
   carsi-research  the approved CARSI course research use ($20/day)
   no-route        names OpenRouter but sends no work there: a rule, a ban, a guard, a
                   credential-store record, a dated history note or a brand-logo entry
@@ -39,24 +40,25 @@ USES = {"review", "carsi-research", "no-route"}
 ALLOWED = {
     # ---- review: the approved two-model lane --------------------------------------------
     "skills/pr-release-gate/SKILL.md": ("review", 1, "faa378f90e474e9c", "lane list names the corroboration lane"),
-    "skills/pr-release-gate/references/openrouter-lane.md": ("review", 11, "5627522063b3aa8b", "the lane's own spec"),
+    "skills/pr-release-gate/references/openrouter-lane.md": ("review", 12, "1a9dff048173bcc0", "the lane's own spec"),
     "skills/pr-release-gate/references/discovery-first.md": ("review", 1, "88faf28c5be71482", "runs the lane once per allowed model"),
     "skills/pr-release-gate/references/reviewer-report-schema.md": ("review", 1, "25d4072c6c525af5", "reasoning-only lane rule"),
     "skills/pr-release-gate/scripts/discovery_sweep.py": ("review", 6, "048214a5cdeb4155", "one job per allowed model"),
-    "skills/pr-release-gate/scripts/independent_review.py": ("review", 42, "0c53324a1abfcdd1", "the lane's runner, cap and scope checks"),
+    "skills/pr-release-gate/scripts/independent_review.py": ("review", 60, "711c81d9ea55e8ba", "the lane's runner, cap and scope checks"),
     "skills/pr-release-gate/scripts/lane_registry.py": ("review", 7, "dbdc4ab95e636a23", "the lane row, models and cap"),
     "skills/pr-release-gate/scripts/pr_release_gate.py": ("review", 1, "4b17c9048b1cc3e6", "reasoning-only lane list"),
-    "skills/pr-release-gate/tests/test_api_key_lanes_disabled.py": ("review", 23, "c8fb899a2cb21b73", "tests the lane is the only exception"),
+    "skills/pr-release-gate/tests/test_api_key_lanes_disabled.py": ("review", 20, "d472bebb84d3a9b2", "tests the lane is the only exception"),
     "skills/pr-release-gate/tests/test_codex_receives_contract.py": ("review", 1, "c421d425091d0920", "lane test"),
-    "skills/pr-release-gate/tests/test_discovery_first.py": ("review", 10, "f8bcbbe37532b98d", "lane test"),
+    "skills/pr-release-gate/tests/test_discovery_first.py": ("review", 11, "793f1bd535bc2341", "lane test"),
     "skills/pr-release-gate/tests/test_independent_review_facts.py": ("review", 1, "dd9d697cd7f486b2", "lane test"),
     "skills/pr-release-gate/tests/test_independent_review_reviewed_at.py": ("review", 6, "b8cf077dc6796bb2", "lane test"),
     "skills/pr-release-gate/tests/test_openrouter_code_scope.py": ("review", 4, "fdbdb1c84f3ffec2", "lane scope test"),
-    "skills/pr-release-gate/tests/test_openrouter_key_source.py": ("review", 21, "66a95d798b3ec3ea", "lane key-source test"),
+    "skills/pr-release-gate/tests/test_openrouter_key_source.py": ("review", 20, "e300a5f9ae87f068", "lane key-source test"),
+    "skills/pr-release-gate/tests/test_openrouter_spend_guards.py": ("review", 14, "f01b1619ef894183", "lane spend-guard test"),
     "skills/pr-release-gate/tests/test_receipt_reader_policy.py": ("review", 1, "d7152c0c7bc6c663", "lane test"),
-    "skills/library/connections.md": ("review", 4, "8420add51a6a43ee", "credential row for the two approved uses; other rows say never to substitute it"),
+    "skills/library/connections.md": ("review", 4, "8dcc27210dc2e910", "credential row for the two approved uses; other rows say never to substitute it"),
     # ---- no-route: rules, bans, guards, records, history -------------------------------
-    "skills/context-cockpit/references/founder-rule-background.md": ("no-route", 3, "056ab32b2c3c307e", "the binding rule text that defines the two uses"),
+    "skills/context-cockpit/references/founder-rule-background.md": ("no-route", 3, "4d4c8b197f100dc2", "the binding rule text that defines the two uses"),
     "skills/context-cockpit/references/release-incidents-202608-09.md": ("no-route", 3, "9f22ce9e199df1e3", "dated incident history"),
     "skills/library/llm-stack-eval-2026-07-01.md": ("no-route", 2, "d161f31811a3fd03", "dated evaluation record of another system's router"),
     "skills/library/SKILL.md": ("no-route", 1, "f36fa8925c8b682d", "names it as an example service in the description"),

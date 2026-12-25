@@ -110,7 +110,7 @@ using field names that every report in the estate already used. Each entry of
   "file": "agents/spm/lib/scope.py",
   "line": 118,
   "quoted_line": "    args.append(f\"{base_sha}..HEAD\" if base_sha else \"HEAD\")",
-  "reproduction": "…what you RAN and what it printed. `demonstration` is accepted too.",
+  "reproduction": "HARM: … | WHO: … | STEPS: … (what-blocks.md), then what you RAN and what it printed. `demonstration` is accepted too.",
   "suggested_fix": "…what closes it. `required_fix` is accepted too."
 }
 ```
@@ -158,7 +158,8 @@ narrower reads, and nothing in the report could say so.
 
 P2 findings do not block (founder stopping rule, 03/08/2026): record them as documented
 warnings outside `blocking_findings`, each with a tracked-ticket reference — they may not
-contradict the verdict. `blocking_findings` is reserved for P0/P1. Any changed HEAD or base
+contradict the verdict. `blocking_findings` is reserved for P0/P1, which
+[`what-blocks.md`](what-blocks.md) alone defines. Any changed HEAD or base
 invalidates the report.
 
 **Schema 1 is still accepted for a FAIL**, so a drain loop already in flight keeps working —

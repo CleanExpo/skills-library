@@ -730,14 +730,22 @@ def evaluate(p, runs, statuses, want_head=None, *, workflow_runs):
     return hard, pending
 
 
+def draft_only(hard, pending, merge_state):
+    """True when being a draft is the ONLY thing wrong: evaluate() found nothing else, and the merge
+    state (which it does not judge once something blocks) is one a sound draft has. The one owner of
+    this rule: verdict() reports it and auto_merge.decide_pr acts on it."""
+    return hard == [DRAFT] and not pending and merge_state in DRAFT_MERGE_STATES
+
+
 def verdict(repo, pr, want_head=None):
     """Return (state, head, blockers): one read of the rule, as one word, for a caller that
     reports on many PRs. The only place that word is worked out, so no caller keeps its own copy.
 
       "ready"       evaluate() found nothing wrong: ready for the founder to press Merge.
       "draft_only"  being a draft is the ONLY thing evaluate() found, and the merge state is
-                    one a draft with nothing else wrong has. Not ready: "Ready for review" is
-                    the founder's click (no agent marks a PR ready), then the rule runs again.
+                    one a draft with nothing else wrong has. Not ready: no agent marks a PR
+                    ready. "Ready for review" is the founder's click, or for a Tier 2 PR the
+                    tier2-auto-merge workflow's; then the rule runs again.
       "not_ready"   anything else; blockers says why.
       "unreadable"  GitHub could not be read, or answered in the wrong shape. head is None
                     and blockers holds the one reason. Never ready and never not ready.
@@ -752,9 +760,9 @@ def verdict(repo, pr, want_head=None):
         return "unreadable", None, [f"{type(e).__name__}: {e}"]
     if not hard and not pending:
         return "ready", head, []
+    if draft_only(hard, pending, merge_state):
+        return "draft_only", head, [DRAFT]
     if hard == [DRAFT] and not pending:
-        if merge_state in DRAFT_MERGE_STATES:
-            return "draft_only", head, [DRAFT]
         return "not_ready", head, [DRAFT, f"mergeStateStatus {merge_state}"]
     return "not_ready", head, hard + pending
 

@@ -66,7 +66,9 @@ def train(repo: str, near: Path | None, tries: int = 3) -> dict:
     def look():
         prs = json.loads(run("gh", "pr", "list", "-R", repo, "--state", "open", "--limit", "500", "--json", "number,headRefOid,title,isDraft,baseRefName").stdout)
         if len(prs) >= 500: raise RuntimeError("500 or more open pull requests: the list may be cut short")
-        return run("git", "ls-remote", url, "refs/heads/main").stdout.split()[0], sorted(prs, key=lambda p: p["number"])
+        main = run("git", "ls-remote", url, "refs/heads/main").stdout.split()
+        if not main: raise RuntimeError(f"{repo} has no main branch to plan against")
+        return main[0], sorted(prs, key=lambda p: p["number"])
     with tempfile.TemporaryDirectory(prefix="forge-train-") as tmp:
         run("git", "init", "-q", "--bare", tmp)
         if near:   # borrow objects already on this machine, so only new commits are downloaded
@@ -95,6 +97,8 @@ def main(argv=None):
     print(f"{r['repo']} at main {r['main'][:10]}, read at {time.strftime('%H:%M:%S')}: {len(r['rows'])} open. " + ", ".join(f"{n} {k}" for k, n in count.most_common()))
     if r["other_base"]: print("Not built on main, so not planned:", " ".join(f"#{n}" for n in r["other_base"]))
     print("Can land together, in this order one at a time (each still needs its own checks and review):", " ".join(f"#{n}" for n in r["train"]) or "none")
+    drafts = [x["number"] for x in r["rows"] if x["number"] in r["train"] and x["draft"]]
+    if drafts: print("Of those, still drafts, so not yet landable:", " ".join(f"#{n}" for n in drafts))
     for x in r["rows"]:
         if x["state"] not in ("clean",):
             extra = f" (after {', '.join('#%d' % n for n in x['after'])})" if x.get("after") else ""
@@ -105,4 +109,4 @@ def main(argv=None):
 
 if __name__ == "__main__":
     try: sys.exit(main())
-    except RuntimeError as e: print(f"UNKNOWN: {e}", file=sys.stderr); sys.exit(2)
+    except (RuntimeError, ValueError, OSError) as e: print(f"UNKNOWN: {e}", file=sys.stderr); sys.exit(2)

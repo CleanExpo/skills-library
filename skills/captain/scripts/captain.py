@@ -17,6 +17,7 @@ Outcomes are read from the evidence file, not from the card.
 
 Limit: evidence files are checked for existence, content hash and a line naming the card, the proof and
 the commit. That stops missing, stale, borrowed and mislabelled evidence. It cannot tell a well-made forgery, so the reviewer opens them.
+Files git ignores (installed packages, build output) are not compared with the commit.
 """
 from __future__ import annotations
 
@@ -36,6 +37,8 @@ FOUNDER_ONLY = NEEDS + ("merge", "accept", "go")                           # wha
 DOCUMENT = re.compile(r"(docs/.+|README|CHANGELOG)\.md")     # .mdx pages run as code and skill files steer agents: both are tested
 WIP_LIMIT = 3          # items being worked on at once
 REPEAT_LIMIT = 3       # the same fault this many times in a week is the system's fault
+PROOFS = ("tests", "tests-without", "simulation", "review", "second-review", "live")
+OWN_LOG = re.compile(rf"[A-Za-z0-9._-]+-(?:{'|'.join(PROOFS)})-[0-9a-f]{{8}}\.log")
 RUN_LIMIT = 3600       # seconds one run of a check may take
 JOURNEY_RUNS = 3       # a customer journey must pass this many times in a row, not once
 
@@ -75,8 +78,15 @@ def _changed_line(files) -> str:
     return "captain-changed " + json.dumps(sorted(files))
 
 
+def _file_id(i: dict) -> str:
+    """The card id as part of a file name. Two ids never share one."""
+    raw = str(i.get("id"))
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", raw)
+    return safe if safe == raw else f"{safe}-{_print('id', raw)[:8]}"
+
+
 def _latest(i: dict) -> str:
-    return re.sub(r"[^A-Za-z0-9._-]", "_", str(i.get("id"))) + "-latest.json"
+    return _file_id(i) + "-latest.json"
 
 
 def check_id(text: str) -> str:
@@ -90,6 +100,8 @@ def evidence(part: dict, commit, i: dict, name: str, checks: list = (), runs: in
     e = _part(part, "evidence")
     if not _text(e.get("path")) or not _text(e.get("sha256")):
         return ["no evidence file"]
+    if Path(e["path"]).name != e["path"]:
+        return ["evidence file is not beside the card"]
     try:
         body = READ(e["path"])
     except (OSError, KeyError, ValueError):
@@ -215,15 +227,30 @@ def _same_files(i, part):
     return [] if told == [_changed_line(_lines(i.get("changed")))] else ["the files on the card are not the files the commit changes"]
 
 
+def _only_documents(i) -> bool:
+    """Read from the file list, which _tested holds to what git says, not from anyone's say-so."""
+    return bool(_lines(i.get("changed"))) and all(DOCUMENT.fullmatch(f) for f in i["changed"])
+
+
+def _command(part) -> list:
+    return [x for x in READ(part["evidence"]["path"]).decode("utf-8", "replace").splitlines() if x.startswith("captain-command")]
+
+
 def _tested(i):
-    p = _part(i, "tests")
-    return _on_head(i, p, "tests") + _same_files(i, p) + ([] if p.get("seen_failing") is True else ["tests never seen failing without the change"])
+    p, red = _part(i, "tests"), _part(i, "tests_without")
+    out = _on_head(i, p, "tests") + _same_files(i, p)
+    if _only_documents(i):
+        return out          # no test can fail for want of a document
+    never = _on_head(i, red, "tests-without")
+    if not out and not never and _command(p) != _command(red):
+        never = ["the failing run used another command"]
+    return out + [f"tests never seen failing without the change: {m}" for m in never]
 
 
 def _simulated(i):
     p = _part(i, "simulation")
-    if _lines(i.get("changed")) and all(DOCUMENT.fullmatch(f) for f in i["changed"]):
-        return []           # only documents changed: read from the file list, not from anyone's say-so
+    if _only_documents(i):
+        return []
     out = _on_head(i, p, "simulation", _lines(i.get("acceptance")), JOURNEY_RUNS)
     if p.get("target") != "product":
         out.append("simulation did not run the real product code")
@@ -233,8 +260,9 @@ def _simulated(i):
 def _reviewed(i):
     p, maker = _part(i, "review"), i.get("builder_family")
     out = _on_head(i, p, "review")
-    seen = [p.get("family")] + ([_part(i, "second_review").get("family")] if i.get("high_risk") is not False else [])
-    if i.get("high_risk") is not False:
+    two = i.get("high_risk") is not False or not _only_documents(i)         # the card cannot call code low risk
+    seen = [p.get("family")] + ([_part(i, "second_review").get("family")] if two else [])
+    if two:
         out += _on_head(i, _part(i, "second_review"), "second-review")
     if not _text(maker) or not _text(p.get("family")) or p["family"].strip().lower() == maker.strip().lower():
         out.append("review not shown to come from a different model family")
@@ -301,6 +329,13 @@ def next_moves(estate: dict) -> dict:
     ids = [i.get("id") for i in estate["items"]]
     if not all(_text(x) for x in ids) or len(set(ids)) != len(ids):
         raise ValueError("every item needs its own id")
+    if not all(_text(f.get("id")) for f in estate["live_faults"]) or not all(_text(r.get("kind")) for r in estate["repeats"]):
+        raise ValueError("every live fault needs an id and every repeat needs a kind")
+    if any(x.get("needs") not in (None, "merge", "accept") + NEEDS for x in estate["items"] + estate["live_faults"]):
+        raise ValueError(f"needs must be one of: {', '.join(NEEDS)}")
+    limit = estate.get("wip_limit", WIP_LIMIT)
+    if type(limit) is not int or limit < 0:
+        raise ValueError("wip_limit must be a whole number, 0 or more")
     me, do, ask, parked, waiting, elsewhere = estate.get("me"), [], [], [], [], []
     faults, cards = estate["live_faults"], {i["id"]: i for i in estate["items"]}
     joined: dict = {}
@@ -365,7 +400,6 @@ def next_moves(estate: dict) -> dict:
                 do.append((3, -STAGES.index(name), move))
             else:
                 waiting.append((4, -STAGES.index(name), move))
-    limit = estate.get("wip_limit", WIP_LIMIT)
     waiting.sort(key=lambda m: m[:2])
     room = max(0, limit - active)
     do = sorted(do + waiting[:room], key=lambda m: m[:2])
@@ -447,19 +481,60 @@ def _fine(lines: list[str]) -> bool:
     return all(x.endswith((" pass", "errors 0")) or x.startswith("captain-site") for x in lines)
 
 
-def prove(item: dict, name: str, commit: str, times: int, command: list[str]) -> dict:
-    """Run a check TIMES in a row. It passes only if every run exits 0 and every run shows the same checks, all passing."""
-    if name not in ("tests", "simulation", "review", "second-review", "live") or not _sha(commit) or not 1 <= times <= 10 or not command:
-        raise ValueError("need a proof name, the full commit, 1 to 10 times, and a command after --")
-    changed = []
-    if name != "live":
-        here = [subprocess.run(["git", *a], capture_output=True, text=True, timeout=60) for a in (["rev-parse", "HEAD"], ["status", "--porcelain", "--untracked-files=no"])]
-        if any(h.returncode for h in here) or here[0].stdout.strip() != commit or here[1].stdout.strip():
+def _git(*args) -> list[str]:
+    run = subprocess.run(["git", *args], capture_output=True, text=True, timeout=60)
+    if run.returncode:
+        raise ValueError(f"cannot read the checkout: git {args[0]} failed")
+    return [x for x in run.stdout.split("\0") if x]
+
+
+def _strays(item: dict) -> list[str]:
+    """Files here that are in no commit, so a check could pass because of them. The card and its evidence do not count."""
+    root, out = Path(_git("rev-parse", "--show-toplevel")[0].rstrip("\n")), []
+    for name in _git("ls-files", "--others", "--exclude-standard", "-z", "--full-name", ":/"):
+        f = root / name
+        ours = f.parent.resolve() == BASE.resolve() and (f.name == _latest(item) or OWN_LOG.fullmatch(f.name) is not None)
+        if not ours and f.suffix == ".json" and f.parent.resolve() == BASE.resolve():
+            try:
+                ours = json.loads(f.read_bytes()) == item
+            except (OSError, ValueError):
+                pass
+        if not ours:
+            out.append(name)
+    return out
+
+
+def _edited(commit: str) -> list[str]:
+    """Tracked files that differ from the commit, staged or not."""
+    return _git("diff", "--name-only", "--no-renames", "-z", commit)
+
+
+def _checkout(item: dict, name: str, commit: str) -> list[str]:
+    """Refuse code that is not the commit. For tests-without: the commit with some of its own files put back as they were."""
+    if _git("rev-parse", "HEAD")[0].strip() != commit:
+        raise ValueError("the checked-out code is not exactly that commit")
+    strays = _strays(item)
+    if strays:
+        raise ValueError(f"files here are in no commit, so the proof would not be about that commit: {', '.join(strays[:5])}")
+    changed = _git("diff", "--name-only", "--no-renames", "-z", f"origin/main...{commit}")
+    told, undone = [_changed_line(changed)], _edited(commit)
+    if name != "tests-without":
+        if undone:
             raise ValueError("the checked-out code is not exactly that commit")
-        diff = subprocess.run(["git", "diff", "--name-only", "--no-renames", "-z", f"origin/main...{commit}"], capture_output=True, text=True, timeout=60)
-        if diff.returncode:
-            raise ValueError("cannot read which files the commit changes from origin/main")
-        changed = [_changed_line(f for f in diff.stdout.split("\0") if f)]
+        return told
+    before = _git("merge-base", "origin/main", commit)[0].strip()
+    if not undone or set(undone) - set(changed) or set(undone) & set(_edited(before)):
+        raise ValueError("put back one or more of the files the commit changes, exactly as they were before it, and edit nothing else")
+    return told + ["captain-undone " + json.dumps(sorted(undone))]
+
+
+def prove(item: dict, name: str, commit: str, times: int, command: list[str]) -> dict:
+    """Run a check TIMES in a row. It passes only if every run exits 0 and every run shows the same checks, all passing.
+    tests-without is the other way round: the change is taken out, and the tests must fail."""
+    if name not in PROOFS or not _sha(commit) or type(times) is not int or not 1 <= times <= 10 or not command:
+        raise ValueError("need a proof name, the full commit, 1 to 10 times, and a command after --")
+    changed = [] if name == "live" else _checkout(item, name, commit)
+    undone = [] if name == "live" else _edited(commit)
     out, codes, shown, before = "", [], [], []
     for _ in range(times):
         try:
@@ -473,15 +548,22 @@ def prove(item: dict, name: str, commit: str, times: int, command: list[str]) ->
         if run.returncode or shown[-1] != shown[0] or not _fine(shown[-1]):
             break
     good = codes == [0] * times and all(x == shown[0] and _fine(x) for x in shown)
-    kept = [x for x in out.splitlines() if not x.startswith(("captain-evidence", "captain-verdict", "captain-plan", "captain-runs", "captain-command", "captain-exit", "captain-changed"))]
+    if name == "tests-without":
+        good = len(codes) == 1 and 0 < codes[0] < 124       # a crash, a time-out or a missing command is not a failing test
+    if name != "live" and (_git("rev-parse", "HEAD")[0].strip() != commit or _edited(commit) != undone):
+        good, changed = False, [*changed, "captain-checkout the run changed the code it was checking"]
+    kept = [x for x in out.splitlines() if not x.startswith(("captain-evidence", "captain-verdict", "captain-plan", "captain-runs", "captain-command", "captain-exit", "captain-changed", "captain-undone", "captain-checkout"))]
     log = "\n".join([f"captain-evidence {item['id']} {name} {commit}", f"captain-plan {go_stamp(item)}", f"captain-command {json.dumps(command)}", f"captain-exit-codes {codes}", f"captain-runs {len(codes)}", *changed, *before, *kept,
                      f"captain-verdict {'pass' if good else 'fail'}", ""]).encode()
-    path = f"{re.sub(r'[^A-Za-z0-9._-]', '_', item['id'])}-{name}-{hashlib.sha256(log).hexdigest()[:8]}.log"
+    path = f"{_file_id(item)}-{name}-{hashlib.sha256(log).hexdigest()[:8]}.log"
     (BASE / path).write_bytes(log)
     index = BASE / _latest(item)
     known = json.loads(index.read_text()) if index.exists() else {}
     index.write_text(json.dumps({**known, f"{name} {commit}": hashlib.sha256(log).hexdigest()}, indent=1))
-    return {"passed": good, "evidence": {"path": path, "sha256": hashlib.sha256(log).hexdigest()}}
+    kept_as = {"path": path, "sha256": hashlib.sha256(log).hexdigest()}
+    checks, runs = {"simulation": (_lines(item.get("acceptance")), JOURNEY_RUNS), "live": (_lines(item.get("live_check")), 1)}.get(name, ((), 1))
+    # the same reading the stage will make, so this never says passed where the stage says no
+    return {"passed": good and not evidence({"evidence": kept_as}, commit, item, name, checks, runs), "evidence": kept_as}
 
 
 def board(repos: list[str], days: int = 14) -> dict:
@@ -513,10 +595,12 @@ H, M, L = "a" * 40, "b" * 40, "c" * 40
 FILES: dict[str, bytes] = {}
 
 
-def _ev(i: dict, name: str, commit: str, extra: str = "", verdict: str = "pass", checks: tuple | None = None, errors: int = 0, runs: int = 3, site: str = "", changed: list | None = None) -> dict:
+def _ev(i: dict, name: str, commit: str, extra: str = "", verdict: str = "pass", checks: tuple | None = None, errors: int = 0, runs: int = 3, site: str = "", changed: list | None = None, command: str = "test") -> dict:
     plan = _lines(i.get({"simulation": "acceptance", "live": "live_check"}.get(name, "")))
     checks = ("pass",) * len(plan) if checks is None else checks
     told = f"captain-runs {runs}\n" + "".join(f"captain-check {check_id(p)} {c}\n" for p, c in zip(plan, checks))
+    if name.startswith("tests"):
+        told += f'captain-command ["{command}"]\n'
     if name == "tests":
         told += _changed_line(_lines(i.get("changed")) if changed is None else changed) + "\n"
     if name.endswith("review"):
@@ -536,7 +620,7 @@ def full_item(item_id: str = "X-1") -> dict:
 
     def on(name):
         return {"sha": H, "passed": True, "evidence": _ev(i, name, H)}
-    i |= {"tests": {**on("tests"), "seen_failing": True}, "simulation": {**on("simulation"), "target": "product"},
+    i |= {"tests": on("tests"), "tests_without": on("tests-without"), "simulation": {**on("simulation"), "target": "product"},
           "review": {**on("review"), "family": "openai"}, "second_review": {**on("second-review"), "family": "google"},
           "merge": {"sha": M, "head": H, "changed": ["app/page.tsx"]}, "live": {"sha": L, "contains": M, "evidence": _ev(i, "live", L)}}
     i["go"] = {"by": "founder", "answer": "yes", "words": "build it", "source": "chat", "for": go_stamp(i)}
@@ -577,8 +661,8 @@ def _set(part, key, *values):
 def _relog(name, commit, **how):
     """The card still claims a pass; the log it points at says otherwise."""
     def fault(i, r):
-        if isinstance(i.get(name), dict):
-            i[name]["evidence"] = _ev(i, name, commit, **how)
+        if isinstance(i.get(name.replace("-", "_")), dict):
+            i[name.replace("-", "_")]["evidence"] = _ev(i, name, commit, **how)
     return fault
 
 
@@ -619,14 +703,16 @@ def _drop(key):
     return lambda i, r: i.pop(key, None)
 
 
-FAULTS = [_drop(k) for k in ("idea", "who", "acceptance", "live_check", "touches", "go", "head", "changed", "builder_family", "tests",
+FAULTS = [_drop(k) for k in ("idea", "who", "acceptance", "live_check", "touches", "go", "head", "changed", "builder_family", "tests", "tests_without",
                              "simulation", "review", "second_review", "merge", "live", "accepted")] + [
     lambda i, r: i.update(head="d" * 40), lambda i, r: i.update(acceptance=["easier"]), lambda i, r: _files(i, "billing/pay.ts"),
     lambda i, r: (_files(i, "app/page.mdx"), i.pop("simulation", None)),
-    *[lambda i, r: i.update(needs=r.choice(NEEDS + ("something new",)))] * 6,      # weighted: it also drives the live-fault rules
+    *[lambda i, r: i.update(needs=r.choice(NEEDS))] * 6,      # weighted: it also drives the live-fault rules
     lambda i, r: (i.update(kind="words"), i.pop("simulation", None)),
     _set("go", "answer", "no", "later", True), _set("go", "by", "claude"), _set("accepted", "answer", "no", None), _set("accepted", "by", "agent"),
-    _set("tests", "passed", "true", 1, None), _set("tests", "seen_failing", False, "yes"), _set("tests", "evidence", None, {"path": "gone", "sha256": "0"}),
+    _set("tests", "passed", "true", 1, None), _set("tests_without", "passed", False, "yes"), _relog("tests-without", H, verdict="fail"), _relog("tests-without", H, command="false"),
+    lambda i, r: (i.pop("tests_without", None), isinstance(i.get("tests"), dict) and i["tests"].update(seen_failing=True)),
+    lambda i, r: (i.update(high_risk=False), i.pop("second_review", None)), _set("tests", "evidence", None, {"path": "gone", "sha256": "0"}),
     _rerun("simulation", H), _rerun("live", L), _relog("tests", H, changed=["app/other.tsx"]), _borrowed("tests", H), _set("tests", "evidence", ADVICE["review"]),
     _relog("review", H, extra='"advice_only": true '), _older("simulation", H), _older("live", L), _relog("live", L, errors=2), _relog("live", L, site="https://preview.example.com"), _set("merge", "changed", ["app/other.tsx"], None),
     _set("accepted", "words", "Rejected", "do not ship it", "I can't accept this", "maybe later", "Is this done?", "Do you approve this", "Yes, if checkout works"), lambda i, r: i.update(who="someone else"), lambda i, r: i.update(second_review=i.get("review")),
@@ -715,6 +801,8 @@ def selftest(estates: int = 20000) -> int:
         "take results from an older plan": ("simulated", lax("simulated", "older plan")),
         "take one reviewer twice": ("reviewed", lambda i: [m for m in _reviewed(i) if "second" not in m]),
         "take a test never seen failing": ("tested", lax("tested", "never seen failing")),
+        "take another command's failure as the test failing": ("tested", lax("tested", "another command")),
+        "let the card call code low risk": ("reviewed", lambda i: [m for m in _reviewed(i) if i.get("high_risk") is not False or "second" not in m]),
         "take a toy simulation": ("simulated", lax("simulated", "real product")),
         "skip simulation because someone said it is only words": ("simulated", (lambda real: lambda i: [] if i.get("kind") == "words" else real(i))(CHECKS["simulated"])),
         "take one lucky pass": ("simulated", lax("simulated", "in a row")),

@@ -52,13 +52,32 @@ class Voyage:
     def prove(self, name, says="", code=0, times=1, commit=None):
         return C.prove(self.item, name, commit or self.head, times, [sys.executable, "-c", f"import sys; print({says!r}); sys.exit({code})"])
 
+    def undo(self):
+        """The change taken out: every file it touched is as it was before."""
+        for f in self.git("diff", "--name-only", "--no-renames", "origin/main", self.head).splitlines():
+            if self.git("ls-tree", "--name-only", "origin/main", f):
+                self.git("checkout", "origin/main", "--", f)
+            else:
+                self.git("rm", "-qf", f)
+
+    def redo(self):
+        self.git("reset", "-q", "--hard", self.head)
+
+    def tests(self, red=None):
+        """One command, run with the change and without it."""
+        command = [sys.executable, "-c", "import pathlib, sys; sys.exit(0 if pathlib.Path(%r).exists() else 1)" % self.item["changed"][0]]
+        self.item["tests"] = {"sha": self.head, **C.prove(self.item, "tests", self.head, 1, command)}
+        self.undo()
+        self.item["tests_without"] = {"sha": self.head, **C.prove(self.item, "tests-without", self.head, 1, red or command)}
+        self.redo()
+
     def live_words(self, site=SITE, errors=0):
         return self.checks("live_check") + f"captain-new-errors {errors}\ncaptain-site {site} {LIVE}"
 
     def sail(self):
         """Every stage, done properly."""
         i, on = self.item, {"sha": self.head}
-        i["tests"] = {**on, **self.prove("tests", "3 passed"), "seen_failing": True}
+        self.tests()
         i["simulation"] = {**on, **self.prove("simulation", self.checks("acceptance"), times=3), "target": "product"}
         i["review"] = {**on, **self.prove("review", "VERDICT: PASS"), "family": "openai"}
         i["second_review"] = {**on, **self.prove("second-review", "VERDICT: PASS"), "family": "google"}
@@ -85,7 +104,7 @@ def test_a_voyage_with_every_proof_is_done(voyage):
 
 @pytest.mark.parametrize("gone, stage", [
     ("idea", "captured"), ("acceptance", "planned"), ("live_check", "planned"), ("site", "planned"), ("go", "planned"),
-    ("head", "built"), ("changed", "built"), ("tests", "tested"), ("simulation", "simulated"), ("review", "reviewed"),
+    ("head", "built"), ("changed", "built"), ("tests", "tested"), ("tests_without", "tested"), ("simulation", "simulated"), ("review", "reviewed"),
     ("second_review", "reviewed"), ("merge", "released"), ("live", "live"), ("accepted", "accepted")])
 def test_no_stage_passes_without_its_own_proof(voyage, gone, stage):
     voyage.sail(); del voyage.item[gone]
@@ -152,7 +171,7 @@ def test_code_moved_into_docs_still_counts_as_code(tmp_path, monkeypatch):
     v.git("update-ref", "refs/remotes/origin/main", "HEAD")
     (tmp_path / "docs").mkdir(); v.git("mv", "app/a.ts", "docs/a.md"); v.git("commit", "-qm", "move")
     v.head = v.item["head"] = v.git("rev-parse", "HEAD")
-    v.item["tests"] = {"sha": v.head, **v.prove("tests"), "seen_failing": True}
+    v.item["tests"] = {"sha": v.head, **v.prove("tests")}
     assert 'captain-changed ["app/a.ts", "docs/a.md"]' in (tmp_path / v.item["tests"]["evidence"]["path"]).read_text()
 
 
@@ -232,6 +251,88 @@ def test_prove_refuses_code_that_is_not_that_commit(voyage):
     (voyage.where / "app/page.tsx").write_text("edited\n")
     with pytest.raises(ValueError):
         voyage.prove("tests")
+
+
+def test_a_file_in_no_commit_cannot_help_a_proof_pass(voyage):
+    (voyage.where / "helper.py").write_text("x = 1\n")
+    with pytest.raises(ValueError, match="helper.py"):
+        C.prove(voyage.item, "tests", voyage.head, 1, [sys.executable, "-c", "import helper"])
+    assert not list(voyage.where.glob("X-1*"))
+
+
+def test_the_card_and_its_evidence_may_sit_in_the_checkout_but_other_json_may_not(voyage):
+    (voyage.where / "item.json").write_text(json.dumps(voyage.item))
+    assert voyage.prove("tests")["passed"] and voyage.prove("tests")["passed"]
+    (voyage.where / "package.json").write_text("{}")
+    with pytest.raises(ValueError, match="package.json"):
+        voyage.prove("tests")
+
+
+def test_a_run_that_changes_the_code_it_checks_is_not_a_pass(voyage):
+    got = C.prove(voyage.item, "tests", voyage.head, 1, [sys.executable, "-c", "open('app/page.tsx', 'w').write('easier')"])
+    assert got["passed"] is False
+
+
+def test_saying_the_tests_were_seen_failing_is_not_evidence(voyage):
+    voyage.sail(); del voyage.item["tests_without"]; voyage.item["tests"]["seen_failing"] = True
+    assert voyage.stuck_at() == "tested"
+
+
+def test_the_failing_run_must_be_the_same_command(voyage):
+    voyage.sail(); voyage.tests(red=[sys.executable, "-c", "raise SystemExit(1)"])
+    assert voyage.item["tests_without"]["passed"] and voyage.stuck_at() == "tested"
+
+
+@pytest.mark.parametrize("command", [["-c", "pass"], ["-c", "import os; os.kill(os.getpid(), 9)"]])
+def test_a_pass_or_a_crash_is_not_a_test_seen_failing(voyage, command):
+    voyage.undo()
+    assert C.prove(voyage.item, "tests-without", voyage.head, 1, [sys.executable, *command])["passed"] is False
+
+
+@pytest.mark.parametrize("change", [lambda v: None, lambda v: (v.where / "app/page.tsx").write_text("other\n"),
+                                    lambda v: (v.undo(), (v.where / "start.txt").write_text("other\n"))])
+def test_tests_without_needs_the_change_taken_out_and_nothing_else_touched(voyage, change):
+    change(voyage)
+    with pytest.raises(ValueError, match="put back"):
+        voyage.prove("tests-without", code=1)
+
+
+def test_the_card_cannot_call_code_low_risk(voyage):
+    voyage.sail(); voyage.item["high_risk"] = False
+    assert C.stage(voyage.item)["done"]
+    del voyage.item["second_review"]
+    assert voyage.stuck_at() == "reviewed"
+
+
+def test_documents_marked_low_risk_need_one_reviewer(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path); monkeypatch.setattr(C, "BASE", tmp_path)
+    v = Voyage(tmp_path, {"docs/setup.md": "words\n"}, ["docs"])
+    v.sail(); del v.item["second_review"], v.item["tests_without"]
+    assert v.stuck_at() == "reviewed"
+    v.item["high_risk"] = False
+    assert C.stage(v.item)["done"]
+
+
+@pytest.mark.parametrize("name, says, times", [("review", "VERDICT: FAIL", 1), ("simulation", "all good", 3)])
+def test_prove_never_says_passed_where_the_stage_says_no(voyage, name, says, times):
+    assert voyage.prove(name, says, times=times)["passed"] is False
+
+
+def test_evidence_must_sit_beside_the_card(voyage):
+    voyage.sail(); name = voyage.item["tests"]["evidence"]["path"]
+    voyage.item["tests"]["evidence"]["path"] = str(voyage.where / name)
+    assert voyage.stuck_at() == "tested"
+
+
+def test_two_cards_never_share_a_record():
+    assert C._latest({"id": "A/B"}) != C._latest({"id": "A_B"}) == "A_B-latest.json"
+
+
+@pytest.mark.parametrize("odd", [{"wip_limit": 1.5}, {"wip_limit": True}, {"wip_limit": -1}, {"live_faults": [{"what": "down"}]},
+                                 {"repeats": [{"count": 3}]}, {"items": [{"id": "a", "needs": "spned"}]}])
+def test_a_malformed_estate_is_unknown_not_a_plan(odd):
+    with pytest.raises(ValueError):
+        C.next_moves({"items": [], "live_faults": [], "repeats": [], **odd})
 
 
 def test_reading_an_item_changes_nothing(voyage):

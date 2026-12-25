@@ -45,9 +45,9 @@ The Linear card is the only record. Keep the proof in it as one JSON block, in t
 | Captured | Captain, from Phill's words, the vault and past sessions (`nexus-recall`) | the idea, who it helps and the result are written down |
 | Planned | `spm`; `grill-me` only for what research cannot answer | acceptance checks, the live check and what the change may touch exist, and Phill's GO is for this exact plan |
 | Built | `repo-captain` and `shipyard` | one full commit SHA, and no changed file outside the plan |
-| Tested | `shipyard` gates | the tests passed on that SHA and were seen failing without the change |
+| Tested | `shipyard` gates | the tests passed on that SHA, and the same command failed with the change taken out |
 | Simulated | `proving-ground` | every acceptance check passed on the real product code, three times in a row |
-| Reviewed | `pr-release-gate` | a different model family passed that SHA; two blind reviewers from two families unless marked low risk |
+| Reviewed | `pr-release-gate` | a different model family passed that SHA; two blind reviewers from two families, unless only documents changed and the card says low risk |
 | Released | Phill, or the safe-merge workflow | GitHub says the reviewed commit is what merged |
 | Live | Captain, then `visual-qa` | the live commit contains the merge, every step of the live check passed, and there are no new errors |
 | Accepted | Phill, in a `grill-me` session | his yes is for this exact release |

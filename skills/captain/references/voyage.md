@@ -13,7 +13,8 @@ and run `captain.py stage item.json`. Leave out what does not exist yet. Never w
   "go": {"by": "founder", "answer": "yes", "words": "his words", "source": "chat link and date", "for": "stamp", "scope": ["app"]},
   "builder_family": "anthropic", "high_risk": true,
   "head": "full 40-character commit", "changed": ["every file the commit changes"],
-  "tests": {"sha": "head", "passed": true, "seen_failing": true, "evidence": {"path": "tests.log", "sha256": "..."}},
+  "tests": {"sha": "head", "passed": true, "evidence": {"path": "tests.log", "sha256": "..."}},
+  "tests_without": {"sha": "head", "passed": true, "evidence": {"path": "tests-without.log", "sha256": "..."}},
   "simulation": {"sha": "head", "passed": true, "target": "product",
                  "evidence": {"path": "sim.log", "sha256": "..."}},
   "review": {"sha": "head", "passed": true, "family": "openai", "evidence": {"path": "review.json", "sha256": "..."}},
@@ -33,9 +34,17 @@ and run `captain.py stage item.json`. Leave out what does not exist yet. Never w
   covers, and uses `stamp item.json goal`; work outside that scope needs its own yes. Copy his own words exactly.
   The whole reply must be a plain yes. "Yes, but..." or "is it done?" means go back to him.
 - **Evidence** is written by the tool, not by hand: `captain.py prove item.json PROOF COMMIT TIMES -- COMMAND`. PROOF is
-  `tests`, `simulation`, `review`, `second-review` or `live` (for `live`, COMMIT is what the live site reports). It runs
-  the command, refuses if the checked-out code is not that commit, and records a pass only if every run exits 0.
-  A run that passes its one-hour limit is a failure.
+  `tests`, `tests-without`, `simulation`, `review`, `second-review` or `live` (for `live`, COMMIT is what the live site
+  reports). It runs the command and records a pass only if every run exits 0. A run that passes its one-hour limit is a
+  failure. Copy `passed` and `evidence` from what it prints.
+- **Only that commit's code.** It refuses if the checkout is not that commit, or holds an edited file or a file in no
+  commit. The card's own file and its evidence may sit there; keep other notes outside the checkout. Files git ignores,
+  such as installed packages, are not compared, so install them fresh from the lockfile.
+- **Seen failing is a run, not a word.** Put back the product files as they were before the change, leaving its tests:
+  `git checkout $(git merge-base origin/main HEAD) -- FILES` (`git rm` a file the change added). Then run
+  `prove item.json tests-without HEAD_COMMIT 1 -- COMMAND` with the same command as `tests`. It passes only if that
+  command fails. The log names the files put back. Restore them with `git checkout HEAD -- FILES`. Not needed when only
+  documents changed.
 - **The latest run decides.** The tool keeps `<card id>-latest.json` beside the evidence files. An older pass stops
   counting once the same check is run again on the same commit. Keep that file with the logs: without it nothing counts.
 - **The changed files come from git.** `prove tests` records what the commit changes from `origin/main`, so fetch first.
@@ -52,8 +61,9 @@ and run `captain.py stage item.json`. Leave out what does not exist yet. Never w
 - Simulation is skipped only when every changed file is `README.md`, `CHANGELOG.md` or under `docs/` ending `.md`.
   `.mdx` pages run as code and skill files steer agents, so both are tested. Nobody can declare it unnecessary.
 - The two reviewers come from two families, and neither is the builder's.
-- `high_risk` counts as true unless it is written `false`. Money, sign-in, permissions, personal data,
-  database changes and AI cost are always high risk. The repository's own tier wins if it is stricter.
+- Two reviewers are required for every change to code. `high_risk: false` drops the second one only when every changed file
+  is a document, by the same list as the simulation rule. Money, sign-in, permissions, personal data,
+  database changes and AI cost are always high risk, so never write `false` for them. The repository's own tier wins if it is stricter.
 - `needs` is set only while the item waits on: spend, credentials, production-data, customer-message. Merge and accept
   are worked out from the proof, so never write them here.
 - Find out which host really serves the domain before reading its commit. A preview site is not the live site.

@@ -30,7 +30,7 @@ Read on demand when selecting a workflow; keep routing descriptions concise. Int
 | "is X ready to ship" / go-live / what's blocking launch · "ship the backlog" / "get X production ready" | `readiness-architect` · `gauntlet-ship` |
 | "/shipyard" / "run overnight" / "clear the shelf" / "finish these PRs" | `shipyard` |
 | "leave Claude working overnight" / a routine step refused or prompted and you need to know which layer did it / after a settings or hook change | `permission-bench` (measures; settings and hooks stay founder-gated) |
-| "/captain" / "Captain" / "steer the ship" / "take this from idea to live" / "what is stuck" / "finish what we started" | `captain` (one outcome, idea to accepted; one repo's PR queue stays `repo-captain`) |
+| "/captain" / "Captain" / "steer the ship" / "take this from idea to live" / "what should we do next" / an idea to deliver / "what is stuck" / "finish what we started" | `captain` (one outcome, idea to accepted; one repo's PR queue stays `repo-captain`) |
 | "/repo-captain" / "captain for <repo>" / "run the <repo> PR queue" / any build-to-PR work in a CleanExpo repo (replaces tao, gatehouse, tier-orchestrator for this) | `repo-captain` (per-PR runner: `shipyard`) |
 | "/spm" / "plan this feature" / plan, build, fix or investigate a project task | `spm` |
 | "/tandem" / "god mode" / "boil the ocean" / "use Astra" / "two models" | `tandem` (runs inside `spm`) |

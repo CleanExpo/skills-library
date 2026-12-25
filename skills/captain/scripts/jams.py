@@ -103,7 +103,9 @@ def read_prs(repo):
     if len(rows) >= 500: raise RuntimeError("the list may be cut short")
     out = []
     for p in rows:
-        s = next((x for x in gh("api", f"repos/{repo}/commits/{p['headRefOid']}/status")["statuses"] if x["context"] == RECEIPT), {})
+        got = gh("api", f"repos/{repo}/commits/{p['headRefOid']}/status?per_page=100")
+        if got.get("total_count", 0) > len(got["statuses"]): raise RuntimeError("the list of statuses is cut short")
+        s = next((x for x in got["statuses"] if x["context"] == RECEIPT), {})
         out.append(dict(number=p["number"], head=p["headRefOid"], draft=p["isDraft"], merge_state=p["mergeStateStatus"],
                         receipt=s.get("state", "none"), receipt_text=s.get("description") or ""))
     return out
@@ -140,6 +142,8 @@ def main(argv=None):
     a.add_argument("repos", nargs="*"); a.add_argument("--queue"); a.add_argument("--hold")
     a.add_argument("--decisions"); a.add_argument("--status"); a.add_argument("--ledger"); a.add_argument("--days", type=int, default=7)
     o = a.parse_args(argv)
+    if o.days < 0: a.error("--days cannot be negative")
+    if o.ledger and not o.repos: a.error("--ledger needs a repository to compare it with")
     found, unknown = [], []
 
     def look(where, label, fn):

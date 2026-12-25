@@ -75,6 +75,16 @@ def test_a_repo_that_never_settles_gives_no_plan(monkeypatch):
     fake_github(monkeypatch, [(f"m{i}", "h") for i in range(9)], [])
     with pytest.raises(RuntimeError): F.train("a/b", None)
 
+def test_a_repo_with_no_main_is_unknown(monkeypatch):
+    monkeypatch.setattr(F, "run", lambda *c, **k: type("R", (), {"stdout": "[]" if c[0] == "gh" else ""}))
+    with pytest.raises(RuntimeError, match="no main"): F.train("a/b", None)
+
+def test_a_draft_is_not_called_landable(monkeypatch, capsys):
+    row = dict(number=7, title="", draft=True, head="h", state="clean", files=["a"], clash=[])
+    monkeypatch.setattr(F, "train", lambda *a: dict(repo="a/b", main="m" * 40, other_base=[], train=[7], rows=[row], hot=[]))
+    F.main(["a/b"])
+    assert "still drafts, so not yet landable: #7" in capsys.readouterr().out
+
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", "-p", "no:cacheprovider"]))

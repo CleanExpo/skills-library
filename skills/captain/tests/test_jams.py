@@ -65,6 +65,14 @@ def test_missing_folder_or_broken_ledger_is_unknown(capsys, tmp_path, monkeypatc
     assert J.main(["--queue", str(tmp_path / "no")]) == 2 and J.main(["--hold", str(tmp_path / "no"), "--decisions", str(tmp_path / "d")]) == 2
     monkeypatch.setattr(J, "read_prs", lambda r: [pr()]); monkeypatch.setattr(J, "read_runs", lambda r: [])
     assert J.main(["a/b", "--ledger", str(led)]) == 2 and "PASSED, NOT PUBLISHED (JSONDecodeError)" in capsys.readouterr().out
+def test_a_window_or_ledger_that_would_read_nothing_is_refused(tmp_path):
+    for args in (["--status", str(tmp_path), "--days", "-1"], ["--ledger", str(tmp_path / "none")]):
+        with pytest.raises(SystemExit) as e: J.main(args)
+        assert e.value.code == 2
+def test_a_list_of_statuses_cut_short_is_not_an_answer(monkeypatch):
+    rows = [dict(number=1, headRefOid=H, isDraft=False, mergeStateStatus="CLEAN")]
+    monkeypatch.setattr(J, "gh", lambda *a: rows if a[0] == "pr" else {"total_count": 101, "statuses": [{"context": "x"}] * 100})
+    with pytest.raises(RuntimeError): J.read_prs("a/b")
 
 
 if __name__ == "__main__":

@@ -10,6 +10,11 @@ Read on demand when selecting a workflow; keep routing descriptions concise. Int
 | Intent / trigger phrase | Skill |
 |---|---|
 | `git push` / `gh pr create\|ready\|merge` / opening or updating any PR | `pr-release-gate` (auto-merge threat, checks, conflicts: `merge-gate`) |
+| "catch up" / "catch me up" / "where is this at" / "is this still needed" · back into an old PR, branch or thread | `catch-up` |
+| "modernize" / "rebase this PR" / "update this old PR" / "is this PR still worth it" | `modernize` |
+| "full stop" / "full send" · take a task to a draft PR ready for Phill, never merged | `full-stop` |
+| "file a PR" / "open a PR" / write the PR description · "take over" / finish someone else's PR, branch or thread | `file-pr` · `takeover` |
+| "babysit" / "watch this PR" / "monitor CI on the PR" · comment or reply on a PR on Phill's behalf | `babysit-pr` · `leaving-pr-comments` |
 | "spec" / "blueprint" / hand work between Grok, Claude Code and Codex | `multi-model-pipeline` |
 | "quality checks failed" / "PR is unstable" / "green locally red in CI" / before any RestoreAssist push | `ci-quality-parity` |
 | before any mutation-capable project work · before claiming done, fixed, deployed or complete · "donectl" / Done contract | `done-harness` |
@@ -32,7 +37,7 @@ Read on demand when selecting a workflow; keep routing descriptions concise. Int
 | "leave Claude working overnight" / a routine step refused or prompted and you need to know which layer did it / after a settings or hook change | `permission-bench` (measures; settings and hooks stay founder-gated) |
 | "/repo-captain" / "captain for <repo>" / "run the <repo> PR queue" / any build-to-PR work in a CleanExpo repo (replaces tao, gatehouse, tier-orchestrator for this) | `repo-captain` (per-PR runner: `shipyard`) |
 | "/spm" / "plan this feature" / plan, build, fix or investigate a project task | `spm` |
-| "/tandem" / "god mode" / "boil the ocean" / "use Astra" / "two models" | `tandem` (runs inside `spm`) |
+| "/tandem" / "god mode" / "boil the ocean" / "use Astra" / "two models" / "sol loop" / "review loop" | `tandem` (runs inside `spm`) |
 | "/wayfinder" / too big for one session, too much fog to spec · "/waterline" / "get this out of my head" | `wayfinder` · `waterline` |
 | "/bench" / "engineering requirements" / "what am I missing" — before a spec becomes code | `engineering-requirements` |
 | "/judge" / pre-build challenge / devil's advocate before approving a build | `judge` |

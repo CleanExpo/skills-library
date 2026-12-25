@@ -62,7 +62,7 @@ agent-briefs folder — shared with `inbox-triage`; create it on first run.)
 - Not `deep-loop` — that is one-topic research DEPTH; this is fixed-lane daily BREADTH.
 - Not `source-ingest` — nothing here enters the citable source library; promote items there
   when they deserve citation.
-- Not `empire-status` — that reads internal systems; this reads the outside world.
+- Not `system-state` — that reads internal systems; this reads the outside world.
 - Not a trend-analyst: recommendations are limited to the ≤3 deeper-look pointers.
 
 ## Hard rules

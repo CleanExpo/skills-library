@@ -9,7 +9,8 @@ allowed-tools: Read, Grep, Glob, LS, Bash, Edit, Write
 # /resume-from-handoff — Resume From a Session Handoff
 
 Pick up work where a previous session left off, using a `session-handoff` report as the
-source of truth. This is the read-side companion to `/session-handoff`.
+source of truth. This is the read-side companion to `/session-handoff`. For one old PR, branch
+or thread without a handoff report, or each open PR the handoff names, use `catch-up`.
 
 **Hard rule — verify before you resume.** Phases 1–3 are read-only. Do not edit, commit,
 push, deploy, run migrations, or run any mutating command until Phase 2 verification is

@@ -126,7 +126,6 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [nexus-extract](nexus-extract/SKILL.md) — URLs to clean text, batched in one call. Verifies each extraction returned real body content rather than a consent banner or truncation, and names every URL that failed instead of folding it into the summary.
 - [nexus-research](nexus-research/SKILL.md) — Multi-source research returning graded findings (established / single-sourced / contested / unestablished) plus what could not be established and what would settle it. Fans out differently-angled searches, not repeated synonyms.
 - [nexus-enrich](nexus-enrich/SKILL.md) — Entity lists to sourced tables, one source per cell, blanks where nothing was found. Resolves identity before enriching; never guesses an email format or estimates a headcount. ABN Lookup / ASIC preferred for Australian entities.
-- [empire-status](empire-status/SKILL.md) — Instant empire status snapshot. Queries Pi-CEO, Supabase, Linear, and Hermes to produce a 30-second executive briefing…
 - [inbox-triage](inbox-triage/SKILL.md) — Morning Gmail triage: buckets last 24h into leads/urgent/warm/partners/meetings/noise, researches real leads to a GO/NO-GO + drafted reply, writes a one-glance brief to vault `Briefs/`. Draft-only — send stays founder-gated.
 - [ceo-board](ceo-board/SKILL.md) — Transform uncertainty into decisions through structured board deliberation.
 - [evidence-board](evidence-board/SKILL.md) — Answer a question or frame a decision with MULTIPLE evidence-backed viewpoints instead of a single verdict.
@@ -188,7 +187,6 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [chrome-account-align](chrome-account-align/SKILL.md) — Deterministic Chrome/claude.ai account alignment: one pinned Chrome profile per machine matching the CLI account; aligner scripts (macOS zsh + Windows PowerShell); self-heal steps for "extension not connected".
 - [terminal-orchestrator](terminal-orchestrator/SKILL.md) — Safely manage long-running tmux-based dev workflows (build, test, watch, log tailing) on the local machine via a…
 - [specialist-council](specialist-council/SKILL.md) — AI Communication Intelligence layer — the bidirectional cross-specialist consultation protocol that makes specialist…
-- [pi-dev-ops-model-farm](pi-dev-ops-model-farm/SKILL.md) — Multi-CLI agent farm orchestrator. Manages Claude Code (3x Max Plan accounts) and OpenAI Codex CLI (1x Max/Plus account) as tmux-based background workers.
 - [fleet-compute](fleet-compute/SKILL.md) — Use BEFORE any heavy multi-agent, corpus-mining, research or batch task to split work across the whole Nexus fleet instead of one machine.
 - [cloud-node](cloud-node/SKILL.md) — How an ephemeral managed Claude Code container (claude.ai/code, the mobile and web app, a GitHub Action) joins the estate as a first-class node instead of working blind.
 - [estate-mailbox](estate-mailbox/SKILL.md) — The async channel between fleet nodes.
@@ -198,7 +196,6 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [source-of-truth](source-of-truth/SKILL.md) — Use at the start of ANY task on Phill's machines, before re-discovering context. Board + shared learnings live on the Mini; claim before work, hand off with a result and a lesson.
 - [system-state](system-state/SKILL.md) — Generated ~/.claude/SYSTEM_STATE.md at session start: open and recently merged PRs, board and WIP limit, blocked queue, local work folders; failed sources print UNAVAILABLE, never an empty list.
 - [shared-knowledge](shared-knowledge/SKILL.md) — Use when changing, installing or debugging the fleet's session-start context and LESSON harvest (sot_hook.py, sot_compact.py), or when approving lessons into SHARED-KNOWLEDGE.
-- [genesis-orchestrator](genesis-orchestrator/SKILL.md) — Autonomous project orchestration protocol for Next.js full-stack builds.
 - [repo-captain](repo-captain/SKILL.md) — Runs one CleanExpo repository's whole PR flow (CARSI, RestoreAssist, skills-library or Unite-Group) to draft PRs with published receipts, and sends the lead one exceptions digest with a ready-to-merge list.
 
 ## Agent Design & Autonomy
@@ -320,7 +317,6 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [review](review/SKILL.md) — Isolated code review.
 - [resume](resume/SKILL.md) — Snapshot recovery.
 - [next](next/SKILL.md) — Task transition.
-- [ctx](ctx/SKILL.md) — Context health check.
 - [quick](quick/SKILL.md) — Use when the user says "/quick", "/quick 3", "give me the short version", "just the takeaways", or "bullet it".
 - [bro](bro/SKILL.md) — Use when the user says "/bro", "in plain English", "what does that mean", "explain that simply", or reacts to an answer as too long, too technical, or confusing.
 - [unslop](unslop/SKILL.md) — Cut AI tells from text you write or edit for a human reader (commit messages, PR titles and bodies, docs, code comments, replies).
@@ -342,6 +338,13 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [browser-routing](browser-routing/SKILL.md) — Use when a task needs a browser — automating a web flow, reviewing or improving UI, debugging a page, recording…
 - [chrome-browser](chrome-browser/SKILL.md) — Use when the user asks to browse, click, navigate, fill a form, screenshot, or read content from a live website via the claude-in-chrome MCP tools.
 - [playwright-cli](playwright-cli/SKILL.md) — Microsoft's Playwright CLI skill (vendored @ `74354ec`, v0.1.21): headless automation, test generation, tracing, video evidence. In-memory sessions only; routed from `index.md` (the vendored `browser-routing` copy is pinned to Pi-Dev-Ops and cannot name it).
+- [catch-up](catch-up/SKILL.md) — tstack (adapted @ `b4260d8`, MIT): back into an old PR, branch or thread in 15 seconds; checks live GitHub, then DROP (park as superseded, clean up by handle) or CONTINUE (modernize + four-line summary). /spm runs it on earlier work.
+- [modernize](modernize/SKILL.md) — tstack (adapted): bring an old PR current the gate's way (update-branch, never force-push) and decide MODERNIZE, REWORK or CLOSE (a recommendation to Phill).
+- [full-stop](full-stop/SKILL.md) — tstack (adapted `full-stop` + `full-send`): task to a draft PR ready for Phill — prove, review and receipt via pr-release-gate, file, watch to green — never readies or merges.
+- [file-pr](file-pr/SKILL.md) — tstack (adapted): problem-first PR body with Verification and model attribution, opened as a draft through pr-release-gate.
+- [takeover](takeover/SKILL.md) — tstack (adapted): finish someone else's PR, branch or thread on a new branch, keep their credit, never touch the original without Phill.
+- [babysit-pr](babysit-pr/SKILL.md) — tstack (adapted; `scripts/pr-wait` vendored unchanged): one event-driven watcher per PR through CI and bots; readiness only from pr_merge_ready.py; never merges.
+- [leaving-pr-comments](leaving-pr-comments/SKILL.md) — tstack (adapted): robot-marked attribution note on every comment an agent posts for Phill, conclusion first.
 - [archify](archify/SKILL.md) — tt-a1i/archify (vendored @ `9e35d2b`, MIT): validated architecture, workflow, sequence, data-flow and lifecycle diagrams as standalone interactive HTML; reads repo evidence or Mermaid. Update check removed; tracked by `skill-watch`.
 - [gs-office-hours](gs-office-hours/SKILL.md) — gstack (adapted @ `b9706f3`, MIT): YC-style forcing questions that turn an idea into a design doc before any code. Hands off to the gs-plan reviews.
 - [gs-plan-ceo-review](gs-plan-ceo-review/SKILL.md) — gstack (adapted): founder-mode plan review in 4 scope modes (expand, selective, hold, reduce).

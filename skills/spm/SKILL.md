@@ -61,8 +61,8 @@ engine; `/spm` decides.
 2. Per phase, search: `skill_shelf.mjs find "<the task in plain words>"`, then load `active`
    skills with the Skill tool and `checkout <name>` for `vault` ones. The shelf writes a checkout
    ledger, so in a repo with a `.claude/done/` tree it needs the spec-work contract from workflow
-   step 1; before that, search read-only with
-   `grep -n -i '<verb>' ~/.claude/skills/index.md ~/.claude/skills/README.md`.
+   step 1; before that, search read-only with `grep -n -i '<verb>' ~/.claude/skills/index.md ~/.claude/skills/README.md`,
+   or read `~/.claude/skills/registry.json` (live only; match `triggers`, prefer `entry_point` in this `phase`).
    More than 5 skills for one phase means two tasks: split.
 3. Set each skill's mode: `effort` (high for teaching, judging, security; default otherwise),
    inline or forked (`context: fork` for heavy bodies and source reading), and an output style
@@ -97,7 +97,7 @@ the defaults, and read his newest pick back before building on any of them.
    on it exits 0; `donectl lock`) and note the `work_id` it prints. It lets the tier script, the
    shelf and the engineering gate run; step 10 replaces it with the build contract.
 2. **Recon, read-only.** `git branch/status/log/diff`, the relevant source, tests, schemas, CI, open
-   PRs and tickets. Unobserved state stays `unknown`. Substantial or risky build: load `tandem` now.
+   PRs and tickets. Unobserved state stays `unknown`. Earlier PRs, branches or threads on this task: run `catch-up` on each first (drop or continue, never rebuild). Substantial or risky build: load `tandem` now.
 3. **Search before you build.** By capability, not by the name you'd invent: repo grep, the
    2nd Brain (`nexus-recall` / known-fact lookup), `skills/index.md`, CLAUDE.md registries
    (e.g. Unite-Group §AI providers). Quote the search terms in §6.
@@ -142,7 +142,7 @@ the defaults, and read his newest pick back before building on any of them.
     only when the request already authorises implementation ("build", "fix", "ship it"). A plan-only
     request ("plan this", "spec it") stops at the spec and offers the build. At APPROVE EXPERIMENT, build
     only the named local experiment. Protected actions are queued for Phill in **one batch** (or a signed
-    standing mandate where one exists) — never asked one at a time.
+    standing mandate where one exists) — never asked one at a time. The PR leg runs `full-stop` (`file-pr` → `pr-release-gate` → `babysit-pr`, never merges); someone else's PR: `takeover`.
 12a. **Ratchet past pass** (founder 20/12/2026). For a Full-lane T2+ build the first verified pass is the floor, not Done: spec §4 names one metric, its measured baseline (and how it was measured) and a ×10 target, and after the first pass the build goes to the `gauntlet-loop` ratchet in `references/harnesses.md`. Micro lane, T0–T1 and protected areas (payments, logins, customer data, migrations, secrets) skip it.
 13. **Post-build review** (`references/post-build-review.md`): `crew-reviewer`, `crew-security` and `eng-performance` read the
     built diff in parallel; re-run each high finding's proof yourself. A pre-check only: it never replaces the pr-release-gate independent review lane.

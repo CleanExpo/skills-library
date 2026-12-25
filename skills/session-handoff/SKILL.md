@@ -183,7 +183,8 @@ long as nothing in the six above is dropped.
 
 `/session-handoff` (this) gates + writes; `/resume-from-handoff` reads the latest
 `docs/session-handoffs/` report and re-runs `scripts/handoff-loop.sh` before resuming — the
-tree is proven green on the way out AND back in.
+tree is proven green on the way out AND back in. A single old PR, branch or thread with no
+handoff report: `catch-up` (still needed? drop or continue, four-line summary).
 
 ## Companion: merge-gate (the ship boundary)
 

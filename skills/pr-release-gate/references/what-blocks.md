@@ -21,21 +21,20 @@ them: a double click, a retry, two open tabs, a dropped connection, a service th
 a slow reply. It is not odd input that harms only the person who sends it, someone damaging
 their own work on purpose, or a state you cannot show how to reach.
 
-These five block as P1 or P0 too:
+These six block as P1 or P0 too:
 - someone gets data, money, access or an action they are not entitled to, EVEN IF THEY HAVE
   TO TRY: a changed address, a forged request, crafted input. Trying is the normal step here.
   Someone who can already edit this code or run commands on its machine gains nothing new,
   so that alone is P2.
+- a build, type-check, lint or test run that this change breaks. Name the command and what failed.
+  One that fails the same way without this change, or only on your own machine, is P2.
 - a regression test that cannot fail when the bug it names comes back
 - a check, test or assertion that was weakened or deleted
 - a guard that does not guard: in normal use it lets through what it exists to stop
 - a wrong safety instruction or figure that a technician would act on
-The harm of the last four is the one the test, check, guard or instruction exists to stop.
+The harm of a broken build or test run is that nothing safe can be released from this commit. The
+harm of the last four is the one the test, check, guard or instruction exists to stop.
 For a test or a check, the normal step is a later code change that brings the bug back unseen.
-
-A build, type-check, lint or test run that fails is stopped by the release checks on this
-exact commit, not by your grade. Report it as P2 and say what failed, unless it also does a
-harm above.
 
 Every blocking finding starts its `reproduction` with one line:
   HARM: <which harm above> | WHO: <who is hurt> | STEPS: <the steps that cause it>

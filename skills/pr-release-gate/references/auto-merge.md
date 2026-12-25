@@ -22,11 +22,16 @@ Ticket: UNI-3547. Drafts: Phill's ruling 22.2, 25/12/2026, UNI-4306.
   "switched on" setting covers both steps.
 - **A `reviewer=claude` receipt** waits for Phill. Ruling 22.2 asks for a PASS from a different
   model family than the builder; the receipt does not name the builder, and Claude builds here.
-- **To park a finished draft**, do any one of these and the workflow leaves it for Phill: put
-  "do not merge", "merge last", "merge after", "wip", or a leading tag such as `[hold]`,
-  `[draft]`, `[unproven]` or `[blocked]` in the title; add a `do-not-merge`, `hold`, `on-hold`,
-  `wip` or `blocked` label; or turn a ready PR back into a draft. A workflow turning it back
-  (RestoreAssist's ready-guard) is not a hold. One owner: `auto_merge.hold_reason`.
+- **To park a finished PR**, draft or ready, do any one of these and the workflow leaves it for
+  Phill: put "do not merge", "do not auto-merge", "merge last", "merge after" or "wip" in the
+  title, or a tag such as `[hold]`, `[draft]`, `[unproven]`, `[blocked]` or `hold:`; add a
+  `do-not-merge`, `hold`, `on-hold`, `wip` or `blocked` label; or turn a ready PR back into a
+  draft. Hyphens, spaces and apostrophes are read alike. A workflow turning it back
+  (RestoreAssist's ready-guard) is not a hold. One owner: `auto_merge.hold_reason`, on a read made
+  straight before acting (`last_look`).
+- **GitHub must have tested it.** Every check named in the base branch's
+  `.github/pr-release-gate-full-suite` must have succeeded on the exact head. A repository with no
+  such file never auto-merges.
 - **Tier 1** (auth, sessions, roles and permissions, tenancy and RLS, billing and payments,
   database migrations, customer or personal data, secrets, AI in insurance claims) always
   waits for Phill. The workflow posts one comment, "Tier 1: waits for Phill", and nothing else.
@@ -44,7 +49,8 @@ Ticket: UNI-3547. Drafts: Phill's ruling 22.2, 25/12/2026, UNI-4306.
 | Ready to merge (draft, exact head, checks, receipt, threads, merge state) | `scripts/pr_merge_ready.py` `evaluate` |
 | A real receipt (shared registry-derived shape, publisher) | `pr_merge_ready.codex_blockers`, `receipt_autopublish.RECEIPT_DESCRIPTION` |
 | Only a draft, nothing else wrong | `pr_merge_ready.draft_only` |
-| Draft parked on purpose | `auto_merge.hold_reason` |
+| Parked on purpose | `auto_merge.hold_reason` |
+| GitHub ran the full suite | the repo's `.github/pr-release-gate-full-suite`, `auto_merge.missing_ci` |
 | Act on the decision, and the merge-queue receipt carry | `scripts/auto_merge.py` (`decide_pr`, `decide_queue`) |
 | Who may publish a receipt | the repo's `.github/receipt-publishers.txt` |
 
@@ -78,8 +84,15 @@ the base. `.github/`, `pr_release_gate.py`, the hooks and `settings.json` are li
   What still binds such a merge: branch protection requires `checks` and the exact-head
   receipt, admins included.
 - `gh pr create` without `--draft` is still allowed with a receipt. A ready Tier 2 PR opened
-  that way merges like a draft does, but its title and labels are not read as a hold. The
-  release skill says to open drafts; enforcing `--draft` in the hook is a follow-up on UNI-3547.
+  that way merges like a draft does. The release skill says to open drafts; enforcing `--draft` in
+  the hook is a follow-up on UNI-3547.
+- GitHub's "mark ready" names a PR, not a commit. A push in that instant makes an unjudged head
+  ready; the workflow sees it in GitHub's answer and puts it back to draft. It cannot merge: every
+  merge call is bound to the judged head.
+- Whether a change can be reverted is not read by the workflow. The Tier 1 list carries it: put
+  migrations and one-way scripts there.
+- Run outside GitHub Actions, `auto_merge.py` only prints its decision (`in_workflow`). That stops
+  an accident, not an agent that sets the variables; the branch rules bind that.
 - Whether GitHub lets `GITHUB_TOKEN` mark a draft ready is unproven until the first real one. If
   it refuses, the run says so, stays green and the draft waits for Phill.
 - Nothing re-runs the decision when a check finishes after the receipt, or a thread is resolved
@@ -154,9 +167,11 @@ The callers below need no access setting: skills-library is public.
    named exactly `.github/workflows/tier2-auto-merge.yml` that `uses:
    CleanExpo/skills-library/.github/workflows/tier2-auto-merge-reusable.yml@<full commit>` with
    the same commit as `scripts-ref` and `runner: '"ubuntu-latest"'`.
-3. Settings > General > Pull Requests > "Allow auto-merge". This is the switch: until it is on,
-   the workflow marks nothing ready and merges nothing.
-4. Before a merge queue is ever turned on, every required CI workflow must trigger on
+3. Settings > Rules > Rulesets > the `main` ruleset: check that `nexus/release-receipt` is still a
+   required status check. It must be on before step 4.
+4. Settings > General > Pull Requests > "Allow auto-merge". This is the switch: until it, or a
+   merge queue, is on, the workflow marks nothing ready and merges nothing.
+5. Before a merge queue is ever turned on, every required CI workflow must trigger on
    `merge_group`.
 
 Merging to RestoreAssist's `main` publishes the site, so there every auto-merge is also a release.

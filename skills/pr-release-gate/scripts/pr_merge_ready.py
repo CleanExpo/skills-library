@@ -734,7 +734,7 @@ def draft_only(hard, pending, merge_state):
     """True when being a draft is the ONLY thing wrong: evaluate() found nothing else, and the merge
     state (which it does not judge once something blocks) is one a sound draft has. The one owner of
     this rule: verdict() reports it and auto_merge.decide_pr acts on it."""
-    return hard == [DRAFT] and not pending and merge_state in DRAFT_MERGE_STATES
+    return hard == [DRAFT] and not pending and isinstance(merge_state, str) and merge_state in DRAFT_MERGE_STATES
 
 
 def verdict(repo, pr, want_head=None):

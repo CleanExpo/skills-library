@@ -9,8 +9,9 @@ Every CARSI PR waits for Phill whatever its tier. No agent ever runs `gh pr merg
 GITHUB_TOKEN, is the only thing that enables auto-merge.
 
 Phill's ruling 22.2 (25/12/2026): a Tier 2 draft no longer waits for his "Ready for review"
-click. When being a draft is the only thing left (pr_merge_ready.draft_only) and nobody parked
-it on purpose (hold_reason), this script marks it ready, then judges it again from scratch.
+click. When being a draft is the only thing left (pr_merge_ready.draft_only), this script marks
+it ready, then judges it again from scratch. A PR parked on purpose (hold_reason), draft or ready,
+is left for Phill. Outside a GitHub Actions run nothing is changed: the decision is printed.
 
 One owner per rule, called, never copied:
   tier              tier_classify.classify (the base branch's .github/tier1-paths.txt)
@@ -63,12 +64,16 @@ QUEUE_DESCRIPTION = "QUEUE carry pr={pr} head={head}"
 QUEUE_DESCRIPTION_RE = re.compile(r"QUEUE carry pr=\d+ head=[0-9a-f]{12}")
 QUEUE_PUBLISHER = "github-actions[bot]"
 SHA40 = re.compile(r"[0-9a-f]{40}")
+# The checks that prove the full test suite, named by the repository and read from its base branch
+# (the same file affected_tests.py reads: FULL_SUITE_DECLARATION).
+FULL_SUITE_FILE = ".github/pr-release-gate-full-suite"
 # Ruling 22.2 needs a PASS from a different model family than the builder. The receipt names only
 # the reviewer, and Claude builds in this estate, so a Claude review never shows that by itself.
-OTHER_FAMILY_RECEIPT = re.compile(r"PASS reviewer=(?!claude\b)[a-z]")
-HOLD_TITLE = re.compile(r"(?i)\b(?:do\s+not|don['\u2019]?t)\s+merge\b|\bmerge\s+(?:last|after)\b|\bwip\b"
-                        r"|\[\s*(?:draft|hold|on hold|unproven|blocked)\b")
-HOLD_LABELS = {"do-not-merge", "dont-merge", "hold", "on-hold", "wip", "blocked"}
+OTHER_FAMILY_RECEIPT = re.compile(r"PASS reviewer=(?!claude)[a-z]")
+# Read on plain_words(): lower case, no apostrophes, every separator one space.
+HOLD_WORDS = re.compile(r"\b(?:do not|dont) (?:auto ?)?merge\b|\bmerge (?:last|after)\b|\bwip\b")
+HOLD_TAG = re.compile(r"(?i)\[\s*(?:draft|hold|on[\s_-]hold|unproven|blocked)\b|^\s*(?:draft|hold|on[\s_-]hold|blocked)\s*:")
+HOLD_LABELS = {"hold", "on hold", "blocked"}
 READY_READS, READY_WAIT = 6, 10  # after "ready", GitHub works the merge state out again: read up to 6 times
 
 
@@ -82,21 +87,36 @@ def excluded_repo(repo: str) -> str | None:
 
 # --------------------------------------------------------------------------- decisions
 
+def plain_words(text: str) -> str:
+    return re.sub(r"[\W_]+", " ", re.sub("['\u2018\u2019]", "", text.lower())).strip()
+
+
 def hold_reason(f: dict) -> str | None:
-    """Why a finished draft is still parked on purpose, or None. A draft is also how people say
-    "not yet", so a title, a label or a person putting the PR back to draft keeps it a draft.
-    A title or label list that was not read counts as a hold."""
+    """Why a finished PR is parked on purpose, or None. A title, a label or a person putting it
+    back to draft all mean "not yet", for a draft and for the ready PR the workflow makes of it.
+    Anything that was not read counts as a hold."""
     title, labels = f.get("title"), f.get("labels")
     if not isinstance(title, str) or not title.strip() or not isinstance(labels, list):
         return "its title or labels could not be read"
-    if HOLD_TITLE.search(title):
+    if HOLD_TAG.search(title) or HOLD_WORDS.search(plain_words(title)):
         return "its title says so"
     for label in labels:
-        if re.sub(r"[\W_]+", "-", str(label).lower()).strip("-") in HOLD_LABELS:
+        words = plain_words(str(label))
+        if words in HOLD_LABELS or HOLD_WORDS.search(words):
             return f"label {label!r}"
     if f.get("put_back_by"):
         return f"{f['put_back_by']} put it back to draft"
     return None
+
+
+def missing_ci(declared: list[str], runs: list) -> list[str]:
+    """The declared full-suite checks with no successful GitHub Actions run on this head. A receipt
+    says the code was reviewed, not that GitHub tested it; a check that never started is not green."""
+    if not declared:
+        return [f"any check named in {FULL_SUITE_FILE}"]
+    passed = {run.get("name") for run in runs if run.get("conclusion") == "success"
+              and (run.get("app") or {}).get("slug") == pr_merge_ready.ACTIONS_APP}
+    return [name for name in declared if name not in passed]
 
 
 def decide_pr(f: dict) -> dict:
@@ -107,8 +127,8 @@ def decide_pr(f: dict) -> dict:
       None), auto_merge_on, tier1_commented, switched_on (repo allows auto-merge or has a
       merge queue), merge_ready: (hard, pending) from
       pr_merge_ready.evaluate, or None when it was not run, merge_state (GitHub's
-      mergeStateStatus) and receipt (its description) from the same read, and for a draft
-      title, labels, put_back_by.
+      mergeStateStatus), receipt (its description) and ci_missing (missing_ci) from the same
+      read, and last_look's live_head, live_draft, title, labels and put_back_by, read last.
     Returns {"action": enable|ready|tier1_comment|none, "disable": bool, "tier": 1|2|None,
     "reasons": [...]}. "ready" marks a draft ready and merges nothing: run_pr reads the PR
     again afterwards and only a fresh "enable" can merge it."""
@@ -152,6 +172,11 @@ def decide_pr(f: dict) -> dict:
         out["reasons"].append("no exact head named for the merge: refused")
         out["disable"] = bool(f.get("auto_merge_on"))
         return out
+    if f.get("ci_missing") != []:
+        out["reasons"].append("GitHub has not passed the full test suite on this head: "
+                              f"{f.get('ci_missing') or 'not read'}")
+        out["disable"] = bool(f.get("auto_merge_on"))
+        return out
     if not OTHER_FAMILY_RECEIPT.match(str(f.get("receipt") or "")):
         out["reasons"].append("the receipt does not show a different model family from the builder "
                               f"reviewed it ({f.get('receipt')!r}): waits for Phill")
@@ -161,12 +186,16 @@ def decide_pr(f: dict) -> dict:
         out["reasons"].append("Tier 2 and merge-ready, but auto-merge and the merge queue are both "
                               "off in this repository's settings: nothing done (Phill switches them on)")
         return out
+    held = hold_reason(f)
+    if held:
+        out["reasons"].append(f"held on purpose, waits for Phill: {held}")
+        out["disable"] = bool(f.get("auto_merge_on"))
+        return out
+    if f.get("live_head") != f["head_sha"] or f.get("live_draft") is not draft_only:
+        out["reasons"].append("the PR changed while it was being read: nothing done")
+        out["disable"] = bool(f.get("auto_merge_on"))
+        return out
     if draft_only:
-        held = hold_reason(f)
-        if held:
-            out["reasons"].append(f"draft held on purpose, waits for Phill: {held}")
-            out["disable"] = bool(f.get("auto_merge_on"))
-            return out
         out["action"] = "ready"
         out["reasons"].append(f"Tier 2 and only a draft on {f['head_sha'][:12]}: marking it ready")
         return out
@@ -182,7 +211,7 @@ def decide_queue(f: dict) -> dict:
       parent_carried (bool: the parent holds a QUEUE carry status from github-actions[bot]),
       tree_matches (bool: queue tree == `git merge-tree --write-tree parent pr_head`),
       pr_head (the PR's current head), receipt: (hard, pending) from
-      pr_merge_ready.codex_blockers on that head.
+      pr_merge_ready.codex_blockers on that head, receipt_text: its description.
     The receipt is carried only when the queue commit adds exactly the reviewed PR head to
     a parent that is the queue's base or an already-carried queue commit. Anything else
     posts nothing: the queue stalls, which is the safe failure.
@@ -208,6 +237,9 @@ def decide_queue(f: dict) -> dict:
     hard, pending = f.get("receipt") or (["receipt not read"], [])
     if hard or pending:
         out["reasons"] += [f"PR head receipt: {b}" for b in hard + pending]
+        return out
+    if not OTHER_FAMILY_RECEIPT.match(str(f.get("receipt_text") or "")):
+        out["reasons"].append(f"PR head receipt {f.get('receipt_text')!r} would not let the PR itself merge")
         return out
     if f["parent_sha"] != f["base_sha"] and not f.get("parent_carried"):
         out["reasons"].append(f"queue commit's parent {f['parent_sha'][:12]} is neither the base "
@@ -236,17 +268,18 @@ def read_base_file(repo: str, path: str, ref: str) -> str | None:
     return p.stdout if p.returncode == 0 else None
 
 
+def base_list(repo: str, path: str, base_ref: str) -> list[str]:
+    """The lines of a list file on the BASE branch, without comments; [] when it is not there."""
+    lines = (raw.split("#", 1)[0].strip() for raw in (read_base_file(repo, path, base_ref) or "").splitlines())
+    return [line for line in lines if line]
+
+
 def publisher_ids(repo: str, base_ref: str) -> list[int]:
-    text = read_base_file(repo, PUBLISHERS_FILE, base_ref)
-    if text is None:
-        return []
     ids = []
-    for raw in text.splitlines():
-        login = raw.split("#", 1)[0].strip()
-        if login:
-            user = gh_json(["api", f"users/{login}"])
-            if isinstance(user, dict) and type(user.get("id")) is int:
-                ids.append(user["id"])
+    for login in base_list(repo, PUBLISHERS_FILE, base_ref):
+        user = gh_json(["api", f"users/{login}"])
+        if isinstance(user, dict) and type(user.get("id")) is int:
+            ids.append(user["id"])
     return ids
 
 
@@ -292,8 +325,7 @@ def gather_pr(repo: str, number: int, want_head: str | None) -> tuple[dict, dict
         "want_head": want_head,
         "cross_repo": (pr["head"].get("repo") or {}).get("full_name") != repo,
         "auto_merge_on": pr.get("auto_merge") is not None,
-        "node_id": pr["node_id"], "state": pr.get("state"), "title": pr.get("title"),
-        "labels": [label["name"] for label in pr["labels"]],
+        "node_id": pr["node_id"], "state": pr.get("state"),
         "base_is_default": bool(base_ref) and base_ref == (pr["base"].get("repo") or {}).get("default_branch"),
     }
     facts["switched_on"] = switched_on(repo, pr["node_id"])
@@ -308,6 +340,7 @@ def gather_pr(repo: str, number: int, want_head: str | None) -> tuple[dict, dict
             facts["merge_ready"] = (["no receipt publisher listed in the base branch's "
                                      f"{PUBLISHERS_FILE}"], [])
         else:
+            declared = base_list(repo, FULL_SUITE_FILE, base_ref)
             best = None
             for pid in ids:  # the receipt counts if it came from any listed publisher
                 p, runs, statuses, wf = pr_merge_ready.fetch(repo, number, publisher=pid)
@@ -318,11 +351,11 @@ def gather_pr(repo: str, number: int, want_head: str | None) -> tuple[dict, dict
                     best = ready
                     facts["merge_state"] = p["mergeStateStatus"]
                     facts["receipt"] = (p["receiptStatuses"] or [{}])[0].get("description")
+                    facts["ci_missing"] = missing_ci(declared, runs)
                 if done:
                     break
             facts["merge_ready"] = best
-            if pr.get("draft"):
-                facts["put_back_by"] = put_back_by(pr["node_id"])
+        facts.update(last_look(pr["node_id"]))  # last on purpose: the decision is acted on next
     return facts, pr
 
 
@@ -336,23 +369,60 @@ def graphql(query: str, **variables) -> dict:
     return data
 
 
-def put_back_by(node_id: str) -> str | None:
-    """Who last turned this PR from ready back into a draft, or None when its last change was not
-    that, or a workflow did it (RestoreAssist's ready-guard sends an unfinished PR back; once the
-    PR is finished that reason is gone). Anyone else did it to stop the PR, so it stays stopped."""
-    q = graphql("query($id:ID!){node(id:$id){... on PullRequest{timelineItems(last:1,"
+def last_look(node_id: str) -> dict:
+    """What a person may have changed a moment ago, in one read made straight before acting: the
+    head, draft or not, title, labels, and who last turned the PR back into a draft. put_back_by is
+    None when its last change was not that, or a workflow did it (RestoreAssist's ready-guard sends
+    an unfinished PR back; once the PR is finished that reason is gone). Anything missing or
+    malformed comes back as a value hold_reason and decide_pr refuse, never as "no hold"."""
+    q = graphql("query($id:ID!){node(id:$id){... on PullRequest{headRefOid isDraft title "
+                "labels(first:100){nodes{name} pageInfo{hasNextPage}} timelineItems(last:1,"
                 "itemTypes:[CONVERT_TO_DRAFT_EVENT,READY_FOR_REVIEW_EVENT]){nodes{__typename "
                 "... on ConvertToDraftEvent{actor{login}}}}}}}", id=node_id)
-    last = (q["data"]["node"]["timelineItems"]["nodes"] or [{}])[-1]
-    if last.get("__typename") != "ConvertToDraftEvent":
-        return None
-    login = (last.get("actor") or {}).get("login") or "an unknown account"
-    return None if login == "github-actions" else login
+
+    def at(value, *keys):
+        for key in keys:
+            value = value.get(key) if isinstance(value, dict) else None
+        return value
+    pr = at(q, "data", "node")
+    nodes = at(pr, "labels", "nodes")
+    names = [at(n, "name") for n in nodes] if isinstance(nodes, list) else [None]
+    whole = at(pr, "labels", "pageInfo", "hasNextPage") is False and all(isinstance(n, str) and n.strip() for n in names)
+    events = at(pr, "timelineItems", "nodes")
+    last = at(events[-1], "__typename") if isinstance(events, list) and events else None
+    if events == [] or last == "ReadyForReviewEvent":
+        put_back = None
+    elif last == "ConvertToDraftEvent":
+        login = at(events[-1], "actor", "login") or "an unknown account"
+        put_back = None if login in ("github-actions", "github-actions[bot]") else str(login)
+    else:
+        put_back = "someone unknown (its history could not be read)"
+    return {"live_head": at(pr, "headRefOid"), "live_draft": at(pr, "isDraft"), "title": at(pr, "title"),
+            "labels": names if whole else None, "put_back_by": put_back}
 
 
-def mark_ready(node_id: str) -> None:
-    graphql("mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{number}}}",
+def mark_ready(node_id: str) -> dict:
+    """Mark ready and return GitHub's {headRefOid, isDraft} straight after. The mutation takes no
+    expected head, so the caller must compare the head it made ready with the one it judged."""
+    q = graphql("mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id})"
+                "{pullRequest{headRefOid isDraft}}}", id=node_id)
+    return ((q.get("data") or {}).get("markPullRequestReadyForReview") or {}).get("pullRequest") or {}
+
+
+def back_to_draft(node_id: str) -> None:
+    graphql("mutation($id:ID!){convertPullRequestToDraft(input:{pullRequestId:$id}){pullRequest{number}}}",
             id=node_id)
+
+
+def pr_state(repo: str, number: int) -> str | None:
+    return gh_json(["api", f"repos/{repo}/pulls/{number}"]).get("state")
+
+
+def in_workflow() -> bool:
+    """Everything that changes GitHub happens only in a GitHub Actions run. Anywhere else this script
+    reads, prints its decision and stops, so running it by hand is a dry run. This stops an accident,
+    not an agent that sets the variables; branch protection is what binds that."""
+    return os.environ.get("GITHUB_ACTIONS") == "true" and bool(os.environ.get("GITHUB_RUN_ID"))
 
 
 def merge_queue_on(node_id: str) -> bool:
@@ -430,23 +500,35 @@ def run_pr(repo: str, number: int, want_head: str | None) -> int:
     d = decide_pr(facts)
     lines = [f"### {repo}#{number} head {facts['head_sha'][:12]} tier {d['tier']}",
              *[f"- {r}" for r in d["reasons"]]]
+    if not in_workflow():
+        summary([*lines, f"- outside the workflow, nothing done; decision: {d['action']}"])
+        return 0
     if d["action"] == "ready":
         try:
-            mark_ready(facts["node_id"])
+            marked = mark_ready(facts["node_id"])
         except pr_merge_ready.ReadError as exc:
             # Not a failed run: a red run on this head would block every other reader of its checks.
             summary([*lines, f"- GitHub refused to mark it ready, so it waits for Phill: {exc}"])
             return 0
-        lines.append("- marked ready; judged again:")
-        for _ in range(READY_READS):
+        lines.append("- asked GitHub to mark it ready; judged again:")
+        moved = marked.get("headRefOid") != want_head
+        for _ in range(0 if moved else READY_READS):
             time.sleep(READY_WAIT)
             facts, _ = gather_pr(repo, number, want_head)
             d = decide_pr(facts)
-            if facts.get("state") != "open" or d["action"] == "enable" or facts.get("auto_merge_on"):
+            moved = facts["head_sha"] != want_head
+            if facts.get("state") != "open" or d["action"] == "enable" or facts.get("auto_merge_on") or moved:
                 break
-        lines += [f"- {r}" for r in d["reasons"]]
         if facts.get("state") != "open":
             summary([*lines, f"- PR is {facts.get('state')}: nothing to do"])
+            return 0
+        if moved:
+            back_to_draft(facts["node_id"])
+            summary([*lines, "- a push arrived, so this head was never judged: put back to draft"])
+            return 0
+        lines += [f"- {r}" for r in d["reasons"]]
+        if d["action"] == "ready":
+            summary([*lines, "- it is still a draft on the last read, so it waits for Phill"])
             return 0
     if d["disable"]:
         disable(facts["node_id"])
@@ -456,7 +538,12 @@ def run_pr(repo: str, number: int, want_head: str | None) -> int:
                  "-f", f"body={TIER1_COMMENT}\n\n{TIER1_MARKER}"])
         lines.append(f"- commented: {TIER1_COMMENT}")
     elif d["action"] == "enable":
-        lines.append(f"- {enable(facts['node_id'], facts['head_sha'])} for {facts['head_sha'][:12]}")
+        try:
+            lines.append(f"- {enable(facts['node_id'], facts['head_sha'])} for {facts['head_sha'][:12]}")
+        except (pr_merge_ready.ReadError, RuntimeError):
+            if pr_state(repo, number) == "open":
+                raise
+            lines.append("- another run or a person closed or merged it first")
     lines.append(f"- decision: {d['action']}")
     summary(lines)
     return 0
@@ -486,6 +573,9 @@ def run_queue(repo: str, head_sha: str, base_sha: str, head_ref: str) -> int:
         for pid in ids:
             p, _, _, _ = pr_merge_ready.fetch(repo, number, publisher=pid)
             receipt = pr_merge_ready.codex_blockers(p, [])
+            facts["receipt_text"] = (p["receiptStatuses"] or [{}])[0].get("description")
+            if p["headRefOid"] != facts["pr_head"]:
+                receipt = (["the PR moved while its receipt was being read"], [])
             if not (receipt[0] or receipt[1]):
                 break
         facts["receipt"] = receipt
@@ -508,7 +598,9 @@ def run_queue(repo: str, head_sha: str, base_sha: str, head_ref: str) -> int:
                     and QUEUE_DESCRIPTION_RE.fullmatch(str(latest.get("description") or "")))
     d = decide_queue(facts)
     lines = [f"### merge queue {head_sha[:12]} ({facts['head_ref']})", *[f"- {r}" for r in d["reasons"]]]
-    if d["post"]:
+    if d["post"] and not in_workflow():
+        lines.append("- outside the workflow, nothing posted")
+    elif d["post"]:
         gh_json(["api", "-X", "POST", f"repos/{repo}/statuses/{head_sha}", "-f", "state=success",
                  "-f", f"context={RECEIPT_CONTEXT}",
                  "-f", f"description={QUEUE_DESCRIPTION.format(pr=d['pr'], head=facts['pr_head'][:12])}"])

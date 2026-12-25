@@ -110,7 +110,7 @@ using field names that every report in the estate already used. Each entry of
   "file": "agents/spm/lib/scope.py",
   "line": 118,
   "quoted_line": "    args.append(f\"{base_sha}..HEAD\" if base_sha else \"HEAD\")",
-  "reproduction": "…what you RAN and what it printed. `demonstration` is accepted too.",
+  "reproduction": "HARM: … | WHO: … | STEPS: … (what-blocks.md), then what you RAN and what it printed. `demonstration` is accepted too.",
   "suggested_fix": "…what closes it. `required_fix` is accepted too."
 }
 ```

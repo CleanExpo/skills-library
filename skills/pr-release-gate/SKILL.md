@@ -114,7 +114,7 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
 5. **Drain findings.** Drain the whole sweep list at once. P0/P1 ([what blocks](references/what-blocks.md)) block release: fix, rerun every affected gate, new commit, new
    SHA back to the reviewer — a PASS for an older SHA is invalid. If the reviewer is
    unavailable or crashes, queue the work and stop; never self-certify. P2 findings do not
-   block (founder stopping rule, 03/08/2026): file each as a tracked ticket; the reviewer
+   block (founder stopping rule, 03/08/2026): file them all in ONE tracked ticket; the reviewer
    records them as documented warnings outside `blocking_findings`.
    **Complete when:** the exact final HEAD has `PASS` with zero unresolved P0/P1 blockers
    and every documented P2 carries a ticket reference.

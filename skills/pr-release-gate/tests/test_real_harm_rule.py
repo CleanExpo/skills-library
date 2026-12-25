@@ -46,10 +46,16 @@ class EveryLaneIsToldWhatBlocks(flow.VerdictNeedsDiscoveryTests):
         self.assertIn("replaces any other description of P0, P1", brief)
 
     def test_no_review_starts_when_the_rule_cannot_be_read(self):
-        with patch.object(runner, "WHAT_BLOCKS", self.root / "absent.md"):
-            code, text = self.run_main("--skip-discovery", "test")
-        self.assertEqual((code, self.briefs), (3, []))
-        self.assertIn("cannot read what blocks a release", text)
+        empty, binary = self.root / "empty.md", self.root / "binary.md"
+        empty.write_text(" \n")
+        binary.write_bytes(b"\xff\xfe\x00")
+        for path in (self.root / "absent.md", empty, binary):
+            for mode in (("--skip-discovery", "test"), ("--mode", "discover")):
+                with self.subTest(path=path.name, mode=mode[0]), \
+                        patch.object(runner, "WHAT_BLOCKS", path):
+                    code, text = self.run_main(*mode)
+                    self.assertEqual((code, self.briefs), (3, []))
+                    self.assertIn("cannot read what blocks a release", text)
 
 
 class NothingIsLost(unittest.TestCase):
@@ -60,6 +66,12 @@ class NothingIsLost(unittest.TestCase):
 
 
 class OneOwner(unittest.TestCase):
+    def test_no_older_line_still_fails_a_release_on_any_defect(self):
+        brief = (REFS / "reviewer-brief.md").read_text(encoding="utf-8")
+        self.assertNotIn("cite it (then FAIL)", brief)
+        self.assertNotIn("A real failure is a blocking finding",
+                         runner._report_shape("4" * 40, "7" * 40, "codex"))
+
     def test_the_briefs_and_schema_point_at_the_file_and_never_restate_it(self):
         for name in ("reviewer-brief.md", "discovery-brief.md", "reviewer-report-schema.md"):
             text = (REFS / name).read_text(encoding="utf-8")

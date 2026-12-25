@@ -1782,7 +1782,8 @@ ALL EIGHT checklist ids are REQUIRED, spelled exactly:
   guard-falsification, clean-environment-suite, blast-radius, outbound-actions
 A checklist verdict is PASS or N/A ONLY, never FAIL. An item you could not discharge is
 N/A WITH a reason. EVERY item, N/A included, also carries a non-empty "evidence" string
-(for N/A: what you checked in the diff instead). A real failure is a blocking finding and takes the verdict with it.
+(for N/A: what you checked in the diff instead). A real failure that WHAT BLOCKS
+makes P0/P1 is a blocking finding and takes the verdict with it.
 coverage-ledger, plan-conformance, weakened-checks, blast-radius and outbound-actions need
 only the diff. A PASS must answer coverage-ledger PASS and may leave at most ONE of the other
 four N/A, with a specific reason; more reads as a review that did not finish and is refused.
@@ -2874,8 +2875,11 @@ def main() -> int:
             print(f"discover mode refused: cannot read {DISCOVERY_BRIEF}: {exc}")
             return 3
     try:
-        brief = brief + "\n\n" + WHAT_BLOCKS.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
+        rule = WHAT_BLOCKS.read_text(encoding="utf-8")
+        if not rule.strip():
+            raise ValueError("the file is empty")
+        brief = brief + "\n\n" + rule
+    except (OSError, ValueError) as exc:  # UnicodeDecodeError is a ValueError
         print(f"review refused: cannot read what blocks a release, {WHAT_BLOCKS}: {exc}")
         return 3
     SCOPE_PATHS.extend(args.paths)

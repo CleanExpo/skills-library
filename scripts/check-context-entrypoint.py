@@ -12,7 +12,7 @@ BASE = "b1c374d5e1d1ff99a3379008483d9ad6e46c8824"
 # Founder ruling, 10/12/2026 (UNI-3834): the loaded instruction closure may not grow past its
 # size on main at 889a083d. An addition must be paid for by a cut. Lower this number when a
 # cut lands; never raise it without a founder ruling.
-SIZE_CAP = 40602
+SIZE_CAP = 40577
 TICKET = re.compile(r"[A-Z][A-Z0-9]+-\d+")
 
 

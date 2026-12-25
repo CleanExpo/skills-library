@@ -44,7 +44,7 @@ ALLOWED = {
     "skills/pr-release-gate/references/discovery-first.md": ("review", 1, "88faf28c5be71482", "runs the lane once per allowed model"),
     "skills/pr-release-gate/references/reviewer-report-schema.md": ("review", 1, "25d4072c6c525af5", "reasoning-only lane rule"),
     "skills/pr-release-gate/scripts/discovery_sweep.py": ("review", 6, "048214a5cdeb4155", "one job per allowed model"),
-    "skills/pr-release-gate/scripts/independent_review.py": ("review", 60, "711c81d9ea55e8ba", "the lane's runner, cap and scope checks"),
+    "skills/pr-release-gate/scripts/independent_review.py": ("review", 62, "7c0f64ce7551e2b7", "the lane's runner, cap and scope checks"),
     "skills/pr-release-gate/scripts/lane_registry.py": ("review", 7, "dbdc4ab95e636a23", "the lane row, models and cap"),
     "skills/pr-release-gate/scripts/pr_release_gate.py": ("review", 1, "4b17c9048b1cc3e6", "reasoning-only lane list"),
     "skills/pr-release-gate/tests/test_api_key_lanes_disabled.py": ("review", 20, "d472bebb84d3a9b2", "tests the lane is the only exception"),
@@ -54,7 +54,7 @@ ALLOWED = {
     "skills/pr-release-gate/tests/test_independent_review_reviewed_at.py": ("review", 6, "b8cf077dc6796bb2", "lane test"),
     "skills/pr-release-gate/tests/test_openrouter_code_scope.py": ("review", 4, "fdbdb1c84f3ffec2", "lane scope test"),
     "skills/pr-release-gate/tests/test_openrouter_key_source.py": ("review", 20, "e300a5f9ae87f068", "lane key-source test"),
-    "skills/pr-release-gate/tests/test_openrouter_spend_guards.py": ("review", 14, "f01b1619ef894183", "lane spend-guard test"),
+    "skills/pr-release-gate/tests/test_openrouter_spend_guards.py": ("review", 20, "355257900d8bcd2e", "lane spend-guard test"),
     "skills/pr-release-gate/tests/test_receipt_reader_policy.py": ("review", 1, "d7152c0c7bc6c663", "lane test"),
     "skills/library/connections.md": ("review", 4, "8dcc27210dc2e910", "credential row for the two approved uses; other rows say never to substitute it"),
     # ---- no-route: rules, bans, guards, records, history -------------------------------

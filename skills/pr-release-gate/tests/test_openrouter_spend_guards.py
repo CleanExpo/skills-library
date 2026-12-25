@@ -53,7 +53,7 @@ class MonthlyCap(unittest.TestCase):
         """Run the real lane with the registry's own policy. Returns (message, requests)."""
         sent = []
 
-        def answer(url, payload, headers, timeout=900):
+        def answer(url, payload, headers, timeout=900, loads=None):
             sent.append(payload)
             self.held_at_send = json.loads(self.holds.read_text())
             if isinstance(reply, Exception):
@@ -100,7 +100,8 @@ class MonthlyCap(unittest.TestCase):
     def test_an_invalid_hold_refuses(self):
         later = runner.time.time() + 600
         for hold in ({"usd": -100, "until": later}, {"usd": float("-inf"), "until": later},
-                     {"usd": True, "until": later}, {"usd": 1, "until": float("nan")}):
+                     {"usd": True, "until": later}, {"usd": 1, "until": float("nan")},
+                     {"usd": 1, "until": -1}, {"usd": 1, "until": True}):
             self.holds.write_text(json.dumps({"bad": hold}))
             with self.subTest(hold=hold), _meter(usage_daily=0, usage_monthly=19.9):
                 self.assertIn("refusing to spend", self.check() or "")
@@ -256,6 +257,143 @@ class MonthlyCap(unittest.TestCase):
             with self.subTest(reply=reply), _meter(usage_daily=0, usage_monthly=0):
                 self.lane(DEEPSEEK, reply)
                 self.assertEqual(json.loads(self.holds.read_text()), self.held_at_send)
+
+    # Codex review of da9f894a, 25/12/2026: one test per class of finding.
+
+    def policy(self, **changes):
+        return mock.patch.dict(runner.lane_registry.lane("openrouter")["usage_policy"], changes)
+
+    def test_a_model_without_a_monthly_rule_is_refused(self):
+        with _meter(usage_daily=0, usage_monthly=21):
+            for rule in ({}, False, None, 20, [], {KIMI: 20}, {DEEPSEEK: None}, {DEEPSEEK: "20"},
+                         {DEEPSEEK: True}):
+                with self.subTest(rule=rule), self.policy(monthly_cap_usd=rule):
+                    msg, sent = self.lane(DEEPSEEK)
+                    self.assertIn("refusing to spend", msg)
+                    self.assertEqual(sent, [])
+
+    def test_a_model_in_both_monthly_lists_or_neither_is_refused(self):
+        with _meter(usage_daily=0, usage_monthly=0):
+            for exempt in ([], [KIMI, DEEPSEEK], KIMI, None):
+                model = DEEPSEEK if isinstance(exempt, list) and exempt else KIMI
+                with self.subTest(exempt=exempt), self.policy(no_monthly_cap=exempt):
+                    msg, sent = self.lane(model)
+                    self.assertIn("refusing to spend", msg)
+                    self.assertEqual(sent, [])
+
+    def test_a_misshapen_policy_is_refused_not_raised(self):
+        with _meter(usage_daily=0, usage_monthly=0):
+            for changes in ({"provider": [1]}, {"provider": {DEEPSEEK: 1}},
+                            {"provider": {DEEPSEEK: {"max_price": [1]}}},
+                            {"daily_cap_usd": True}, {"daily_cap_usd": "bad"},
+                            {"daily_cap_usd": "5"}, {"daily_cap_usd": None},
+                            {"daily_cap_usd": 0}, {"allowed_models": DEEPSEEK},
+                            {"allowed_models": None}):
+                with self.subTest(changes=changes), self.policy(**changes):
+                    msg, sent = self.lane(DEEPSEEK)
+                    self.assertRegex(msg, "refus(ed|ing)")
+                    self.assertEqual(sent, [])
+
+    def test_a_meter_that_states_a_figure_twice_refuses(self):
+        for body in (b'{"data":{"usage_daily":6,"usage_daily":0,"usage_monthly":7}}',
+                     b'{"data":{"usage_daily":6},"data":{"usage_daily":0,"usage_monthly":7}}'):
+            with self.subTest(body=body), mock.patch.object(
+                    runner.urllib.request, "urlopen", lambda req, timeout=30: io.BytesIO(body)):
+                self.assertIn("refusing to spend", self.check() or "")
+
+    def test_a_ledger_that_repeats_a_key_refuses_and_is_left_alone(self):
+        for text in ('{"a":{"usd":1,"until":9999999999},"a":{"usd":0,"until":9999999999}}',
+                     '{"a":{"usd":1,"usd":0,"until":9999999999}}'):
+            self.holds.write_text(text)
+            with self.subTest(text=text), _meter(usage_daily=4.6, usage_monthly=5):
+                self.assertIn("refusing to spend", self.check() or "")
+                self.assertEqual(self.holds.read_text(), text)
+
+    def test_only_a_plain_number_is_an_amount(self):
+        for bad in ("1", "-1e-999", -0.0, None, True, [], {}, 10**400, "x", float("nan"),
+                    runner.Decimal("NaN"), runner.Decimal("-0")):
+            with self.subTest(bad=str(bad)[:20]), self.assertRaises((TypeError, ValueError)):
+                runner._amount(bad)
+        for good, exact in ((0, "0"), (3, "3"), (0.1, "0.1"), (runner.Decimal("4.6"), "4.6")):
+            self.assertEqual(runner._amount(good), runner.Decimal(exact))
+
+    def test_a_negative_that_underflows_is_refused_in_the_meter_and_the_ledger(self):
+        for body in (b'{"data":{"usage_daily":-1e-999,"usage_monthly":0}}',
+                     b'{"data":{"usage_daily":0,"usage_monthly":-1e-999}}'):
+            with self.subTest(body=body), mock.patch.object(
+                    runner.urllib.request, "urlopen", lambda req, timeout=30: io.BytesIO(body)):
+                self.assertIn("refusing to spend", self.check() or "")
+        self.holds.write_text('{"a":{"usd":-1e-999,"until":9999999999}}')
+        with _meter(usage_daily=0, usage_monthly=0):
+            self.assertIn("refusing to spend", self.check() or "")
+
+    def test_an_unusable_paid_cost_keeps_the_worst_case(self):
+        for cost in ("-1e-999", -0.0, "0", 10**400, True, None):
+            self.holds.unlink(missing_ok=True)
+            with self.subTest(cost=str(cost)[:20]), _meter(usage_daily=0, usage_monthly=0):
+                msg, _ = self.lane(DEEPSEEK, {"choices": [{"message": {"content": ""}}],
+                                              "usage": {"cost": cost}})
+                self.assertIn("no JSON object", msg)
+                self.assertEqual(json.loads(self.holds.read_text()), self.held_at_send)
+
+    def test_a_paid_reply_that_states_its_cost_twice_keeps_the_worst_case(self):
+        body = b'{"choices":[{"message":{"content":""}}],"usage":{"cost":0.07,"cost":0}}'
+
+        def answer(req, timeout=900):
+            if req.full_url.endswith("/api/v1/key"):
+                return io.BytesIO(b'{"data":{"usage_daily":0,"usage_monthly":0}}')
+            self.held_at_send = json.loads(self.holds.read_text())
+            return io.BytesIO(body)
+        env = {"PR_GATE_OPENROUTER_MODEL": DEEPSEEK,
+               "OPENROUTER_API_KEY": "test-placeholder-not-a-key"}
+        with mock.patch.dict(os.environ, env), redirect_stdout(io.StringIO()), \
+                mock.patch.object(runner.urllib.request, "urlopen", answer), \
+                mock.patch.object(runner, "_diff_block", lambda *a: ("DIFF", "note", {})), \
+                mock.patch.object(runner, "_openrouter_scope_refusal", lambda *a: None):
+            ok, _ = runner.lane_openrouter("brief", self.dir, self.dir / "out.json",
+                                           "a" * 40, "b" * 40)
+        self.assertFalse(ok)
+        self.assertEqual(json.loads(self.holds.read_text()), self.held_at_send)
+
+    def test_paid_content_that_cannot_be_read_is_reported_not_raised(self):
+        for content in ([1], 1, {"x": 2}, '{"schema": ' + "9" * 5000 + "}"):
+            with self.subTest(content=str(content)[:20]), _meter(usage_daily=0, usage_monthly=0):
+                self.holds.unlink(missing_ok=True)
+                self.assertRegex(self.lane(DEEPSEEK, {
+                    "choices": [{"message": {"content": content}}]})[0],
+                    "unexpected response shape|no JSON object")
+        # How deep is too deep depends on the Python version, so the limit itself is faked.
+        with _meter(usage_daily=0, usage_monthly=0), \
+                mock.patch.object(runner, "_extract_json", side_effect=RecursionError):
+            self.assertIn("no JSON object", self.lane(DEEPSEEK)[0])
+
+    def test_a_decimal_total_exactly_at_the_cap_is_allowed(self):
+        self.holds.write_text('{"a":{"usd":0.000001,"until":9999999999}}')
+        with _meter(usage_daily=4.699999, usage_monthly=5):
+            self.assertIsNone(self.check())
+        self.holds.write_text('{"a":{"usd":0.000002,"until":9999999999}}')
+        with _meter(usage_daily=4.699999, usage_monthly=5):
+            self.assertIn("daily cap", self.check())
+
+    def test_a_reading_is_not_rounded_down_to_the_cap(self):
+        body = b'{"data":{"usage_daily":4.70000000000000000001,"usage_monthly":5}}'
+        with mock.patch.object(runner.urllib.request, "urlopen",
+                               lambda req, timeout=30: io.BytesIO(body)):
+            self.assertIn("daily cap", self.check() or "")
+
+    def test_a_live_hold_is_never_overwritten(self):
+        with _meter(usage_daily=0, usage_monthly=0):
+            self.assertIsNone(self.check("a"))
+            before = self.holds.read_text()
+            self.assertIn("refusing to spend", self.check("a") or "")
+            self.assertEqual(self.holds.read_text(), before)
+
+    def test_a_hold_is_settled_once(self):
+        with _meter(usage_daily=0, usage_monthly=0), redirect_stdout(io.StringIO()):
+            self.assertIsNone(self.check("a"))
+            for cost in (0.2, 0):
+                runner._settle_openrouter_hold("a", {"usage": {"cost": cost}})
+        self.assertEqual(json.loads(self.holds.read_text())["a"]["usd"], 0.2)
 
     def test_a_held_lock_refuses(self):
         with _meter(usage_daily=0, usage_monthly=0), \

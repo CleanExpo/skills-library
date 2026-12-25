@@ -10,8 +10,13 @@ The `openrouter` lane is the one API-key lane routed for independent code review
   zero or more.
 - Monthly spend (founder, 25/12/2026, "Yes, US$20 a month in total", for DeepSeek on this key):
   `monthly_cap_usd` also refuses a DeepSeek request when the key's `usage_monthly` (UTC month,
-  everything on that key) plus its worst case would pass 20. Kimi has no monthly cap. Never raise
-  it or switch keys.
+  everything on that key) plus its worst case would pass 20. Never raise it or switch keys. Kimi
+  has no monthly cap because `no_monthly_cap` names it. Every allowed model must be in exactly
+  one of the two rules; a missing, empty or unreadable rule refuses the lane.
+- Figures: the meter, prices, caps, holds and paid costs all go through one check (`_amount`), and
+  JSON that holds them through one reader (`_money_json`). Amounts are exact decimals. Text, a
+  negative, NaN, or an object that states a figure twice is refused, and a paid cost like that
+  keeps the worst case held.
 - Price ceiling: `provider` in the registry sends a `max_price` with every request, and the worst
   case is counted at that price, because hosts of one model differ many times in price. A model
   with no ceiling is refused.

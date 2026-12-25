@@ -149,8 +149,10 @@ LANES: list[dict] = [
             "daily_cap_usd": 5,
             # Founder 25/12/2026 ("Yes, US$20 a month in total", for DeepSeek on this key):
             # DeepSeek stops when the key's spend this UTC month plus a request's worst case
-            # would pass this. A second limit beside the daily cap. Kimi has no monthly cap.
+            # would pass this. A second limit beside the daily cap. Every allowed model is
+            # named in exactly one of these two rules, or the lane refuses it.
             "monthly_cap_usd": {"deepseek/deepseek-v4.1-flash-1017": 20},
+            "no_monthly_cap": ["moonshotai/kimi-k3.1-pro"],
             # Sent as the request's `provider` object. Hosts of one model differ many times in
             # price, so the ceiling (USD: per million tokens, and per request) is what makes
             # the worst case real. A model with no ceiling here is refused.

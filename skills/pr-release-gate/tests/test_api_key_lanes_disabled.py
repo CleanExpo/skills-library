@@ -123,7 +123,7 @@ class ApiKeyLanesDisabledTests(unittest.TestCase):
         from unittest import mock
         sent = {}
 
-        def capture(url, payload, headers, timeout=900):
+        def capture(url, payload, headers, timeout=900, loads=None):
             sent.update(payload)
             return {"choices": [{"message": {"content": "no report"}, "finish_reason": "stop"}]}
 

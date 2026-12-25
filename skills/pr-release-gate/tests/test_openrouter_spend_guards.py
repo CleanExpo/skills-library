@@ -356,16 +356,18 @@ class MonthlyCap(unittest.TestCase):
         self.assertEqual(json.loads(self.holds.read_text()), self.held_at_send)
 
     def test_paid_content_that_cannot_be_read_is_reported_not_raised(self):
-        for content in ([1], 1, {"x": 2}, '{"schema": ' + "9" * 5000 + "}"):
+        for content in ([1], 1, {"x": 2}):
             with self.subTest(content=str(content)[:20]), _meter(usage_daily=0, usage_monthly=0):
                 self.holds.unlink(missing_ok=True)
                 self.assertRegex(self.lane(DEEPSEEK, {
                     "choices": [{"message": {"content": content}}]})[0],
-                    "unexpected response shape|no JSON object")
-        # How deep is too deep depends on the Python version, so the limit itself is faked.
-        with _meter(usage_daily=0, usage_monthly=0), \
-                mock.patch.object(runner, "_extract_json", side_effect=RecursionError):
-            self.assertIn("no JSON object", self.lane(DEEPSEEK)[0])
+                    "unexpected response shape")
+        # The parser's limits on digits and nesting depend on the Python version, so they are faked.
+        for limit in (ValueError, RecursionError):
+            with self.subTest(limit=limit), _meter(usage_daily=0, usage_monthly=0), \
+                    mock.patch.object(runner, "_extract_json", side_effect=limit):
+                self.holds.unlink(missing_ok=True)
+                self.assertIn("no JSON object", self.lane(DEEPSEEK)[0])
 
     def test_a_decimal_total_exactly_at_the_cap_is_allowed(self):
         self.holds.write_text('{"a":{"usd":0.000001,"until":9999999999}}')

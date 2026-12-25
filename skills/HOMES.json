@@ -30,6 +30,7 @@
     "browser-routing": "pi-dev-ops",
     "build-tournament": "library",
     "calendar-watcher": "pi-dev-ops",
+    "captain": "library",
     "capture-intent": "library",
     "carsi-course-production": "pi-dev-ops",
     "ceo-board": "library",

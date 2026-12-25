@@ -84,6 +84,8 @@ run  scripts/test_control_block_report.py
 run  scripts/test_run_estate_checks.py
 run  scripts/test_verify_estate_shards.py
 run  scripts/test_preflight.py
+run  skills/captain/tests/test_forge.py
+run  skills/captain/tests/test_jams.py
 run  skills/capture-intent/tests/test_stage_intent.py
 run  skills/upgrade-system/tests/test_repeat_rate.py
 run  skills/grill-me/tests/test_check_grill_sources.py

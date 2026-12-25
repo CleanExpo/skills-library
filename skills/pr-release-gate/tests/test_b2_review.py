@@ -1862,8 +1862,8 @@ class B2Controls(unittest.TestCase):
         with patch.object(accept_verdict.gate, "CHECKLIST_VERDICTS", {"PASS", "N/A", "PROBE"}), \
              patch.object(verify_reviewer_citations, "QUOTED_FIELD", "probe_quote"):
             _, prompt = b2.prepare(repo, capture, evidence, base, head, "brief", SESSION)
-        self.assertIn("Every checklist verdict is one of N/A, PASS, PROBE; a defect is a blocking "
-                      "finding, never a checklist verdict.", prompt)
+        self.assertIn("Every checklist verdict is one of N/A, PASS, PROBE; a defect goes in "
+                      "blocking_findings or warnings (P2), never in a checklist verdict.", prompt)
         self.assertIn("Every blocking finding carries probe_quote: one whole line of that file "
                       "copied from diff.patch, without its leading + or - marker.", prompt)
 

@@ -12,7 +12,7 @@ one verdict round run. A defect you do not list now costs a whole extra round la
 3. Group findings by defect class. Give every finding a `class` field: a short, stable name
    for the KIND of defect (for example `unvalidated-amount`, `missing-tenant-check`,
    `throws-instead-of-refusing`), the same string for every instance of that kind.
-4. P0/P1, as WHAT BLOCKS (`references/what-blocks.md`, added to this brief by the runner)
+4. P0/P1, as WHAT BLOCKS (`references/what-blocks.md`, put last in your prompt by the runner)
    defines them, go in `blocking_findings` exactly as the output contract below says. EVERY other
    defect (P2, robustness, missed instance of a fixed class) goes in an extra top-level
    list `other_findings`, with the same fields as a blocking finding plus `class`.

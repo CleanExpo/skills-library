@@ -137,8 +137,9 @@ USES_RE = re.compile(r"^\s*(?:-\s+)?uses:\s*([^\s@#'\"]+)@([^\s#'\"]+)\s*(?:#.*)
 SHA_RE = re.compile(r"[0-9a-f]{40}")
 VERSION_RE = re.compile(r"[~^]?\d+(?:\.\d+){0,2}(?:[-+][0-9A-Za-z.-]+)?")
 
-TIER2 = ("Tier 2 change (dependency bump). Block (P1) only for security exposure, data loss or "
-         "corruption, or a broken build or test suite. Report every other finding as P2, non-blocking.")
+# What blocks is defined once, in references/what-blocks.md, which independent_review puts in
+# every prompt. A tier says how much to read, never what a P0 or P1 is (UNI-4315).
+TIER2 = "Tier 2 change (dependency bump). WHAT BLOCKS, below, is the only definition of P0 and P1."
 
 # ---- the general lane (UNI-3874)
 # Founder, 11/12/2026: "EVERY PR is still getting hungup behind this nexus/release-receipt".
@@ -163,10 +164,9 @@ CLAUDE_MARK_RE = re.compile(r"^\s*co-authored-by:\s*claude\b[^\n<]*<noreply@anth
 DEPENDABOT_AUTHOR = "dependabot[bot]"
 GITHUB_COMMITTER = ("GitHub", "noreply@github.com")
 TIER1_TEXT = ("Tier 1 change (it touches auth, sessions, permissions, tenancy, billing, migrations, "
-              "personal data, secrets or another Tier 1 area). Full review: block (P0/P1) on any "
-              "correctness, security or data defect. Report minor findings as P2, non-blocking.")
-TIER2_TEXT = ("Tier 2 change. Block (P1) only for security exposure, data loss or corruption, or a "
-              "broken build or test suite. Report every other finding as P2, non-blocking.")
+              "personal data, secrets or another Tier 1 area). Full review: read every changed line. "
+              "WHAT BLOCKS, below, is the only definition of P0 and P1.")
+TIER2_TEXT = "Tier 2 change. WHAT BLOCKS, below, is the only definition of P0 and P1."
 
 
 # ---------------------------------------------------------------- diff classification (pure)
@@ -385,7 +385,7 @@ def build_brief(repo: str, number: int, title: str, base: str, head: str, kind: 
               "- Does any bumped version add an install script, a new transitive dependency of note, "
               "or a known advisory?\n"
               "- Is the bump within the same major unless the PR says otherwise, and does CI cover it?")
-    return f"""INDEPENDENT REVIEWER, PR release gate. Plain correctness review. Default FAIL when uncertain.
+    return f"""INDEPENDENT REVIEWER, PR release gate. Plain correctness review.
 
 {TIER2}
 
@@ -402,7 +402,7 @@ Write `reviewer-report.json` in your cwd ONCE, when the review is finished, neve
 progress copy: if the run stops early, a draft there is read as your verdict. Schema and exact field names are in
 ~/.claude/skills/pr-release-gate/references/reviewer-report-schema.md:
 - schema 2; verdict PASS|FAIL.
-- `blocking_findings` holds P0/P1 only. P2s are documented warnings with a ticket reference.
+- `blocking_findings` holds P0/P1 only. P2s go in the `warnings` list.
 Set `implementation_agent` to exactly "claude", even though the PR author is dependabot.
 A FAIL must name at least one blocking finding. If you cannot complete an item, mark it N/A with the reason.
 
@@ -476,7 +476,7 @@ def general_brief(repo: str, number: int, title: str, base: str, head: str,
                   tier: int, tier_reasons: list[str], paths: list[str]) -> str:
     listed = "\n".join(f"- {p}" for p in paths[:200])
     more = f"\n- ... and {len(paths) - 200} more" if len(paths) > 200 else ""
-    return f"""INDEPENDENT REVIEWER, PR release gate. Plain correctness review. Default FAIL when uncertain.
+    return f"""INDEPENDENT REVIEWER, PR release gate. Plain correctness review.
 
 {TIER1_TEXT if tier == 1 else TIER2_TEXT}
 
@@ -497,7 +497,7 @@ Write `reviewer-report.json` in your cwd ONCE, when the review is finished, neve
 progress copy: if the run stops early, a draft there is read as your verdict. Schema and exact field names are in
 ~/.claude/skills/pr-release-gate/references/reviewer-report-schema.md:
 - schema 2; verdict PASS|FAIL.
-- `blocking_findings` holds P0/P1 only. P2s are documented warnings with a ticket reference.
+- `blocking_findings` holds P0/P1 only. P2s go in the `warnings` list.
 Set `implementation_agent` to exactly "claude".
 A FAIL must name at least one blocking finding. If you cannot complete an item, mark it N/A with the reason.
 
@@ -929,7 +929,10 @@ def _run_gate(repo, local, number, head, branch, title, base, kind) -> tuple[str
         r = step("publish", [sys.executable, str(GATE), "publish", "--repo-path", str(wt)], wt, 900)
         if r.returncode:
             return "failed", f"publish: {last_line(r)}"
-        return "published", f"receipt published after {REVIEW_LANE} PASS ({kind})"
+        import pr_release_gate as gate  # lazy, as in heavy_lock: the gate never imports us
+        # Nobody reads this lane's log, so the P2 count travels with the result (UNI-4315).
+        return "published", (f"receipt published after {REVIEW_LANE} PASS ({kind})"
+                             + "".join(f"; {line}: {report}" for line in gate.open_warnings(verdict)[:1]))
     except subprocess.TimeoutExpired as exc:
         return "failed", f"timed out: {' '.join(map(str, exc.cmd))[:120]}"
     except Exception as exc:  # a lane failure must be reported, never crash the shepherd

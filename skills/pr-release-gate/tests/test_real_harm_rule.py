@@ -127,14 +127,19 @@ class EveryLanePromptEndsWithTheRule(flow._RepoCase):
                                  "lane_openrouter", "lane_gemini"})
 
     def test_claude_b2(self):
-        # B2 builds its own prompt; the files under review follow it as data, one JSON line each.
+        # B2 builds its own prompt; the files under review follow it as data, one JSON line each,
+        # and nothing else may.
         import b2_review
         run_dir = self.root / "b2"
         run_dir.mkdir()
         with patch.object(b2_review, "evidence_problem", lambda *a: None):
             _changed, prompt = b2_review.prepare(self.repo, run_dir, {"tests": []}, self.base, self.head,
                                                  CONTRADICTION, "s")
-        self._assert_last(prompt[:prompt.index('\n{"file": ')])
+        cut = prompt.index('\n{"file": ')
+        self._assert_last(prompt[:cut])
+        for line in prompt[cut:].split("\n"):
+            if line:
+                self.assertEqual(set(json.loads(line)), {"file", "contents"}, line[:200])
 
 
 class NoReviewStartsWithoutTheRule(flow.VerdictNeedsDiscoveryTests):
@@ -198,9 +203,11 @@ class NothingIsLost(flow._RepoCase):
     def test_a_blocker_filed_as_a_warning_cannot_pass(self):
         path = self.root / "report.json"
         for name in ("warnings", "other_findings"):
-            for severity in ("P0", "P1", " p1 "):
-                with self.subTest(name=name, severity=severity):
-                    path.write_text(json.dumps({**self.good_review(), name: [{**P2, "severity": severity}]}))
+            ungraded = {k: v for k, v in P2.items() if k != "severity"}
+            for finding in ({**P2, "severity": "P0"}, {**P2, "severity": " p1 "}, {**P2, "severity": None},
+                            ungraded, "copied date helper"):
+                with self.subTest(name=name, finding=finding):
+                    path.write_text(json.dumps({**self.good_review(), name: [finding]}))
                     ok, why = runner.validate_report(path, self.base, self.head, "codex")
                     self.assertFalse(ok)
                     self.assertIn("as a warning: copied date helper", why)

@@ -2565,12 +2565,15 @@ def _not_blocking(review: dict) -> list:
 
 
 def misfiled_blocker(review: dict) -> str | None:
-    """Why this PASS cannot stand: it files a P0 or P1 as not blocking. None when it does not.
-    The runner and the receipt both ask here (UNI-4315); b2_review is stricter on its own reports."""
+    """Why this PASS cannot stand: a finding filed as not blocking is not graded P2 or P3. None when
+    all are. An allow-list, as in b2_review: a blocker with no grade, or written as plain text, must
+    not pass either. The runner and the receipt both ask here (UNI-4315)."""
     for w in _not_blocking(review):
-        if isinstance(w, dict) and str(w.get("severity", "")).strip().upper() in ("P0", "P1"):
-            return (f"verdict=PASS files a {w['severity']} as a warning: {w.get('title') or w}. "
-                    "A P0 or P1 belongs in blocking_findings and makes the verdict FAIL")
+        grade = str(w.get("severity", "")).strip().upper() if isinstance(w, dict) else ""
+        if grade not in ("P2", "P3"):
+            return (f"verdict=PASS files a finding graded {grade or 'nothing'} as a warning: "
+                    f"{(w.get('title') if isinstance(w, dict) else None) or w}. A warning says severity P2; "
+                    "a P0 or P1 belongs in blocking_findings and makes the verdict FAIL")
     return None
 
 

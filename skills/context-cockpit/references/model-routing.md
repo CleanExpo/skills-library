@@ -5,14 +5,16 @@ points here from its Orchestration section (kept short there to stay under the s
 checked by `tests/test_context_entrypoint.py`). Ticket: UNI-3945.
 
 Latest IDs are recorded in `estate-latest.json` beside this file (vendor sources and
-retrieval dates per row; rechecked 19/12/2026 against Anthropic's model overview, OpenAI's
+retrieval dates per row; Claude rows rechecked 25/12/2026, the rest 19/12/2026, against Anthropic's model overview, OpenAI's
 model list and Codex changelog, and Google's Gemini model pages).
-Read that file before naming a model; never name one from memory. A pin older than the
+Read that file before naming a model; never name one from memory. Before moving code to a 5.6
+model, or to see which models vendors switch off next, read
+[model-5-6-changes.md](model-5-6-changes.md). A pin older than the
 registry fails `skills/context-cockpit/scripts/check_model_pins.py` when that check is run on a
 repository; no repository's CI runs it yet, so a stale pin is only caught when someone runs it.
 
-On our plans, 19/12/2026: Claude `claude-fable-5-2` (top tier), `claude-opus-5-5`,
-`claude-sonnet-5-5`, `claude-haiku-5-5` (effort low / medium / high / xhigh / max). Codex
+On our plans, 25/12/2026: Claude `claude-fable-5-2` (top tier), `claude-opus-5-6`,
+`claude-sonnet-5-6`, `claude-haiku-5-5` (effort low / medium / high / xhigh / max). Codex
 `gpt-6.3-astra` (bundled default since codex-cli 0.177.3, 11/12/2026; latest codex-cli is
 0.179.0, 17/12/2026). OpenAI's model list now names `gpt-6.2-sol` (successor to `gpt-6-sol`),
 `gpt-6.1-terra` and `gpt-6-luna`. Whether `codex` on the ChatGPT login accepts `gpt-6.2-sol`
@@ -22,13 +24,13 @@ routine rule below and the session-handoff table together (a test ties them). Al
 only. TypeSafe Jev's newest model is Jev 1.16 (16/12/2026, 24-month LTS); `jev-latest`
 resolves to it, and the exact pinned ID is UNVERIFIED.
 
-- **Orchestrator: `claude-opus-5-5` (this session).** Planning, architecture, briefs,
+- **Orchestrator: `claude-opus-5-6` (this session).** Planning, architecture, briefs,
   verification and the final report. Never delegated.
 - **Hard implementation: Codex `gpt-6.3-astra`, effort `high`.** Self-contained work where
   correctness matters: tricky logic, maths, edge cases, anything Tier 1.
 - **Routine implementation: Codex `gpt-6-sol`, effort `medium`.** Boilerplate, simple tests,
   renames, formatting.
-- **Read-only help: Claude subagent on `claude-haiku-5-5`** (`claude-sonnet-5-5` when the
+- **Read-only help: Claude subagent on `claude-haiku-5-5`** (`claude-sonnet-5-6` when the
   reading needs judgement). Searching the codebase, reading docs, summarising files.
   Never writes code.
 - **Review: a different model family from the writer.** Codex-written code is reviewed by

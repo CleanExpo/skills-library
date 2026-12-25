@@ -19,11 +19,11 @@
       "tool": "claude-opus",
       "vendor": "anthropic",
       "kind": "model",
-      "latest_version": "claude-opus-5-5",
-      "released": null,
+      "latest_version": "claude-opus-5-6",
+      "released": "2026-12-21",
       "source_url": "https://platform.claude.com/docs/en/about-claude/models/overview.md",
-      "checked_at": "2026-12-19",
-      "note": "Docs default recommendation. Retirement not before 2027-09-22.",
+      "checked_at": "2026-12-25",
+      "note": "Request rules changed: see model-5-6-changes.md. Confirm the model an account returns before quoting it.",
       "family": "claude",
       "role": "orchestrator"
     },
@@ -31,11 +31,11 @@
       "tool": "claude-sonnet",
       "vendor": "anthropic",
       "kind": "model",
-      "latest_version": "claude-sonnet-5-5",
-      "released": null,
+      "latest_version": "claude-sonnet-5-6",
+      "released": "2026-12-21",
       "source_url": "https://platform.claude.com/docs/en/about-claude/models/overview.md",
-      "checked_at": "2026-12-19",
-      "note": "Retirement not before 2027-09-28.",
+      "checked_at": "2026-12-25",
+      "note": "Request rules changed: see model-5-6-changes.md. Refuses temperature, top_p and top_k even at their defaults.",
       "family": "claude",
       "role": "general"
     },
@@ -58,8 +58,8 @@
       "latest_version": null,
       "released": null,
       "source_url": "https://platform.claude.com/docs/en/about-claude/models/overview.md",
-      "checked_at": "2026-12-20",
-      "note": "Retired on Claude API: claude-opus-4, claude-opus-4-1, claude-sonnet-4, claude-sonnet-4-5 (and their dated snapshots), all claude-3*. claude-sonnet-4-6 and claude-opus-4-5 to 4-8 are still listed (older than latest, not retired). Plain IDs never retire by prefix; only retired_prefixes do.",
+      "checked_at": "2026-12-25",
+      "note": "Retired on Claude API: claude-opus-4, claude-opus-4-1, claude-sonnet-4, claude-sonnet-4-5 (and their dated snapshots), all claude-3*. claude-sonnet-4-6 and claude-opus-4-5 to 4-8 are still listed (older than latest, not retired; claude-opus-4-5 shuts down 22/01/2027). Plain IDs never retire by prefix; only retired_prefixes do.",
       "family": "claude",
       "role": "retired",
       "retired": [
@@ -241,29 +241,29 @@
     {
       "tool": "claude-code",
       "kind": "tool",
-      "latest_version": "2.1.353",
-      "released": "2026-12-18",
+      "latest_version": "2.1.358",
+      "released": "2026-12-24",
       "source_url": "https://registry.npmjs.org/@anthropic-ai/claude-code",
       "installer": "npm",
-      "checked_at": "2026-12-19"
+      "checked_at": "2026-12-25"
     },
     {
       "tool": "claude-agent-sdk",
       "kind": "tool",
-      "latest_version": "0.3.353",
+      "latest_version": "0.3.358",
       "released": "2026-12-18",
       "source_url": "https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk",
       "installer": "npm",
-      "checked_at": "2026-12-19"
+      "checked_at": "2026-12-25"
     },
     {
       "tool": "codex",
       "kind": "tool",
-      "latest_version": "0.179.0",
+      "latest_version": "0.180.0",
       "released": "2026-12-17",
       "source_url": "https://registry.npmjs.org/@openai/codex",
       "installer": "npm",
-      "checked_at": "2026-12-19"
+      "checked_at": "2026-12-25"
     },
     {
       "tool": "openai-agents-sdk-js",

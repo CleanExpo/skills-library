@@ -5,7 +5,7 @@
 # Format:  <exact model id>  # retired <dd/mm/yyyy> source=<url>
 # "retired" is the shutdown date. Before it the check warns; on and after it the check fails.
 
-# Anthropic, fetched 11/12/2026
+# Anthropic, fetched 25/12/2026
 claude-1.0  # retired 06/11/2024 source=https://platform.claude.com/docs/en/about-claude/model-deprecations
 claude-1.1  # retired 06/11/2024 source=https://platform.claude.com/docs/en/about-claude/model-deprecations
 claude-1.2  # retired 06/11/2024 source=https://platform.claude.com/docs/en/about-claude/model-deprecations
@@ -28,7 +28,7 @@ claude-opus-4-5-20251101  # retired 22/01/2027 source=https://platform.claude.co
 claude-sonnet-4-20250514  # retired 15/06/2026 source=https://platform.claude.com/docs/en/about-claude/model-deprecations
 claude-sonnet-4-5-20250929  # retired 30/11/2026 source=https://platform.claude.com/docs/en/about-claude/model-deprecations
 
-# OpenAI, fetched 11/12/2026
+# OpenAI, fetched 25/12/2026
 babbage-002  # retired 28/09/2026 source=https://developers.openai.com/api/docs/deprecations
 chatgpt-4o-latest  # retired 17/02/2026 source=https://developers.openai.com/api/docs/deprecations
 chatgpt-image-latest  # retired 01/12/2026 source=https://developers.openai.com/api/docs/deprecations
@@ -73,17 +73,21 @@ gpt-4-turbo-completions  # retired 23/10/2026 source=https://developers.openai.c
 gpt-4-turbo-preview  # retired 26/03/2026 source=https://developers.openai.com/api/docs/deprecations
 gpt-4-turbo-preview-completions  # retired 26/03/2026 source=https://developers.openai.com/api/docs/deprecations
 gpt-4-vision-preview  # retired 06/12/2024 source=https://developers.openai.com/api/docs/deprecations
+gpt-4.1  # retired 14/01/2027 source=https://developers.openai.com/api/docs/deprecations
 gpt-4.1-2025-04-14  # retired 14/01/2027 source=https://developers.openai.com/api/docs/deprecations
+gpt-4.1-mini  # retired 14/01/2027 source=https://developers.openai.com/api/docs/deprecations
 gpt-4.1-mini-2025-04-14  # retired 14/01/2027 source=https://developers.openai.com/api/docs/deprecations
 gpt-4.1-nano  # retired 23/10/2026 source=https://developers.openai.com/api/docs/deprecations
 gpt-4.1-nano-2025-04-14  # retired 23/10/2026 source=https://developers.openai.com/api/docs/deprecations
 gpt-4.5-preview  # retired 14/07/2025 source=https://developers.openai.com/api/docs/deprecations
+gpt-4o  # retired 14/01/2027 source=https://developers.openai.com/api/docs/deprecations
 gpt-4o-2024-05-13  # retired 23/10/2026 source=https://developers.openai.com/api/docs/deprecations
 gpt-4o-2024-08-06  # retired 14/01/2027 source=https://developers.openai.com/api/docs/deprecations
 gpt-4o-2024-11-20  # retired 14/01/2027 source=https://developers.openai.com/api/docs/deprecations
 gpt-4o-audio  # retired 20/01/2027 source=https://developers.openai.com/api/docs/deprecations
 gpt-4o-audio-preview  # retired 07/05/2026 source=https://developers.openai.com/api/docs/deprecations
 gpt-4o-audio-preview-2024-10-01  # retired 10/10/2025 source=https://developers.openai.com/api/docs/deprecations
+gpt-4o-mini  # retired 14/01/2027 source=https://developers.openai.com/api/docs/deprecations
 gpt-4o-mini-2024-07-18  # retired 14/01/2027 source=https://developers.openai.com/api/docs/deprecations
 gpt-4o-mini-audio  # retired 20/01/2027 source=https://developers.openai.com/api/docs/deprecations
 gpt-4o-mini-audio-preview  # retired 07/05/2026 source=https://developers.openai.com/api/docs/deprecations

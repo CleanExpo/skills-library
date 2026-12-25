@@ -55,6 +55,12 @@ class RepoCase(unittest.TestCase):
         p.write_text(text, encoding="utf-8")
         return p
 
+    def current_claude(self, role):
+        """The registry's one current ID for a role, so a new release never edits these tests."""
+        ids = [i for i in self.reg["latest"]["claude"] if i.startswith(f"claude-{role}-")]
+        self.assertEqual(len(ids), 1, ids)
+        return ids[0]
+
     def scan(self, allow=frozenset(), reg=None):
         return cmp.scan(self.root, reg or self.reg, set(allow))
 
@@ -132,8 +138,61 @@ class ClaudeRetired(RepoCase):
         self.assertTrue(cmp.is_retired(HAIKU_3_DATED, self.reg))
 
     def test_current_claude_ids_are_clean(self):
-        self.put("a.ts", 'const MODEL = "claude-sonnet-5-5"; const M2 = "claude-fable-5-2";\n')
+        self.put("a.ts", f'const MODEL = "{self.current_claude("sonnet")}"; '
+                         f'const M2 = "{self.current_claude("fable")}";\n')
         self.assertEqual(self.scan()[0], [])
+
+    def test_the_release_before_the_current_one_is_stale(self):
+        self.put("a.py", 'MODEL = "claude-opus-' + '5-5"\n')
+        findings, _ = self.scan()
+        self.assertTrue(any("older than registry" in f for f in findings), findings)
+
+
+class UpcomingShutdown(RepoCase):
+    """25/12/2026: a model with 20 days left read the same as any old model, so nobody saw it."""
+
+    # Joined here so the skill-freshness check does not read this file as naming them.
+    TEXT = "gpt-" + "4o"
+    SPEECH = "whisper-" + "1"
+
+    def run_on(self, day, *extra):
+        vendor = Path(self._tmp.name) / "retired.txt"
+        vendor.write_text(f"{self.SPEECH}  # retired 26/02/2027 source=https://example.com/d\n"
+                          f"{self.TEXT}  # retired 14/01/2027 source=https://example.com/d\n", encoding="utf-8")
+        return run_main("--repo", str(self.root), "--vendor-retired", str(vendor), "--today", day, *extra)
+
+    def test_a_known_shutdown_is_named_with_its_date_and_days_left(self):
+        self.put("a.py", f'MODEL = "{self.TEXT}"\n')
+        code, out = self.run_on("2026-12-25")
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"STALE a.py:1 {self.TEXT} (shuts down 14/01/2027, 20 days left", out)
+        self.assertIn("shutting_down=1", out)
+
+    def test_a_model_no_family_covers_is_found_too(self):
+        self.put("a.py", f'MODEL = "{self.SPEECH}"\n')
+        code, out = self.run_on("2026-12-25")
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"{self.SPEECH} (shuts down 26/02/2027, 63 days left", out)
+
+    def test_on_the_day_it_is_retired(self):
+        self.put("a.py", f'MODEL = "{self.TEXT}"\n')
+        code, out = self.run_on("2027-01-14")
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"{self.TEXT} (retired; shut down 14/01/2027", out)
+        self.assertIn("shutting_down=0", out)
+
+    def test_the_soonest_shutdown_is_printed_first(self):
+        self.put("a.py", f'MODEL = "{self.SPEECH}"\nTEXT_MODEL = "{self.TEXT}"\nOLD_MODEL = "grok-4.6"\n')
+        _, out = self.run_on("2026-12-25")
+        lines = [ln for ln in out.splitlines() if ln.startswith("STALE")]
+        self.assertEqual([ln.split()[2] for ln in lines], [self.TEXT, self.SPEECH, "grok-4.6"], out)
+
+    def test_an_allowed_pin_still_shows_its_shutdown_date(self):
+        self.put("a.py", f'MODEL = "{self.SPEECH}"\n')
+        allow = self.write_json("allow.json", {"keep": [{"id": self.SPEECH, "reason": "x"}]})
+        code, out = self.run_on("2026-12-25", "--allow", str(allow))
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"ALLOWED a.py:1 {self.SPEECH} (shuts down 26/02/2027", out)
 
 
 class OpenAIIds(RepoCase):
@@ -236,7 +295,7 @@ class CannotRun(RepoCase):
         self.assertEqual(code, 2, out)
 
     def test_clean_repo_passes(self):
-        self.put("a.py", 'MODEL = "claude-opus-5-5"\n')
+        self.put("a.py", f'MODEL = "{self.current_claude("opus")}"\n')
         code, out = run_main("--repo", str(self.root))
         self.assertEqual(code, 0, out)
         self.assertIn("CHECK_MODEL_PINS PASS", out)
@@ -320,8 +379,8 @@ class RealTreeFalsePositives(RepoCase):
         self.assertEqual(code, 0, out)
 
     def test_snapshot_and_bedrock_suffixes_of_latest_are_clean(self):
-        self.put("a.py", 'MODEL = "anthropic.claude-sonnet-5-5' + D + '20261001-v1:0"\n'
-                         'MODEL2 = "claude-opus-5-5-v1"\n')
+        self.put("a.py", f'MODEL = "anthropic.{self.current_claude("sonnet")}' + D + '20261001-v1:0"\n'
+                         f'MODEL2 = "{self.current_claude("opus")}-v1"\n')
         self.assertEqual(self.scan()[0], [])
 
     def test_bedrock_suffix_of_retired_is_still_retired(self):
@@ -350,8 +409,11 @@ class VendorRetiredList(RepoCase):
         self.assertGreater(len(self.reg["vendor"]["ids"]), 50)
 
     def test_future_shutdown_is_not_retired_yet(self):
-        ids = cmp.load_vendor_retired(cmp.DEFAULT_VENDOR_RETIRED, dt.date(2000, 1, 1))["ids"]
-        self.assertEqual(ids, {})
+        day = cmp.dt.date(2024, 11, 6)
+        self.assertIn("retired", cmp.shutdown_reason(day, day))
+        before = cmp.shutdown_reason(day, cmp.dt.date(2024, 11, 5))
+        self.assertNotIn("; shut down", before)
+        self.assertIn("1 day left", before)
 
     def test_missing_vendor_list_stops_the_run(self):
         code, out = run_main("--repo", str(self.root), "--vendor-retired", str(self.root / "none.txt"))

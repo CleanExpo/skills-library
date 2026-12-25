@@ -20,12 +20,13 @@ import hashlib
 import json
 import os
 import re
-import subprocess
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+
+import stdin_bytes
 
 REFS = Path(__file__).resolve().parents[1] / "references"
 RULE, CASES, RECORD = (REFS / n for n in
@@ -65,9 +66,9 @@ def ask(model: str) -> dict:
     # billing is passed on, because nothing else is passed on.
     env = {name: os.environ.get(name, "") for name in ("PATH", "HOME", "USER")}
     with tempfile.TemporaryDirectory(prefix="grade-what-blocks-") as empty:
-        proc = subprocess.run(["cursor-agent", "--print", "--mode", "ask", "--trust", "--model", model,
-                               "--output-format", "text"], input=prompt(), capture_output=True,
-                              text=True, timeout=TIMEOUT_S, env=env, cwd=empty)
+        proc = stdin_bytes.run(["cursor-agent", "--print", "--mode", "ask", "--trust", "--model", model,
+                                "--output-format", "text"], prompt(), capture_output=True,
+                               timeout=TIMEOUT_S, env=env, cwd=empty)
     if proc.returncode:
         raise ValueError(f"{model}: exit {proc.returncode}: {(proc.stderr or proc.stdout).strip()[-200:]}")
     return parse(proc.stdout)

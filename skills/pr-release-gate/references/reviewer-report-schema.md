@@ -158,7 +158,8 @@ narrower reads, and nothing in the report could say so.
 
 P2 findings do not block (founder stopping rule, 03/08/2026): record them as documented
 warnings outside `blocking_findings`, each with a tracked-ticket reference — they may not
-contradict the verdict. `blocking_findings` is reserved for P0/P1. Any changed HEAD or base
+contradict the verdict. `blocking_findings` is reserved for P0/P1, which
+[`what-blocks.md`](what-blocks.md) alone defines. Any changed HEAD or base
 invalidates the report.
 
 **Schema 1 is still accepted for a FAIL**, so a drain loop already in flight keeps working —

@@ -1772,7 +1772,8 @@ def _report_shape(base: str, head: str, reviewer: str) -> str:
 
 RULES THAT ARE CHECKED MECHANICALLY, so violating them discards your finding unread:
 - Every blocking finding must quote a line that exists in the diff UNDER THE FILE IT NAMES.
-- blocking_findings is P0/P1 ONLY. P2s do not block; leave them out.
+- blocking_findings is P0/P1 ONLY. P2s do not block: list each one, with the same fields, in a
+  top-level "warnings" list (in discover mode, "other_findings"), so none is lost.
 - verdict PASS means zero P0/P1. A FAIL must name at least one P0/P1 in `blocking_findings`; a FAIL with none is rejected unread. An item you could not run is N/A with a reason, not a FAIL.
 - Do not quote a `-` (removed) line and report the branch's own fix as the defect.
 
@@ -2210,6 +2211,10 @@ def brief_problem(path) -> str | None:
 # reads through it.
 DISCOVERY_BRIEF = Path(__file__).resolve().parent.parent / "references" / "discovery-brief.md"
 MODES = ("verdict", "discover")
+# The one definition of P0 and P1 (founder ruling 22.1, 25/12/2026, UNI-4315). main() adds it
+# to every brief in both modes, so a brief that omits it or says otherwise cannot leave each
+# reviewer to decide alone what blocks.
+WHAT_BLOCKS = DISCOVERY_BRIEF.with_name("what-blocks.md")
 
 
 def discovery_dir() -> Path:
@@ -2868,6 +2873,11 @@ def main() -> int:
         except OSError as exc:
             print(f"discover mode refused: cannot read {DISCOVERY_BRIEF}: {exc}")
             return 3
+    try:
+        brief = brief + "\n\n" + WHAT_BLOCKS.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        print(f"review refused: cannot read what blocks a release, {WHAT_BLOCKS}: {exc}")
+        return 3
     SCOPE_PATHS.extend(args.paths)
     workdir = Path(args.repo).resolve()
     out = Path(args.out).resolve()

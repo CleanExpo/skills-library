@@ -111,7 +111,7 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    **Complete when:** the reviewer writes a SHA-bound report matching
    [`references/reviewer-report-schema.md`](references/reviewer-report-schema.md).
 
-5. **Drain findings.** Drain the whole sweep list at once. P0/P1 block release: fix, rerun every affected gate, new commit, new
+5. **Drain findings.** Drain the whole sweep list at once. P0/P1 ([what blocks](references/what-blocks.md)) block release: fix, rerun every affected gate, new commit, new
    SHA back to the reviewer — a PASS for an older SHA is invalid. If the reviewer is
    unavailable or crashes, queue the work and stop; never self-certify. P2 findings do not
    block (founder stopping rule, 03/08/2026): file each as a tracked ticket; the reviewer

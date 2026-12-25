@@ -33,7 +33,7 @@ The two tools only read: they never merge, push, comment or mark anything ready.
 
 1. **Clear the jams first.** Run `python3 "${CLAUDE_SKILL_DIR}/scripts/jams.py" OWNER/REPO ...` on each Mac with that Mac's own queue, held jobs,
    rulings, status file and review ledger (`--help` lists the options). It names work that is finished but not moving,
-   and the next step for each. Exit 0 is no jams, 1 is jams found, 2 is a source it could not read.
+   and the next step for each. Exit 0 is no jams, 1 is jams found, 2 is a source it could not read or was not given.
    *Done when* every source answered or is named UNKNOWN.
 2. **Plan the landings.** Run `python3 "${CLAUDE_SKILL_DIR}/scripts/forge.py" OWNER/REPO` (the merge planner; not the `forge` skill, which makes new
    skills). It shows which open pull requests can land together, in what order, and which clash. The answer is a

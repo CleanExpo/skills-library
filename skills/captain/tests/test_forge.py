@@ -85,6 +85,16 @@ def test_a_draft_is_not_called_landable(monkeypatch, capsys):
     F.main(["a/b"])
     assert "still drafts, so not yet landable: #7" in capsys.readouterr().out
 
+def test_a_command_that_hangs_is_unknown(monkeypatch):
+    monkeypatch.setattr(F, "LIMIT", 0.2)
+    with pytest.raises(RuntimeError, match="did not finish"): F.run(sys.executable, "-c", "import time; time.sleep(30)")
+
+def test_the_json_plan_names_its_drafts(monkeypatch, capsys):
+    row = dict(number=7, title="", draft=True, head="h", state="clean", files=["a"], clash=[])
+    monkeypatch.setattr(F, "train", lambda *a: dict(repo="a/b", main="m", other_base=[], train=[7], rows=[row], hot=[]))
+    F.main(["a/b", "--json"])
+    assert json.loads(capsys.readouterr().out)["drafts"] == [7]
+
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", "-p", "no:cacheprovider"]))

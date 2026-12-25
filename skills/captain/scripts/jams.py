@@ -3,6 +3,9 @@
 
 Each detector is a jam that really happened, turned into a check so it is found in minutes, not days.
 A source that cannot be read is UNKNOWN, never "no jam".
+
+Limit: MAIN IS RED looks at the newest 300 runs that a push to main started. Scheduled runs, and a workflow with no
+finished run among those, are not covered.
 """
 from __future__ import annotations
 import argparse, collections, datetime as dt, json, re, subprocess, sys
@@ -11,20 +14,23 @@ from pathlib import Path
 RECEIPT = "nexus/release-receipt"
 NOT_RUN = re.compile(r"exited \d|not reviewed yet|login needs|could not run|timed? ?out|unavailable", re.I)
 WAITING = re.compile(r"WAITING-ON-PHILL", re.I)
-OK = {"success", "neutral", "skipped"}
+RED = {"failure", "timed_out", "startup_failure", "action_required"}
+DECISIVE = RED | {"success"}        # a skipped, neutral or cancelled run proves nothing either way (as in estate-watch)
 
 
-def passed_not_published(prs, ledger):
+def passed_not_published(prs, ledger, repo):
     """An independent review passed this exact commit here, but GitHub was never told."""
     # The ledger is append-only: the last row for a commit is the one that counts.
-    last = {r.get("head_sha"): r for r in ledger if r.get("head_sha")}
+    # A row about another repository never counts. Most rows name none: those are reported, and say so.
+    last = {r["head_sha"]: r for r in ledger if r.get("head_sha") and str(r.get("repo") or repo).lower() == repo.lower()}
     out = []
     for p in prs:
         r = last.get(p["head"])
-        if r and p["receipt"] != "success" and r.get("reviewer_agent") and r.get("reviewer_agent") != r.get("primary_agent") \
+        if r and p["receipt"] != "success" and r.get("reviewer_agent") and str(r["reviewer_agent"]).lower() != str(r.get("primary_agent")).lower() \
                 and r.get("receipt_signature") and r.get("ci_mirror_verdict") == "PASS" \
                 and not any(str(v).upper() not in ("PASS", "SAME-TREE", "N/A") for k, v in r.items() if k.endswith("verdict")):
-            out.append((f"#{p['number']}", f"passed by {r['reviewer_agent']}, not on GitHub", "run the gate's own publish, then its ready check"))
+            unnamed = "" if r.get("repo") else " (matched by commit; the record does not name its repository)"
+            out.append((f"#{p['number']}", f"passed by {r['reviewer_agent']}, not on GitHub{unnamed}", "run the gate's own publish, then its ready check"))
     return out
 
 
@@ -46,13 +52,13 @@ def passed_but_draft(prs):
 
 
 def red_main(runs):
-    """Newest finished run of each workflow on main. One red main stops every other pull request."""
+    """Newest run of each workflow on main that proved anything. One red main stops every other pull request."""
     newest = {}
     for r in sorted(runs, key=lambda r: r["created"]):
-        if r["conclusion"] and r["conclusion"] != "cancelled":
-            newest[r["workflow"]] = r
-    return [(w, f"failing since at least {r['created'][:16]}", "fix main before anything else in this repo")
-            for w, r in newest.items() if r["conclusion"] not in OK]
+        if r["conclusion"] in DECISIVE:
+            newest[r.get("id", r["workflow"])] = r       # two workflows can share a name
+    return [(r["workflow"], f"failing since at least {r['created'][:16]}", "fix main before anything else in this repo")
+            for r in newest.values() if r["conclusion"] in RED]
 
 
 def queue_dry(jobs, now):
@@ -66,7 +72,7 @@ def answered_held(held, decisions):
     for name, body in held:
         if not WAITING.search(name):
             continue
-        ids = set(re.findall(r"\b\d\d-\d\d?[a-z]{0,2}\b(?=[\s,:)\-.])", name + " " + body[:900]))
+        ids = set(re.findall(r"\b\d\d-\d\d?[a-z]{0,2}\b(?=[\s,:)\-.]|$)", name + " " + body[:900]))
         hit = sorted(i for i in ids if re.search(rf"\b{re.escape(i)}\b", decisions))
         if hit:
             out.append((name, f"a ruling names {', '.join(hit)}", "read the ruling, then release it"))
@@ -82,7 +88,7 @@ def target(job):
 def same_fault(lines, times=3):
     """Red three times on one piece of work: more tries will not help. Change the approach or the rule."""
     red, last = collections.Counter(), {}
-    for line in lines:
+    for line in sorted(lines, key=lambda l: l.split("|")[0].strip()):        # by time: the file is not always in order
         c = [x.strip() for x in line.split("|")]
         if len(c) >= 3 and re.match(r"\d{4}-\d\d-\d\d", c[0]) and re.match(r"(red|green)\b", c[2], re.I):
             t = target(c[1])
@@ -112,9 +118,9 @@ def read_prs(repo):
 
 
 def read_runs(repo):
-    return [dict(workflow=r["workflowName"], conclusion=r["conclusion"], created=r["createdAt"])
-            for r in gh("run", "list", "-R", repo, "--branch", "main", "--event", "push", "--limit", "60",
-                        "--json", "workflowName,conclusion,createdAt")]
+    return [dict(id=r["workflowDatabaseId"], workflow=r["workflowName"], conclusion=r["conclusion"], created=r["createdAt"])
+            for r in gh("run", "list", "-R", repo, "--branch", "main", "--event", "push", "--limit", "300",
+                        "--json", "workflowDatabaseId,workflowName,conclusion,createdAt")]
 
 
 def notes(folder):
@@ -127,9 +133,9 @@ def read_jobs(folder):
     for f in notes(folder):
         if re.fullmatch(r"[A-Z_-]+", f.stem):
             continue
-        m = re.search(r"^NOT-BEFORE:\s*(\S+)", "\n".join(f.read_text(errors="replace").splitlines()[:20]), re.M)
+        m = re.search(r"^NOT-BEFORE:\s*(\S+)", f.read_text(errors="replace"), re.M)     # the whole file, as the runner reads it
         try:
-            when = dt.datetime.fromisoformat(m.group(1)) if m else None
+            when = dt.datetime.fromisoformat(re.sub("Z$", "+00:00", m.group(1))) if m else None
             when = when.astimezone() if when else None
         except ValueError:
             when = dt.datetime.max.replace(tzinfo=dt.timezone.utc)  # unreadable time: the runner holds it too
@@ -142,7 +148,11 @@ def main(argv=None):
     a.add_argument("repos", nargs="*"); a.add_argument("--queue"); a.add_argument("--hold")
     a.add_argument("--decisions"); a.add_argument("--status"); a.add_argument("--ledger"); a.add_argument("--days", type=int, default=7)
     o = a.parse_args(argv)
-    if o.days < 0: a.error("--days cannot be negative")
+    if not 0 <= o.days <= 3650: a.error("--days must be from 0 to 3650")
+    empty = [k for k in ("queue", "hold", "decisions", "status", "ledger") if (v := getattr(o, k)) is not None and not v.strip()]
+    if empty or not all(r.strip() for r in o.repos): a.error(f"empty value given for: {', '.join(empty) or 'a repository'}")
+    if not (o.repos or o.queue or o.hold or o.status): a.error("name at least one source to look at")
+    if bool(o.hold) != bool(o.decisions): a.error("--hold and --decisions go together")
     if o.ledger and not o.repos: a.error("--ledger needs a repository to compare it with")
     found, unknown = [], []
 
@@ -162,7 +172,7 @@ def main(argv=None):
         except Exception as e:
             unknown.append(f"{r}: pull requests ({type(e).__name__})"); prs = None
         if prs is not None:
-            if o.ledger: look(r, "PASSED, NOT PUBLISHED", lambda: passed_not_published(prs, ledger()))
+            if o.ledger: look(r, "PASSED, NOT PUBLISHED", lambda: passed_not_published(prs, ledger(), r))
             look(r, "ONE CLICK AWAY", lambda: one_click(prs))
             look(r, "PASSED, STILL A DRAFT", lambda: passed_but_draft(prs))
             look(r, "NEVER REVIEWED", lambda: never_reviewed(prs))

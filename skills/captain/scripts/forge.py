@@ -10,11 +10,14 @@ from __future__ import annotations
 import argparse, collections, json, os, re, subprocess, sys, tempfile, time
 from pathlib import Path
 
+LIMIT = 600     # seconds any one command may take
 GENERATED = re.compile(r"(^|/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock)$")
 
 
 def run(*cmd, cwd=None, ok=(0,), env=None):
-    p = subprocess.run([str(c) for c in cmd], cwd=cwd, capture_output=True, text=True, env=env)
+    env = {**(env or os.environ), "GIT_TERMINAL_PROMPT": "0", "GH_PROMPT_DISABLED": "1"}       # never wait for a password
+    try: p = subprocess.run([str(c) for c in cmd], cwd=cwd, capture_output=True, text=True, env=env, timeout=LIMIT)
+    except subprocess.TimeoutExpired: raise RuntimeError(f"{' '.join(map(str, cmd[:3]))} did not finish in {LIMIT} seconds")
     if p.returncode not in ok:
         said = re.sub(r"://[^/@\s]+@", "://", (p.stderr or p.stdout).strip()[-300:])
         raise RuntimeError(f"{' '.join(map(str, cmd[:3]))} failed, exit {p.returncode}: {said}")
@@ -92,12 +95,12 @@ def main(argv=None):
     a.add_argument("repo"); a.add_argument("--near", type=Path); a.add_argument("--json", action="store_true")
     o = a.parse_args(argv)
     r = train(o.repo, o.near)
+    drafts = r["drafts"] = [x["number"] for x in r["rows"] if x["number"] in r["train"] and x["draft"]]
     if o.json: print(json.dumps(r, indent=1)); return 0
     count = collections.Counter(x["state"] for x in r["rows"])
     print(f"{r['repo']} at main {r['main'][:10]}, read at {time.strftime('%H:%M:%S')}: {len(r['rows'])} open. " + ", ".join(f"{n} {k}" for k, n in count.most_common()))
     if r["other_base"]: print("Not built on main, so not planned:", " ".join(f"#{n}" for n in r["other_base"]))
     print("Can land together, in this order one at a time (each still needs its own checks and review):", " ".join(f"#{n}" for n in r["train"]) or "none")
-    drafts = [x["number"] for x in r["rows"] if x["number"] in r["train"] and x["draft"]]
     if drafts: print("Of those, still drafts, so not yet landable:", " ".join(f"#{n}" for n in drafts))
     for x in r["rows"]:
         if x["state"] not in ("clean",):

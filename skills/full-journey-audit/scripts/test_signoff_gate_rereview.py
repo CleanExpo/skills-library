@@ -1,5 +1,7 @@
 """Locked tests (added 25/12/2026, job 25-g): what the Codex review and CodeRabbit found on skills-library #474 at 8152f038.
 Each refusal was seen to fail on the gate and cursor_verify.sh at work-queue 9cf9e64."""
+import os
+
 import pytest
 from test_cursor_verify_trust import STUB, lab  # noqa: F401  (lab is a fixture)
 from test_signoff_gate import mutate, run
@@ -35,10 +37,30 @@ def test_other_lanes_file_for_the_same_device_refused(tmp_path, who):
     assert code == 1 and "device evidence" in out and "both lanes" in out, out
 
 
-def test_two_lanes_may_take_the_same_picture_in_their_own_files(tmp_path):
+@pytest.mark.parametrize("who", LANES)
+@pytest.mark.parametrize("how", ["copy", "symlink", "hardlink"])
+@pytest.mark.parametrize("device", ["desktop", "mobile"])
+def test_same_bytes_from_the_other_lane_refused_however_shared(tmp_path, who, how, device):
+    """One rule for every way of sharing: round 2 found the hard link that a path comparison missed."""
+    ev, name = tmp_path / "ev", f"{other(who)}-{device}.png"
+    ev.mkdir()
+    (ev / name).write_text(f"ev/{name}")
+    if how == "copy":
+        (ev / "shared.png").write_bytes((ev / name).read_bytes())
+    elif how == "symlink":
+        (ev / "shared.png").symlink_to(ev / name)
+    else:
+        os.link(ev / name, ev / "shared.png")
+    code, out = run(tmp_path, mobile_is(who, "ev/shared.png"))
+    assert code == 1 and f"{who} mobile ev/shared.png" in out, out
+
+
+def test_a_lane_may_list_several_files_for_one_device(tmp_path):
     (tmp_path / "ev").mkdir()
-    (tmp_path / "ev" / "own.png").write_text("ev/claude-mobile.png")
-    code, out = run(tmp_path, mobile_is("cursor", "ev/own.png"))
+    (tmp_path / "ev" / "trace.zip").write_text("trace")
+    files = ["ev/claude-mobile.png", "ev/trace.zip"]
+    code, out = run(tmp_path, mutate(
+        lambda m: m["journeys"][0]["verdicts"]["claude"]["viewport_evidence"].update(mobile=files)))
     assert code == 0, out
 
 

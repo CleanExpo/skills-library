@@ -129,12 +129,12 @@ python3 <skill>/scripts/signoff_gate.py docs/audit/full-journey/<date>/coverage-
 Exit 0 = LIVE AND PROVEN. Exit 1 = not proven (each failure listed). Exit 2 = proven except BLOCKED-EXTERNAL items
 (one PHILL.md line each). The gate refuses: a missing lane A or lane B verdict, either lane on a different SHA or URL from
 production, a SHA with no `sha_source` (it must be read from the deployment), missing or empty evidence files, a device not
-tested, a listed device without its own file in `viewport_evidence` (one file, or a copy of it, cannot cover two devices, in one lane or across both, and the lanes cannot share a file), a handoff that is `ui-only`, a fix verified by the agent that wrote it, an open defect, a won't-fix on anything but S3, S4, P2 or P3, a
+tested, a listed device without its own file in `viewport_evidence` (the same bytes, as one file, a copy or a link, prove one device in one lane only), a handoff that is `ui-only`, a fix verified by the agent that wrote it, an open defect, a won't-fix on anything but S3, S4, P2 or P3, a
 fix with no regression test, a missing `defects` or `disagreements` list (write `[]` when there are none), a lane B model
 outside the allow-list (grok, gpt, gemini, composer, deepseek), and a disagreement whose `resolved_by` is not an existing
 repro test file. A `viewports_waiver` counts only when `~/session-handoffs/FOUNDER-GO.md` has a line
 `VIEWPORT-WAIVER <app> <journey id> <device,device> Phill <date>: "<his words>"`; agents never write that line without his word.
-The skill has 134 locked tests in `scripts/test_*.py` (each refusal is a positive control). Nobody edits those tests to
+The skill has 146 locked tests in `scripts/test_*.py` (each refusal is a positive control). Nobody edits those tests to
 make a gate pass.
 
 **Known limit:** the gate proves each device has its own file, not what the file shows. A desktop screenshot taken again and

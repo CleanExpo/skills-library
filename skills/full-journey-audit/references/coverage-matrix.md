@@ -22,7 +22,8 @@ One row per journey and per feature. Copy this table into `docs/audit/full-journ
 ## coverage-matrix.json (input to scripts/signoff_gate.py)
 `claude` = lane A, `cursor` = lane B (record Codex as `cursor` when Codex ran lane B); lane B must name its `model`.
 `viewport_evidence` is required in both verdicts: for every device in `viewports`, at least one file of its own (never one
-file, or a copy of it, for two devices, in one lane or across both; the two lanes never share a file).
+file, or a copy of it or link to it, for two devices or for both lanes; if two real screenshots are byte-identical, attach
+each lane's trace instead).
 Severity: S1/S2 map to the gate's P0/P1 (never won't-fix). `defects` and `disagreements` are always written, `[]` when empty.
 `resolved_by` is the path of an existing test file, from the repo root or the matrix folder.
 ```json

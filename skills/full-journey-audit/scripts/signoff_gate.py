@@ -78,8 +78,9 @@ def repro_test_exists(base, ref):
 
 def device_evidence_problems(base, verdicts, devices):
     """Judged once per journey, across both lanes. Each lane needs its own non-empty file for each listed device:
-    one file, or a byte-for-byte copy of it, cannot stand for two devices, and the lanes cannot share a file."""
-    problems, uses = [], []
+    one set of bytes proves one device in one lane. Content is the only identity on purpose: a copy, a symlink and a
+    hard link are all the same bytes, so no path or inode rule is needed (review rounds 1 and 2, 25/12/2026)."""
+    problems, uses = [], {}
     for who in VERIFIERS:
         verdict = verdicts.get(who)
         if not verdict:
@@ -99,15 +100,14 @@ def device_evidence_problems(base, verdicts, devices):
                     continue
                 with open(fp, "rb") as f:
                     digest = hashlib.sha256(f.read()).hexdigest()
-                uses.append((who, device, p, digest, os.path.realpath(fp)))
-    for digest in sorted({u[3] for u in uses}):
-        same = [u for u in uses if u[3] == digest]
-        listed = ", ".join(f"{who} {device} {p}" for who, device, p, _, _ in same)
-        lanes = " and ".join(sorted({u[0] for u in same}))
-        if len({u[1] for u in same}) > 1:
-            problems.append(f"{lanes} device evidence is one file for several devices: {listed}")
-        elif any(x[0] != y[0] and x[4] == y[4] for x in same for y in same):
-            problems.append(f"{lanes} device evidence is one file for both lanes: {listed}")
+                uses.setdefault(digest, []).append((who, device, p))
+    for same in uses.values():
+        if len({(who, device) for who, device, _ in same}) > 1:
+            lanes = " and ".join(sorted({who for who, _, _ in same}))
+            shared = "several devices" if len({device for _, device, _ in same}) > 1 else "both lanes"
+            problems.append(f"{lanes} device evidence is one file for {shared}: "
+                            + ", ".join(f"{who} {device} {p}" for who, device, p in same)
+                            + " (same bytes; if two real screenshots came out identical, attach each lane's trace instead)")
     return problems
 
 

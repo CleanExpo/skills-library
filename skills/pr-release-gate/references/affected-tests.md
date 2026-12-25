@@ -91,9 +91,12 @@ A repository with no declaration keeps the full suite on the Mac: `--affected-te
 
 ## The heavy lock (UNI-3541)
 
-`--affected-tests` requires `--heavy-lock <file>` and refuses at once without it, because an
-affected run can fall back to the full suite. The path is never derived from `TMPDIR`: two
-lanes with different temp directories would lock different files and exclude nobody.
+`--affected-tests` always runs with a heavy lock, because an affected run can fall back to the
+full suite. Since L27 (21/12/2026) nobody types it: `pr_release_gate.heavy_lock_for` derives
+`~/.local/state/pr-release-gate/heavy/<repo>.lock` from the origin slug (never the worktree
+folder, never `TMPDIR`), and `issue`, `preflight`, independent_review's test step, bot_receipt
+and release_precheck all call it. Before, CARSI receipts ran on three spellings of one lock
+and excluded nobody. A typed `--heavy-lock` that names another file is used but warned about.
 
 - Affected plan: nothing queues.
 - Full plan: only the recorded full-suite command holds the lock, in `issue` and in any

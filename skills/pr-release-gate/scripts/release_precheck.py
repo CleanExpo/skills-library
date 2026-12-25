@@ -28,7 +28,6 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 HERE = Path(__file__).resolve().parent
 TICKET = re.compile(r"[A-Za-z][A-Za-z0-9]*-(\d+)")
@@ -96,27 +95,29 @@ def check_command(gate, repo: Path, command: str) -> Result:
 
 # 2. heavy-lock: the gate's own refusal, asked with no lock.
 def check_heavy_lock(gate, repo: Path, issue_args: str) -> Result:
+    # L27: `issue` derives the lock from origin (gate.heavy_lock_for), so a missing --heavy-lock
+    # is fine; a typed one that is a different file is the mistake, because runs on the two
+    # files are not serialised with each other.
     words = shlex.split(issue_args)
-    if "--affected-tests" not in words or any(w == "--heavy-lock" or w.startswith("--heavy-lock=")
-                                              for w in words):
+    if "--affected-tests" not in words:
         return [], []
+    typed = None
+    for i, word in enumerate(words):
+        if word == "--heavy-lock" and i + 1 < len(words):
+            typed = words[i + 1]
+        elif word.startswith("--heavy-lock="):
+            typed = word.split("=", 1)[1]
     try:
-        gate.affected_tests_command(SimpleNamespace(heavy_lock=None, held_heavy_lock=None), repo, "", "")
+        owner = gate.heavy_lock_for(repo)
     except ValueError as exc:
-        reason = str(exc)
-    else:
-        return [], ["heavy-lock: the gate no longer refuses --affected-tests without --heavy-lock; "
-                    "read affected_tests_command"]
-    try:
-        name = Path(git(repo, "remote", "get-url", "origin")).name.removesuffix(".git")
-    except RuntimeError:
-        name = repo.name
-    lock = gate.STATE_DIR / f"{name}-heavy.lock"
-    if (gate.STATE_DIR / f"{name}-heavy.lock.queue").exists():
-        fix = f"add `--heavy-lock ~/.local/state/pr-release-gate/{lock.name}`"
-    else:
-        fix = f"add `--heavy-lock <this repo's heavy-lock file>` (none found at {lock})"
-    return [f"heavy-lock: {reason} FIX: {fix}"], []
+        if typed:
+            return [], []
+        return [f"heavy-lock: {exc} FIX: add an origin remote, or pass --heavy-lock"], []
+    if typed is None or Path(os.path.abspath(Path(typed).expanduser())) == owner:
+        return [], []
+    return [f"heavy-lock: --heavy-lock {typed} is not this repository's heavy lock {owner}, so "
+            "this run would not be serialised with the others FIX: drop --heavy-lock; `issue` "
+            "derives the path from origin"], []
 
 
 # 3. manifest: a test file this branch added must have a run or skip line.

@@ -139,7 +139,7 @@ class HandoffCarriesRouting(unittest.TestCase):
             row = f"| Codex `{model}` | {effort} |"
             self.assertTrue(any(l.startswith("| <task> ") and row in l for l in self.active),
                             f"no table row for {label}: {row}")
-        self.assertTrue(any(l.startswith("| <task> | Claude `claude-opus-5-5`") for l in self.active))
+        self.assertTrue(any(l.startswith("| <task> | Claude `claude-opus-5-6`") for l in self.active))
 
     def test_rules_around_the_table(self):
         for sentence in (

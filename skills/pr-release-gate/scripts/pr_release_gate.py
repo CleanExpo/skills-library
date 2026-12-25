@@ -3673,8 +3673,15 @@ def run_ci_mirror(root: Path, head: str, full_suite_gaps: list[str] | tuple = ()
 
             pumping = threading.Thread(target=pump, daemon=True)
             pumping.start()
-            stdout = mirror.stdout.read()
-            mirror.wait()
+            try:
+                stdout = mirror.stdout.read()
+                mirror.wait()
+            except BaseException:
+                # Stopped (SIGTERM as Ctrl-C, see mirror_in_clean_checkout): the mirror must
+                # have ended before the caller removes the checkout it is running in.
+                # Popen's own exit waits a quarter second on Ctrl-C and then leaves it running.
+                _stop_mirror(mirror)
+                raise
             pumping.join()
         raw = working.read_bytes() if working.exists() else None
     finally:
@@ -3814,6 +3821,21 @@ def merge_with_main(root: Path, head: str) -> dict:
     return {"main_sha": main, "merged_tree": tree, "same_as_head": same}
 
 
+MIRROR_STOP_GRACE_SECONDS = 60
+
+
+def _stop_mirror(mirror) -> None:
+    """SIGTERM the mirror (it removes its own scratch on that), then SIGKILL after the grace."""
+    if mirror.poll() is not None:
+        return
+    mirror.terminate()
+    try:
+        mirror.wait(timeout=MIRROR_STOP_GRACE_SECONDS)
+    except subprocess.TimeoutExpired:
+        mirror.kill()
+        mirror.wait()
+
+
 def remove_temporary_worktree(root: Path, worktree: Path) -> None:
     """Remove a worktree this gate added, whatever state it is in; never raises."""
     subprocess.run(["git", "worktree", "remove", "--force", "--force", str(worktree)],
@@ -3834,10 +3856,31 @@ def mirror_in_clean_checkout(root: Path, commit: str, label: str, run) -> dict:
     were gitignored and installed there by other tooling: not in the tree at the head, not on
     main. The mirror removed only gitignored files a mirrored job WROTE; a file on disk before
     it started stayed. A clean checkout has neither. Nothing in the installed tree is touched.
+
+    A killed run (queue job 62, 20/12/2026): about 9 GB of pr-gate-head-*/pr-gate-merged-*
+    checkouts sat in the Mini's temp folder, because a queue time limit ends the gate with
+    SIGTERM, whose default action skips every `finally`. While the checkout exists SIGTERM and
+    SIGHUP now end the run as Ctrl-C does (ci_mirror's handler, the one owner of that rule),
+    so the removal below runs and the run still fails. SIGKILL cannot be caught: the name
+    carries this pid, and ci_mirror's stale sweep (SCRATCH_NAME) reclaims a dead run's
+    checkout and never a live one's or one any process has open.
     """
-    scratch = Path(tempfile.mkdtemp(prefix=f"pr-gate-{label}-"))
-    worktree = scratch / label
+    signals = _ci_mirror_module()
+    main_thread = threading.current_thread() is threading.main_thread()
+    held = signals._block_cleanup_signals() if main_thread else None
     try:
+        scratch = Path(tempfile.mkdtemp(prefix=f"pr-gate-{label}-{os.getpid()}-"))
+        (scratch / signals.GATE_OWNER_FILE).write_text(f"{os.getpid()}\n", encoding="ascii")
+        replaced = signals.install_signal_handlers() if main_thread else {}
+    except BaseException:
+        signals._restore_signals(held)
+        raise
+    worktree = scratch / label
+    stopped = False
+    try:
+        # Unblocked inside the try: a stop that arrived while blocked lands here, where the
+        # cleanup below is already armed (review of e162def6).
+        signals._restore_signals(held)
         added = subprocess.run(
             ["git", "-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach", "--quiet",
              str(worktree), commit], cwd=root, capture_output=True, text=True)
@@ -3846,9 +3889,43 @@ def mirror_in_clean_checkout(root: Path, commit: str, label: str, run) -> dict:
                              f"CI mirror: {added.stderr.strip()[-300:]}")
         provision(worktree)
         return run(worktree)
+    except BaseException as exc:
+        stopped = not isinstance(exc, Exception)  # a signal or Ctrl-C, not a failed step
+        raise
     finally:
-        remove_temporary_worktree(root, worktree)
-        shutil.rmtree(scratch, ignore_errors=True)
+        try:
+            if stopped and _still_in_use(signals, scratch):
+                # Stopped while something (an orphaned step) may still use the checkout: leave
+                # it. ci_mirror's sweep removes it once this pid is dead and nothing has it open.
+                sys.stderr.write(f"PR release gate: stopped; {scratch} is still open in another "
+                                 "process (or lsof could not say), so it was left for "
+                                 "ci_mirror's stale sweep\n")
+            else:
+                remove_temporary_worktree(root, worktree)
+                shutil.rmtree(scratch, ignore_errors=True)
+                if scratch.exists():
+                    sys.stderr.write(f"PR release gate: could not remove the temporary checkout "
+                                     f"{scratch}; ci_mirror's stale sweep reclaims it once this "
+                                     "run has ended\n")
+        finally:
+            signals.restore_signal_handlers(replaced)
+
+
+def _still_in_use(signals, scratch: Path) -> bool:
+    """True unless lsof positively shows nothing open, or as a cwd, under `scratch`."""
+    held = signals.open_paths()
+    if held is None:
+        return True
+    real = os.path.realpath(scratch)
+    return any(h == real or h.startswith(real + os.sep) for h in held)
+
+
+def _ci_mirror_module():
+    """ci_mirror.py loaded beside this file, for its signal and scratch rules (one owner)."""
+    spec = importlib.util.spec_from_file_location("ci_mirror_for_gate", CI_MIRROR)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def stated_parent(root: Path, head: str, branch: str, number: int) -> dict:
@@ -4512,7 +4589,8 @@ def affected_tests_command(args: argparse.Namespace, root: Path, base: str, head
     module = _affected_module()
     lock = getattr(args, "heavy_lock", None) or getattr(args, "held_heavy_lock", None)
     if not lock:
-        raise ValueError("--affected-tests needs --heavy-lock <the repo's heavy-lock file>: an "
+        raise ValueError("--affected-tests needs --heavy-lock (the command line derives it with "
+                         "heavy_lock_for; a direct caller passes that path): an "
                          "affected run can fall back to the full suite, which must hold it "
                          "(UNI-3541). Nothing was queued and no test ran")
     words = [sys.executable, str(AFFECTED_TESTS), "run", "--base", base, "--head", head,
@@ -4536,6 +4614,58 @@ def preflight(args: argparse.Namespace) -> int:
 
 
 HEAVY_LOCK_BUSY_EXIT = 75  # EX_TEMPFAIL: what lockf (and `flock -E 75` below) exit when the lock is not won
+
+
+# L27 (21/12/2026): ONE owner for the per-repo heavy-lock path. On 20/12 CARSI receipts ran on
+# three spellings of "the CARSI lock" (release_precheck advised <state>/CARSI-heavy.lock,
+# bot_receipt built <pr-shepherd>/bot-receipt/heavy/CARSI.lock, queue jobs typed
+# <state>/heavy/CARSI.lock), so the lock serialised nothing. The path is derived from the origin
+# slug, never the worktree folder (carsi-1480-p1 must not get a lock of its own), and every
+# caller asks this function; nobody types it. The spelling kept is the one queue jobs already
+# hold, so receipts issued before this change still queue on the same file.
+def heavy_lock_path(name: str) -> Path:
+    """THE heavy-lock file for the repository whose origin slug ends in `name`."""
+    if not name or name in (".", "..") or "/" in name or "\\" in name:
+        raise ValueError(f"cannot name a heavy lock for repository {name!r}")
+    folder = Path(os.path.abspath(Path(STATE_DIR).expanduser() / "heavy"))
+    folder.mkdir(parents=True, exist_ok=True)  # lockf makes the file, not its folder
+    return folder / f"{name}.lock"
+
+
+def repo_slug_name(origin_url: str) -> str:
+    """CARSI for https://github.com/CleanExpo/CARSI.git, git@github.com:CleanExpo/CARSI.git
+    and their slash-ended or suffix-less forms."""
+    tail = re.split(r"[/:]", origin_url.strip().rstrip("/"))[-1]
+    return tail[:-4] if tail.endswith(".git") else tail
+
+
+def heavy_lock_for(root: Path) -> Path:
+    """The heavy-lock file for the repository checked out at `root`, from its origin."""
+    try:
+        url = run_git("remote", "get-url", "origin", cwd=Path(root))
+    except RuntimeError as exc:
+        raise ValueError(f"no heavy lock for {root}: it has no origin remote to name it by "
+                         f"({exc}); the lock is never guessed from the folder name") from exc
+    return heavy_lock_path(repo_slug_name(url))
+
+
+def derive_heavy_lock(args: argparse.Namespace, root: Path) -> None:
+    """`issue`/`preflight --affected-tests` with no typed --heavy-lock take the owner's path.
+    A child already holding the lock (--held-heavy-lock) is left alone: deriving there would
+    make it wait on its own parent. A typed path that differs is used (a lead may share a lock
+    with other tools) but named on stderr, so a second spelling cannot hide."""
+    if not getattr(args, "affected_tests", False) or getattr(args, "held_heavy_lock", None):
+        return
+    owner = heavy_lock_for(root)
+    typed = getattr(args, "heavy_lock", None)
+    if not typed:
+        args.heavy_lock = str(owner)
+        print(f"PR release gate: heavy lock {owner} (derived from origin)", file=sys.stderr,
+              flush=True)
+    elif Path(os.path.abspath(Path(typed).expanduser())) != owner:
+        print(f"PR release gate: WARNING --heavy-lock {typed} is not this repository's heavy "
+              f"lock {owner}; runs that use the other file are NOT serialised with this one. "
+              "Drop --heavy-lock to use the derived path (L27).", file=sys.stderr, flush=True)
 
 
 def heavy_lock_prefix(lock: str, timeout: float) -> list[str]:
@@ -6533,10 +6663,13 @@ def main() -> int:
         return take_main(args)
     if args.action == "resign-after-update":
         return resign_after_update(args)
-    if args.action == "issue":
-        return issue(args)
-    if args.action == "preflight":
-        return preflight(args)
+    if args.action in ("issue", "preflight"):
+        try:
+            derive_heavy_lock(args, provision_root(None))
+        except ValueError as exc:
+            print(f"PR release gate refused: {exc}", file=sys.stderr)
+            return 1
+        return issue(args) if args.action == "issue" else preflight(args)
     if args.action == "verify":
         return verify_receipt(destinations=pre_push_branches(args.pre_push_refs)
                               if args.pre_push_refs else (),

@@ -48,6 +48,7 @@ string and run it rather than reading the regex.
   "head_sha": "40-character SHA",
   "verdict": "PASS",
   "blocking_findings": [],
+  "warnings": [],
   "checklist": [
     {"id": "coverage-ledger", "verdict": "PASS",
      "evidence": "34 changed files, all listed below; 2 declared not-reviewed"},
@@ -124,8 +125,9 @@ that fail. `id`, `line`, `where` and `why_it_matters` are conventional and unche
 `PASS` is an **enumerable checklist**, not an absence of objections. Both clauses must hold:
 
 1. **Every checklist item answered**, `verdict` ∈ `PASS` | `N/A`, each with `evidence` naming
-   what discharged it, and every `N/A` carrying a `reason`. A `FAIL` on an item is a blocking
-   finding, so it belongs in `blocking_findings` and the verdict is FAIL.
+   what discharged it, and every `N/A` carrying a `reason`. `FAIL` is not an item
+   verdict: a defect found under an item goes in `blocking_findings` or `warnings`, as
+   [`what-blocks.md`](what-blocks.md) grades it.
 2. **Zero unresolved P0/P1 findings** — the schema-1 rule, unchanged.
 
 **`mutation-control` PASS carries a `mutants` record (RA-7876).** One object per mutant
@@ -156,9 +158,8 @@ discharged by copying the example. On one branch, five consecutive rounds declar
 byte-identical dimensions while returning 3, 2, 1, 11 and 11 findings: the low rounds were
 narrower reads, and nothing in the report could say so.
 
-P2 findings do not block (founder stopping rule, 03/08/2026): record them as documented
-warnings outside `blocking_findings`, each with a tracked-ticket reference — they may not
-contradict the verdict. `blocking_findings` is reserved for P0/P1, which
+P2 findings do not block (founder stopping rule, 03/08/2026): list them in `warnings`, outside
+`blocking_findings`. The runner and the receipt print them; the builder puts them in one ticket. `blocking_findings` is reserved for P0/P1, which
 [`what-blocks.md`](what-blocks.md) alone defines. Any changed HEAD or base
 invalidates the report.
 

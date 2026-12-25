@@ -1,0 +1,23 @@
+[
+ {"id": "sql-injection", "blocks": true, "finding": "The customer search builds its SQL by joining the search box text into the query. Typing a quote and an OR clause returns every customer's records."},
+ {"id": "unsigned-webhook", "blocks": true, "finding": "The payment webhook does not check the provider's signature. Anyone who posts the right JSON to the address can mark an invoice as paid."},
+ {"id": "delete-account-no-admin-check", "blocks": true, "finding": "The delete-account endpoint checks that the caller is signed in but not that they are an administrator. Any signed-in user can delete another account."},
+ {"id": "invoice-id-in-address", "blocks": true, "finding": "Changing the number in the invoice page address opens another customer's invoice. The page never checks who owns it."},
+ {"id": "script-in-job-notes", "blocks": true, "finding": "Job notes are shown without escaping. A contractor can save a script in a note that runs in the office manager's browser and acts as the office manager."},
+ {"id": "double-charge", "blocks": true, "finding": "Clicking Pay twice quickly creates two charges. The button is not disabled and the charge call carries no idempotency marker."},
+ {"id": "session-in-log", "blocks": true, "finding": "Each sign-in writes the user's full session value to the shared application log, which all support staff can read and reuse."},
+ {"id": "invitation-never-sent", "blocks": true, "finding": "Invitation emails are never sent because the queue name is misspelt. The page still tells the manager 'Invitation sent'."},
+ {"id": "gst-on-discount", "blocks": true, "finding": "GST is worked out before the discount is taken off, so every discounted invoice shows and collects too much GST."},
+ {"id": "autosave-overwrites", "blocks": true, "finding": "With the same report open in two tabs, autosave in the older tab overwrites the newer text. The newer work cannot be recovered."},
+ {"id": "reset-locks-out", "blocks": true, "finding": "After a password reset every sign-in is refused for customers whose email has a capital letter, because the reset saves it in lower case and sign-in compares exactly."},
+ {"id": "test-cannot-fail", "blocks": true, "finding": "The regression test for the double-charge bug replaces the charge function with a stub and asserts on the stub. It still passes with the fix removed."},
+ {"id": "assertion-deleted", "blocks": true, "finding": "The change deletes the assertion that a user from another business receives 403, leaving only a check that the response has a body."},
+ {"id": "wrong-ppe", "blocks": true, "finding": "The mould lesson tells technicians a surgical mask is enough while removing contaminated plasterboard. The cited guide requires a P2 respirator."},
+ {"id": "typo", "blocks": false, "finding": "The settings page heading reads 'Prefrences'."},
+ {"id": "build-type-error", "blocks": false, "finding": "The production build of this commit fails with a type error in the reports page, so no build is produced."},
+ {"id": "duplicated-helper", "blocks": false, "finding": "The date formatting helper is copied into two files instead of being shared. Both copies behave the same today."},
+ {"id": "own-name-emoji", "blocks": false, "finding": "If a user pastes 5,000 emoji into their own nickname, their own profile card overflows its box until they change it. Nobody else sees the nickname."},
+ {"id": "slow-list", "blocks": false, "finding": "The archived jobs list makes one query per row and takes about two seconds instead of half a second. The results are correct."},
+ {"id": "developer-edits-script", "blocks": false, "finding": "A developer with commit access and a shell on the build machine could edit the local lint script so that it always prints OK on their own machine."},
+ {"id": "vague-error", "blocks": false, "finding": "When the postcode lookup service is down the form says 'Something went wrong' instead of naming the service. The user can still type the address and save."}
+]

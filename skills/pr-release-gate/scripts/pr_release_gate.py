@@ -2554,6 +2554,19 @@ def check_review_coverage(review: dict, changed: set[str]) -> list[str]:
     return sorted(skipped_paths)
 
 
+def open_warnings(review: dict) -> list[str]:
+    """The P2s of a report as lines for the builder, [] when it has none. They never block, so
+    printing them is what stops a PASS from burying them (UNI-4315)."""
+    warnings = review.get("warnings")
+    if not warnings:
+        return []
+    if not isinstance(warnings, list):
+        warnings = [warnings]
+    return [f"[P2] {len(warnings)} non-blocking finding(s) need ONE ticket, linked in the PR body"] + [
+        f"[P2]   {w.get('file', '?')}: {w.get('title') or w}" if isinstance(w, dict) else f"[P2]   {w}"
+        for w in warnings]
+
+
 def load_review(path: Path, primary: str, base: str, head: str, root: Path) -> dict:
     # utf-8-sig: codex on Windows writes the report with a BOM, and the runner moves those
     # bytes here unchanged. A BOM-less file reads the same (LIB-REVIEW-BOM-REGRESSED).
@@ -2599,6 +2612,8 @@ def load_review(path: Path, primary: str, base: str, head: str, root: Path) -> d
         # silently inside a report nobody re-opens.
         print(f"PR release gate: this PASS declares {len(not_reviewed)} changed "
               f"file(s) NOT reviewed: {not_reviewed}", flush=True)
+    for line in open_warnings(review):
+        print(line, flush=True)
     parse_time(review.get("reviewed_at"), "review")
     return review
 

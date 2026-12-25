@@ -191,7 +191,8 @@ def collect_findings(results: list[dict], base: str, head: str) -> tuple[list[di
             problems.append({"job": res["job"], "problem": "report is not a discover report "
                              f"bound to {base[:12]}..{head[:12]}"})
             continue
-        for bucket in ("blocking_findings", "other_findings"):
+        # "warnings" is the verdict report's name for a P2: a lane that used it is still heard
+        for bucket in ("blocking_findings", "other_findings", "warnings"):
             for f in d.get(bucket) or []:
                 if not isinstance(f, dict):
                     continue
@@ -293,6 +294,11 @@ def main(argv: list[str] | None = None) -> int:
     # any lane starts. 20/11/2026: a brief every lane refused launched four lanes, each
     # refused at start, and the round produced zero reviews.
     problem = ir.brief_problem(args.brief)
+    if not problem:
+        try:
+            ir.what_blocks_rule()
+        except ValueError as exc:
+            problem = str(exc)
     if problem:
         print(f"REFUSING TO START: no lane was launched.\n{problem}")
         return 3

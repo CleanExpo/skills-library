@@ -55,7 +55,7 @@ ALLOWED = {
     "skills/pr-release-gate/tests/test_openrouter_code_scope.py": ("review", 4, "fdbdb1c84f3ffec2", "lane scope test"),
     "skills/pr-release-gate/tests/test_openrouter_key_source.py": ("review", 20, "e300a5f9ae87f068", "lane key-source test"),
     "skills/pr-release-gate/tests/test_openrouter_spend_guards.py": ("review", 20, "355257900d8bcd2e", "lane spend-guard test"),
-    "skills/pr-release-gate/tests/test_real_harm_rule.py": ("review", 1, "4161cb011a171abc", "lane test"),
+    "skills/pr-release-gate/tests/test_real_harm_rule.py": ("review", 5, "723230ab069a4a4e", "lane prompt test, no request leaves it"),
     "skills/pr-release-gate/tests/test_receipt_reader_policy.py": ("review", 1, "d7152c0c7bc6c663", "lane test"),
     "skills/library/connections.md": ("review", 4, "8dcc27210dc2e910", "credential row for the two approved uses; other rows say never to substitute it"),
     # ---- no-route: rules, bans, guards, records, history -------------------------------

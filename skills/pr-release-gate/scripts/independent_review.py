@@ -416,6 +416,10 @@ def validate_report(path: Path, base: str, head: str, reviewer: str,
         ok, why = _check_schema2_pass(d)
         if not ok:
             return False, why
+        import pr_release_gate as gate
+        problem = gate.misfiled_blocker(d)
+        if problem:
+            return False, problem
         # Only a PASS reaches the receipt, and the receipt parses this field before it signs.
         problem = _reviewed_at_problem(d.get("reviewed_at"))
         if problem:

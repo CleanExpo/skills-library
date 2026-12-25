@@ -2554,14 +2554,32 @@ def check_review_coverage(review: dict, changed: set[str]) -> list[str]:
     return sorted(skipped_paths)
 
 
+def _not_blocking(review: dict) -> list:
+    """Every finding a report files as not blocking, under either name a reviewer is taught:
+    "warnings" (verdict) or "other_findings" (discover)."""
+    found = []
+    for name in ("warnings", "other_findings"):
+        value = review.get(name) or []
+        found += value if isinstance(value, list) else [value]
+    return found
+
+
+def misfiled_blocker(review: dict) -> str | None:
+    """Why this PASS cannot stand: it files a P0 or P1 as not blocking. None when it does not.
+    The runner and the receipt both ask here (UNI-4315); b2_review is stricter on its own reports."""
+    for w in _not_blocking(review):
+        if isinstance(w, dict) and str(w.get("severity", "")).strip().upper() in ("P0", "P1"):
+            return (f"verdict=PASS files a {w['severity']} as a warning: {w.get('title') or w}. "
+                    "A P0 or P1 belongs in blocking_findings and makes the verdict FAIL")
+    return None
+
+
 def open_warnings(review: dict) -> list[str]:
     """The P2s of a report as lines for the builder, [] when it has none. They never block, so
     printing them is what stops a PASS from burying them (UNI-4315)."""
-    warnings = review.get("warnings")
+    warnings = _not_blocking(review)
     if not warnings:
         return []
-    if not isinstance(warnings, list):
-        warnings = [warnings]
     return [f"[P2] {len(warnings)} non-blocking finding(s) need ONE ticket, linked in the PR body"] + [
         f"[P2]   {w.get('file', '?')}: {w.get('title') or w}" if isinstance(w, dict) else f"[P2]   {w}"
         for w in warnings]
@@ -2602,8 +2620,11 @@ def load_review(path: Path, primary: str, base: str, head: str, root: Path) -> d
             "independent review did not PASS cleanly: need verdict == \"PASS\" and "
             f"blocking_findings == [] (got verdict={review.get('verdict')!r}, "
             f"blocking_findings={'missing' if 'blocking_findings' not in review else review['blocking_findings']!r}). "
-            "P2 warnings belong OUTSIDE blocking_findings, each with a ticket reference."
+            "P2s belong in `warnings`, outside blocking_findings."
         )
+    problem = misfiled_blocker(review)
+    if problem:
+        raise ValueError(problem)
     check_review_checklist(review)
     not_reviewed = check_review_coverage(review, changed_files(root, base, head))
     if not_reviewed:

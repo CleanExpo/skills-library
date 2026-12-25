@@ -8,6 +8,7 @@ definition nobody is sent changes nothing. What the rule MEANS cannot be tested 
 from __future__ import annotations
 
 import contextlib
+import inspect
 import io
 import json
 import re
@@ -74,8 +75,56 @@ class EveryLanePromptEndsWithTheRule(flow._RepoCase):
                 patch.object(runner.stdin_bytes, "run", run):
             self._shell_lane(runner.lane_codex, sent)
 
-    def test_the_api_lanes(self):
-        self._assert_last(CONTRADICTION + runner._report_instruction(self.base, self.head, "openrouter/x"))
+    def _api_lane(self, lane, text_of, *patches):
+        """The payload the lane posts, caught where it leaves: a prompt this test built itself
+        could not notice text a lane adds after the rule."""
+        sent = []
+
+        def post(_url, payload, *_a, **_k):
+            sent.append(text_of(payload))
+            raise RuntimeError("stop here: nothing leaves this test")
+
+        with contextlib.ExitStack() as stack:
+            for p in (patch.object(runner, "_http_json", post), *patches):
+                stack.enter_context(p)
+            self._shell_lane(lane, sent)
+
+    def test_openrouter(self):
+        self._api_lane(runner.lane_openrouter, lambda p: p["messages"][-1]["content"],
+                       patch.object(runner, "resolve_secret_source", lambda _n: ("placeholder", "test")),
+                       patch.object(runner, "_openrouter_scope_refusal", lambda *a: None),
+                       patch.object(runner, "_openrouter_cap_refusal", lambda *a: None))
+
+    def test_gemini(self):
+        self._api_lane(runner.lane_gemini, lambda p: p["contents"][-1]["parts"][-1]["text"],
+                       patch.object(runner, "resolve_secret", lambda _n: "placeholder"))
+
+    def test_minimax_and_its_repair_rounds(self):
+        sent = []
+
+        def run(cmd, text, *a, **k):
+            sent.append(text)
+            return subprocess.CompletedProcess(cmd, 0, "{}", "")
+
+        out = self.root / "out" / "report.json"
+        out.parent.mkdir()
+        with patch.object(runner, "resolve_secret", lambda _n: "placeholder"), \
+                patch.object(runner, "which", lambda _n: "/fake/claude"), \
+                patch.object(runner, "_minimax_quota", lambda _k: (True, "quota")), \
+                patch.object(runner.stdin_bytes, "run", run), contextlib.redirect_stderr(io.StringIO()):
+            runner.lane_minimax(CONTRADICTION, self.repo, out, self.base, self.head)
+        self.assertEqual(len(sent), 1 + runner.MINIMAX_REPAIR_ROUNDS)
+        self._assert_last(sent[0])
+        for repair in sent[1:]:
+            self.assertTrue(repair.endswith(RULE), repair[-300:])
+
+    def test_every_lane_is_covered_above(self):
+        # A lane added later without its own captured prompt is red here, not silently uncovered.
+        # lane_codex_checked only wraps lane_codex.
+        lanes = {n for n, f in vars(runner).items() if n.startswith("lane_") and callable(f)
+                 and "brief" in inspect.signature(f).parameters}
+        self.assertEqual(lanes, {"lane_cursor", "lane_codex", "lane_codex_checked", "lane_minimax",
+                                 "lane_openrouter", "lane_gemini"})
 
     def test_claude_b2(self):
         # B2 builds its own prompt; the files under review follow it as data, one JSON line each.
@@ -145,6 +194,27 @@ class NothingIsLost(flow._RepoCase):
         with contextlib.redirect_stdout(buf):
             gate.load_review(path, "claude", self.base, self.head, self.repo)
         self.assertIn("one.py: copied date helper", buf.getvalue())
+
+    def test_a_blocker_filed_as_a_warning_cannot_pass(self):
+        path = self.root / "report.json"
+        for name in ("warnings", "other_findings"):
+            for severity in ("P0", "P1", " p1 "):
+                with self.subTest(name=name, severity=severity):
+                    path.write_text(json.dumps({**self.good_review(), name: [{**P2, "severity": severity}]}))
+                    ok, why = runner.validate_report(path, self.base, self.head, "codex")
+                    self.assertFalse(ok)
+                    self.assertIn("as a warning: copied date helper", why)
+                    with self.assertRaisesRegex(ValueError, "belongs in blocking_findings"):
+                        gate.load_review(path, "claude", self.base, self.head, self.repo)
+
+    def test_a_p2_under_either_name_passes_and_is_printed(self):
+        path = self.root / "report.json"
+        for name in ("warnings", "other_findings"):
+            with self.subTest(name=name):
+                review = {**self.good_review(), name: [P2]}
+                path.write_text(json.dumps(review))
+                self.assertTrue(runner.validate_report(path, self.base, self.head, "codex")[0])
+                self.assertIn("one.py: copied date helper", "\n".join(gate.open_warnings(review)))
 
     def test_the_sweep_keeps_a_finding_a_lane_put_under_warnings(self):
         path = self.root / "lane.json"

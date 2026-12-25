@@ -117,7 +117,7 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    block (founder stopping rule, 03/08/2026): file them all in ONE tracked ticket; the reviewer
    records them as documented warnings outside `blocking_findings`.
    **Complete when:** the exact final HEAD has `PASS` with zero unresolved P0/P1 blockers
-   and every documented P2 carries a ticket reference.
+   and the P2s, if any, are in that one ticket.
 
 6. **Issue the receipt.** Run the bundled recorder with all required test commands. It
    executes the commands and binds their exit codes plus the independent report to the exact

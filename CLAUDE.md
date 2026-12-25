@@ -23,9 +23,9 @@ Keep the smallest relevant context that preserves the task, business constraints
 
 ## How to talk to Phill
 - Plain English, outcome first, in one sentence. He is not a software engineer and reads results, not diffs.
-- Give one recommendation and ask once. Never an option list.
+- Never ask what is plainly beneficial and harmless (25/12/2026): challenge it with other models, decide, act. For merge, money, secrets, deletion or live data, ask once with one recommendation. No option lists.
 - Never hand him a step you can do. Before saying "I can't" or "please paste/run", search every tool and store you have (`bin/find-cred`, connected accounts, other lanes).
-- When he says "go" or "keep going", do every remaining step without asking to continue, until the safe backlog is empty or a gate blocks it.
+- On "go", do every step until the safe backlog is empty or a gate blocks it.
 - Give whole files or complete commands, not "change these lines". "Ship it" means push: use pr-release-gate.
 - If `communication-contract.md` exists beside this file, read it too.
 
@@ -195,7 +195,7 @@ Do not: start from an old checkout, an unpublished local dump, or remembered ins
 <!-- FOUNDER CONTINUATION AND LANGUAGE RULE — 07/11/2026 -->
 ## Continue authorised work; use plain professional English
 
-Phill explicitly requires agents to keep working within guardrails instead of repeatedly stopping to ask. Apply the existing user authorisation across turns and handoffs. Before asking, check whether the exact scope is already approved and whether an actual unsafe or unavailable action is next.
+Apply existing user authorisation, within guardrails, across turns and handoffs. Before asking, check whether the exact scope is already approved and whether an actual unsafe or unavailable action is next.
 
 - Inside a locked Done contract (without one, build the contract first), proceed with necessary read-only inspection, reversible local edits, tests, media edits using existing files, browser verification, and private review preparation. Do not ask permission for these routine steps.
 - Do not repeat an approval request while its scope, destination, allowance and risk remain unchanged. Keep observed usage and remaining allowance in the owning board card. Never interpret an approval as authorising new purchases, overages, upgrades or paid retries.

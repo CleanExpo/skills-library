@@ -309,7 +309,7 @@ def _check_schema2_pass(d: dict) -> tuple[bool, str]:
         verdict = str(entry.get("verdict", "")).strip()
         if verdict not in CHECKLIST_VERDICTS:
             return False, (f"checklist item {cid!r} verdict {verdict!r} is not PASS or "
-                           "N/A — a real failure is a blocking finding, not a checklist FAIL")
+                           "N/A — report a failure as a finding graded by what-blocks.md, not a checklist FAIL")
         if not str(entry.get("evidence", "")).strip():
             return False, f"checklist item {cid!r} has no evidence"
         if verdict == "N/A" and not str(entry.get("reason", "")).strip():

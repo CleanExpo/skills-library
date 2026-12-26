@@ -25,6 +25,7 @@ skills/pr-release-gate/tests/test_board_outbox.py  # branches on the platform or
 skills/pr-release-gate/tests/test_ci_mirror_drive_probe.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
 skills/pr-release-gate/tests/test_ci_mirror_exemptions.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
 skills/pr-release-gate/tests/test_ci_mirror_group_identity.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
+skills/pr-release-gate/tests/test_ci_mirror_linux_container.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
 skills/pr-release-gate/tests/test_ci_mirror_mini_scratch_root.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
 skills/pr-release-gate/tests/test_ci_mirror_reap.py  # branches on the platform or a macOS tool; kept on macOS so no macOS-only path loses coverage
 skills/pr-release-gate/tests/test_ci_mirror_runtime.py  # fails on ubuntu-latest (probe run 50436055722)

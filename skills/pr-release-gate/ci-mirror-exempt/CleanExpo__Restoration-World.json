@@ -1,0 +1,11 @@
+{
+  "_comment": "Restoration-World exempts nothing. Its one CI job downloads the Linux x86_64 Godot, so on a Mac the mirror runs that job in a linux/amd64 container (UNI-4119). Every step still runs.",
+  "exempt": [],
+  "linux_container": [
+    {
+      "workflow": "ci.yml",
+      "job": "client-checks",
+      "reason": "The job runs Godot_v4.7.2-stable_linux.x86_64, which macOS cannot execute (exit 126 on head f19982f6, 19/12/2026)."
+    }
+  ]
+}

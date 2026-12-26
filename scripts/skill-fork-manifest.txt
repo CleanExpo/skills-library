@@ -12,3 +12,5 @@ impeccable: /impeccable audit|critique|polish|craft take their target from the c
 playwright-cli: a command reference consulted repeatedly during interactive browser work; the page to drive comes from the conversation, so a fork would not know its target.
 spm: Phill's front door on every request; it asks the three intake questions and runs the decision card in the conversation, so a fork would cut it off from the person it is interviewing.
 pr-release-gate: the ordered release procedure run before every push and PR step; it takes its target (branch, head, review report, PR) from the conversation, so a fork would not know what it is releasing. Crossed 16,000 bytes when RA-8585 documented queueing on a heavy lock.
+gemini-api-dev: Google's API reference consulted while writing product code in the main conversation; the code being written lives there, so a fork would not see it. Vendored unchanged, so it cannot be split.
+gemini-live-api-dev: Google's Live API reference consulted while writing the live-voice client in the main conversation; a fork would not see the code. Vendored unchanged, so it cannot be split.

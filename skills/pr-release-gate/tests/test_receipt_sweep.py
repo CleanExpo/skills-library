@@ -131,6 +131,55 @@ class MergeOrder(unittest.TestCase):
         self.assertEqual([r["number"] for r in got], [6, 5])
 
 
+class CiReviewSwitchedOff(unittest.TestCase):
+    """RA-9323: the owner switched RestoreAssist's CI review and its retry off on 26/12/2026. A status they
+    left behind ("Retries automatically.") was read as running, so those PRs had no owner."""
+
+    LOGIN = "Not reviewed yet: Codex login needs renewing. Retries automatically."
+
+    def collect(self, state, nodes, flows=None):
+        """Collect with the CI review workflow in the given state (None: no such workflow)."""
+        self.calls = []
+        if flows is None:
+            found = [{"path": ".github/workflows/other.yml", "state": "active"}]
+            if state:
+                found.append({"path": f".github/workflows/{RS.CI_WORKFLOW}", "state": state})
+            flows = {"total_count": len(found), "workflows": found}
+
+        def fake(*args):
+            self.calls.append(args)
+            return page(nodes) if "graphql" in args else flows
+        with mock.patch.object(RS, "gh_json", side_effect=fake), policy():
+            return [(r["number"], r["kind"]) for r in RS.collect(["CleanExpo/RestoreAssist"])]
+
+    def test_left_behind_statuses_go_to_a_mac_review_when_the_ci_review_is_off(self):
+        nodes = [node(1, "PENDING", self.LOGIN), node(2, "FAILURE", "Codex exited 1"),
+                 node(3, "PENDING", "Not reviewed yet: Codex usage limit reached. Retries automatically.")]
+        for state in ("disabled_manually", "disabled_inactivity", "deleted", None):
+            self.assertEqual(self.collect(state, nodes), [(n, "no-receipt") for n in (1, 2, 3)], state)
+
+    def test_nothing_changes_while_the_ci_review_is_on(self):
+        nodes = [node(1, "PENDING", self.LOGIN), node(2, "FAILURE", "Codex exited 1")]
+        self.assertEqual(self.collect("active", nodes), [(1, "in-flight"), (2, "review-did-not-run")])
+
+    def test_a_real_verdict_or_a_running_review_is_never_moved(self):
+        nodes = [node(1, "FAILURE", "BLOCK reviewer=codex 1 P0/P1 finding(s)"), node(2, "SUCCESS", GOOD),
+                 node(3, "PENDING", "Codex review running (CI)"), node(4, "FAILURE", self.LOGIN)]
+        self.assertEqual(self.collect("disabled_manually", nodes), [(1, "blocked"), (3, "in-flight"), (4, "other")])
+
+    def test_the_workflow_is_read_once_and_only_when_a_status_depends_on_it(self):
+        self.collect("disabled_manually", [node(1, "PENDING", self.LOGIN), node(2, "FAILURE", "Codex exited 1")])
+        self.assertEqual(len([c for c in self.calls if "graphql" not in c]), 1)
+        self.collect("disabled_manually", [node(1), node(2, "SUCCESS", GOOD)])
+        self.assertEqual([c for c in self.calls if "graphql" not in c], [])
+
+    def test_an_unreadable_or_incomplete_workflow_list_is_refused(self):
+        for flows in ({"message": "x"}, [], {"total_count": 1, "workflows": [{"path": None}]},
+                      {"total_count": 101, "workflows": []}):
+            with self.assertRaisesRegex(RuntimeError, "CleanExpo/RestoreAssist"):
+                self.collect(None, [node(1, "PENDING", self.LOGIN)], flows)
+
+
 class QueueJob(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -236,7 +285,8 @@ class Collect(unittest.TestCase):
         # description in its statusCheckRollup, so "Codex exited" could never be recognised from it
         pages = [page([node(1, "SUCCESS", GOOD), node(2, "FAILURE", "Codex exited 1")], "c1"), page([node(3)])]
         calls = []
-        with mock.patch.object(RS, "gh_json", side_effect=lambda *a: calls.append(a) or pages.pop(0)), policy():
+        with mock.patch.object(RS, "gh_json", side_effect=lambda *a: calls.append(a) or pages.pop(0)), policy(), \
+                mock.patch.object(RS, "ci_review_on", return_value=True):
             got = RS.collect(["CleanExpo/RestoreAssist"])
         self.assertEqual([(r["number"], r["kind"], r["desc"]) for r in got],
                          [(2, "review-did-not-run", "Codex exited 1"), (3, "no-receipt", "")])

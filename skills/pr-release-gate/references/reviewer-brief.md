@@ -27,10 +27,10 @@ REPORT CONTRACT — non-negotiable field names:
 Write `reviewer-report.json` in your cwd ONCE, when the review is finished. Never write
 a draft or progress copy there: if the run stops early, the draft is read as your verdict.
 Schema and exact field names: ~/.claude/skills/pr-release-gate/references/reviewer-report-schema.md
-(schema 2; verdict PASS|FAIL; `blocking_findings` = P0/P1 only; P2s are documented
-warnings with a ticket reference; `checklist` and `coverage` as below). What P0 and P1 mean:
-~/.claude/skills/pr-release-gate/references/what-blocks.md and nothing else; the runner adds
-that text to this brief. A report in any
+(schema 2; verdict PASS|FAIL; `blocking_findings` = P0/P1 only; P2s go in
+`warnings`; `checklist` and `coverage` as below). What P0 and P1 mean:
+~/.claude/skills/pr-release-gate/references/what-blocks.md and nothing else; the runner puts
+that text last in your prompt. A report in any
 other shape is rejected by the recorder unread. Set `implementation_agent` to exactly the
 value above, even when the PR's author is a bot such as dependabot: it names the agent
 releasing the change, and `issue` rejects any other value.

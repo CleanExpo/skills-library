@@ -309,7 +309,7 @@ def _check_schema2_pass(d: dict) -> tuple[bool, str]:
         verdict = str(entry.get("verdict", "")).strip()
         if verdict not in CHECKLIST_VERDICTS:
             return False, (f"checklist item {cid!r} verdict {verdict!r} is not PASS or "
-                           "N/A — a real failure is a blocking finding, not a checklist FAIL")
+                           "N/A — report a failure as a finding graded by what-blocks.md, not a checklist FAIL")
         if not str(entry.get("evidence", "")).strip():
             return False, f"checklist item {cid!r} has no evidence"
         if verdict == "N/A" and not str(entry.get("reason", "")).strip():
@@ -416,6 +416,10 @@ def validate_report(path: Path, base: str, head: str, reviewer: str,
         ok, why = _check_schema2_pass(d)
         if not ok:
             return False, why
+        import pr_release_gate as gate
+        problem = gate.misfiled_blocker(d)
+        if problem:
+            return False, problem
         # Only a PASS reaches the receipt, and the receipt parses this field before it signs.
         problem = _reviewed_at_problem(d.get("reviewed_at"))
         if problem:
@@ -1745,7 +1749,9 @@ Reply with ONE JSON object and NOTHING else. No prose, no markdown fence.
 
 def _report_shape(base: str, head: str, reviewer: str) -> str:
     """The report's JSON shape and the rules validate_report enforces. Shared by the API
-    lanes' reply contract and the shell lanes' run facts, so neither depends on the brief."""
+    lanes' reply contract and the shell lanes' run facts, so neither depends on the brief.
+    Every lane's prompt ends with this text, and it ends with the rule for what blocks: nothing
+    a brief or a run fact says comes after that definition (UNI-4315)."""
     return f"""{{
   "schema": 2,
   "implementation_agent": "claude",
@@ -1758,8 +1764,12 @@ def _report_shape(base: str, head: str, reviewer: str) -> str:
     {{"severity": "P0"|"P1", "title": "<short name for the defect>",
       "file": "<repo-relative path>", "line": <int>,
       "quoted_line": "<a line that EXISTS verbatim in the diff under that file>",
-      "reproduction": "<what in the diff shows it>",
+      "reproduction": "HARM: <which> | WHO: <who is hurt> | STEPS: <what causes it>. <what in the diff shows it>",
       "suggested_fix": "<what closes it>"}}
+  ],
+  "warnings": [
+    {{"severity": "P2", "title": "<short name>", "file": "<repo-relative path>", "line": <int>,
+      "reproduction": "<what in the diff shows it>", "suggested_fix": "<what closes it>"}}
   ],
   "checklist": [
     {{"id": "<one of the eight ids below>", "verdict": "PASS" or "N/A",
@@ -1774,8 +1784,8 @@ def _report_shape(base: str, head: str, reviewer: str) -> str:
 
 RULES THAT ARE CHECKED MECHANICALLY, so violating them discards your finding unread:
 - Every blocking finding must quote a line that exists in the diff UNDER THE FILE IT NAMES.
-- blocking_findings is P0/P1 ONLY. P2s do not block: list each one, with the same fields, in a
-  top-level "warnings" list (in discover mode, "other_findings"), so none is lost.
+- blocking_findings is P0/P1 ONLY. P2s do not block: list each one in the top-level "warnings"
+  list (in discover mode, "other_findings"). The runner and the receipt print them for the builder.
 - verdict PASS means zero P0/P1. A FAIL must name at least one P0/P1 in `blocking_findings`; a FAIL with none is rejected unread. An item you could not run is N/A with a reason, not a FAIL.
 - Do not quote a `-` (removed) line and report the branch's own fix as the defect.
 
@@ -1793,7 +1803,8 @@ four N/A, with a specific reason; more reads as a review that did not finish and
 - coverage.reviewed plus coverage.not_reviewed must together name EVERY changed file
   EXACTLY ONCE, spelled exactly as supplied to you, and NOTHING that is not in the diff.
   An omitted file and an invented path are equally fatal to the ledger.
-"""
+
+""" + what_blocks_rule()
 
 
 def _no_repeated_keys(pairs: list) -> dict:
@@ -2374,10 +2385,35 @@ def brief_problem(path) -> str | None:
 # reads through it.
 DISCOVERY_BRIEF = Path(__file__).resolve().parent.parent / "references" / "discovery-brief.md"
 MODES = ("verdict", "discover")
-# The one definition of P0 and P1 (founder ruling 22.1, 25/12/2026, UNI-4315). main() adds it
-# to every brief in both modes, so a brief that omits it or says otherwise cannot leave each
-# reviewer to decide alone what blocks.
+# The one definition of P0 and P1 (founder ruling 22.1, 25/12/2026, UNI-4315). _report_shape puts
+# it last in every lane's prompt in both modes (b2_review adds it to its own), so a brief that
+# omits it or says otherwise cannot leave each reviewer to decide alone what blocks.
 WHAT_BLOCKS = DISCOVERY_BRIEF.with_name("what-blocks.md")
+
+
+def what_blocks_rule() -> str:
+    """The rule text. ValueError when it cannot be read: no review runs without it."""
+    try:
+        rule = WHAT_BLOCKS.read_text(encoding="utf-8")
+    except (OSError, ValueError) as exc:  # UnicodeDecodeError is a ValueError
+        raise ValueError(f"cannot read what blocks a release, {WHAT_BLOCKS}: {exc}") from exc
+    if not rule.strip():
+        raise ValueError(f"cannot read what blocks a release, {WHAT_BLOCKS}: the file is empty")
+    return rule
+
+
+def _print_after_verdict(out: Path) -> None:
+    """What the builder must see in an accepted verdict and no gate acts on: every P2, and a
+    blocking finding that names no harm. Printed only; neither changes the verdict."""
+    import pr_release_gate as gate
+    d = json.loads(out.read_text(encoding="utf-8-sig"))
+    for line in gate.open_warnings(d):
+        print(line)
+    for f in d.get("blocking_findings") or []:
+        text = f"{f.get('reproduction', '')} {f.get('demonstration', '')}" if isinstance(f, dict) else ""
+        if "HARM:" not in text:
+            title = f.get("title") if isinstance(f, dict) else f
+            print(f"[harm] blocking finding names no harm; check it against what-blocks.md: {title}")
 
 
 def discovery_dir() -> Path:
@@ -3037,12 +3073,9 @@ def main() -> int:
             print(f"discover mode refused: cannot read {DISCOVERY_BRIEF}: {exc}")
             return 3
     try:
-        rule = WHAT_BLOCKS.read_text(encoding="utf-8")
-        if not rule.strip():
-            raise ValueError("the file is empty")
-        brief = brief + "\n\n" + rule
-    except (OSError, ValueError) as exc:  # UnicodeDecodeError is a ValueError
-        print(f"review refused: cannot read what blocks a release, {WHAT_BLOCKS}: {exc}")
+        what_blocks_rule()  # refused here, before any lane; _report_shape puts it in the prompt
+    except ValueError as exc:
+        print(f"review refused: {exc}")
         return 3
     SCOPE_PATHS.extend(args.paths)
     workdir = Path(args.repo).resolve()
@@ -3197,6 +3230,8 @@ def main() -> int:
                     return 2
                 print(f"[ledger] FAIL on {args.head} recorded in {ledger}; the sweep behind "
                       "this round no longer counts. Sweep the fixed head before the next round.")
+            if args.mode == "verdict":
+                _print_after_verdict(out)
             return 0
         if str(why).startswith(MUTANT_REFUSAL):
             print(f"[lane] {name} wrote a report the gate would refuse: {why}")

@@ -2554,6 +2554,40 @@ def check_review_coverage(review: dict, changed: set[str]) -> list[str]:
     return sorted(skipped_paths)
 
 
+def _not_blocking(review: dict) -> list:
+    """Every finding a report files as not blocking, under either name a reviewer is taught:
+    "warnings" (verdict) or "other_findings" (discover)."""
+    found = []
+    for name in ("warnings", "other_findings"):
+        value = review.get(name) or []
+        found += value if isinstance(value, list) else [value]
+    return found
+
+
+def misfiled_blocker(review: dict) -> str | None:
+    """Why this PASS cannot stand: a finding filed as not blocking is not graded P2 or P3. None when
+    all are. An allow-list, as in b2_review: a blocker with no grade, or written as plain text, must
+    not pass either. The runner and the receipt both ask here (UNI-4315)."""
+    for w in _not_blocking(review):
+        grade = str(w.get("severity", "")).strip().upper() if isinstance(w, dict) else ""
+        if grade not in ("P2", "P3"):
+            return (f"verdict=PASS files a finding graded {grade or 'nothing'} as a warning: "
+                    f"{(w.get('title') if isinstance(w, dict) else None) or w}. A warning says severity P2; "
+                    "a P0 or P1 belongs in blocking_findings and makes the verdict FAIL")
+    return None
+
+
+def open_warnings(review: dict) -> list[str]:
+    """The P2s of a report as lines for the builder, [] when it has none. They never block, so
+    printing them is what stops a PASS from burying them (UNI-4315)."""
+    warnings = _not_blocking(review)
+    if not warnings:
+        return []
+    return [f"[P2] {len(warnings)} non-blocking finding(s) need ONE ticket, linked in the PR body"] + [
+        f"[P2]   {w.get('file', '?')}: {w.get('title') or w}" if isinstance(w, dict) else f"[P2]   {w}"
+        for w in warnings]
+
+
 def load_review(path: Path, primary: str, base: str, head: str, root: Path) -> dict:
     # utf-8-sig: codex on Windows writes the report with a BOM, and the runner moves those
     # bytes here unchanged. A BOM-less file reads the same (LIB-REVIEW-BOM-REGRESSED).
@@ -2589,8 +2623,11 @@ def load_review(path: Path, primary: str, base: str, head: str, root: Path) -> d
             "independent review did not PASS cleanly: need verdict == \"PASS\" and "
             f"blocking_findings == [] (got verdict={review.get('verdict')!r}, "
             f"blocking_findings={'missing' if 'blocking_findings' not in review else review['blocking_findings']!r}). "
-            "P2 warnings belong OUTSIDE blocking_findings, each with a ticket reference."
+            "P2s belong in `warnings`, outside blocking_findings."
         )
+    problem = misfiled_blocker(review)
+    if problem:
+        raise ValueError(problem)
     check_review_checklist(review)
     not_reviewed = check_review_coverage(review, changed_files(root, base, head))
     if not_reviewed:
@@ -2599,6 +2636,8 @@ def load_review(path: Path, primary: str, base: str, head: str, root: Path) -> d
         # silently inside a report nobody re-opens.
         print(f"PR release gate: this PASS declares {len(not_reviewed)} changed "
               f"file(s) NOT reviewed: {not_reviewed}", flush=True)
+    for line in open_warnings(review):
+        print(line, flush=True)
     parse_time(review.get("reviewed_at"), "review")
     return review
 

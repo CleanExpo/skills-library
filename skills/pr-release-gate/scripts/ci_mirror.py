@@ -3435,12 +3435,15 @@ DOCKER_DAEMON_DOWN = re.compile(
     re.IGNORECASE)
 
 
-def docker_call(args: list[str], timeout: float | None = None, **stdin) -> subprocess.CompletedProcess:
-    """Every Docker call the mirror itself makes (`input=` feeds its stdin). A client that
+def docker_call(args: list[str], timeout: float | None = None,
+                feed: str | None = None) -> subprocess.CompletedProcess:
+    """Every Docker call the mirror itself makes; `feed` goes to its stdin. A client that
     cannot be started, or a call that does not finish, is Unrunnable with the reason, never a
     traceback."""
     try:
-        return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout, **stdin)
+        if feed is not None:
+            return stdin_bytes.run(["docker", *args], feed, capture_output=True, timeout=timeout)
+        return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout)
     except FileNotFoundError:
         raise Unrunnable(DOCKER_NOT_INSTALLED) from None
     except subprocess.TimeoutExpired:
@@ -4165,10 +4168,11 @@ class LinuxJob:
         self.workspace = f"{LINUX_HOME}/work/{repo}/{repo}"
         self.checked_out = False
 
-    def ask(self, script: str, *args: str, timeout: float = 120, cwd: str = "/", **stdin) -> str:
+    def ask(self, script: str, *args: str, timeout: float = 120, cwd: str = "/",
+            feed: str | None = None) -> str:
         """The mirror's own call inside the container: its output, or Unrunnable."""
         got = docker_call(["exec", "-i", "-w", cwd, self.name, "sh", "-ec", script, "sh", *args],
-                          timeout=timeout, **stdin)
+                          timeout=timeout, feed=feed)
         if got.returncode:
             raise Unrunnable(f"the Linux container refused the mirror: {got.stderr.strip()[-300:]}")
         return got.stdout
@@ -4217,8 +4221,8 @@ class LinuxJob:
         try:
             names = git(root, "rev-list", "--objects", "--no-object-names", "--no-walk", head)
             with open(pack, "wb") as fh:
-                subprocess.run(["git", "-C", str(root), "pack-objects", "-q", "--stdout"], check=True,
-                               input=names.encode(), stdout=fh, stderr=subprocess.PIPE)
+                stdin_bytes.run(["git", "-C", str(root), "pack-objects", "-q", "--stdout"], names,
+                                check=True, stdout=fh, stderr=subprocess.PIPE)
         except subprocess.CalledProcessError as exc:
             why = exc.stderr if isinstance(exc.stderr, str) else exc.stderr.decode("utf-8", "replace")
             raise Unrunnable(f"could not read the commit under test: {why.strip()[-300:]}") from None
@@ -4246,7 +4250,7 @@ class LinuxJob:
         script = f"{LINUX_FILES}/step"
         # Fresh command files for each step, as the runner gives it.
         self.ask('cat > "$1"; shift; for f in "$@"; do : > "$f"; done', script, *inside.values(),
-                 input=ctx.sub(step["run"]))
+                 feed=ctx.sub(step["run"]))
         cmd = ["docker", "exec", *(w for k, v in env.items() for w in ("-e", f"{k}={v}")),
                "-w", cwd, self.name, *LINUX_SHELLS[shell], script]
         proc = run_contained(cmd, root, dict(os.environ), ctx, timeout_s)

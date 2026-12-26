@@ -4140,13 +4140,13 @@ def load_linux_jobs(root: Path) -> frozenset[tuple[str, str]]:
 # Run inside the container with the commit as $1 and the repository as $2.
 LINUX_CHECKOUT = """
 git init -q .
-git fetch -q /tmp/head.bundle HEAD
+git index-pack --stdin < /tmp/head.pack > /dev/null
 echo "$1" > .git/shallow
 git checkout -q --detach "$1"
 git remote add origin "https://github.com/$2"
 test "$(git rev-parse HEAD)" = "$1"
 test -z "$(git status --porcelain)"
-sudo rm -f /tmp/head.bundle
+sudo rm -f /tmp/head.pack
 """
 
 
@@ -4205,11 +4205,19 @@ class LinuxJob:
             raise Unrunnable(f"{step['uses']} cannot run in the Linux container: only one plain "
                              "actions/checkout, with no inputs, is answered there")
         head = ctx.values["github.sha"]
-        bundle = Path(scratch_dir("ci-mirror-job-")) / "head.bundle"
-        git(root, "bundle", "create", "-q", str(bundle), "HEAD")
-        bundle.chmod(0o644)  # `docker cp` keeps the mode, and the job is another user there
+        pack = Path(scratch_dir("ci-mirror-job-")) / "head.pack"
+        # This commit's own objects and no history: a partial clone does not hold the older ones.
+        try:
+            names = git(root, "rev-list", "--objects", "--no-object-names", "--no-walk", head)
+            with open(pack, "wb") as fh:
+                subprocess.run(["git", "-C", str(root), "pack-objects", "-q", "--stdout"], check=True,
+                               input=names.encode(), stdout=fh, stderr=subprocess.PIPE)
+        except subprocess.CalledProcessError as exc:
+            why = exc.stderr if isinstance(exc.stderr, str) else exc.stderr.decode("utf-8", "replace")
+            raise Unrunnable(f"could not read the commit under test: {why.strip()[-300:]}") from None
+        pack.chmod(0o644)  # `docker cp` keeps the mode, and the job is another user there
         beat("copy the checkout into the Linux container")
-        copied = docker_call(["cp", "-q", str(bundle), f"{self.name}:/tmp/head.bundle"], timeout=600)
+        copied = docker_call(["cp", "-q", str(pack), f"{self.name}:/tmp/head.pack"], timeout=600)
         if copied.returncode:
             raise Unrunnable(f"could not copy the checkout in: {copied.stderr.strip()[-300:]}")
         # LINUX_CHECKOUT writes .git/shallow so history ends at this commit, as the default

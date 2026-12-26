@@ -110,6 +110,18 @@ class MirrorCase(unittest.TestCase):
         mirror._mirror(SimpleNamespace(base="main", only=None), self.repo, self.git("rev-parse", "HEAD"), out)
         return json.loads(out.read_text())
 
+    def forget(self, blob):
+        (self.repo / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+
+    def partial_clone(self):
+        """Main moves on and the first a.txt is gone from the repository: a partial clone
+        (`blob:none`, which Restoration-World's checkout is) holds only what it checked out."""
+        old = self.git("rev-parse", "HEAD:a.txt")
+        (self.repo / "a.txt").write_text("2")
+        self.git("commit", "-qam", "newer")
+        self.git("branch", "-f", "main", "HEAD")
+        self.forget(old)
+
     def rows(self, report):
         return [(r["step"], r["status"]) for r in report["results"]]
 
@@ -168,6 +180,24 @@ class DeclaredJobs(MirrorCase):
         self.assertEqual(r["verdict"], "FAIL")
         name = self.calls("run")[0][0]
         self.assertEqual(self.calls()[-1][0], ["rm", "-f", "-v", name[name.index("--name") + 1]])
+
+    def test_a_partial_clone_can_be_checked_out(self):
+        """26/12/2026: the first real run stopped at "unable to read" an old file version."""
+        self.partial_clone()
+        r = self.mirror(workflow({"uses": CHECKOUT}, step("true")))
+        self.assertEqual(self.rows(r), [(CHECKOUT, "SKIP-setup"), ("play", "PASS")])
+
+    def test_a_commit_that_cannot_be_read_fails_with_the_reason(self):
+        def forget_then_start(*args):
+            self.forget(self.git("rev-parse", "HEAD:a.txt"))
+            return start(*args)
+
+        start = mirror.LinuxJob.start
+        with mock.patch.object(mirror.LinuxJob, "start", forget_then_start):
+            r = self.mirror(workflow({"uses": CHECKOUT}, step("true")))
+        self.assertEqual(self.rows(r), [(CHECKOUT, "FAIL"), ("play", "SKIP-filter")])
+        self.assertIn("could not read the commit under test", r["results"][0]["detail"])
+        self.assertEqual(self.step_calls(), [])
 
     def test_a_step_over_its_limit_fails_and_ends_the_container(self):
         (self.docker / "sleep").write_text("60")
@@ -263,10 +293,12 @@ class RealDocker(MirrorCase):
                                f"label={mirror.LINUX_LABEL}"], check=True, capture_output=True, text=True).stdout
 
     def test_a_linux_program_runs_and_nothing_is_left(self):
+        self.partial_clone()
         checks = textwrap.dedent("""\
             test "$(uname -sm)" = "Linux x86_64"
             test "$PWD" = "$GITHUB_WORKSPACE"
             test "$(git rev-list --count HEAD)" = 1
+            test "$(cat a.txt)" = 2
             test ! -e /Users
             echo "SAID=hello there" >> "$GITHUB_ENV"
             mkdir -p "$RUNNER_TEMP/bin"

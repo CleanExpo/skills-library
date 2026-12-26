@@ -35,7 +35,7 @@ def tearDownModule():
 # Answers each call from FAKE_DOCKER's folder: `down` = no daemon, `<rc> <stdout>` in `step` for
 # a workflow step, `env` = what the step wrote to GITHUB_ENV, `machine` = what uname says.
 FAKE = '''#!{python}
-import json, pathlib, sys, time
+import json, pathlib, shutil, subprocess, sys, time
 here = pathlib.Path({state!r})
 args = sys.argv[1:]
 stdin = sys.stdin.read() if args[:2] == ["exec", "-i"] and any("cat >" in a for a in args) else ""
@@ -46,7 +46,9 @@ def said(name, default=""):
     return p.read_text() if p.exists() else default
 if (here / "down").exists():
     sys.exit("Cannot connect to the Docker daemon at unix:///x. Is the docker daemon running?")
-if args[0] == "version":
+if args[0] == "cp":
+    shutil.copy(args[-2], here / "head.pack")
+elif args[0] == "version":
     print("29.0.0")
 elif args[0] == "exec" and "sh" in args and "-ec" in args:
     script = args[args.index("-ec") + 1]
@@ -54,6 +56,11 @@ elif args[0] == "exec" and "sh" in args and "-ec" in args:
         print(said("machine", "Linux x86_64"))
     elif script.startswith("printenv"):
         print("/image/bin")
+    elif "index-pack" in script:  # the checkout is really done, in a folder of its own
+        work = here / "work"
+        work.mkdir()
+        script = script.replace("sudo ", "").replace("/tmp/head.pack", "../head.pack")
+        sys.exit(subprocess.run(["sh", "-ec", script, "sh", *args[-2:]], cwd=work).returncode)
     elif script.startswith("cat ") and args[-1].endswith("GITHUB_ENV"):
         print(said("env"))
 elif args[0] == "exec":
@@ -167,6 +174,7 @@ class DeclaredJobs(MirrorCase):
         self.assertFalse({"-v", "--volume", "--mount", "--privileged", "--network", "-e", "--env-file"} & set(run))
         (args,) = self.step_calls()
         env = dict(args[i + 1].split("=", 1) for i, a in enumerate(args[:args.index("-w")]) if a == "-e")
+        self.assertEqual(env["GITHUB_WORKSPACE"], "/home/runner/work/No-Such-Game/No-Such-Game")
         self.assertEqual((env["A"], env["RUNNER_OS"], env["HOME"], env["PATH"]),
                          ("b", "Linux", "/home/runner", "/image/bin"))
         text = json.dumps(args)
@@ -186,6 +194,11 @@ class DeclaredJobs(MirrorCase):
         self.partial_clone()
         r = self.mirror(workflow({"uses": CHECKOUT}, step("true")))
         self.assertEqual(self.rows(r), [(CHECKOUT, "SKIP-setup"), ("play", "PASS")])
+        there = ["git", "-C", str(self.docker / "work")]
+        log = subprocess.run([*there, "log", "--format=%H"], capture_output=True, text=True, check=True).stdout
+        self.assertEqual(log.split(), [r["head_sha"]], "one commit, the one under test, and no history")
+        self.assertEqual((self.docker / "work" / "a.txt").read_text(), "2")
+        self.assertFalse((self.docker / "head.pack").exists())
 
     def test_a_commit_that_cannot_be_read_fails_with_the_reason(self):
         def forget_then_start(*args):
@@ -202,10 +215,12 @@ class DeclaredJobs(MirrorCase):
     def test_a_step_over_its_limit_fails_and_ends_the_container(self):
         (self.docker / "sleep").write_text("60")
         with mock.patch.object(mirror, "step_limit_s", return_value=(1, True)):
-            r = self.mirror(workflow({"uses": CHECKOUT}, step("sleep 60")))
-        self.assertEqual(self.rows(r)[1:], [("play", "FAIL")])
+            r = self.mirror(workflow({"uses": CHECKOUT}, step("sleep 60"), step("true", "after", **{"if": "always()"})))
+        self.assertEqual(self.rows(r)[1], ("play", "FAIL"))
         self.assertIn("timed out after 1s", r["results"][1]["detail"])
-        self.assertIn("rm", [c[0][0] for c in self.calls()])
+        # Before the next step, not only at the end of the job: the timed-out one still runs in there.
+        after = next(i for i, (a, text) in enumerate(self.calls()) if text == "true")
+        self.assertIn("rm", [a[0] for a, _ in self.calls()[:after]])
 
     def test_no_docker_is_unknown_never_a_pass(self):
         (self.docker / "down").touch()
@@ -253,7 +268,7 @@ class DeclaredJobs(MirrorCase):
         body["jobs"]["z-host"] = {"runs-on": "ubuntu-latest", "steps": [
             step('test "$RUNNER_OS|$GITHUB_WORKSPACE" = "${{ runner.os }}|${{ github.workspace }}" && test -f a.txt'
                  ' && test "$RUNNER_OS" = ' + {"darwin": "macOS", "win32": "Windows"}.get(sys.platform, "Linux")
-                 + ' && test "$GITHUB_WORKSPACE" != /home/runner/work/No-Such-Game', "host")]}
+                 + ' && test "$GITHUB_WORKSPACE" != /home/runner/work/No-Such-Game/No-Such-Game', "host")]}
         r = self.mirror(json.dumps(body))
         self.assertEqual(self.rows(r)[-1], ("host", "PASS"), r["results"][-1]["detail"])
         self.assertEqual(len(self.step_calls()), 1)
@@ -267,11 +282,18 @@ class DeclaredJobs(MirrorCase):
     def test_an_unclear_declaration_is_refused(self):
         good = {"workflow": "ci.yml", "job": "game", "reason": REASON}
         for bad in ({**good, "job": "*"}, {**good, "image": "mine:latest"}, {**good, "step": "play"},
-                    {**good, "reason": " "}, {"workflow": "ci.yml", "job": "game"}, "game"):
+                    {**good, "reason": " "}, {"workflow": "ci.yml", "job": "game"}, "game",
+                    {**good, "workflow": "ci.yml "}, {**good, "job": " game"}):
             with self.subTest(bad):
                 self.setUp()
                 with self.assertRaises(SystemExit):
                     self.mirror(workflow(step("true")), declared=[bad])
+        for bad in ('null', '{"workflow": "ci.yml"}', '"game"'):
+            with self.subTest(bad):
+                self.setUp()
+                with self.assertRaises(SystemExit):
+                    self.mirror(workflow(step("true")), declared=None,
+                                **{".github/ci-mirror.exempt.json": b'{"linux_container": %s}' % bad.encode()})
 
 
 def linux_x86_64_program() -> bytes:
@@ -300,6 +322,7 @@ class RealDocker(MirrorCase):
             test "$(git rev-list --count HEAD)" = 1
             test "$(cat a.txt)" = 2
             test ! -e /Users
+            test "$TWO_LINES" = "$(printf 'a\\nb')"
             echo "SAID=hello there" >> "$GITHUB_ENV"
             mkdir -p "$RUNNER_TEMP/bin"
             printf '#!/bin/sh\\necho from-path\\n' > "$RUNNER_TEMP/bin/mine"
@@ -308,7 +331,7 @@ class RealDocker(MirrorCase):
             echo "n=7" >> "$GITHUB_OUTPUT"
             """)
         r = self.mirror(workflow(
-            {"uses": CHECKOUT}, step("./program", "program"), step(checks, "machine", id="m"),
+            {"uses": CHECKOUT}, step("./program", "program"), step(checks, "machine", id="m", env={"TWO_LINES": "a\nb"}),
             step('test "$SAID" = "hello there" && test "$(mine)" = from-path && test "${{ steps.m.outputs.n }}" = 7',
                  "carried")), program=linux_x86_64_program())
         self.assertEqual([s for _, s in self.rows(r)], ["SKIP-setup", "PASS", "PASS", "PASS"],

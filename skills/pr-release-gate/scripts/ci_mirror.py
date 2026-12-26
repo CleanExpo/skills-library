@@ -3565,14 +3565,15 @@ def run_contained(cmd, cwd, env, ctx: Ctx, timeout_s: int,
     return subprocess.CompletedProcess(cmd, child.returncode, out, err)
 
 
-def take_command_files(step: dict, ctx: Ctx, job_env: dict, files: dict[str, Path]) -> None:
+def take_command_files(step: dict, ctx: Ctx, job_env: dict, files: dict[str, Path],
+                       pathsep: str = os.pathsep) -> None:
     """Carry what a step wrote to GITHUB_ENV, GITHUB_PATH and GITHUB_OUTPUT to later steps."""
     job_env.update(read_kv_file(files["GITHUB_ENV"]))
     for extra in (files["GITHUB_PATH"].read_text(encoding="utf-8").splitlines() if files["GITHUB_PATH"].exists() else []):
         # one entry per LINE, as GitHub reads it: the Mini's scratch path has spaces (16/10/2026)
         if not extra.strip():
             continue
-        job_env["PATH"] = f"{extra}{os.pathsep}{job_env['PATH']}"
+        job_env["PATH"] = f"{extra}{pathsep}{job_env['PATH']}"
     if step.get("id"):
         ctx.outputs[step["id"]] = read_kv_file(files["GITHUB_OUTPUT"])
     files["GITHUB_OUTPUT"].write_text("", encoding="utf-8")
@@ -4108,7 +4109,8 @@ def end_step_groups(ctx: Ctx, record) -> None:
 # actions/runner-images on 26/12/2026) and has far more installed; no 26.04 runner image was
 # found that day. A tool that is missing here fails the step, a false red; a difference
 # between the two Ubuntu releases is seen only by GitHub's own check, which stays required.
-# The container has the network, as a hosted runner has.
+# The container has the network, as a hosted runner has. Through Docker Desktop it can also
+# open this machine's listening ports, as a step run on this machine already can.
 LINUX_IMAGE = ("ghcr.io/actions/actions-runner@sha256:"  # linux/amd64 manifest, read 26/12/2026
                "f27b6b17cac3d21c17d5c04f785d5230fae2f5d728c1aecb2038bbcf2ad3eae7")
 LINUX_RUNS_ON = ("ubuntu-latest", "ubuntu-24.04")
@@ -4127,9 +4129,13 @@ def load_linux_jobs(root: Path) -> frozenset[tuple[str, str]]:
     for path in (root / EXEMPT_FILE, GLOBAL_EXEMPT_DIR / f"{repo_slug(root)}.json"):
         if not path.is_file():
             continue
-        for e in json.loads(path.read_text(encoding="utf-8")).get("linux_container", []):
+        declared = json.loads(path.read_text(encoding="utf-8")).get("linux_container", [])
+        if not isinstance(declared, list):
+            raise SystemExit(f"{path}: linux_container is a list of jobs, not {declared!r}")
+        for e in declared:
+            # A stray space would name no job, and the job would quietly run on this machine.
             if not (isinstance(e, dict) and set(e) == LINUX_ENTRY_KEYS
-                    and all(isinstance(v, str) and v.strip() for v in e.values())
+                    and all(isinstance(v, str) and v and v == v.strip() for v in e.values())
                     and "*" not in e["workflow"] + e["job"]):
                 raise SystemExit(f"{path}: a linux_container entry is exactly a workflow, a job "
                                  f"and a reason, each named in full: {e}")
@@ -4155,7 +4161,8 @@ class LinuxJob:
 
     def __init__(self, job_id: str, slug: str):
         self.name = f"ci-mirror-linux-{re.sub(r'[^a-z0-9]', '-', job_id.lower())}-{os.getpid()}"
-        self.workspace = f"{LINUX_HOME}/work/{slug.split('/')[-1] or 'repo'}"
+        repo = slug.split("/")[-1] or "repo"
+        self.workspace = f"{LINUX_HOME}/work/{repo}/{repo}"
         self.checked_out = False
 
     def ask(self, script: str, *args: str, timeout: float = 120, cwd: str = "/", **stdin) -> str:
@@ -4220,6 +4227,7 @@ class LinuxJob:
         copied = docker_call(["cp", "-q", str(pack), f"{self.name}:/tmp/head.pack"], timeout=600)
         if copied.returncode:
             raise Unrunnable(f"could not copy the checkout in: {copied.stderr.strip()[-300:]}")
+        beat("check the commit out in the Linux container")
         # LINUX_CHECKOUT writes .git/shallow so history ends at this commit, as the default
         # fetch-depth of 1 does: a step that needs older commits must fail here too.
         self.ask(LINUX_CHECKOUT, head, ctx.values["github.repository"], cwd=self.workspace, timeout=600)
@@ -4254,7 +4262,7 @@ class LinuxJob:
                                             f"container: {fault}\nexit {proc.returncode}")
         for k, path in files.items():
             path.write_text(self.ask('cat "$1" 2>/dev/null || true', inside[k]), encoding="utf-8")
-        take_command_files(step, ctx, job_env, files)
+        take_command_files(step, ctx, job_env, files, pathsep=":")
         return step_verdict(step, wf, ctx, proc)
 
     def close(self) -> None:

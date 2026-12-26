@@ -353,7 +353,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [carsi-course-production](carsi-course-production/SKILL.md) — CARSI course build pipeline (symlink from Pi-Dev-Ops; was invisible to the Skill tool until linked 2026-07-14).
 - [artlist-mcp](artlist-mcp/SKILL.md) — Use when a task needs AI image or video generation — campaign visuals, hero shots, product or social video, thumbnails, ad creative — through the official Artlist MCP (live-discovered model catalog; carries the credit-spend gate).
 - [browser-harness](browser-harness/SKILL.md) — (upstream frontmatter name: `browser-use`; symlink to ~/Developer/browser-harness) — Always use browser-use for any web interaction: automation, scraping, testing, or site/app work.
-- [cua-driver](cua-driver/SKILL.md) — Use when a task needs to control a native macOS desktop app that has no dedicated MCP or web UI — DaVinci Resolve, Pro…
+- [cua-driver](cua-driver/SKILL.md) — Use when a task needs to control a native desktop app on Windows (PC, live) or macOS (Mini off by Phill's rule, MacBook unknown); background delivery only…
 - [apify-research-connector](apify-research-connector/SKILL.md) — Use Apify as a credential-gated data adapter for web/social/SERP/marketplace/competitor research with compliance and provenance controls — the paid Apify route card (explicit-cost gate) reached by `image-reference-research` and other research skills.
 - [firecrawl](firecrawl/SKILL.md) — Web scraping, search, crawling, and page interaction via the Firecrawl CLI.
 - [firecrawl-agent](firecrawl-agent/SKILL.md) — AI-powered autonomous data extraction that navigates complex sites and returns structured JSON.

@@ -4289,11 +4289,9 @@ def run_linux_job(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ct
                               f"this machine could not run the job's Linux container: {fault}. "
                               f"Get Docker working here and run the gate again.\n{exc}")
             return record("*", "FAIL", f"cannot run locally: {exc}")
-        ctx.linux = linux
         ctx.linux_ran = [*getattr(ctx, "linux_ran", ()), f"{wf_name} :: {job_id}"]
-        run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, None, record)
+        run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, None, record, linux)
     finally:
-        ctx.linux = None
         ctx.values = host_values
         end_step_groups(ctx, record)
         linux.close()
@@ -4778,15 +4776,16 @@ def duration_key(root: Path, wf_name: str, job_id: str, name: str) -> str:
     return hashlib.sha256(ident.encode()).hexdigest()
 
 
-def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_s, record) -> None:
+def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_s, record,
+              linux: LinuxJob | None = None) -> None:
     """timeout_s: None sizes each step's limit from the job and its measured history
-    (step_limit_s). A number is a fixed per-step limit chosen by the caller (tests)."""
+    (step_limit_s). A number is a fixed per-step limit chosen by the caller (tests).
+    linux: the container of a declared Linux job, which then runs every step."""
     ctx.job_failed = False
     ctx.python_venv = None
     # set by this job's checkout steps (follow_checkout)
     ctx.origin_stand_in = ctx.origin_include = None
     ctx.origin_signed_in = False
-    linux = getattr(ctx, "linux", None)  # this job's container, for a declared Linux job
     def record_step(name, status, detail="", secs=0.0):
         if status == "FAIL":
             ctx.job_failed = True

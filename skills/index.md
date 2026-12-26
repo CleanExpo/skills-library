@@ -75,7 +75,7 @@ Read on demand when selecting a workflow; keep routing descriptions concise. Int
 | "council" / specialists consult each other · "nexus prompt" · "actions vs services" | `specialist-council` · `nexus` · `code-structure` |
 
 "/capture-intent" / intent.md / brain dump with no accepted intent → `capture-intent` (Stage 1, before any CEO review). Upstream gstack install (`gstack-*`) → `adopt-gstack`; which set survives is Board Q14. gstack: "I have an idea" / "is this worth building" → `gs-office-hours`; plan scope → `gs-plan-ceo-review`; architecture → `gs-plan-eng-review`; "make the decisions for me" → `gs-autoplan`; lock edits to one folder → `gs-freeze`. Long unattended runs follow `shipyard/references/autonomous-run-contract.md`.
-Diagrams ("draw the architecture" / workflow / sequence / data flow / Mermaid) → `archify`. Browser work (automate / UI review / QA a page) → `browser-routing`; headless scripted automation, test generation or PASS/FAIL QA in coding work → `playwright-cli`. Plaud → `plaud-shared` first.
+Diagrams ("draw the architecture" / workflow / sequence / data flow / Mermaid) → `archify`. Browser work (automate / UI review / QA a page) → `browser-routing`; headless scripted automation, test generation or PASS/FAIL QA in coding work → `playwright-cli`. Is this form, report, screen or meter photo finished / clearance test for built work → `finishing-engine` (also required by /spm step 10). Plaud → `plaud-shared` first.
 Retired names: `remotion-orchestrator`, `video-orchestrator` → `video-director` · `codex-adversarial` → `adversarial-review` · `semrush` → `seo` · `remotion-colour-family` → `remotion-designer` · `release-path`, `pr-merge-ci-gate` → `merge-gate` · `council-of-logic` → `judge`.
 
 ## The Library

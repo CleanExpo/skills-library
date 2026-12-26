@@ -63,6 +63,9 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    every `pull_request` workflow whose paths match the change, with `services:` containers
    started in Docker. A step that cannot run locally FAILs unless it is exempted with a reason
    in the repo's `.github/ci-mirror.exempt.json` or `ci-mirror-exempt/<owner>__<repo>.json`.
+   A job that runs a Linux x86_64 program is not exempted: name its workflow, job and reason
+   under `linux_container` in either file and every step runs in a linux/amd64 container of
+   GitHub's runner image (UNI-4119; needs Docker, one plain checkout and `run:` steps only).
    GitHub's runner is another account without this one's files, so on macOS each step runs
    with the account home reported as absent apart from the checkout, scratch and installed
    toolchains (UNI-3794). A `FileNotFoundError` under the home that only the mirror shows is a

@@ -68,6 +68,7 @@ import glob
 import hashlib
 import json
 import os
+import posixpath
 import platform
 import plistlib
 import re
@@ -3330,6 +3331,23 @@ def links_escape(tree: Path) -> bool:
     return False
 
 
+def job_identity_env(ctx: Ctx) -> dict:
+    """What a runner tells every step about the run, on this machine or in a container."""
+    return {"CI": "true", "GITHUB_ACTIONS": "true",
+            "GITHUB_EVENT_NAME": "pull_request", "GITHUB_SHA": ctx.values["github.sha"],
+            "GITHUB_BASE_REF": ctx.values["github.base_ref"],
+            "GITHUB_HEAD_REF": ctx.values["github.head_ref"],
+            "RUNNER_TEMP": ctx.values["runner.temp"], "RUNNER_OS": ctx.values["runner.os"],
+            # GitHub sets this on every runner. The mirror emulates a self-hosted one, so a manifest
+            # `hosted-skip` suite runs here (scripts/run-estate-checks.py plan(), UNI-3845).
+            "RUNNER_ENVIRONMENT": ctx.values.get("runner.environment", "self-hosted"),
+            "GITHUB_REPOSITORY": ctx.values["github.repository"],
+            "GITHUB_REPOSITORY_OWNER": ctx.values["github.repository"].split("/")[0],
+            "GITHUB_ACTOR": ctx.values["github.actor"], "GITHUB_REF": ctx.values["github.ref"],
+            "GITHUB_SERVER_URL": "https://github.com", "GITHUB_RUN_ID": "0",
+            "GITHUB_RUN_NUMBER": "0", "GITHUB_RUN_ATTEMPT": "1"}
+
+
 def base_env(root: Path, ctx: Ctx, files: dict[str, Path]) -> dict:
     path = os.environ.get("PATH", "/usr/bin:/bin")
     shim = timeout_shim()
@@ -3346,20 +3364,8 @@ def base_env(root: Path, ctx: Ctx, files: dict[str, Path]) -> dict:
     # Mini runner (25/09/2026: test_find_cred, test_check_memory_index).
     # A scratch dir, so it goes when the job does (12/10/2026: 444 had not).
     home = scratch_dir(JOB_HOME_PREFIX)
-    env = {"HOME": home, "PATH": path, "TERM": "dumb", "CI": "true",
-           "GITHUB_ACTIONS": "true", "GITHUB_WORKSPACE": str(root),
-           "GITHUB_EVENT_NAME": "pull_request", "GITHUB_SHA": ctx.values["github.sha"],
-           "GITHUB_BASE_REF": ctx.values["github.base_ref"],
-           "GITHUB_HEAD_REF": ctx.values["github.head_ref"],
-           "RUNNER_TEMP": ctx.values["runner.temp"], "RUNNER_OS": ctx.values["runner.os"],
-           # GitHub sets this on every runner. The mirror emulates a self-hosted one, so a manifest
-           # `hosted-skip` suite runs here (scripts/run-estate-checks.py plan(), UNI-3845).
-           "RUNNER_ENVIRONMENT": ctx.values.get("runner.environment", "self-hosted"),
-           "GITHUB_REPOSITORY": ctx.values["github.repository"],
-           "GITHUB_REPOSITORY_OWNER": ctx.values["github.repository"].split("/")[0],
-           "GITHUB_ACTOR": ctx.values["github.actor"], "GITHUB_REF": ctx.values["github.ref"],
-           "GITHUB_SERVER_URL": "https://github.com", "GITHUB_RUN_ID": "0",
-           "GITHUB_RUN_NUMBER": "0", "GITHUB_RUN_ATTEMPT": "1",
+    env = {"HOME": home, "PATH": path, "TERM": "dumb", "GITHUB_WORKSPACE": str(root),
+           **job_identity_env(ctx),
            # a step that runs a mirror (the release gate's own tests do) is part of THIS run
            "CI_MIRROR_NESTED": "1"}
     # A runner's /tmp is a real directory. On macOS /tmp (and /var, where a shell's TMPDIR
@@ -3399,6 +3405,11 @@ def read_kv_file(path: Path) -> dict[str, str]:
     return out
 
 
+def step_workdir(step: dict, job: dict, wf: dict) -> str | None:
+    return step.get("working-directory") or ((job.get("defaults") or {}).get("run") or {}).get(
+        "working-directory") or ((wf.get("defaults") or {}).get("run") or {}).get("working-directory")
+
+
 def step_shell(step: dict, job: dict, wf: dict) -> str | None:
     return step.get("shell") or ((job.get("defaults") or {}).get("run") or {}).get("shell") or \
         ((wf.get("defaults") or {}).get("run") or {}).get("shell")
@@ -3424,11 +3435,12 @@ DOCKER_DAEMON_DOWN = re.compile(
     re.IGNORECASE)
 
 
-def docker_call(args: list[str], timeout: float | None = None) -> subprocess.CompletedProcess:
-    """Every Docker call the mirror itself makes. A client that cannot be started, or a
-    call that does not finish, is Unrunnable with the reason, never a traceback."""
+def docker_call(args: list[str], timeout: float | None = None, **stdin) -> subprocess.CompletedProcess:
+    """Every Docker call the mirror itself makes (`input=` feeds its stdin). A client that
+    cannot be started, or a call that does not finish, is Unrunnable with the reason, never a
+    traceback."""
     try:
-        return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout)
+        return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout, **stdin)
     except FileNotFoundError:
         raise Unrunnable(DOCKER_NOT_INSTALLED) from None
     except subprocess.TimeoutExpired:
@@ -3497,8 +3509,7 @@ def run_step(step: dict, job: dict, wf: dict, root: Path, ctx: Ctx, job_env: dic
              extra_env: dict | None = None) -> tuple[str, str]:
     step_env = {k: ctx.sub(v) for k, v in (step.get("env") or {}).items()}
     env = {**job_env, **(extra_env or {}), **step_env}
-    wd = step.get("working-directory") or ((job.get("defaults") or {}).get("run") or {}).get(
-        "working-directory") or ((wf.get("defaults") or {}).get("run") or {}).get("working-directory")
+    wd = step_workdir(step, job, wf)
     cwd = root / ctx.sub(wd) if wd else root
     script = ctx.sub(step["run"])
     shell = step_shell(step, job, wf)
@@ -3520,29 +3531,42 @@ def run_step(step: dict, job: dict, wf: dict, root: Path, ctx: Ctx, job_env: dic
         cmd = [host_bash(), *shell_cmd[1:], fh.name]
     try:
         seal = getattr(ctx, "seal", None)
-        child = spawn_contained(cmd, cwd, env, ctx.step_groups,
-                                seal_prefix=seal.prefix if seal else ())
-        try:
-            out, err = child.communicate(timeout=timeout_s)
-        except subprocess.TimeoutExpired:
-            # The whole container, so no backgrounded child keeps the pipes open; then
-            # wait() without draining them, as subprocess.run did.
-            try:
-                stopped = kill_contained(child.step_group, hard=True)
-            except ProcTableUnreadable:
-                stopped = False  # the shell is still this mirror's own uncollected child
-            if not stopped:
-                child.kill()
-            child.wait()
-            forget_if_empty(ctx.step_groups, child.step_group)
+        proc = run_contained(cmd, cwd, env, ctx, timeout_s, seal.prefix if seal else ())
+        if proc is None:
             return "FAIL", f"timed out after {timeout_s}s"
-        forget_if_empty(ctx.step_groups, child.step_group)
-        proc = subprocess.CompletedProcess(cmd, child.returncode, out, err)
     except FileNotFoundError:  # `finally` below is the only cleanup (round 20: a second
         # unlink here raised from `finally` and replaced this FAIL with a crash)
         return "FAIL", f"`{cmd[0]}` is not installed here, so this `shell: {shell}` step cannot run"
     finally:
         os.unlink(fh.name)
+    take_command_files(step, ctx, job_env, files)
+    return step_verdict(step, wf, ctx, proc)
+
+
+def run_contained(cmd, cwd, env, ctx: Ctx, timeout_s: int,
+                  seal_prefix=()) -> subprocess.CompletedProcess | None:
+    """Run one step's process to its end inside its own container; None when it hit the limit."""
+    child = spawn_contained(cmd, cwd, env, ctx.step_groups, seal_prefix=seal_prefix)
+    try:
+        out, err = child.communicate(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        # The whole container, so no backgrounded child keeps the pipes open; then
+        # wait() without draining them, as subprocess.run did.
+        try:
+            stopped = kill_contained(child.step_group, hard=True)
+        except ProcTableUnreadable:
+            stopped = False  # the shell is still this mirror's own uncollected child
+        if not stopped:
+            child.kill()
+        child.wait()
+        forget_if_empty(ctx.step_groups, child.step_group)
+        return None
+    forget_if_empty(ctx.step_groups, child.step_group)
+    return subprocess.CompletedProcess(cmd, child.returncode, out, err)
+
+
+def take_command_files(step: dict, ctx: Ctx, job_env: dict, files: dict[str, Path]) -> None:
+    """Carry what a step wrote to GITHUB_ENV, GITHUB_PATH and GITHUB_OUTPUT to later steps."""
     job_env.update(read_kv_file(files["GITHUB_ENV"]))
     for extra in (files["GITHUB_PATH"].read_text(encoding="utf-8").splitlines() if files["GITHUB_PATH"].exists() else []):
         # one entry per LINE, as GitHub reads it: the Mini's scratch path has spaces (16/10/2026)
@@ -3552,6 +3576,10 @@ def run_step(step: dict, job: dict, wf: dict, root: Path, ctx: Ctx, job_env: dic
     if step.get("id"):
         ctx.outputs[step["id"]] = read_kv_file(files["GITHUB_OUTPUT"])
     files["GITHUB_OUTPUT"].write_text("", encoding="utf-8")
+
+
+def step_verdict(step: dict, wf: dict, ctx: Ctx, proc: subprocess.CompletedProcess) -> tuple[str, str]:
+    """(status, detail) for a step that ran to its end, with its whole output kept on disk."""
     tail = (proc.stdout + proc.stderr).strip().splitlines()[-25:]
     # stderr is appended after stdout, so a noisy stderr pushes the runner's own
     # count lines out of the tail. Pin them back in, stripped of colour codes.
@@ -3905,6 +3933,14 @@ def command_files_dir() -> Path:
                        f"TMPDIR is {tempfile.gettempdir()!r}")
 
 
+def command_files() -> dict[str, Path]:
+    tmp = command_files_dir()
+    files = {k: tmp / k for k in ("GITHUB_ENV", "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_STEP_SUMMARY")}
+    for f in files.values():
+        f.write_text("", encoding="utf-8")
+    return files
+
+
 def run_job(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ctx: Ctx,
             exempts: list[dict], results: list[dict]) -> None:
     """Run one job. Every scratch dir it made -- its HOME, its GITHUB_* files, runtime
@@ -3984,10 +4020,9 @@ def _run_job_body(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ct
         return record("*", "FAIL", "job runs inside a container image; exempt it with a reason")
     if job.get("uses"):
         return record("*", "FAIL", f"reusable workflow {job['uses']}; exempt it with a reason")
-    tmp = command_files_dir()
-    files = {k: tmp / k for k in ("GITHUB_ENV", "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_STEP_SUMMARY")}
-    for f in files.values():
-        f.write_text("", encoding="utf-8")
+    if (wf_name, job_id) in getattr(ctx, "linux_jobs", ()):
+        return run_linux_job(wf_name, wf, job_id, job, root, ctx, exempts, record)
+    files = command_files()
     browser_copy = None
     try:
         ctx.matrix = first_matrix(job, ctx)
@@ -4032,20 +4067,220 @@ def _run_job_body(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ct
     try:
         run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, None, record)
     finally:
-        try:
-            left = reap_groups(ctx.step_groups)
-        except ProcTableUnreadable as exc:
-            # A condition of this machine, not a result of the change under test: nothing
-            # was signalled, and nothing is claimed about what the steps left behind.
-            record("*", "UNAVAILABLE-host",
-                   "could not read this machine's process table, so what this job's steps "
-                   f"may have left running was neither checked nor signalled: {exc}")
-        else:
-            if left:
-                record("*", "FAIL", f"could not stop process group(s) {left} that this "
-                                    "job's steps started; they are still running")
+        end_step_groups(ctx, record)
         stop_services(services)
         drop_copy(ctx.browser_copy)
+
+
+def end_step_groups(ctx: Ctx, record) -> None:
+    """Stop whatever a job's steps left running, and say so when that was not possible."""
+    try:
+        left = reap_groups(ctx.step_groups)
+    except ProcTableUnreadable as exc:
+        # A condition of this machine, not a result of the change under test: nothing
+        # was signalled, and nothing is claimed about what the steps left behind.
+        record("*", "UNAVAILABLE-host",
+               "could not read this machine's process table, so what this job's steps "
+               f"may have left running was neither checked nor signalled: {exc}")
+    else:
+        if left:
+            record("*", "FAIL", f"could not stop process group(s) {left} that this "
+                                "job's steps started; they are still running")
+
+
+# ---- declared Linux jobs ----------------------------------------------------------
+# UNI-4119, 19/12/2026: Restoration-World's CI downloads the Linux x86_64 Godot, so on macOS
+# every step after the download ended "cannot execute binary file" (exit 126) and no change
+# to that repo could earn a receipt. A job named under `linux_container` in either exemption
+# file runs here inside one disposable linux/amd64 container instead of on this machine.
+#
+# It is not an exemption: every step still runs, and an exemption entry still means what it
+# means. The entry names a job and nothing else. The image is chosen here, from the job's own
+# `runs-on`, so a pull request cannot bring an image whose `bash` always succeeds. Nothing of
+# this machine is mounted and none of its environment is passed in; the job gets the commit
+# under test through its own checkout step, one commit deep, as GitHub's default gives it.
+#
+# What the container cannot do is refused (a FAIL with the reason), never skipped: any action
+# but a plain actions/checkout, `services:`, another runner label, another shell.
+#
+# NAMED LIMITS. The image is GitHub's own self-hosted runner image: Ubuntu 24.04 with git,
+# curl, unzip, jq and Python. The hosted `ubuntu-latest` is Ubuntu 26.04 (read from
+# actions/runner-images on 26/12/2026) and has far more installed; no 26.04 runner image was
+# found that day. A tool that is missing here fails the step, a false red; a difference
+# between the two Ubuntu releases is seen only by GitHub's own check, which stays required.
+# The container has the network, as a hosted runner has.
+LINUX_IMAGE = ("ghcr.io/actions/actions-runner@sha256:"  # linux/amd64 manifest, read 26/12/2026
+               "f27b6b17cac3d21c17d5c04f785d5230fae2f5d728c1aecb2038bbcf2ad3eae7")
+LINUX_RUNS_ON = ("ubuntu-latest", "ubuntu-24.04")
+LINUX_LABEL = "ci-mirror-linux-job"
+LINUX_HOME = "/home/runner"
+LINUX_TEMP = f"{LINUX_HOME}/work/_temp"
+LINUX_FILES = f"{LINUX_HOME}/work/_command_files"
+LINUX_SHELLS = {None: UNSPECIFIED_SHELL, "bash": DEFAULT_SHELL, "sh": ["sh", "-e"], "python": ["python3"]}
+LINUX_PULL_S = 1800
+LINUX_ENTRY_KEYS = {"workflow", "job", "reason"}
+
+
+def load_linux_jobs(root: Path) -> frozenset[tuple[str, str]]:
+    """The (workflow, job) pairs either exemption file declares under `linux_container`."""
+    jobs = set()
+    for path in (root / EXEMPT_FILE, GLOBAL_EXEMPT_DIR / f"{repo_slug(root)}.json"):
+        if not path.is_file():
+            continue
+        for e in json.loads(path.read_text(encoding="utf-8")).get("linux_container", []):
+            if not (isinstance(e, dict) and set(e) == LINUX_ENTRY_KEYS
+                    and all(isinstance(v, str) and v.strip() for v in e.values())
+                    and "*" not in e["workflow"] + e["job"]):
+                raise SystemExit(f"{path}: a linux_container entry is exactly a workflow, a job "
+                                 f"and a reason, each named in full: {e}")
+            jobs.add((e["workflow"], e["job"]))
+    return frozenset(jobs)
+
+
+# Run inside the container with the commit as $1 and the repository as $2.
+LINUX_CHECKOUT = """
+git init -q .
+git fetch -q /tmp/head.bundle HEAD
+echo "$1" > .git/shallow
+git checkout -q --detach "$1"
+git remote add origin "https://github.com/$2"
+test "$(git rev-parse HEAD)" = "$1"
+test -z "$(git status --porcelain)"
+sudo rm -f /tmp/head.bundle
+"""
+
+
+class LinuxJob:
+    """One declared job's container: started, given the checkout, asked to run steps, removed."""
+
+    def __init__(self, job_id: str, slug: str):
+        self.name = f"ci-mirror-linux-{re.sub(r'[^a-z0-9]', '-', job_id.lower())}-{os.getpid()}"
+        self.workspace = f"{LINUX_HOME}/work/{slug.split('/')[-1] or 'repo'}"
+        self.checked_out = False
+
+    def ask(self, script: str, *args: str, timeout: float = 120, cwd: str = "/", **stdin) -> str:
+        """The mirror's own call inside the container: its output, or Unrunnable."""
+        got = docker_call(["exec", "-i", "-w", cwd, self.name, "sh", "-ec", script, "sh", *args],
+                          timeout=timeout, **stdin)
+        if got.returncode:
+            raise Unrunnable(f"the Linux container refused the mirror: {got.stderr.strip()[-300:]}")
+        return got.stdout
+
+    def start(self, job: dict, ctx: Ctx) -> dict:
+        """Start it and return the environment its steps get."""
+        runs_on = job.get("runs-on")
+        runs_on = ctx.sub(runs_on) if isinstance(runs_on, str) else runs_on
+        if runs_on not in LINUX_RUNS_ON:
+            raise Unrunnable(f"declared as a Linux container job, but runs-on is {runs_on!r}; "
+                             f"only {', '.join(LINUX_RUNS_ON)} can run in it")
+        if job.get("services"):
+            raise Unrunnable("a Linux container job cannot have services: here")
+        if docker_call(["image", "inspect", LINUX_IMAGE], timeout=60).returncode:
+            beat("pull the Linux job image", allow_s=LINUX_PULL_S)
+            pulled = docker_call(["pull", "-q", "--platform", "linux/amd64", LINUX_IMAGE],
+                                 timeout=LINUX_PULL_S)
+            if pulled.returncode:
+                raise Unrunnable(f"could not pull {LINUX_IMAGE}: {pulled.stderr.strip()[-300:]}")
+        # It ends by itself after the longest job GitHub allows, so one whose mirror was
+        # killed outright (no `finally`) is still removed.
+        ran = docker_call(["run", "-d", "--rm", "--init", "--platform", "linux/amd64",
+                           "--name", self.name, "--label", LINUX_LABEL,
+                           LINUX_IMAGE, "sleep", str(GITHUB_DEFAULT_JOB_S)], timeout=300)
+        if ran.returncode:
+            raise Unrunnable(f"the Linux container did not start: {ran.stderr.strip()[-300:]}")
+        machine = self.ask("uname -sm").strip()
+        if machine != "Linux x86_64":
+            raise Unrunnable(f"the container is {machine!r}, not Linux x86_64")
+        self.ask('mkdir -p "$@"', self.workspace, LINUX_TEMP, LINUX_FILES)
+        # In place on this job's own copy of the values (run_linux_job).
+        ctx.values.update({"github.workspace": self.workspace, "runner.temp": LINUX_TEMP,
+                           "runner.os": "Linux", "runner.arch": "X64"})
+        return {**job_identity_env(ctx), "HOME": LINUX_HOME, "TERM": "dumb", "RUNNER_ARCH": "X64",
+                "PATH": self.ask("printenv PATH").strip(), "GITHUB_WORKSPACE": self.workspace}
+
+    def checkout(self, step: dict, root: Path, ctx: Ctx) -> str:
+        """Answer a plain actions/checkout with the commit under test; anything else is refused."""
+        action, _, ref = str(step["uses"]).partition("@")
+        if action != "actions/checkout" or ref not in CHECKOUT_REFS or step.get("with") or self.checked_out:
+            raise Unrunnable(f"{step['uses']} cannot run in the Linux container: only one plain "
+                             "actions/checkout, with no inputs, is answered there")
+        head = ctx.values["github.sha"]
+        bundle = Path(scratch_dir("ci-mirror-job-")) / "head.bundle"
+        git(root, "bundle", "create", "-q", str(bundle), "HEAD")
+        bundle.chmod(0o644)  # `docker cp` keeps the mode, and the job is another user there
+        beat("copy the checkout into the Linux container")
+        copied = docker_call(["cp", "-q", str(bundle), f"{self.name}:/tmp/head.bundle"], timeout=600)
+        if copied.returncode:
+            raise Unrunnable(f"could not copy the checkout in: {copied.stderr.strip()[-300:]}")
+        # LINUX_CHECKOUT writes .git/shallow so history ends at this commit, as the default
+        # fetch-depth of 1 does: a step that needs older commits must fail here too.
+        self.ask(LINUX_CHECKOUT, head, ctx.values["github.repository"], cwd=self.workspace, timeout=600)
+        self.checked_out = True
+        return f"commit {head[:12]} checked out in the Linux container ({LINUX_IMAGE})"
+
+    def run_step(self, step: dict, job: dict, wf: dict, root: Path, ctx: Ctx, job_env: dict,
+                 files: dict[str, Path], timeout_s: int) -> tuple[str, str]:
+        shell = step_shell(step, job, wf)
+        if shell not in LINUX_SHELLS:
+            raise Unrunnable(f"shell {shell!r} is not available in the Linux container")
+        wd = step_workdir(step, job, wf)
+        cwd = posixpath.join(self.workspace, ctx.sub(wd)) if wd else self.workspace
+        inside = {k: f"{LINUX_FILES}/{k}" for k in files}
+        env = {**job_env, **{k: ctx.sub(v) for k, v in (step.get("env") or {}).items()}, **inside}
+        script = f"{LINUX_FILES}/step"
+        # Fresh command files for each step, as the runner gives it.
+        self.ask('cat > "$1"; shift; for f in "$@"; do : > "$f"; done', script, *inside.values(),
+                 input=ctx.sub(step["run"]))
+        cmd = ["docker", "exec", *(w for k, v in env.items() for w in ("-e", f"{k}={v}")),
+               "-w", cwd, self.name, *LINUX_SHELLS[shell], script]
+        proc = run_contained(cmd, root, dict(os.environ), ctx, timeout_s)
+        if proc is None:
+            # Ending the client leaves the step running in there, so the container goes; a
+            # later `if: always()` step then fails and says why.
+            self.close()
+            return "FAIL", f"timed out after {timeout_s}s"
+        if proc.returncode:
+            fault = host_tool_fault("", own_docker_call=True)
+            if fault:
+                return "UNAVAILABLE-host", ("this machine could not run the step in its Linux "
+                                            f"container: {fault}\nexit {proc.returncode}")
+        for k, path in files.items():
+            path.write_text(self.ask('cat "$1" 2>/dev/null || true', inside[k]), encoding="utf-8")
+        take_command_files(step, ctx, job_env, files)
+        return step_verdict(step, wf, ctx, proc)
+
+    def close(self) -> None:
+        stop_services([self.name])
+
+
+def run_linux_job(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ctx: Ctx,
+                  exempts: list[dict], record) -> None:
+    """_run_job_body for a job declared under `linux_container`."""
+    host_values, ctx.values = ctx.values, dict(ctx.values)
+    ctx.step_groups = []
+    linux = LinuxJob(job_id, ctx.values["github.repository"])
+    try:
+        try:
+            files = command_files()
+            ctx.matrix = first_matrix(job, ctx)
+            ctx.env = env = linux.start(job, ctx)
+            env.update({k: ctx.sub(v) for k, v in {**(wf.get("env") or {}), **(job.get("env") or {})}.items()})
+        except Unrunnable as exc:
+            fault = host_tool_fault(str(exc), own_docker_call=True)
+            if fault:
+                ctx.host_blocked = f"the Linux container of job '{job_id}'"
+                return record("*", "UNAVAILABLE-host",
+                              f"this machine could not run the job's Linux container: {fault}. "
+                              f"Get Docker working here and run the gate again.\n{exc}")
+            return record("*", "FAIL", f"cannot run locally: {exc}")
+        ctx.linux = linux
+        ctx.linux_ran = [*getattr(ctx, "linux_ran", ()), f"{wf_name} :: {job_id}"]
+        run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, None, record)
+    finally:
+        ctx.linux = None
+        ctx.values = host_values
+        end_step_groups(ctx, record)
+        linux.close()
 
 
 # ---- step containment -------------------------------------------------------------
@@ -4535,6 +4770,7 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
     # set by this job's checkout steps (follow_checkout)
     ctx.origin_stand_in = ctx.origin_include = None
     ctx.origin_signed_in = False
+    linux = getattr(ctx, "linux", None)  # this job's container, for a declared Linux job
     def record_step(name, status, detail="", secs=0.0):
         if status == "FAIL":
             ctx.job_failed = True
@@ -4553,7 +4789,7 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
         try:
             # First, for every checkout step whatever the mirror then does with it: one it
             # cannot vouch for (an `if:`, say) removes an earlier sign-in.
-            note = follow_checkout(step, job, wf, root, ctx)
+            note = follow_checkout(step, job, wf, root, ctx) if linux is None else ""
             # Evaluate GitHub's `if:` before any exemption. A step GitHub would
             # skip is SKIP-filter; never record it as exempt and never treat it
             # as a producer of anything downstream.
@@ -4573,7 +4809,9 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
                                 else "SKIP-exempt",
                                 entry["reason"])
                 continue
-            if str(step.get("uses", "")).split("@")[0] in ARTIFACT_USES:
+            if linux is not None and step.get("uses"):
+                record_step(name, "SKIP-setup", linux.checkout(step, root, ctx), time.time() - start)
+            elif str(step.get("uses", "")).split("@")[0] in ARTIFACT_USES:
                 status, detail = emulate_artifact_step(step, wf_name, root, ctx)
                 record_step(name, status, detail, time.time() - start)
             elif step.get("uses"):
@@ -4581,9 +4819,9 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
                 if not is_setup(step):
                     raise Unrunnable(f"third-party action {step['uses']} cannot run locally")
                 record_step(name, "WARN-runtime" if warn else "SKIP-setup", warn or note)
-            elif fetches_present_head(step, job, wf, root, ctx, env):
+            elif linux is None and fetches_present_head(step, job, wf, root, ctx, env):
                 record_step(name, "SKIP-setup", "the PR head commit is already in this repository")
-            elif is_setup(step) and not installs_browsers(step, ctx) \
+            elif linux is None and is_setup(step) and not installs_browsers(step, ctx) \
                     and not needs_install(step, job, wf, root, ctx):
                 # Skipped only when skipping drops nothing. Otherwise refused, never run:
                 # setup runs on this shared machine, not a fresh runner (review of
@@ -4596,7 +4834,9 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
                                      "Split it so the setup line stands alone, or exempt it")
                 record_step(name, "SKIP-setup")
             else:
-                if is_setup(step) and not installs_browsers(step, ctx) and not plain_setup(step, ctx):
+                # A Linux job's setup steps all run: its container is a fresh machine.
+                if linux is None and is_setup(step) and not installs_browsers(step, ctx) \
+                        and not plain_setup(step, ctx):
                     # An install that has to run (no node_modules, or a job venv) still
                     # runs only as whole plain setup commands. needs_install and
                     # BROWSER_INSTALL search for words anywhere in the text, so
@@ -4605,21 +4845,25 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
                     raise Unrunnable("this setup step is more than plain setup commands, so "
                                      "running it could do more than install. Split the install "
                                      "line so it stands alone, or exempt it")
-                if is_setup(step) and ctx.python_venv is None and HOST_PIP.search(str(step["run"])):
+                if linux is None and is_setup(step) and ctx.python_venv is None \
+                        and HOST_PIP.search(str(step["run"])):
                     raise Unrunnable("this setup step runs pip with no job venv (setup-python), "
                                      "so it would install into this machine's Python. Split it "
                                      "or exempt it")
-                shared = browser_install_env(ctx, env) if installs_browsers(step, ctx) else {}
+                shared = browser_install_env(ctx, env) if linux is None and installs_browsers(step, ctx) else {}
                 # A caller-fixed limit (tests) neither reads nor writes the host's history,
                 # so a test run never resizes a real receipt's limits.
                 key = duration_key(root, wf_name, job_id, name) if timeout_s is None else None
                 measured = measured_duration(durations_path(), key) if key else None
                 limit_s, declared = ((int(timeout_s), True) if timeout_s is not None
                                      else step_limit_s(job, measured))
-                refresh_origin_stand_in(root, ctx)
-                place_checkout_sign_in(ctx)
+                if linux is None:
+                    refresh_origin_stand_in(root, ctx)
+                    place_checkout_sign_in(ctx)
                 beat(f"step {job_id} :: {name}", allow_s=limit_s)
-                status, detail = run_step(step, job, wf, root, ctx, env, files, limit_s, shared)
+                status, detail = (run_step(step, job, wf, root, ctx, env, files, limit_s, shared)
+                                  if linux is None else
+                                  linux.run_step(step, job, wf, root, ctx, env, files, limit_s))
                 beat(f"after step {job_id} :: {name}")
                 if status == "FAIL" and detail == f"timed out after {limit_s}s":
                     detail = timeout_detail(limit_s, declared, measured)
@@ -5183,6 +5427,7 @@ def _mirror(args, root: Path, head: str, out: Path) -> int:
         "github.event.pull_request.draft": "false",
     })
     exempts = load_exemptions(root)
+    ctx.linux_jobs = load_linux_jobs(root)
     untracked_before = set(git(root, "ls-files", "--others", "--exclude-standard").splitlines())
     ignored_before = _ignored(root)
     results: list[dict] = []
@@ -5254,6 +5499,8 @@ def _mirror(args, root: Path, head: str, out: Path) -> int:
                                 "readable_under_home": ctx.seal.allowed,
                                 "path_tools_hidden": [list(pair) for pair in ctx.seal.hidden]},
               "host": {"platform": sys.platform, "hostname": socket.gethostname()}}
+    if getattr(ctx, "linux_ran", None):
+        report["linux_container"] = {"image": LINUX_IMAGE, "jobs": ctx.linux_ran}
     if pr_files is not None:
         report.update(pull_request_files=pr_files, stacked_parent=stacked_parent,
                       stacked_head=stacked_head)

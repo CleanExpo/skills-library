@@ -29,8 +29,9 @@ class ReceiptReaderPolicy(unittest.TestCase):
         verdict = ready.evaluate(p, RUNS, [combined(status)], SHA, workflow_runs=[])
         return found, verdict
 
-    def test_actual_codex_and_claude_publications_reach_both_readers(self):
-        for reviewer in ("codex", "claude"):
+    def test_actual_publications_of_every_live_reviewer_reach_both_readers(self):
+        # Cursor: founder ruling 21/12/2026, no end date (lane_registry.CURSOR_OVERRIDE_UNTIL).
+        for reviewer in ("codex", "claude", "cursor"):
             with self.subTest(reviewer=reviewer):
                 local = {"reviewer_agent": reviewer, "review_report_sha256": "0123456789ab" + "a" * 52}
                 status = receipt(f"PASS reviewer={reviewer} review=0123456789ab")
@@ -38,7 +39,7 @@ class ReceiptReaderPolicy(unittest.TestCase):
                 self.assertEqual(self.readers(reviewer), (True, ([], [])))
 
     def test_disabled_unknown_and_non_subscription_reviewers_refuse_in_both(self):
-        for reviewer in ("cursor", "minimax", "deepseek", "gemini", "openrouter", "kimi", "codexish", "CodeRabbit"):
+        for reviewer in ("minimax", "deepseek", "gemini", "openrouter", "kimi", "codexish", "CodeRabbit"):
             with self.subTest(reviewer=reviewer):
                 found, (hard, pending) = self.readers(reviewer)
                 self.assertFalse(found, f"autopublish trusted unsupported reviewer {reviewer}")

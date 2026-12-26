@@ -90,10 +90,13 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
       subscription, not metered. Judge it on the report file: a live `exp` in
       `~/.codex/auth.json` does not prove the login works (26/10/2026: exp valid, run 401).
       Re-login (`codex login`) is founder-only.
-   2. **A fresh Claude Max session**: a separate headless `claude -p` process on the Max
+   2. **Cursor, the standing backup when Codex is out**: `independent_review.py --lane cursor`
+      (founder, 26/12/2026: "Yes, Codex first, Cursor backup"; no end date). Runs on the Cursor
+      plan with the non-Claude model named in `lane_registry.py`. Its receipts count like Codex's.
+   3. **A fresh Claude Max session**: a separate headless `claude -p` process on the Max
       login (no `ANTHROPIC_API_KEY` in its environment), cwd the review worktree, brief on
       stdin, sharing nothing with the builder. It is single-vendor, so the PR body must say
-      "cross-vendor pass ran single-vendor fresh-context" and name why 1 was refused.
+      "cross-vendor pass ran single-vendor fresh-context" and name why 1 and 2 were refused.
 
    Never reach for or probe an API-key lane (MiniMax, Gemini, DeepSeek/BytePlus, OpenAI or
    Anthropic keys); `lane_registry.py` holds them disabled. Sole exception:

@@ -75,7 +75,7 @@ One Artifact page, with rows from `queue.json` and real links and SHAs only:
 
 ## Known lane facts (check, don't trust)
 
-- Cursor is not a lane (removed by founder rule, 28/11/2026, UNI-3617). Codex exits 0 on quota with no report. Gemini reports were rejected for lacking mutation evidence.
+- Codex reviews first; Cursor is the backup when Codex is out (founder, 26/12/2026). Codex exits 0 on quota with no report. Gemini reports were rejected for lacking mutation evidence.
 - A FAIL with zero blocking findings is not a review. The runner falls through to the next lane.
 - A `~/.claude` branch with a huge diff cannot be receipt-cleared. Those changes stay local, and the morning report says so.
 

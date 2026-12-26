@@ -30,7 +30,7 @@ class ReceiptReaderPolicy(unittest.TestCase):
         return found, verdict
 
     def test_actual_publications_of_every_live_reviewer_reach_both_readers(self):
-        # Cursor: founder ruling 21/12/2026, no end date (lane_registry.CURSOR_OVERRIDE_UNTIL).
+        # Cursor: backup to Codex, founder ruling 26/12/2026, no end date.
         for reviewer in ("codex", "claude", "cursor"):
             with self.subTest(reviewer=reviewer):
                 local = {"reviewer_agent": reviewer, "review_report_sha256": "0123456789ab" + "a" * 52}

@@ -50,6 +50,10 @@ FILE_REVIEW = "file_review"          # B2: runner supplies files; reviewer has n
 # deliberately and last, never by default.
 COST_ORDER = {"owned_subscription": 0, "free": 1, "prepaid": 2, "metered": 3}
 
+# Phill, 19/12/2026: "Yes, use Grok". Named here because "auto" can pick a Claude model, which
+# is not an independent reviewer of Claude-built code.
+CURSOR_MODEL = "grok-4.7-high"
+
 LANES: list[dict] = [
     {
         "id": "codex",
@@ -79,16 +83,17 @@ LANES: list[dict] = [
         "transport": "cli",
         "capabilities": [SHELL, MUTATION, CORROBORATION],
         "cost_class": "owned_subscription",
-        # Removed by founder rule 28/11/2026 (UNI-3617): "CURSOR is not working, never works,
-        # always breaks ... USE CODEX NOW". The row stays so older cursor-labelled reports
-        # and lane-status still name it; `removed` is what --lane cursor prints.
-        "enabled": False,
+        # Phill, 26/12/2026, asked "Keep Cursor as the backup reviewer once Codex is back
+        # tomorrow?": "Yes, Codex first, Cursor backup". No end date. It replaces his 28/11/2026
+        # removal (UNI-3617) and the 18/12 and 21/12/2026 rulings that put Cursor first.
+        # Order is the declared order: keep this row below codex. While it is enabled, every
+        # receipt reader accepts reviewer=cursor, so receipts already issued stay valid.
+        "enabled": True,
         "credential": {"kind": "binary", "bin": "cursor-agent",
                        "also": "~/.local/bin/cursor-agent"},
         "usage_policy": {},
-        "removed": "Cursor is removed by founder rule (28/11/2026); use --lane codex",
-        "note": "REMOVED by founder rule, 28/11/2026 (UNI-3617): Cursor is not a review lane. "
-                "Kept registered, disabled, so older cursor-labelled reports still parse.",
+        "note": "BACKUP to Codex by founder ruling 26/12/2026, no end date. Cursor plan, never "
+                "API credits; model " + CURSOR_MODEL + ".",
     },
     {
         "id": "minimax",
@@ -182,38 +187,6 @@ API_KEY_EXCEPTIONS = {
 }
 
 
-
-# --- FOUNDER OVERRIDE 18/12/2026: CURSOR (Phill, 18/12/2026 04:57 AEST: "use CURSOR until Tuesday 9am from CODEX") ---
-# Until 2026-12-22 09:00 AEST (2026-12-21T23:00Z) Cursor is enabled and is the FIRST shell
-# review lane; Codex stays registered behind it as the fallback. After that moment this block
-# changes nothing, so UNI-3617 (Cursor removed, 28/11/2026) applies again by itself.
-# Cursor is pinned to a non-Claude model: "auto" can pick a Claude model, which would not be
-# an independent reviewer of Claude-built code.
-# 19/12/2026: the plan's GPT allowance ran out until 22/12 ("You've hit your usage limit").
-# Phill, 19/12/2026: "Yes, use Grok" (was gpt-5.6-sol-high). Same plan, same expiry.
-from datetime import datetime as _dt, timezone as _tz
-
-# Phill, 21/12/2026: "Current reviewer - Cursor is back on from tomorrow": no end date.
-CURSOR_OVERRIDE_UNTIL = None  # None = active until Phill rules otherwise
-CURSOR_OVERRIDE_MODEL = "grok-4.7-high"
-
-
-def cursor_override_active(now=None) -> bool:
-    if CURSOR_OVERRIDE_UNTIL is None:
-        return True
-    return (now or _dt.now(_tz.utc)) < CURSOR_OVERRIDE_UNTIL
-
-
-if cursor_override_active():
-    for _l in LANES:
-        if _l["id"] == "cursor":
-            _l["enabled"] = True
-            _l.pop("removed", None)
-            _l["note"] = ("ENABLED and first by founder ruling 21/12/2026 (current reviewer, "
-                          "no end date); model " + CURSOR_OVERRIDE_MODEL)
-    LANES.sort(key=lambda l: 0 if l["id"] == "cursor" else 1)  # stable: others keep order
-# --- end FOUNDER OVERRIDE 18/12/2026: CURSOR ---
-
 def uses_api_key(row: dict) -> bool:
     return row["credential"].get("kind") == "secret"
 
@@ -277,10 +250,9 @@ def _self_test(require_refusal_control: bool) -> int:
     check(all(api_key_route_allowed(l) for l in ordered()),
           "no routed lane authenticates with an API key unless founder-excepted "
           "(26/10/2026 rule, 19/11/2026 openrouter exception)", f"order={order}")
-    # FOUNDER OVERRIDE 18/12/2026: CURSOR: Cursor first until 22/12/2026 09:00 AEST, then Codex again.
-    _first = ["cursor"] if cursor_override_active() else ["codex"]
-    check(order[:1] == _first, "Codex (ChatGPT Pro login) is tried first "
-          "(Cursor first by founder ruling 21/12/2026, no end date)", f"order={order}")
+    chain = [l["id"] for l in ordered() if not l.get("explicit_only")]
+    check(chain[:2] == ["codex", "cursor"], "Codex (ChatGPT Pro login) is tried first and Cursor "
+          "is its backup (founder ruling 26/12/2026, no end date)", f"chain={chain}")
 
     if require_refusal_control:
         # The guard has to be watched REFUSING, not merely allowing. A guard only ever

@@ -261,7 +261,7 @@
   "tests/test_cloud_secrets_gate_shipped.py": 15.8,
   "tests/test_cloud_secrets_gate_single_line.py": 17.6,
   "tests/test_context_entrypoint.py": 0.4,
-  "tests/test_cursor_lane_removed.py": 0.4,
+  "tests/test_cursor_backup_lane.py": 0.4,
   "tests/test_enable_artlist.py": 0.5,
   "tests/test_find_cred.py": 0.4,
   "tests/test_gates_spaced_cd_paths.py": 2.6,

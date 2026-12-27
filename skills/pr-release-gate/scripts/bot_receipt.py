@@ -151,9 +151,10 @@ GENERAL = "general"
 QUIET_S = 3600
 # Founder lock 13/11/2026: no agent touches CCW-CRM. Compared case-insensitively.
 EXCLUDED_REPOS = ("cleanexpo/ccw-crm",)
-# The reviewer lane is Codex, so a PR Codex (or Cursor, which runs OpenAI models) built
-# would be reviewed by its own builder. Read from identities and trailers only, never the
-# message body: a message that names the Codex lane is not a Codex-built commit.
+# The reviewer lane is Codex, so a PR Codex built would be reviewed by its own builder.
+# Cursor-built PRs stay refused here too: Cursor can run any vendor's model. Read from
+# identities and trailers only, never the message body: a message that names the Codex lane
+# is not a Codex-built commit.
 OTHER_BUILDER_RE = re.compile(r"codex|cursor|openai|chatgpt", re.I)
 OTHER_BUILDER_BRANCHES = ("codex/", "cursor/")
 # The allow-list (UNI-3874). Every commit base..head must positively show a builder that is

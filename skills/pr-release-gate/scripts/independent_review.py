@@ -470,7 +470,8 @@ CURSOR_TIMEOUT_S = 2400
 # Named on every call (11/11/2026): without --model, cursor-agent uses the saved default,
 # which Cursor overwrites with the last model any session used. A saved model that was out
 # of usage failed this lane three times while the plan's included Auto model answered.
-CURSOR_MODEL = "auto"
+# Never "auto": it can pick a Claude model. The registry holds the ruled name.
+CURSOR_MODEL = lane_registry.CURSOR_MODEL
 
 
 CODEX_TIMEOUT_S = 3600

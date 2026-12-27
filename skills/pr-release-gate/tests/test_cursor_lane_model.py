@@ -3,9 +3,10 @@
 cursor-agent without --model uses ~/.cursor/cli-config.json, which Cursor rewrites with
 the last model any session used. On 11/11/2026 it held a model that was out of usage,
 and the lane failed three times with "You're out of usage. Switch to Auto" while the
-included Auto model answered normally when named. Cursor is no longer a routed lane
-(founder, 28/11/2026, UNI-3617) and cursor-review.sh is gone; this pins the model on the
-one driver left, so a revived lane cannot return to the saved default.
+included Auto model answered normally when named. Cursor was switched off on 28/11/2026
+(UNI-3617) and is the backup to Codex by the founder's ruling of 26/12/2026, with no end date.
+The lane names a model that is not Claude, because "auto" can pick Claude, which is not an
+independent reviewer of Claude-built code.
 """
 import subprocess
 import sys
@@ -17,6 +18,7 @@ from unittest import mock
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import independent_review  # noqa: E402
+import lane_registry  # noqa: E402
 
 
 def _model_of(argv):
@@ -28,7 +30,7 @@ def _model_of(argv):
 
 
 class CursorLaneModelTests(unittest.TestCase):
-    def test_lane_cursor_passes_model_auto(self):
+    def test_lane_cursor_passes_the_ruled_model(self):
         seen = []
 
         def fake_run(argv, **kwargs):
@@ -44,7 +46,9 @@ class CursorLaneModelTests(unittest.TestCase):
         cursor_calls = [a for a in seen if str(a[0]).endswith("cursor-agent")]
         self.assertEqual(len(cursor_calls), 1, seen)
         self.assertEqual(_model_of(cursor_calls[0]), independent_review.CURSOR_MODEL)
-        self.assertEqual(independent_review.CURSOR_MODEL, "auto")
+        self.assertEqual(independent_review.CURSOR_MODEL, lane_registry.CURSOR_MODEL)
+        self.assertNotIn(independent_review.CURSOR_MODEL, ("", "auto"))
+        self.assertNotIn("claude", independent_review.CURSOR_MODEL.lower())
 
 
 if __name__ == "__main__":

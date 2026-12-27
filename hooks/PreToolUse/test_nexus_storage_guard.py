@@ -18,9 +18,12 @@ spec.loader.exec_module(g)
 g.ssd_ok = lambda: None  # free-space check is not what these cases test
 
 fails = []
+checks = 0
 
 
 def expect(name, got, want):
+    global checks
+    checks += 1
     if got != want:
         fails.append(f"{name}: got {got}, want {want}")
 
@@ -62,4 +65,5 @@ expect("WorktreeCreate made the folder under WT_ROOT", os.path.isdir(os.path.joi
 
 print("\n".join(fails) if fails else "all cases pass")
 print("FAIL" if fails else "PASS")
+print(f"{checks - len(fails)}/{checks} passed")
 sys.exit(1 if fails else 0)

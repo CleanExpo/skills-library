@@ -226,7 +226,7 @@ class SplittingNeedsTheMacosList(unittest.TestCase):
         shutil.copy(RUNNER, tmp / "scripts" / RUNNER.name)
         names = ["test_a.py", "test_b.py", "test_c.py"]
         for name in names:
-            (tmp / name).write_text("print('ok')\n")
+            (tmp / name).write_text("print('1/1 passed')\n")
         (tmp / "scripts" / "test-manifest.txt").write_text("".join(f"run  {n}\n" for n in names))
         if macos is not None:
             (tmp / "scripts" / "macos-suites.txt").write_text(macos)

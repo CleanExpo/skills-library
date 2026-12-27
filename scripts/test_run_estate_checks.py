@@ -16,6 +16,7 @@ a missing function.
 Stdlib only.
 """
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -36,9 +37,15 @@ EARLY_FAIL = 'print("FAIL | early check broke")\n' + OK_60 + "raise SystemExit(1
 FALLBACK_LINE = '\nTMP_FALLBACKS = ("/tmp", "/var/tmp")\n'
 
 
-def run_fake(tmp, suite_source, timeout_s=None, log_dir=None, caller_tmp=None, fallbacks=None):
+ONE_PASS = 'print("1/1 passed")\n'  # what a fake suite prints to show that it ran a test
+
+
+def run_fake(tmp, suite_source, timeout_s=None, log_dir=None, caller_tmp=None, fallbacks=None,
+             others=None, args=(), manifest="run  test_fake.py\n", macos=None, env_extra=None):
     """Run a copy of the runner over one fake suite. -> (exit code, output, body lines).
 
+    `others` adds suites ({name: source}), `args` and `env_extra` go to the runner, `manifest`
+    is the fake suite's own line, `macos` the text of macos-suites.txt (none is written without it).
     Body lines are the fake suite's lines as the runner printed them, indent removed.
     """
     repo = os.path.join(tmp, "repo")
@@ -59,7 +66,13 @@ def run_fake(tmp, suite_source, timeout_s=None, log_dir=None, caller_tmp=None, f
     with open(os.path.join(repo, "scripts", "run-estate-checks.py"), "w", encoding="utf-8") as fh:
         fh.write(source)
     with open(os.path.join(repo, "scripts", "test-manifest.txt"), "w", encoding="utf-8") as fh:
-        fh.write("run  test_fake.py\n")
+        fh.write(manifest + "".join("run  %s\n" % name for name in others or {}))
+    if macos is not None:
+        with open(os.path.join(repo, "scripts", "macos-suites.txt"), "w", encoding="utf-8") as fh:
+            fh.write(macos)
+    for name, other in (others or {}).items():
+        with open(os.path.join(repo, name), "w", encoding="utf-8") as fh:
+            fh.write(other)
     with open(os.path.join(repo, "test_fake.py"), "w", encoding="utf-8") as fh:
         fh.write(suite_source)
     try:
@@ -69,6 +82,8 @@ def run_fake(tmp, suite_source, timeout_s=None, log_dir=None, caller_tmp=None, f
     except (OSError, subprocess.TimeoutExpired):
         pass
     env = dict(os.environ)
+    for key in ("ESTATE_SHARD", "ESTATE_SHARD_REPORT"):
+        env.pop(key, None)  # the slice this file itself runs in is not the fake runner's
     env.pop("ESTATE_TEST_LOG_DIR", None)  # a fake suite must not write into CI's log folder
     if log_dir is not None:
         env["ESTATE_TEST_LOG_DIR"] = log_dir
@@ -76,8 +91,8 @@ def run_fake(tmp, suite_source, timeout_s=None, log_dir=None, caller_tmp=None, f
     # fake suites are deleted with `tmp` instead of piling up in the real temp folder.
     caller_tmp = caller_tmp or os.path.join(tmp, "caller_tmp")
     os.makedirs(caller_tmp, exist_ok=True)
-    env.update(TMPDIR=caller_tmp, TMP=caller_tmp, TEMP=caller_tmp)
-    r = subprocess.run([sys.executable, os.path.join(repo, "scripts", "run-estate-checks.py")],
+    env.update(TMPDIR=caller_tmp, TMP=caller_tmp, TEMP=caller_tmp, **(env_extra or {}))
+    r = subprocess.run([sys.executable, os.path.join(repo, "scripts", "run-estate-checks.py"), *args],
                        capture_output=True, text=True, timeout=180, env=env)
     out = r.stdout + r.stderr
     body = [ln[len(INDENT):] for ln in out.splitlines() if ln.startswith(INDENT)]
@@ -261,7 +276,7 @@ def probe(record):
             "t = tempfile.gettempdir()\n"
             "open(%r, 'a').write(t + '\\n')\n"
             "assert os.path.isdir(t) and not os.listdir(t), t\n"
-            "open(os.path.join(t, 'leftover'), 'w').write('x')\n" % record)
+            "open(os.path.join(t, 'leftover'), 'w').write('x')\n" % record + ONE_PASS)
 
 
 def seen(record):
@@ -358,7 +373,8 @@ def test_a_suite_never_inherits_the_machines_disk_floor(tmp):
     sets its own value inside the suite."""
     record = os.path.join(tmp, "floors.txt")
     source = ("import os\n"
-              "open(%r, 'w').write(repr([os.environ.get(k) for k in %r]))\n" % (record, FLOOR_VARS))
+              "open(%r, 'w').write(repr([os.environ.get(k) for k in %r]))\n" % (record, FLOOR_VARS)
+              + ONE_PASS)
     saved = {k: os.environ.get(k) for k in FLOOR_VARS}
     try:
         for k in FLOOR_VARS:
@@ -375,7 +391,82 @@ def test_a_suite_never_inherits_the_machines_disk_floor(tmp):
         assert fh.read() == repr(["0", "0"]), "suite saw the caller's floors"
 
 
+# ---------------------------------------------------------------- did a test run (UNI-3690)
+
+NO_MAIN = "def test_x():\n    raise AssertionError('never called')\n"
+ALL_SKIPPED = ("import unittest\n@unittest.skip('not on this machine')\nclass T(unittest.TestCase):\n"
+               "    def test_a(self): pass\n    def test_b(self): pass\nunittest.main()\n")
+WHY = "run  test_fake.py  # all-skip: only Windows can run it\n"
+
+
+def test_a_suite_with_no_main_block_makes_the_whole_run_red(tmp):
+    """THE FAULT: exit 0 with its tests defined and none called read as PASS."""
+    code, out, _ = run_fake(tmp, NO_MAIN, others={"test_b.py": ONE_PASS})
+    assert code == 1, out
+    assert "FAIL  test_fake.py" in out and "PASS  test_fake.py" not in out, out
+    assert "PASS  test_b.py" in out and "1/2 suites passed" in out, out
+    assert "exited 0 with no test run: test_fake.py" in out.splitlines(), out
+
+
+def test_a_named_suite_with_no_main_block_is_red_too(tmp):
+    """`--suite` is what the release gate's affected tests run."""
+    code, out, _ = run_fake(tmp, NO_MAIN, args=["--suite", "test_fake.py"])
+    assert code == 1 and "exited 0 with no test run: test_fake.py" in out, out
+
+
+def test_a_shard_reports_it_as_failed(tmp):
+    """GitHub runs shards, and `checks` reads each suite's status from the shard's report."""
+    report = os.path.join(tmp, "shard.json")
+    code, out, _ = run_fake(tmp, NO_MAIN, others={"test_mac.py": ONE_PASS}, macos="test_mac.py  # why\n",
+                            env_extra={"ESTATE_SHARD": "1/1", "ESTATE_SHARD_REPORT": report})
+    assert code == 1 and "exited 0 with no test run: test_fake.py" in out, out
+    with open(report, encoding="utf-8") as fh:
+        assert json.load(fh)["suites"]["test_fake.py"]["status"] == "FAIL", out
+
+
+def test_output_that_is_not_a_result_is_not_a_sign_of_a_test(tmp):
+    """Text alone proves nothing, and neither does a count of zero, whoever printed it."""
+    for i, src in enumerate(('print("initialising fixture")\n', 'print("0/0 passed")\n', 'print("0/1 passed")\n',
+                             'print("Ran 0 tests in 0.000s\\n\\nOK")\n',
+                             'print("=== no tests ran in 0.01s ===")\n')):
+        code, out, _ = run_fake(os.path.join(tmp, str(i)), src)
+        assert code == 1 and "exited 0 with no test run: test_fake.py" in out, (src, out)
+
+
+def test_each_way_a_suite_reports_its_tests_passes(tmp):
+    """Real unittest and the shapes this repo's scripts print, so the rule is not always red."""
+    real = "import unittest\nclass T(unittest.TestCase):\n    def test_a(self): pass\nunittest.main()\n"
+    for i, src in enumerate((real, ONE_PASS, 'print("12/12 controls held")\n', 'print("OK   | a named check")\n',
+                             'print("0/0 passed\\n10/10 passed")\n', 'print("3 passed, 1 skipped in 0.12s")\n')):
+        code, out, _ = run_fake(os.path.join(tmp, str(i)), src)
+        assert code == 0 and "1/1 suites passed" in out, (src, out)
+
+
+def test_a_suite_whose_every_test_was_skipped_needs_a_written_reason(tmp):
+    code, out, _ = run_fake(os.path.join(tmp, "none"), ALL_SKIPPED)
+    assert code == 1 and "exited 0 with no test run: test_fake.py" in out, out
+    assert "every test in it was skipped" in out, out
+    code, out, _ = run_fake(os.path.join(tmp, "why"), ALL_SKIPPED, manifest=WHY)
+    assert code == 0 and "every test skipped, as declared: only Windows can run it" in out, out
+    code, out, _ = run_fake(os.path.join(tmp, "blank"), ALL_SKIPPED, manifest="run  test_fake.py  # all-skip:\n")
+    assert code == 1 and "has no reason" in out, out
+
+
+def test_the_written_reason_does_not_excuse_a_suite_that_calls_no_test(tmp):
+    """Otherwise the hole reopens in every suite that carries a reason."""
+    for i, src in enumerate((NO_MAIN, 'print("0/0 passed")\n')):
+        code, out, _ = run_fake(os.path.join(tmp, str(i)), src, manifest=WHY)
+        assert code == 1 and "exited 0 with no test run: test_fake.py" in out, (src, out)
+
+
 TESTS = [
+    test_a_suite_with_no_main_block_makes_the_whole_run_red,
+    test_a_named_suite_with_no_main_block_is_red_too,
+    test_a_shard_reports_it_as_failed,
+    test_output_that_is_not_a_result_is_not_a_sign_of_a_test,
+    test_each_way_a_suite_reports_its_tests_passes,
+    test_a_suite_whose_every_test_was_skipped_needs_a_written_reason,
+    test_the_written_reason_does_not_excuse_a_suite_that_calls_no_test,
     test_a_suite_never_sees_whitespace_in_its_temp_folder,
     test_a_suite_never_inherits_the_machines_disk_floor,
     test_an_ordinary_caller_tmpdir_is_kept_as_the_base,

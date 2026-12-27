@@ -31,6 +31,9 @@ every `run` suite lands in exactly one shard, balanced by scripts/suite-duration
 same split on every runner. The required `checks` job then proves the shards ran the whole
 plan (scripts/verify-estate-shards.py). Weights decide balance only, never membership.
 
+A suite passes on exit 0 AND a sign that a test ran (tests_ran). One that exits 0 and shows
+none, a file with no main block for example, fails the run by name (UNI-3690).
+
 Each suite runs under the shared TIMEOUT unless scripts/suite-time-limits.json gives it a
 measured cap; a cap below twice the recorded run time fails the build (UNI-3535).
 
@@ -41,6 +44,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -103,6 +107,9 @@ def parse_manifest(path: Path) -> tuple[dict[str, str], list[str]]:
         verb, rest = parts
         target, _, comment = rest.partition("#")
         target = target.strip()
+        if verb == "run" and comment.strip() == ALL_SKIP_MARK:
+            errors.append(f"{path.name}:{n}: `{ALL_SKIP_MARK}` for {target} has no reason. "
+                          f"Say why every test in it may be skipped.")
         if verb in ("skip", "hosted-skip") and not comment.strip():
             errors.append(f"{path.name}:{n}: `{verb} {target}` has no reason. "
                           f"A suite is only allowed to not run if somebody said why.")
@@ -110,6 +117,18 @@ def parse_manifest(path: Path) -> tuple[dict[str, str], list[str]]:
             errors.append(f"{path.name}:{n}: {target} is listed twice")
         decisions[target] = verb
     return decisions, errors
+
+
+def all_skip_reasons(path: Path) -> dict[str, str]:
+    """{suite: why} for each `run <path>  # all-skip: <why>` line: the suites that may end with
+    every test skipped. parse_manifest() reports a mark with no reason."""
+    reasons: dict[str, str] = {}
+    for raw in path.read_text().splitlines():
+        verb, _, rest = raw.strip().partition(" ")
+        target, _, comment = rest.partition("#")
+        if verb == "run" and comment.strip().startswith(ALL_SKIP_MARK):
+            reasons[target.strip()] = comment.strip()[len(ALL_SKIP_MARK):].strip()
+    return reasons
 
 
 def on_hosted_runner(environ=None) -> bool:
@@ -697,6 +716,59 @@ def failure_report(output: str) -> list[str]:
     return report
 
 
+# ---- did a test run at all (UNI-3690) --------------------------------------------------
+# THE FAULT. Pass or fail was the exit status and nothing else. A suite with no main block
+# defines its tests, calls none, exits 0 and read as PASS: three suites did, and on 27/12/2026
+# one of them spent a whole review round (UNI-4324). So exit 0 now also needs a sign that a
+# test ran, in one of the forms below. Printing something is NOT a sign ("initialising
+# fixture" is text too), so a form this list does not know is refused by name, never passed.
+#   a count    unittest `Ran 12 tests in 0.1s`, pytest `12 passed in 0.1s`, a script's
+#              `12/12 passed` (or `12/12 controls held`). The last count printed decides, so
+#              a run the suite was testing cannot speak for the suite's own.
+#   a check    with no count anywhere: a line that names a passed check, `ok   <name>`.
+# A test that was skipped did not run: when every test was skipped, none ran. A suite only one
+# platform can run says so in the manifest, `run <path>  # all-skip: <why>`. That excuses
+# "every test was skipped" and nothing else: the same suite with no main block still fails.
+RAN, ALL_SKIPPED, NOTHING = "ran", "all skipped", "nothing"
+ALL_SKIP_MARK = "all-skip:"
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+_UNITTEST = re.compile(r"Ran (\d+) tests? in [\d.]+s$")
+_UNITTEST_END = re.compile(r"(?:OK|FAILED|NO TESTS RAN)(?: \((.*)\))?$")
+_PYTEST = re.compile(r"=* ?((?:no tests ran|\d+ [a-z]+(?:, \d+ [a-z]+)*)) in [\d.]+s(?: \([\d:]+\))? ?=*$")
+_FRACTION = re.compile(r"(\d+)/(\d+) (?:[a-z]+ )?(?:passed|pass|held)\b", re.IGNORECASE)
+_NAMED_CHECK = re.compile(r"(?:ok|pass|passed)[ \t:|]+[^\s:|]", re.IGNORECASE)
+
+
+def tests_ran(output: str) -> str:
+    """RAN, ALL_SKIPPED or NOTHING: what a suite that exited 0 shows about its own tests."""
+    last: tuple[int, int] | None = None  # (tests that ran, tests skipped) of the last count
+    named = after_unittest = False
+    for raw in output.splitlines():
+        line = _ANSI.sub("", raw[:LINE_CHARS]).strip()
+        if not line:
+            continue
+        if after_unittest and (end := _UNITTEST_END.match(line)):
+            skipped = re.search(r"\bskipped=(\d+)", end.group(1) or "")
+            if skipped and last:
+                last = (last[0] - int(skipped.group(1)), int(skipped.group(1)))
+        after_unittest = False
+        if found := _UNITTEST.match(line):
+            last, after_unittest = (int(found.group(1)), 0), True
+        elif found := _PYTEST.match(line):
+            tally = {word: int(n) for n, word in re.findall(r"(\d+) ([a-z]+)", found.group(1))}
+            last = (sum(tally.get(w, 0) for w in ("passed", "xfailed", "xpassed")),
+                    tally.get("skipped", 0))
+        elif found := _FRACTION.match(line):
+            last = (int(found.group(1)), 0)
+        elif _NAMED_CHECK.match(line):
+            named = True
+    if last is None:
+        return RAN if named else NOTHING
+    if last[0] > 0:
+        return RAN
+    return ALL_SKIPPED if last[1] > 0 else NOTHING
+
+
 # Where a suite's temp folder comes from. THE FAULT: six suites paste temp paths into
 # shell command strings unquoted, and their cases add spaces on purpose where spaces are
 # the subject. A caller TMPDIR with a space (the Mac Mini keeps TMPDIR on "/Volumes/Mini
@@ -792,6 +864,23 @@ def self_test() -> int:
         failed += 0 if hit else 1
     finally:
         os.unlink(tmp)
+
+    # Did a test run at all (UNI-3690)? Each way to run none, then each form that shows one did.
+    ran_cases = [
+        ("", NOTHING), ("initialising fixture\n", NOTHING), ("test_x\nok\n", NOTHING),
+        ("Ran 0 tests in 0.000s\n\nOK\n", NOTHING), ("Ran 0 tests in 0.000s\n\nNO TESTS RAN\n", NOTHING),
+        ("===== no tests ran in 0.01s =====\n", NOTHING), ("0/0 passed\n", NOTHING), ("0/1 passed\n", NOTHING),
+        ("PASS  an inner run\n0/0 passed\n", NOTHING), ("Ran 9 tests in 1.0s\n\nOK\n0/0 passed\n", NOTHING),
+        ("Ran 3 tests in 0.1s\n\nOK (skipped=3)\n", ALL_SKIPPED), ("2 skipped in 0.01s\n", ALL_SKIPPED),
+        ("Ran 3 tests in 0.1s\n\nOK (skipped=2)\n", RAN), ("Ran 1 test in 0.1s\n\nOK\n", RAN),
+        ("===== 4 passed, 1 skipped in 0.31s =====\n", RAN), ("1 passed in 61.20s (0:01:01)\n", RAN),
+        ("7/7 passed\n", RAN), ("7/7 controls held\n", RAN), ("0/0 passed\n10/10 passed\n", RAN),
+        ("OK   | refused install\n", RAN), ("PASS: exit-code class\n", RAN),
+    ]
+    wrong = [(text, tests_ran(text), want) for text, want in ran_cases if tests_ran(text) != want]
+    print(f"{'ok  ' if not wrong else 'FAIL'}  a suite that ran no test is told from one that did"
+          + (f": {wrong}" if wrong else ""))
+    failed += 0 if not wrong else 1
 
     # Time limits (UNI-3535). Red cases first: a cap under twice the measured run, the
     # shared default doing the same to an unlisted-cap suite, and a limit for a suite
@@ -1175,14 +1264,26 @@ def main(argv: list[str]) -> int:
     if base != tempfile.gettempdir():
         print(f"TMPDIR {tempfile.gettempdir()!r} contains whitespace; suites use {base}")
 
-    failures = []
+    failures, ran_none = [], []
+    may_skip_all = all_skip_reasons(MANIFEST)
     results: dict[str, dict] = {}
     for f in to_run:
         ok, secs, output = run_suite(f, base, cap_for(f, default_cap, caps))
+        shown = tests_ran(output) if ok else RAN  # a red suite is already red
+        excused = shown == ALL_SKIPPED and f in may_skip_all
+        ok = ok and (shown == RAN or excused)
         results[f] = {"status": "PASS" if ok else "FAIL", "seconds": round(secs, 1)}
-        print(f"{'PASS' if ok else 'FAIL'}  {f}  ({secs:.1f}s)")
+        print(f"{'PASS' if ok else 'FAIL'}  {f}  ({secs:.1f}s)"
+              + (f"  every test skipped, as declared: {may_skip_all[f]}" if excused else ""))
         if not ok:
             failures.append(f)
+            if shown != RAN:
+                ran_none.append(f)
+                print("  NO TEST RAN: it exited 0 but " + (
+                    f"every test in it was skipped. If that is right on some machine, write "
+                    f"`run  {f}  # {ALL_SKIP_MARK} <why>` in {MANIFEST.name}." if shown == ALL_SKIPPED
+                    else "shows no sign that a test ran. Does it end with a main block that calls "
+                         "its tests and prints a count (`12/12 passed`)? See tests_ran()."))
             print("\n".join("      " + ln for ln in failure_report(output)))
             if f in KEPT_TEMP:
                 print(f"  temp folder kept for inspection: {KEPT_TEMP[f]}")
@@ -1192,6 +1293,8 @@ def main(argv: list[str]) -> int:
              if skipped else ""))
     if failures:
         print("failed: " + ", ".join(failures))
+    if ran_none:
+        print("exited 0 with no test run: " + ", ".join(ran_none))
     report = os.environ.get(SHARD_REPORT_ENV, "").strip()
     if shard and report:
         Path(report).write_text(json.dumps({

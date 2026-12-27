@@ -48,3 +48,12 @@ def test_the_retired_vendored_harness_is_gone_and_nothing_routes_to_it() -> None
     assert listed.stdout == "", f"skills/{RETIRED} is tracked again"
     for doc in ("skills/index.md", "skills/README.md", "skills/HOMES.json"):
         assert RETIRED not in (ROOT / doc).read_text(encoding="utf-8"), f"{doc} still names {RETIRED}"
+
+
+# CI runs this file as `python3 <path>`. Without this block it ran no test and passed (UNI-3690).
+if __name__ == "__main__":
+    tests = [fn for name, fn in sorted(globals().items()) if name.startswith("test_")]
+    for fn in tests:
+        fn()
+        print("PASS", fn.__name__)
+    print(f"{len(tests)}/{len(tests)} passed")

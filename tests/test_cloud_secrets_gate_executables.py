@@ -186,17 +186,19 @@ import importlib.util  # noqa: E402
 _spec = importlib.util.spec_from_file_location("gate_under_test", GATE)
 _gate = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_gate)
-fails = 0
+fails = checks = 0
 if hasattr(_gate, "is_compiled_program"):
     from pathlib import Path  # noqa: E402
     for label, path, want in (("core dump", CORE, False), ("fat overrun", FAT_OVERRUN, False), ("Mach-O", GH, True), ("ELF", ELF, True), ("fat", FAT, True), ("wide fat", FAT16, True),
                               ("text", TEXT, False), ("blob", BLOB, False), ("Java class", JAVA, False),
                               ("17-slice fat", FAT17, False)):
+        checks += 1
         got = _gate.is_compiled_program(Path(path))
         if got is not want:
             fails += 1
             print(f"FAIL is_compiled_program({label}) returned {got!r}, want {want!r}")
 for want, fragment, label, tool, target in CASES:
+    checks += 1
     code, text = run(target) if tool == "Bash" else run("", tool=tool, file_path=target)
     shown = target.replace(TMP, "<tmp>")
     if code != want:
@@ -206,5 +208,5 @@ for want, fragment, label, tool, target in CASES:
         fails += 1
         print(f"FAIL {label}: refused, but not for the expected reason {fragment!r}: {text.strip()[:160]!r}")
 
-print(f"{len(CASES)} gate cases run, {fails} failures")
+print(f"{checks - fails}/{checks} passed")
 sys.exit(1 if fails else 0)

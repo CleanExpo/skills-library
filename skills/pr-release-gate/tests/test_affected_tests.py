@@ -339,6 +339,7 @@ SCRIPT_SUITE = textwrap.dedent("""\
             fh.write("{name}\\n")
     if __name__ == "__main__":
         test_x(tempfile.mkdtemp())
+        print("1/1 passed")
     """)
 
 

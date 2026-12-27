@@ -70,7 +70,7 @@ def main():
     held, added = check(json.loads(raw), old)
     sha = hashlib.sha256(raw).hexdigest()
     assert sha in open(README).read(), "README does not record the case file's sha256 %s" % sha
-    print("case set PASS: %d held out, %d new cases, sha %s" % (held, added, sha[:12]))
+    print("PASS case set: %d held out, %d new cases, sha %s" % (held, added, sha[:12]))
     return 0
 
 

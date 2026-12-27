@@ -19,9 +19,12 @@
 # which that file's own comments record getting wrong eleven times.
 #
 # Format:  run  <path>
+#          run  <path>  # all-skip: why every test in it may be skipped on some machine
 #          skip <path>  # why it cannot run here
 #          hosted-skip <path>  # why no GitHub-hosted runner can run it
 # A `skip` needs a reason. "It fails" is not a reason — it is the thing to fix.
+# A `run` suite must show that a test ran, not only exit 0 (tests_ran() in the runner, UNI-3690).
+# `all-skip` excuses "every test was skipped" only; a suite that calls no test still fails.
 # `hosted-skip` is NOT a skip: it is left out only where RUNNER_ENVIRONMENT is github-hosted,
 # and the local CI mirror runs it as a required suite (scripts/run-estate-checks.py plan()).
 
@@ -261,7 +264,7 @@ run  skills/pr-release-gate/tests/test_ci_mirror_mini_scratch_root.py
 run  skills/pr-release-gate/tests/test_ci_mirror_drive_probe.py
 run  skills/pr-release-gate/tests/test_ci_mirror_linux_container.py
 run  skills/pr-release-gate/tests/test_runner_skip_alarm.py
-run  skills/pr-release-gate/tests/test_ci_mirror_win_containment.py
+run  skills/pr-release-gate/tests/test_ci_mirror_win_containment.py  # all-skip: Windows Job Objects; every CI machine is macOS or Linux, the PC runs it
 run  skills/pr-release-gate/tests/test_windows_host.py
 run  skills/pr-release-gate/tests/test_wsl_release_delegation.py
 run  skills/pr-release-gate/tests/test_ssh_release_delegation.py

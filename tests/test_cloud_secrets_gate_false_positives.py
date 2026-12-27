@@ -149,18 +149,21 @@ def check_pem_examples():
     suffix = r'\n' + end + '"'
     stub = prefix + "..." + suffix
     sample = secrets.token_hex(32)
+    vendor = "gh" + "p_" + secrets.token_hex(18)
     cases = [
         (PERMIT, stub), (PERMIT, stub + "\r\nENABLED=false\r\n"),
         (BLOCK, prefix + sample + suffix), (BLOCK, begin),
         (BLOCK, prefix + "placeholder" + suffix),
         (BLOCK, stub + sample), (BLOCK, stub + "\n" + begin),
         (BLOCK, stub + "\nAPI_SECRET=" + sample),
+        (BLOCK, stub + "\r\nAPI_SECRET=" + sample + "\r\n"),
+        (BLOCK, stub + "\nnote " + vendor),
         (BLOCK, stub + "\n" + prefix + sample + suffix),
     ]
     path = os.path.join(TMP, ".env.example")
     errors = 0
     for number, (expected, body) in enumerate(cases):
-        with open(path, "w") as stream:
+        with open(path, "w", newline="") as stream:
             stream.write(body)
         payload = {"tool_name": "Read", "tool_input": {"file_path": path}, "cwd": TMP}
         result = subprocess.run([sys.executable, GATE], input=json.dumps(payload),
@@ -169,10 +172,18 @@ def check_pem_examples():
         diagnostic = result.stdout + result.stderr
         reason = ""
         if expected == BLOCK:
-            line = 2 if body.startswith(stub + "\n") else 1
+            line = 2 if body.startswith((stub + "\n", stub + "\r\n")) else 1
             reason = (f"line {line}, name `API_SECRET`" if "API_SECRET=" in body
                       else f"private key marker (line {line})")
-        if (result.returncode != expected or sample in diagnostic
+        if vendor in body:
+            reason = "vendor credential (line 2)"
+            with open(os.path.join(HOMEDIR, ".claude", "logs", "cloud-secrets-gate.jsonl")) as log:
+                record = json.loads(log.readlines()[-1])
+            if reason not in record["reason"] or vendor[:12] in record["reason"]:
+                print("FAIL synthetic refusal audit redaction")
+                errors += 1
+                continue
+        if (result.returncode != expected or sample in diagnostic or vendor[:12] in diagnostic
                 or "-----BEGIN" in diagnostic or reason not in diagnostic
                 or (expected == BLOCK and "BLOCKED" not in diagnostic)):
             print(f"FAIL synthetic PEM case {number}: expected {expected}, got {result.returncode}")

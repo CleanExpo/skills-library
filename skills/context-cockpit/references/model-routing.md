@@ -63,8 +63,8 @@ new session never loads another folder's memory.
 - **A dead lane is part of the task.** Diagnose it, then fix or replace it. Never drop quietly
   to one model.
 - **Which lanes answer on each machine** (checked 14/12/2026; recheck before relying on it):
-  - Mac mini: codex (OpenAI) answers, and Cursor does (Grok, so a second family; back as a
-    lane 26/12/2026). The Kimi and DeepSeek review lanes have no key
+  - Mac mini: codex (OpenAI) answers. Cursor (Grok, so a second family) is a lane again since
+    26/12/2026, but its plan was out of usage on 27/12/2026: probe it first. The Kimi and DeepSeek review lanes have no key
     here (it is kept on the MacBook). The Claude lane is held and its driver refuses current CLI output (UNI-3950).
     So a sweep run only through discovery_sweep.py on the Mini reaches two families when both
     answer, and none if both fail (then no record is written: restore a lane and rerun). When

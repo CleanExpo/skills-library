@@ -5,12 +5,14 @@ Phill was asked "Keep Cursor as the backup reviewer once Codex is back tomorrow?
 and the later rulings that put Cursor first. The order test fails on main a68d8478, where Cursor
 was off, and on b46dc58b, where Cursor came first.
 """
+import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,6 +21,7 @@ SCRIPTS = GATE / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import independent_review  # noqa: E402
 import lane_registry  # noqa: E402
+import pr_release_gate  # noqa: E402
 
 
 def _run_review(lane, tmp):
@@ -42,7 +45,8 @@ class CursorBackupLaneTests(unittest.TestCase):
         self.assertNotIn("removed", row)
         self.assertIn("26/12/2026", row["note"])
         self.assertNotIn("claude", lane_registry.CURSOR_MODEL.lower())
-        self.assertNotIn(lane_registry.CURSOR_MODEL, ("", "auto"))
+        # Cursor stands in for Codex on Codex-built work too, so its model may be neither family.
+        self.assertRegex(lane_registry.CURSOR_MODEL, r"^grok-")
 
     def test_the_command_line_knows_cursor_and_still_refuses_a_disabled_lane(self):
         # The fixture commits do not exist, so neither call can reach a reviewer.
@@ -79,6 +83,63 @@ class CursorBackupLaneTests(unittest.TestCase):
     def test_cursor_only_helper_scripts_stay_gone(self):
         self.assertFalse((SCRIPTS / "cursor-review.sh").exists())
         self.assertFalse((SCRIPTS / "rereview.sh").exists())
+
+
+class CursorNeverReviewsItsOwnBuildTests(unittest.TestCase):
+    """The ruling makes Cursor a backup reviewer; it does not let Cursor clear its own work.
+
+    --primary-agent can only say claude or codex, so the name check alone accepts a Cursor
+    review of commits Cursor wrote. The commits are read instead."""
+
+    def _load(self, reviewer, *commits):
+        """load_review on a branch of `commits`, each (author name, author email, message)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            def git(*args):
+                return subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=t@example.com",
+                                       "-c", "commit.gpgsign=false", *args], cwd=tmp, check=True,
+                                      capture_output=True, text=True).stdout.strip()
+            git("init", "-q", "-b", "main")
+            git("commit", "-q", "--allow-empty", "-m", "base")
+            base = git("rev-parse", "HEAD")
+            for i, (name, email, message) in enumerate(commits):
+                (Path(tmp) / f"f{i}.py").write_text(f"x = {i}\n")
+                git("add", ".")
+                git("commit", "-q", f"--author={name} <{email}>", "-m", message)
+            head = git("rev-parse", "HEAD")
+            files = [f"f{i}.py" for i in range(len(commits))]
+            checklist = [{"id": item, "verdict": "PASS", "evidence": "read " + files[0]}
+                         for item in pr_release_gate.REVIEW_CHECKLIST]
+            for item in checklist:
+                if item["id"] == "mutation-control":
+                    item.update(verdict="N/A", reason="fixture: no mutant run")
+            report = Path(tmp) / "report.json"
+            report.write_text(json.dumps({
+                "schema": pr_release_gate.REVIEW_SCHEMA, "implementation_agent": "claude",
+                "reviewer_agent": reviewer, "reviewer_session_id": "s", "base_sha": base,
+                "head_sha": head, "verdict": "PASS", "blocking_findings": [],
+                "reviewed_at": datetime.now(timezone.utc).isoformat(),
+                "checklist": checklist, "coverage": {"reviewed": files, "not_reviewed": []}}))
+            return pr_release_gate.load_review(report, "claude", base, head, Path(tmp))
+
+    CLAUDE_BUILT = ("Phill", "p@example.com",
+                    "a\n\nCo-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>")
+
+    def test_cursor_review_of_a_claude_built_change_is_accepted(self):
+        # Positive control. A message that only mentions Cursor does not make Cursor the builder.
+        mentions = ("Phill", "p@example.com", "fix the cursor lane\n\nCursor is the backup.")
+        self.assertEqual(self._load("cursor", self.CLAUDE_BUILT, mentions)["verdict"], "PASS")
+
+    def test_cursor_review_of_a_cursor_built_commit_is_refused(self):
+        for built in (("Phill", "p@example.com", "b\n\nCo-authored-by: Cursor <cursoragent@cursor.com>"),
+                      ("Phill", "p@example.com", "b\n\nco-authored-by: Cursor Agent <x@example.com>"),
+                      ("Cursor Agent", "cursoragent@cursor.com", "b")):
+            # The Cursor commit sits below a Claude one: every commit is read, not only the head.
+            with self.subTest(built=built), self.assertRaisesRegex(ValueError, "built by Cursor"):
+                self._load("cursor", built, self.CLAUDE_BUILT)
+
+    def test_codex_may_review_a_cursor_built_commit(self):
+        built = ("Cursor Agent", "cursoragent@cursor.com", "b")
+        self.assertEqual(self._load("codex", built)["verdict"], "PASS")
 
 
 if __name__ == "__main__":

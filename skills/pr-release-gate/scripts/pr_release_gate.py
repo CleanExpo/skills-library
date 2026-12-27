@@ -2500,6 +2500,27 @@ def reviewer_independence_problem(primary: str, reviewer: object) -> str | None:
     return None
 
 
+def cursor_built_problem(reviewer: object, root: Path, base: str, head: str) -> str | None:
+    """Why a Cursor review cannot clear base..head because Cursor built part of it, else None.
+
+    Cursor is the backup reviewer (founder, 26/12/2026), and --primary-agent can only name claude
+    or codex, so reviewer_independence_problem never sees Cursor as the builder. The commits say
+    so: Cursor signs them as author, committer or co-author. The message body is not read, because
+    a message that mentions the Cursor lane is not a Cursor build.
+    Named limit: a Cursor commit that carries no Cursor name anywhere is not recognised."""
+    if "cursor" not in name_tokens(reviewer):
+        return None
+    log = run_git("log", "--format=%H%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%B%x1e", f"{base}..{head}", cwd=root)
+    for row in filter(None, (r.strip() for r in log.split("\x1e"))):
+        sha, *names, message = row.split("\x1f", 5)
+        names += [line for line in message.splitlines()
+                  if line.strip().lower().startswith("co-authored-by:")]
+        if any("cursor" in name.lower() for name in names):
+            return (f"commit {sha[:12]} was built by Cursor, so a Cursor review of it is not "
+                    "independent: review this change with --lane codex")
+    return None
+
+
 def check_review_coverage(review: dict, changed: set[str]) -> list[str]:
     """The ledger must account for the real changed set. Returns not-reviewed paths."""
     coverage = review.get("coverage")
@@ -2618,6 +2639,9 @@ def load_review(path: Path, primary: str, base: str, head: str, root: Path) -> d
         raise ValueError("reviewer_session_id is required")
     if review.get("base_sha") != base or review.get("head_sha") != head:
         raise ValueError("review is stale: base/head SHA mismatch")
+    problem = cursor_built_problem(review.get("reviewer_agent", ""), root, base, head)
+    if problem:
+        raise ValueError(problem)
     if review.get("verdict") != "PASS" or review.get("blocking_findings") != []:
         raise ValueError(
             "independent review did not PASS cleanly: need verdict == \"PASS\" and "

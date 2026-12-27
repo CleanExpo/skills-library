@@ -1054,8 +1054,19 @@ def holds_live_credentials(path: Path, remote: bool = False) -> str | None:
         kept = [i for i, l in enumerate(lines) if ALLOW_MARKER not in l]
         text = "\n".join(lines[i] for i in kept)
 
+    # A complete, single-line example with exactly three literal dots in place
+    # of key material. Normalise only this inert value, then scan the entire
+    # file with every existing detector. Never use a filename as evidence.
+    if "-----BEGIN " in text:
+        text = re.sub(
+            r'(?m)^([A-Z][A-Z0-9_]*=)"-----BEGIN[ ]PRIVATE[ ]KEY-----\\n'
+            r'\.\.\.\\n-----END PRIVATE KEY-----"(?=\r?$)',
+            r'\g<1>""', text,
+        )
     hit = VENDOR_TOKEN.search(text)
     if hit:
+        if hit.group(0).startswith("-----BEGIN "):
+            return f"contains a private key marker (line {line_of(text, hit.start(), kept)}); protected pending review"
         return f"contains a live {hit.group(0)[:12]!r}-shaped credential"
 
     hit = CONFIG_POSITION.search(text)

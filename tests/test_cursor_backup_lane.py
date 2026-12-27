@@ -72,8 +72,10 @@ class CursorBackupLaneTests(unittest.TestCase):
 
     def test_no_guide_still_says_cursor_is_off_or_first(self):
         stale = re.compile(r"Cursor is not a (?:review )?lane|Disabled Cursor|"
-                           r"Cursor is (?:lane 1|the current reviewer)", re.I)
-        self.assertRegex("- Cursor is not a review lane (UNI-3617).", stale)  # positive control
+                           r"Cursor is (?:lane 1|the current reviewer|opportunistic only)|"
+                           r"Cursor first\b", re.I)
+        for text in ("- Cursor is not a review lane (UNI-3617).", "Cursor first, Codex backup."):
+            self.assertRegex(text, stale)  # positive control
         guides = [ROOT / "CLAUDE.md", *(ROOT / "skills").rglob("*.md")]
         self.assertGreater(len(guides), 100)
         hits = [str(p.relative_to(ROOT)) for p in guides
@@ -83,6 +85,9 @@ class CursorBackupLaneTests(unittest.TestCase):
     def test_cursor_only_helper_scripts_stay_gone(self):
         self.assertFalse((SCRIPTS / "cursor-review.sh").exists())
         self.assertFalse((SCRIPTS / "rereview.sh").exists())
+        text = (ROOT / "skills" / "shipyard" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("Codex reviews first; Cursor is the backup", text)  # right file
+        self.assertNotIn("rereview.sh", text)
 
 
 class CursorNeverReviewsItsOwnBuildTests(unittest.TestCase):
@@ -94,17 +99,18 @@ class CursorNeverReviewsItsOwnBuildTests(unittest.TestCase):
     def _load(self, reviewer, *commits):
         """load_review on a branch of `commits`, each (author name, author email, message)."""
         with tempfile.TemporaryDirectory() as tmp:
-            def git(*args):
-                return subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=t@example.com",
+            def git(*args, who="Test"):
+                return subprocess.run(["git", "-c", f"user.name={who}", "-c", "user.email=t@example.com",
                                        "-c", "commit.gpgsign=false", *args], cwd=tmp, check=True,
                                       capture_output=True, text=True).stdout.strip()
             git("init", "-q", "-b", "main")
             git("commit", "-q", "--allow-empty", "-m", "base")
             base = git("rev-parse", "HEAD")
-            for i, (name, email, message) in enumerate(commits):
+            for i, (name, email, message, *committer) in enumerate(commits):
                 (Path(tmp) / f"f{i}.py").write_text(f"x = {i}\n")
                 git("add", ".")
-                git("commit", "-q", f"--author={name} <{email}>", "-m", message)
+                git("commit", "-q", f"--author={name} <{email}>", "-m", message,
+                    who=(committer or ["Test"])[0])
             head = git("rev-parse", "HEAD")
             files = [f"f{i}.py" for i in range(len(commits))]
             checklist = [{"id": item, "verdict": "PASS", "evidence": "read " + files[0]}
@@ -125,14 +131,27 @@ class CursorNeverReviewsItsOwnBuildTests(unittest.TestCase):
                     "a\n\nCo-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>")
 
     def test_cursor_review_of_a_claude_built_change_is_accepted(self):
-        # Positive control. A message that only mentions Cursor does not make Cursor the builder.
-        mentions = ("Phill", "p@example.com", "fix the cursor lane\n\nCursor is the backup.")
-        self.assertEqual(self._load("cursor", self.CLAUDE_BUILT, mentions)["verdict"], "PASS")
+        # Positive control, then text and names that contain "cursor" but do not make it the builder.
+        for other in (("Phill", "p@example.com", "fix the cursor lane\n\nCursor is the backup."),
+                      ("Phill", "p@example.com",
+                       "a\n\nExample:\n    Co-authored-by: Cursor <x@y>\n\nEnd of example."),
+                      ("Precursor", "ben@precursor.example", "a")):
+            with self.subTest(other=other):
+                self.assertEqual(self._load("cursor", self.CLAUDE_BUILT, other)["verdict"], "PASS")
 
     def test_cursor_review_of_a_cursor_built_commit_is_refused(self):
         for built in (("Phill", "p@example.com", "b\n\nCo-authored-by: Cursor <cursoragent@cursor.com>"),
                       ("Phill", "p@example.com", "b\n\nco-authored-by: Cursor Agent <x@example.com>"),
-                      ("Cursor Agent", "cursoragent@cursor.com", "b")):
+                      # git accepts a space before the colon and a value folded onto the next line.
+                      ("Phill", "p@example.com", "b\n\nCo-authored-by : Cursor <x@example.com>"),
+                      ("Phill", "p@example.com", "b\n\nCo-authored-by:\n Cursor <x@example.com>"),
+                      # A later paragraph must not hide it: git alone reads only the last one.
+                      ("Phill", "p@example.com", "b\n\nCo-authored-by: Cursor <x@example.com>\n\n"
+                       "Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"),
+                      ("Phill", "p@example.com", "b\n\nMade-with: Cursor"),
+                      ("Cursor Agent", "cursoragent@cursor.com", "b"),
+                      ("cursor[bot]", "x@example.com", "b"),
+                      ("Phill", "p@example.com", "b", "Cursor Agent")):
             # The Cursor commit sits below a Claude one: every commit is read, not only the head.
             with self.subTest(built=built), self.assertRaisesRegex(ValueError, "built by Cursor"):
                 self._load("cursor", built, self.CLAUDE_BUILT)

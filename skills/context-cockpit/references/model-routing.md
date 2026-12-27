@@ -75,7 +75,8 @@ new session never loads another folder's memory.
   - Review order: Codex first, Cursor as the backup when Codex is out, with no end date
     (founder, 26/12/2026: "Yes, Codex first, Cursor backup").
 - **While the Claude verdict lane is held** (B2 hold, UNI-3696, UNI-3950): code built by
-  Codex has no eligible release reviewer on the Mini. So Claude builds releasable code and
+  Codex has only one release reviewer on the Mini, Cursor, and only when its plan answers.
+  So Claude builds releasable code and
   Astra reviews it. Astra still challenges every design and drafts the work it is suited
   to. This interim rule ends when the Claude lane is cleared for verdicts.
 

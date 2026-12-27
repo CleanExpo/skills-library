@@ -2500,22 +2500,28 @@ def reviewer_independence_problem(primary: str, reviewer: object) -> str | None:
     return None
 
 
+# A line that signs a commit, and Cursor as a whole name in it ("Precursor" is not Cursor).
+BUILDER_LINE_RE = re.compile(r"^(?:co-authored-by|made-with)\s*:(.*)$", re.I | re.M)
+CURSOR_NAME_RE = re.compile(r"(?<![a-z0-9])cursor", re.I)
+
+
 def cursor_built_problem(reviewer: object, root: Path, base: str, head: str) -> str | None:
     """Why a Cursor review cannot clear base..head because Cursor built part of it, else None.
 
     Cursor is the backup reviewer (founder, 26/12/2026), and --primary-agent can only name claude
     or codex, so reviewer_independence_problem never sees Cursor as the builder. The commits say
-    so: Cursor signs them as author, committer or co-author. The message body is not read, because
-    a message that mentions the Cursor lane is not a Cursor build.
-    Named limit: a Cursor commit that carries no Cursor name anywhere is not recognised."""
+    so: Cursor signs them as author, committer, co-author or "Made-with". Folded lines are joined
+    first, as git does, but every paragraph is read: git's own trailer parser reads only the last
+    one, so a Claude signature below a Cursor one would hide it. Other text is not read, because a
+    message that mentions the Cursor lane is not a Cursor build.
+    Named limit: a Cursor commit with none of those four signatures is not recognised."""
     if "cursor" not in name_tokens(reviewer):
         return None
     log = run_git("log", "--format=%H%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%B%x1e", f"{base}..{head}", cwd=root)
     for row in filter(None, (r.strip() for r in log.split("\x1e"))):
         sha, *names, message = row.split("\x1f", 5)
-        names += [line for line in message.splitlines()
-                  if line.strip().lower().startswith("co-authored-by:")]
-        if any("cursor" in name.lower() for name in names):
+        names += BUILDER_LINE_RE.findall(re.sub(r"\r?\n[ \t]+", " ", message))
+        if any(CURSOR_NAME_RE.search(name) for name in names):
             return (f"commit {sha[:12]} was built by Cursor, so a Cursor review of it is not "
                     "independent: review this change with --lane codex")
     return None

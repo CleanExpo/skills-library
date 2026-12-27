@@ -66,7 +66,9 @@ JOB_KEYS = {"name", "runs-on", "timeout-minutes", "steps"}
 # (workflow, job) -> sha256 of header() for each reviewed job that `pull_request` starts.
 # Change one only after reading what changed; the failure prints the new text and hash.
 PULL_REQUEST_JOBS = {
-    ("estate-checks.yml", "checks"): "4b7dc3747e2e378fedf86ce22a13d0d2eda7bb54a007f6f0cf9ef407afd9dff6",
+    # 19/12/2026: the only change is workflow permissions gaining `actions: read`, so `checks`
+    # can read its own run's shard jobs and reports (scripts/verify-estate-shards.py).
+    ("estate-checks.yml", "checks"): "0d3091ffb288151d720960bf3208be77fac49a453b165d90e592dd1a3d3104a6",
     ("enforcement-loop.yml", "installer"): "09ced15d678cbad5ee816752a441ecd85074c4cb89df1c46af99c3a87e252d63",
 }
 # (workflow, job) -> the reviewed form of a job that other events start. The hashes are of the
@@ -75,7 +77,7 @@ DEFAULT_BRANCH_ONLY = {
     ("tier2-auto-merge-reusable.yml", "decide"): {
         "events": {"pull_request_target", "status"},
         "files": {
-            "tier2-auto-merge-reusable.yml": "724dcb65136d739795bdabc03774fb950576985c7a535882844d13cd5ef3514f",
+            "tier2-auto-merge-reusable.yml": "afb9b2c42a96aed1f3cef8de31060f2c02ae5add7147579244cd734049412fa5",
             "tier2-auto-merge.yml": "1991aba96f2e891cd241a6985fda8552c1ce004532b4266082d89b2376bb81a1",
         },
     },
@@ -336,10 +338,12 @@ class TheRuleCanFail(unittest.TestCase):
             (reusable, "ref: ${{ inputs.scripts-ref }}",
              "repository: ${{ github.event.pull_request.head.repo.full_name }}\n"
              "          ref: ${{ inputs.scripts-ref }}"),
+            (reusable, "default: '[\"self-hosted\", \"mini\"]'", "default: '[\"self-hosted\", \"macbook\"]'"),
             (reusable, "    steps:\n",
              "    steps:\n      - run: git fetch origin ${{ github.event.pull_request.head.sha }}"
              " && git checkout FETCH_HEAD\n"),
             (caller, "scripts-ref: main", "scripts-ref: ${{ github.head_ref }}"),
+            (caller, "scripts-ref: main", "scripts-ref: main\n      runner: '\"macbook\"'"),
         ):
             self.assertIn(f"{reusable}:decide: {file} is not the reviewed file", self.changed(file, old, new))
 

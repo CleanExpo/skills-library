@@ -150,16 +150,12 @@ class CapCheckMessages(unittest.TestCase):
     SOURCE = "~/.hermes/.env"
 
     @staticmethod
-    def _urlopen(key_error=None, models_error=None):
-        """Fake urlopen: the key request and the models request can fail independently."""
+    def _urlopen(key_error=None):
+        """Fake urlopen for the key request, the only one the cap check makes."""
         def fake(req, timeout=None):
-            url = req if isinstance(req, str) else req.full_url
-            err = key_error if url.endswith("/api/v1/key") else models_error
-            if err is not None:
-                raise err
-            body = (b'{"data": {"usage_daily": 0}}' if url.endswith("/api/v1/key")
-                    else b'{"data": []}')
-            return io.BytesIO(body)
+            if key_error is not None:
+                raise key_error
+            return io.BytesIO(b'{"data": {"usage_daily": 0}}')
         return fake
 
     @staticmethod
@@ -168,18 +164,18 @@ class CapCheckMessages(unittest.TestCase):
 
     def refusal(self, fake):
         with mock.patch.object(runner.urllib.request, "urlopen", side_effect=fake):
-            return runner._openrouter_cap_refusal(FILE_VALUE, "m", "prompt", 5.0, 10, self.SOURCE)
+            return runner._openrouter_cap_refusal(FILE_VALUE, {}, "prompt", 5.0, 10, self.SOURCE,
+                                                  None, "hold")
 
     def test_key_request_401_names_the_source_not_the_value(self):
         msg = self.refusal(self._urlopen(key_error=self._http(401)))
         self.assertIn(f"key from {self.SOURCE} rejected (401)", msg)
         self.assertNotIn(FILE_VALUE, msg)
 
-    def test_models_403_is_not_blamed_on_the_key(self):
-        msg = self.refusal(self._urlopen(
-            models_error=self._http(403, "https://openrouter.ai/api/v1/models")))
+    def test_a_missing_price_ceiling_is_not_blamed_on_the_key(self):
+        msg = self.refusal(self._urlopen())
         self.assertNotIn("rejected", msg)
-        self.assertIn("GET /api/v1/models: HTTP 403", msg)
+        self.assertIn("the price ceiling in lane_registry", msg)
         self.assertIn("refusing to spend", msg)
 
     def test_no_exception_text_or_body_reaches_the_refusal(self):

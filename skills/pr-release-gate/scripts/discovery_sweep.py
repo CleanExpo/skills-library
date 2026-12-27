@@ -147,7 +147,9 @@ def run_job(job: dict, args, repo: Path, out_dir: Path, scratch: Path) -> dict:
         _remove_worktree(repo, wt)
     if code == 0 and out.is_file():
         return {"job": job["id"], "lane": job["lane"], "status": "report", "report": str(out)}
-    reason = tail.strip().splitlines()[-1] if tail.strip() else "no output"
+    text = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
+    said = re.findall(r"^\[lane\] \S+ unavailable: (.+)$", text, flags=re.MULTILINE)
+    reason = said[-1] if said else tail.strip().splitlines()[-1] if tail.strip() else "no output"
     return {"job": job["id"], "lane": job["lane"], "status": "unavailable",
             "reason": f"exit {code}: {reason}" if code is not None else tail}
 
@@ -189,7 +191,8 @@ def collect_findings(results: list[dict], base: str, head: str) -> tuple[list[di
             problems.append({"job": res["job"], "problem": "report is not a discover report "
                              f"bound to {base[:12]}..{head[:12]}"})
             continue
-        for bucket in ("blocking_findings", "other_findings"):
+        # "warnings" is the verdict report's name for a P2: a lane that used it is still heard
+        for bucket in ("blocking_findings", "other_findings", "warnings"):
             for f in d.get(bucket) or []:
                 if not isinstance(f, dict):
                     continue
@@ -291,6 +294,11 @@ def main(argv: list[str] | None = None) -> int:
     # any lane starts. 20/11/2026: a brief every lane refused launched four lanes, each
     # refused at start, and the round produced zero reviews.
     problem = ir.brief_problem(args.brief)
+    if not problem:
+        try:
+            ir.what_blocks_rule()
+        except ValueError as exc:
+            problem = str(exc)
     if problem:
         print(f"REFUSING TO START: no lane was launched.\n{problem}")
         return 3

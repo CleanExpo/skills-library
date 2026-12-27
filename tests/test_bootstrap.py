@@ -9,6 +9,7 @@ Every test runs the real script in a throwaway HOME, against a throwaway Library
 are stubs. The stubs are made from the steps bootstrap.sh itself names, so a new step is covered
 without a change here.
 """
+import collections
 import os
 import re
 import shutil
@@ -35,10 +36,16 @@ def shell():
     return os.path.join(folder, "bin", "sh.exe")
 
 
-def steps():
+def calls():
+    """The installer of every step, in order. One installer can be two steps, with different options."""
     with open(BOOTSTRAP, encoding="utf-8") as f:
         code = [line for line in f if not line.lstrip().startswith("#")]
-    return list(dict.fromkeys(STEP.findall("".join(code))))
+    return STEP.findall("".join(code))
+
+
+def steps():
+    """The installers, each once."""
+    return list(dict.fromkeys(calls()))
 
 
 class Bootstrap(unittest.TestCase):
@@ -126,7 +133,10 @@ class Bootstrap(unittest.TestCase):
         code, last, out = self.boot()
         self.assertEqual(code, 0, out)
         self.assertEqual(self.did_run(), self.names())
-        self.assertIn("bootstrap: all %d steps ran" % len(steps()), last)
+        # Each stub adds one byte to its own file per run.
+        self.assertEqual({name: os.path.getsize(os.path.join(self.ran, name)) for name in self.did_run()},
+                         dict(collections.Counter(os.path.basename(p) for p in calls())))
+        self.assertIn("bootstrap: all %d steps ran" % len(calls()), last)
 
     def test_a_failed_installer_shows_in_the_exit_code_and_the_last_line(self):
         # One at a time, for every step: a step whose failure is not counted is the same fault again.

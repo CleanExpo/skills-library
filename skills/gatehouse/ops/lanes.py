@@ -8,7 +8,7 @@ tested. The lane rows feed state.json and STATUS.html.
 Rules kept in this one file:
   - A probe that raises, times out or fails is DOWN, never a pass.
   - Unknown quota is reported as UNKNOWN, never as fine.
-  - Cursor is opportunistic only. Its status never reaches tick_status() or any other lane.
+  - Cursor is the backup reviewer to Codex (founder, 26/12/2026). Its status never reaches tick_status() or any other lane.
   - abliteration and openrouter are NOT PROBED (accounts-only rule, founder, 26/10/2026):
     no call and no key lookup.
   - Jev: key PRESENCE only (the macOS keychain exit code, never the value) plus an
@@ -29,7 +29,7 @@ LANE_ORDER = ("claude", "codex", "cursor", "jev", "abliteration", "openrouter")
 ROLES = {
     "claude": "lead lane",
     "codex": "independent reviewer",
-    "cursor": "opportunistic only - never judge, reviewer or blocking",
+    "cursor": "backup reviewer to codex - never judge or blocking",
     "jev": "advisory triage only (TypeSafe Jev)",
     "abliteration": "not used (accounts-only rule)",
     "openrouter": "not used (accounts-only rule)",
@@ -102,7 +102,7 @@ def default_probes(run=run_cmd, opener=urllib.request.urlopen, quota_reader=code
         rc, out = run(["agent", "status"], timeout=PROBE_TIMEOUT_S)
         if rc != 0:
             return "DOWN", "agent status failed: " + out[:80]
-        return "LIVE", "agent status answered (opportunistic lane)"
+        return "LIVE", "agent status answered (backup lane)"
 
     def jev():
         # `security find-generic-password` without -w or -g prints no secret; the output is dropped.

@@ -13,7 +13,7 @@ this template is the interface that prevents that.
 
 ```
 INDEPENDENT REVIEWER, PR release gate. REFUTE, do not bless. Uncertain about a DEFECT:
-dig until you can cite it (then FAIL) or discharge it. Unable to RUN an item: N/A + reason.
+dig until you can cite it (then grade it by WHAT BLOCKS below) or discharge it. Unable to RUN an item: N/A + reason.
 
 Repo: {org/repo}. Your cwd is a disposable review worktree at the candidate head.
 Temp folders: use the per-run folder named in the run facts (the runner sets $TMPDIR to it; a login shell can reset it, so export it if it differs); never make one inside the worktree.
@@ -27,8 +27,10 @@ REPORT CONTRACT — non-negotiable field names:
 Write `reviewer-report.json` in your cwd ONCE, when the review is finished. Never write
 a draft or progress copy there: if the run stops early, the draft is read as your verdict.
 Schema and exact field names: ~/.claude/skills/pr-release-gate/references/reviewer-report-schema.md
-(schema 2; verdict PASS|FAIL; `blocking_findings` = P0/P1 only; P2s are documented
-warnings with a ticket reference; `checklist` and `coverage` as below). A report in any
+(schema 2; verdict PASS|FAIL; `blocking_findings` = P0/P1 only; P2s go in
+`warnings`; `checklist` and `coverage` as below). What P0 and P1 mean:
+~/.claude/skills/pr-release-gate/references/what-blocks.md and nothing else; the runner puts
+that text last in your prompt. A report in any
 other shape is rejected by the recorder unread. Set `implementation_agent` to exactly the
 value above, even when the PR's author is a bot such as dependabot: it names the agent
 releasing the change, and `issue` rejects any other value.
@@ -46,7 +48,7 @@ not a PASS: answer it N/A with the reason. Emit all eight, by these exact ids:
                            tests asserting nothing, swallowed errors. NAME THE SEARCH.
   mutation-control         Every test claiming to prevent X DEMONSTRATED failing under a
                            mutant reintroducing X, source restored byte-identical. A
-                           regression test that cannot fail is P0. A PASS carries
+                           regression test that cannot fail blocks. A PASS carries
                            "mutants": [{file, planted, test_command,
                            exit_under_mutant: <non-zero int>, exit_restored: 0}]; prose
                            alone is refused. No mutant run means N/A with the reason.

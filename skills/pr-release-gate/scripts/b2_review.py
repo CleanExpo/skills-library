@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import tempfile
@@ -38,9 +39,37 @@ def _float(text):
     return value
 
 
+# Deepest nesting of objects and arrays any decoded document may have (UNI-4049).
+# Measured: real B2 reports nest 6 deep and real stream events 5, so 64 leaves ten times
+# the headroom and stays far below the interpreter's recursion limit (about 1,000).
+# Before this limit a 5,000-deep report was refused only because Python 3.11's decoder
+# raised RecursionError; 3.12 and later decode it, so the refusal depended on the version.
+MAX_JSON_DEPTH = 64
+_JSON_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|[\[\]{}]', re.DOTALL)
+
+
+def _depth_problem(text):
+    # Counted before decoding, skipping string literals, so a refusal never rests on
+    # RecursionError. Malformed text is left for json.loads to refuse.
+    depth = 0
+    for token in _JSON_TOKEN.finditer(text):
+        mark = token.group()
+        if mark in "[{":
+            depth += 1
+            if depth > MAX_JSON_DEPTH:
+                return "JSON nested deeper than %d levels" % MAX_JSON_DEPTH
+        elif mark in "]}":
+            depth -= 1
+    return None
+
+
 def _json(text):
     # The one decoder for events, hook output and reports. Strict JSON only:
-    # NaN, Infinity and numbers that overflow to infinity are refused, not decoded.
+    # NaN, Infinity and numbers that overflow to infinity are refused, not decoded,
+    # and so is nesting deeper than MAX_JSON_DEPTH.
+    problem = _depth_problem(text)
+    if problem:
+        raise ValueError(problem)
     return json.loads(text, object_pairs_hook=_pairs, parse_constant=_constant, parse_float=_float)
 
 
@@ -691,12 +720,13 @@ def prepare(root, run_dir, evidence, base, head, brief, session):
     # reviewer is told them here, so a real finding is never refused for a field it
     # was not asked for.
     import accept_verdict
+    import independent_review
     finding_rule = ("Every finding needs non-empty " + ", ".join(accept_verdict.REQUIRED_FINDING_FIELDS)
                     + "; " + "; ".join("and at least one of " + " or ".join(pair)
                                        for pair in accept_verdict.REQUIRED_FINDING_ALTERNATIVES) + ". "
                     + "Every checklist verdict is one of "
                     + ", ".join(sorted(accept_verdict.gate.CHECKLIST_VERDICTS))
-                    + "; a defect is a blocking finding, never a checklist verdict. "
+                    + "; a defect goes in blocking_findings or warnings (P2), never in a checklist verdict. "
                     + "Every blocking finding carries " + verify_reviewer_citations.QUOTED_FIELD
                     + ": one whole line of that file copied from diff.patch, without its leading "
                     "+ or - marker. ")
@@ -712,7 +742,8 @@ def prepare(root, run_dir, evidence, base, head, brief, session):
               "You have no clock: set reviewed_at to the run facts' reviewed_at exactly. "
               + finding_rule +
               "Your final message is parsed with json.loads and nothing else: it must begin with { and end "
-              "with }, with no code fence, no heading and no text before or after the object.\n")
+              "with }, with no code fence, no heading and no text before or after the object.\n\n"
+              + independent_review.what_blocks_rule())
     for name, data in files.items():
         prompt += "\n" + json.dumps({"file": name, "contents": data}) + "\n"
     if len(prompt.encode()) > 2_000_000:

@@ -63,6 +63,9 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    every `pull_request` workflow whose paths match the change, with `services:` containers
    started in Docker. A step that cannot run locally FAILs unless it is exempted with a reason
    in the repo's `.github/ci-mirror.exempt.json` or `ci-mirror-exempt/<owner>__<repo>.json`.
+   A job that runs a Linux x86_64 program is not exempted: name its workflow, job and reason
+   under `linux_container` in either file and every step runs in a linux/amd64 container of
+   GitHub's runner image (UNI-4119; needs Docker, one plain checkout and `run:` steps only).
    GitHub's runner is another account without this one's files, so on macOS each step runs
    with the account home reported as absent apart from the checkout, scratch and installed
    toolchains (UNI-3794). A `FileNotFoundError` under the home that only the mirror shows is a
@@ -78,8 +81,8 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
 
 4. **Independent review, discovery first** ([how](references/discovery-first.md)): lanes sweep
    in parallel, fix all, ONE verdict round. Lint, type-check (`--static-check`) and the
-   tests the change can affect (`--heavy-lock`, the same strings `issue --affected-tests`
-   takes, or a recorded `--skip-tests`) pass first or no lane runs. Fresh context, never the implementing agent or
+   tests the change can affect (on the heavy lock derived from origin, the same file
+   `issue --affected-tests` uses, or a recorded `--skip-tests`) pass first or no lane runs. Fresh context, never the implementing agent or
    its subagents. **Subscription accounts only, never API keys** (founder,
    26/10/2026: "We are using Accounts not API calls"). Pick in this order:
 
@@ -87,10 +90,14 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
       subscription, not metered. Judge it on the report file: a live `exp` in
       `~/.codex/auth.json` does not prove the login works (26/10/2026: exp valid, run 401).
       Re-login (`codex login`) is founder-only.
-   2. **A fresh Claude Max session**: a separate headless `claude -p` process on the Max
+   2. **Cursor, the standing backup when Codex is out**: `independent_review.py --lane cursor`
+      (founder, 26/12/2026: "Yes, Codex first, Cursor backup"; no end date). Runs on the Cursor
+      plan with the non-Claude model named in `lane_registry.py`. Its receipts count like Codex's,
+      except on a change with a commit Cursor signed: the receipt refuses that.
+   3. **A fresh Claude Max session**: a separate headless `claude -p` process on the Max
       login (no `ANTHROPIC_API_KEY` in its environment), cwd the review worktree, brief on
       stdin, sharing nothing with the builder. It is single-vendor, so the PR body must say
-      "cross-vendor pass ran single-vendor fresh-context" and name why 1 was refused.
+      "cross-vendor pass ran single-vendor fresh-context" and name why 1 and 2 were refused.
 
    Never reach for or probe an API-key lane (MiniMax, Gemini, DeepSeek/BytePlus, OpenAI or
    Anthropic keys); `lane_registry.py` holds them disabled. Sole exception:
@@ -111,13 +118,13 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    **Complete when:** the reviewer writes a SHA-bound report matching
    [`references/reviewer-report-schema.md`](references/reviewer-report-schema.md).
 
-5. **Drain findings.** Drain the whole sweep list at once. P0/P1 block release: fix, rerun every affected gate, new commit, new
+5. **Drain findings.** Drain the whole sweep list at once. P0/P1 ([what blocks](references/what-blocks.md)) block release: fix, rerun every affected gate, new commit, new
    SHA back to the reviewer — a PASS for an older SHA is invalid. If the reviewer is
    unavailable or crashes, queue the work and stop; never self-certify. P2 findings do not
-   block (founder stopping rule, 03/08/2026): file each as a tracked ticket; the reviewer
+   block (founder stopping rule, 03/08/2026): file them all in ONE tracked ticket; the reviewer
    records them as documented warnings outside `blocking_findings`.
    **Complete when:** the exact final HEAD has `PASS` with zero unresolved P0/P1 blockers
-   and every documented P2 carries a ticket reference.
+   and the P2s, if any, are in that one ticket.
 
 6. **Issue the receipt.** Run the bundled recorder with all required test commands. It
    executes the commands and binds their exit codes plus the independent report to the exact
@@ -129,8 +136,10 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
      --review-report <absolute-review-report.json> \
      --test '<repo type-check command>' \
      --test '<repo lint command>' \
-     --affected-tests --heavy-lock <repo heavy-lock file>
+     --affected-tests
    ```
+
+   The heavy lock is derived from origin (`heavy/<repo>.lock`); do not type it (L27).
 
    `--affected-tests` adds one recorded command that runs only the tests this change can
    affect. What it cannot trace (root config, `.github/`, deletion, JSON or docs, zero tests
@@ -146,7 +155,10 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
 
    **Queue on a heavy lock through the gate, not in front of it (RA-8585).** Where checks
    share a machine lock (RestoreAssist: `ra-heavy.lock`), add `--heavy-lock <lock-file>` and
-   `--lock-timeout <seconds>` to `issue` instead of wrapping it in `lockf` yourself. The gate
+   `--lock-timeout <seconds>` to `issue` instead of wrapping it in `lockf` yourself. With
+   `--affected-tests`, do NOT type the lock: `issue`, the review's test step and the bot lane
+   all derive it from origin (`pr_release_gate.heavy_lock_for`, `~/.local/state/pr-release-gate/heavy/<repo>.lock`).
+   A typed path that differs is warned about, because runs on two files are not serialised (L27). The gate
    first runs every cheap check (HEAD on a branch, `--expect-branch` when given, a clean
    tree, a branch name no closed or merged PR used, a PASS review for this exact head and
    under 24 h old) and refuses within seconds if one fails, without queueing. Only then does
@@ -169,6 +181,18 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    detached worktree (removed afterwards, no ref changed); an identical tree skips that run.
    `publish` names a conflicting PR ("PR conflicts with main; GitHub cannot run CI") instead
    of "absent or wrong publisher".
+
+   **A branch built on another open pull request: `issue --parent-pr <number>` (UNI-4133).**
+   GitHub counts a stacked PR's files against the parent's branch, so the mirror must too. The
+   flag changes that one number, `github.event.pull_request.changed_files`, in the branch run
+   and in the run merged with main (one PR has one count, so main's newer files are not added).
+   Review range, tests, path filters and every other check stay against main. Refused unless
+   the parent is open, in the same repository, its head is an ancestor of HEAD, and that exact
+   head carries a valid published `nexus/release-receipt`; a parent that publishes none cannot
+   be used. `verify` asks again, so when the parent moves, merges or closes, issue a new
+   receipt (after a merge, without the flag). Open the PR with
+   `pr-create --base <parent's branch>`; any other base, a typed create command and
+   `resign-after-update` are refused.
 
    `issue` copies the reviewer's report into `~/.local/state/pr-release-gate/reviews/`
    before it signs the receipt (RA-7534). The disposable review worktree from step 4 is
@@ -309,7 +333,7 @@ Any PR or demo that touches UI (pages, components, styles, media, CSP/proxy/head
 - Never tell the founder a PR is green, ready or mergeable without a `PR_MERGE_READY` line from `pr_merge_ready.py` (above), run after the last push. Local checks, `PR_RELEASE_GATE_PASS`, a published receipt and pipeline logs are not that evidence. Quote the line. (11/12/2026: Unite-Group PR 1481 was called ready three times while GitHub blocked it on unresolved threads; the checker existed and was not run.)
 - Review bots post after a PR is marked ready, so rerun it with `--wait 1800` after Phill readies a PR.
 - **Surface gate (RA-8226).** Before any bot (Guardian, away mode, shipyard, a shepherd) prints MERGE-READY, asks Phill to merge, converts a draft to ready, or wakes him about a PR, it runs `python3 scripts/surface_gate.py --repo <owner/repo> --pr <n> [--head <sha>]`. Only `SURFACE_OK` allows it. `SURFACE_REFUSED` (exit 1, or 2 when GitHub could not be read) means: park the PR, open a follow-up PR for the fix, do not wake Phill. Every lane quotes the same refusal text, which `surface_gate.REFUSAL_RULE` owns. The script calls `pr_merge_ready.verdict()` and never rebuilds the rule. Proof 12/12/2026: RestoreAssist PR 2834 (no receipt, failing checks, draft) printed `SURFACE_REFUSED`, exit 1.
-- Bot comments rated Minor or Trivial: put them in one Linear follow-up ticket, reply on each thread with the ticket link and resolve it. Do not fix them one by one: every push makes the bot re-review the whole PR and post a new set. Fix in the PR only P0/P1, security exposure, data loss, or a broken build or tests.
+- Bot comments rated Minor or Trivial: put them in one Linear follow-up ticket, reply on each thread with the ticket link and resolve it. Do not fix them one by one: every push makes the bot re-review the whole PR and post a new set. Fix in the PR only P0/P1 ([what blocks](references/what-blocks.md)) or a broken build or tests.
 
 ## Absolute stops
 

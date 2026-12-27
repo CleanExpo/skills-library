@@ -24,7 +24,9 @@ Kinds (read from the receipt status on the PR's exact head SHA):
                       exited N"): the lane never gave a verdict. Fix: re-run that CI run.
   blocked             the review ran and found P0/P1 ("BLOCK ..."). Owner: whoever fixes the
                       PR; listed, never re-run (a re-run would only spend quota).
-  no-receipt          no receipt status at all on the head. Fix: a Mac review on that head.
+  no-receipt          no receipt status at all on the head, or only a "did not run" or "not
+                      reviewed yet" one from a CI review that is now switched off, which nothing
+                      will retry (RA-9323). Fix: a Mac review on that head.
   in-flight           the receipt check is running. Listed, never touched.
   other               anything else, including a "success" the gate would not accept, shown
                       with its description.
@@ -63,6 +65,7 @@ DID_NOT_RUN = re.compile(r"\b(codex|cursor|reviewer)\s+exited\s+\d+", re.I)
 # What RestoreAssist's receipt workflow posts (decide() in scripts/ci/nexus-receipt/lib.mjs).
 CI_PASS = re.compile(r"PASS reviewer=codex ci findings=\d+\+?")
 CI_BLOCK_NO_COUNT = "Codex verdict was BLOCK"
+CI_NOT_REVIEWED = "Not reviewed yet:"      # PENDING_PREFIX in scripts/ci/nexus-receipt/unavailable-lib.mjs
 MAX_PAGES = 20
 
 
@@ -154,14 +157,36 @@ def kind_of(state: str, desc: str) -> str | None:
     return "other"
 
 
+def waits_on_ci(kind: str | None, desc: str) -> bool:
+    """The review never ran, and only the CI review or its retry would run it."""
+    return kind == "review-did-not-run" or (kind == "in-flight" and desc.startswith(CI_NOT_REVIEWED))
+
+
+def ci_review_on(repo: str) -> bool:
+    """False when the repository's CI review is switched off or gone. Unreadable raises."""
+    try:
+        found = gh_json("api", f"repos/{repo}/actions/workflows?per_page=100")
+        flows = {flow["path"].rsplit("/", 1)[-1]: flow["state"] for flow in found["workflows"]}
+        complete = found["total_count"] == len(found["workflows"])
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise RuntimeError(f"{repo}: unexpected workflow list") from exc
+    if not complete:
+        raise RuntimeError(f"{repo}: the workflow list is incomplete")
+    return flows.get(CI_WORKFLOW) == "active"
+
+
 def collect(repos: list[str]) -> list[dict]:
     rows = []
     for repo in repos:
         if shared().is_excluded(repo) or not requires_receipt(repo):
             continue
+        ci_on = None        # read once, and only if a status depends on it
         for pr in open_prs(repo):
             state, desc = receipt_status(pr)
             kind = kind_of(state, desc)
+            if waits_on_ci(kind, desc):
+                ci_on = ci_review_on(repo) if ci_on is None else ci_on
+                kind = kind if ci_on else "no-receipt"
             if kind:
                 rows.append({"repo": repo, "number": pr["number"], "title": pr["title"],
                              "branch": pr["headRefName"], "base": pr["baseRefName"],
@@ -252,8 +277,9 @@ def job_text(rows: list[dict], not_before: str, dig: str) -> str:
         "/Volumes/Mini Mini 2T Storage/worktrees/<repo>/pr-<n>, run the local checks and the independent review "
         "as skills/pr-release-gate/SKILL.md says, issue the receipt; receipt_autopublish.py posts it. "
         "This includes RestoreAssist: its CI review runs only for PRs into main (open/push/reopen), so a "
-        "stacked RestoreAssist PR gets its receipt from this Mac review (as #2939 did) or after it is re-targeted "
-        "to main and pushed.",
+        "stacked RestoreAssist PR gets its receipt from this Mac review (as #2939 did) or, while that CI review is "
+        "switched on, after it is re-targeted to main and pushed. A no-receipt row can still show an old CI message "
+        "(\"Codex exited\", \"Retries automatically\"): that CI review is switched off, so nothing will retry it.",
         "   in-flight: already running, leave it. other: read its receipt text and report it.",
         "4. blocked: not a receipt problem. List them for their owner; do not re-run.",
         "5. Re-check each PR's head first: if it moved, the row is stale; run `receipt_sweep.py report`.",

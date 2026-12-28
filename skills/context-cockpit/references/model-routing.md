@@ -1,5 +1,11 @@
 # Model routing (founder rule, 13/12/2026)
 
+## Contents
+
+- Which model does what, and the current IDs (below)
+- Partner and parallel models
+- Single session, subagents or agent team: pick by task shape
+
 Read this before planning work or handing any of it to another model. `~/.claude/CLAUDE.md`
 points here from its Orchestration section (kept short there to stay under the size cap
 checked by `tests/test_context_entrypoint.py`). Ticket: UNI-3945.

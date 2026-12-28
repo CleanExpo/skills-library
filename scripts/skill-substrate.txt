@@ -43,6 +43,7 @@ external ~/.margot      # margot runtime state, machine-local
 external ~/.unite-group # the shared video-sync rule and verifier (VIDEO-SYNC-RULE.md, verify_sync.py) CLAUDE.md names; installed per machine, and the rule says a missing verifier is HOLD
 external ~/.composio    # Composio CLI credentials, machine-local
 external ~/session-handoffs  # MacBook handoff folder (the Mini's lives on its SSD); machine-local, does not sync
+external ~/.t3         # T3 Code's own home (its command line is ~/.t3/bin/t3); the app installs it per machine
 external ~/.agents      # a machine-local skills directory; source of 9 of the 13 remaining symlinks
 external ~/Developer    # a machine-local working directory; source of 2 remaining symlinks
 external ~/Library      # macOS application support; genuinely OS-specific and correct to be

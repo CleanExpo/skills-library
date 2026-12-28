@@ -1197,22 +1197,26 @@ CODEX_KNOWN_DIRS: tuple[str, ...] = tuple(
         *([os.path.join(os.environ["APPDATA"], "npm")] if os.environ.get("APPDATA") else []),
     ))
 
-_CODEX_VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+# The whole line, never a number found somewhere in the output: a wrapper that prints
+# "Node 22.12.0" first would otherwise pass for codex 22.
+_CODEX_VERSION_RE = re.compile(r"^codex-cli (\d{1,6})\.(\d{1,6})\.(\d{1,6})[ \t\r]*$", re.MULTILINE | re.ASCII)
 
 
 def _codex_version(exe: str) -> tuple[tuple[int, int, int] | None, str]:
     """`codex --version` as an integer triple, plus the text shown for it (or why it failed).
-    Anything unreadable is None: such a copy is never chosen to meet a minimum."""
+    Readable means exit 0 and exactly one `codex-cli X.Y.Z` line on stdout. Anything else is
+    None, a pre-release suffix included: such a copy is never chosen to meet a minimum."""
     try:
-        proc = subprocess.run([exe, "--version"], capture_output=True, text=True,
-                              timeout=5, stdin=subprocess.DEVNULL)
+        proc = subprocess.run([exe, "--version"], capture_output=True, encoding="utf-8",
+                              errors="replace", timeout=5, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError) as exc:
         return None, f"unreadable ({type(exc).__name__})"
     text = ((proc.stdout or "") + " " + (proc.stderr or "")).strip()
-    m = _CODEX_VERSION_RE.search(text)
-    if proc.returncode != 0 or not m:
+    found = _CODEX_VERSION_RE.findall(proc.stdout or "")
+    if proc.returncode != 0 or len(found) != 1:
         return None, f"unreadable (exit {proc.returncode}: {text[:80]!r})"
-    return (int(m.group(1)), int(m.group(2)), int(m.group(3))), m.group(0)
+    major, minor, patch = map(int, found[0])
+    return (major, minor, patch), f"{major}.{minor}.{patch}"
 
 
 def _codex_candidates(path: str | None, known_dirs) -> list[str]:

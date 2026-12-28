@@ -30,7 +30,10 @@ OLD, NEW = "0.163.0", "0.177.4"
 
 
 def _scratch_root() -> str | None:
-    """A temp root outside any git repository; None means the system default."""
+    """A temp root outside any git repository; None means the system default. A folder the
+    runner assigned through TMPDIR wins, because it may be the only one it can write."""
+    if os.environ.get("TMPDIR"):
+        return None
     mini = Path("/Volumes/Mini Mini 2T Storage/hot/tmp")
     return str(mini) if mini.is_dir() else None
 
@@ -64,8 +67,8 @@ class CodexVersionResolverTests(unittest.TestCase):
         return d
 
     def _path(self, *dirs: Path) -> str:
-        # /bin and /usr/bin stay so the fakes' /bin/sh and any child tools still resolve.
-        return os.pathsep.join([str(d) for d in dirs] + ["/usr/bin", "/bin"])
+        # Only the fakes' folders: they name /bin/sh in full and use nothing but its builtins.
+        return os.pathsep.join(str(d) for d in dirs)
 
     def test_old_first_on_path_the_newer_copy_is_chosen(self):
         err = io.StringIO()
@@ -98,6 +101,43 @@ class CodexVersionResolverTests(unittest.TestCase):
         exe.write_text('#!/bin/sh\necho "no version here"\nexit 0\n')
         exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
         got, why = review.resolve_codex("gpt-6.3-astra", path=self._path(broken))
+        self.assertIsNone(got)
+        self.assertIn("unreadable", why)
+
+    def test_only_one_exact_codex_version_line_is_read(self):
+        """A launcher's banner must not pass for the codex version. Each output is tried alone (the
+        lane is unavailable) and before a good copy (the good copy is found)."""
+        outputs = {
+            "banner then an old codex": "Node 22.12.0\\ncodex-cli 0.163.0\\n",
+            "banner on the same line": "Node 22.12.0 codex-cli 0.163.0\\n",
+            "banner alone": "Node 22.12.0\\n",
+            "two codex versions": "codex-cli 0.177.4\\ncodex-cli 0.163.0\\n",
+            "a pre-release": "codex-cli 0.177.3-alpha.1\\n",
+            "four numbers": "codex-cli 0.177.4.1\\n",
+            "a byte that is not text": "\\377\\n",
+            "a number too long to read": "codex-cli " + "9" * 5000 + ".0.0\\n",
+        }
+        for i, (name, text) in enumerate(outputs.items()):
+            with self.subTest(name):
+                odd = self._fake(f"odd bin {i}", OLD)
+                (odd / "codex").write_text(f"#!/bin/sh\nprintf '{text}'\n", encoding="utf-8")
+                got, why = review.resolve_codex("gpt-6.3-astra", path=self._path(odd))
+                self.assertIsNone(got, why)
+                self.assertIn(str(odd / "codex"), why)
+                got, _ = review.resolve_codex("gpt-6.3-astra", path=self._path(odd, self.new_dir))
+                self.assertEqual(got, str(self.new_dir / "codex"))
+
+    def test_a_banner_does_not_hide_a_good_version(self):
+        wrapped = self._fake("wrapped bin", NEW)
+        (wrapped / "codex").write_text(f"#!/bin/sh\nprintf 'Node 22.12.0\\ncodex-cli {NEW}\\n'\n", encoding="utf-8")
+        got, why = review.resolve_codex("gpt-6.3-astra", path=self._path(wrapped))
+        self.assertEqual(got, str(wrapped / "codex"))
+        self.assertIn(f"codex {NEW} at", why)
+
+    def test_a_version_on_stderr_is_not_read(self):
+        noisy = self._fake("noisy bin", NEW)
+        (noisy / "codex").write_text(f"#!/bin/sh\necho 'codex-cli {NEW}' >&2\n", encoding="utf-8")
+        got, why = review.resolve_codex("gpt-6.3-astra", path=self._path(noisy))
         self.assertIsNone(got)
         self.assertIn("unreadable", why)
 

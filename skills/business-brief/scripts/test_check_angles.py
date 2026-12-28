@@ -142,7 +142,8 @@ class AngleSet(unittest.TestCase):
         good = "The trial covers 10 inspection reports over 15 days"
         for text, allowed in (
                 (good, True), (good + ".", True), ("Look here. " + good + "! Then decide.", True),
-                (good.upper(), True), ("Look here\n" + good, True),
+                (good.upper(), True), ("Look here.\n" + good, True), (good.replace("reports over", "reports\nover"), True),
+                ("Look here\n" + good, False), (good + "\n/seat", False),
                 (good + ", every day.", False), (good + " (per month).", False), (good + "/week", False),
                 (good + " per team.", False), ("Weekly: " + good, False), (good.replace("15", "115"), False),
                 ("The trial covers 15 inspection reports over 10 days.", False),
@@ -158,6 +159,7 @@ class AngleSet(unittest.TestCase):
     def test_a_price_keeps_its_currency(self):
         for text, allowed in (("The plan is $99 a month including GST.", True),
                               ("The plan is $99 a month including GST (USD).", False),
+                              ("The plan is $99 a month including GST\n(USD).", False),
                               ("USD: The plan is $99 a month including GST.", False),
                               ("The plan is HKD $99 a month including GST.", False),
                               ("The plan is US$99 a month including GST.", False)):
@@ -383,6 +385,7 @@ class BannedFamilies(unittest.TestCase):
                       "Earn credit hours", "Fully accredited", "Our accreditation", "Get licensed", "A licence",
                       "Become qualified", "A qualification", "Nationally recognised", "Guaranteed", "Earn CECs",
                       "Finding leaks", "Find the leak", "Earn C.E.C.s", "I.I.C.R.C. training", "We are an R.T.O.",
+                      "I.I.C.R.C.-approved courses", "C.E.C.-eligible", "R.T.O/approved",
                       "Leak finding training"),
             "colosseum": ("Certified", "A certificate", "Compliant", "Compliance", "Proven", "It proves", "Biased",
                           "Validated", "Guarantees", "Endorsement", "Scientifically", "An inspection",
@@ -438,6 +441,7 @@ class Briefs(unittest.TestCase):
             "number the claim lost": good.replace("from $20, in Australian", "from $25, in Australian"),
             "no page status": good.replace("**Status:** open.", "**Status:** closed."),
             "nothing written": good.replace(good[good.index("## Who it helps") + 15:good.index("## The offer")], "\n"),
+            "rules first": good[good.index("```json"):] + "\n" + good[:good.index("```json")],
             "wrong section": good.replace("```json", "## Retired rules\n```json"),
             "second title": good.replace("## Machine rules", "# Old\n\n## Machine rules"),
             "rule with no letters": good.replace('"iicrc":', '"...":'),

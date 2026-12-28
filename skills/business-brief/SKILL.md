@@ -70,9 +70,9 @@ A wrong type, a missing, repeated or unknown key, or a brief whose file name, ti
 exits 2, which is never a pass.
 
 **What it cannot see:** numbers written as words, a false statement in plain words (including a true
-number line beside words that change its meaning), a banned idea in words nobody listed, and text inside
-pictures or video. So the finished copy still goes through `nexus-copywriter`, `claim-verifier` and a
-reader from a different AI vendor.
+number line beside words that change its meaning), a banned idea in words nobody listed or typed in an
+unusual way, and text inside pictures or video. So the finished copy still goes through
+`nexus-copywriter`, `claim-verifier` and a reader from a different AI vendor.
 
 ## 4. Test three, then learn
 

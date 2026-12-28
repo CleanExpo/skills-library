@@ -59,7 +59,9 @@ def readings(text: str) -> tuple[str, str]:
     """Letters and digits only, read two ways: punctuation as a space (free:trial) and as nothing (check-out)."""
     text = flat(text)
     joined = re.sub(r"(?<=[a-z0-9])[^a-z0-9\s]+(?=[a-z0-9])", "", text)
-    return tuple(" ".join(re.findall(r"[a-z0-9]+", t)) for t in (text, joined))
+    # Dotted initials are one word wherever they end, so R.T.O.-approved reads as rto approved.
+    spaced = re.sub(r"\b[a-z](?:\.[a-z])+\b", lambda found: found.group().replace(".", ""), text)
+    return tuple(" ".join(re.findall(r"[a-z0-9]+", t)) for t in (spaced, joined))
 
 
 def has_words(text: str) -> bool:
@@ -131,7 +133,8 @@ def numbers(text: str) -> set[str]:
 
 
 def sentences(text: str) -> list[str]:
-    return [flat(p).rstrip(".!?") for p in re.split(r"(?<=[.!?])\s+|\n+", text) if p.strip()]
+    """Split only after . ! or ?, because a line can wrap in the middle of a sentence."""
+    return [flat(p).rstrip(".!?") for p in re.split(r"(?<=[.!?])\s+", text) if p.strip()]
 
 
 def wording_faults(text: str, words: dict[str, str], closed: bool) -> list[str]:
@@ -159,7 +162,7 @@ def load_brief(slug: str, folder: Path = BRIEFS, today: dt.date | None = None) -
     fences = [i for i, line in enumerate(lines) if line.lstrip().startswith(("```", "~~~"))]
     if len(fences) != 2 or lines[fences[0]] != "```json" or lines[fences[1]] != "```":
         raise Unusable(f"{slug}: needs exactly one json block and no other")
-    if [line for line in lines[:fences[0]] if line.startswith("#")][-1] != HEADINGS[-1]:
+    if [line for line in lines[:fences[0]] if line.startswith("#")][-1:] != [HEADINGS[-1]]:
         raise Unusable(f"{slug}: the json block belongs under {HEADINGS[-1]}")
     for heading in HEADINGS[:-1]:
         after = [line for line in lines[lines.index(heading) + 1:] if line.strip()]

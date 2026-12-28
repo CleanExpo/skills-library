@@ -73,8 +73,8 @@ looks like a failed test, but nothing was tested.
   "GitHub never started this job". The exit code stays 1.
 - It only explains a red result. It never makes one, and never turns one green. A job that cannot be
   read stays an ordinary failure, with a line saying it could not be read.
-- At most 10 red jobs are looked at, two reads each. `ci_wait.py` looks at none when the API
-  allowance is low.
+- Each of the three looks at most at 10 red jobs, two reads each (`never_started_causes`).
+  `ci_wait.py` reads the API allowance again first, and looks at none when it is low or unread.
 
 ## Founder steps (board card ONEPCT-CIWAIT-MIGRATION-RED-HIDES-PENDING-20261123)
 

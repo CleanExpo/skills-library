@@ -545,24 +545,34 @@ def never_started_candidates(runs):
             and not superseded(r, runs)]
 
 
+def never_started_causes(runs, sha, get):
+    """{check run id: its never_started_cause, or the error that stopped the read}, for the first
+    NEVER_STARTED_JOBS candidates. The one place that limit is applied, for every reader."""
+    causes = {}
+    for r in never_started_candidates(runs)[:NEVER_STARTED_JOBS]:
+        try:
+            causes[r["id"]] = never_started_cause(r, sha, get)
+        except UNREADABLE as e:
+            causes[r["id"]] = e
+    return causes
+
+
 def never_started_report(runs, sha, get):
     """Return (first line or None, notes) for a head already judged red. It names the cause and never
     changes the verdict. The first line is there when GitHub refused at least one job for billing."""
-    found = never_started_candidates(runs)
+    found, causes = never_started_candidates(runs), never_started_causes(runs, sha, get)
     billing, notes = 0, []
-    for r in found[:NEVER_STARTED_JOBS]:
-        try:
-            cause = never_started_cause(r, sha, get)
-        except UNREADABLE as e:
-            notes.append(f"could not read whether GitHub started {r['name']}: {e}")
-            continue
-        if cause == "billing":
+    for r in found:
+        cause = causes.get(r["id"])
+        if isinstance(cause, Exception):
+            notes.append(f"could not read whether GitHub started {r['name']}: {cause}")
+        elif cause == "billing":
             billing += 1
             notes.append(f"GitHub never started this job (account billing): {r['name']}")
         elif cause:
             notes.append(f"GitHub never started this job (no runner, 0 steps; cause not stated): {r['name']}")
-    if len(found) > NEVER_STARTED_JOBS:
-        notes.append(f"{len(found) - NEVER_STARTED_JOBS} more red job(s) were not looked at for this")
+    if len(found) > len(causes):
+        notes.append(f"{len(found) - len(causes)} more red job(s) were not looked at for this")
     first = (f"JOB NOT STARTED: ACCOUNT BILLING (GitHub refused to start {billing} job(s); nothing was tested "
              f"in them; re-running will not help; founder action, see {BILLING_CARD})") if billing else None
     return first, notes

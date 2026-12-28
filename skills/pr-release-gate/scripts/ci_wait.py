@@ -169,9 +169,14 @@ def wait(repo, sha, required, interval, timeout, run, sleep, now):
             return "UNKNOWN", [f"could not read the checks: {e}"], None
         counts = (len(runs), len(statuses), len(workflow_runs))
         if verdict == "FAILED":  # the answer stands; these reads only say whether GitHub started the red jobs
-            if remaining < RESERVE + marker_reads + 2 * min(NEVER_STARTED_JOBS, len(never_started_candidates(runs))):
-                return verdict, reasons + ["not looked at, the API allowance is low: whether GitHub started "
-                                           "these jobs"], counts
+            wanted = 2 * min(NEVER_STARTED_JOBS, len(never_started_candidates(runs)))
+            try:  # read again: the reads above, and other sessions, have spent since this poll began
+                spare = allowance(call)[0] - RESERVE if wanted else 0
+            except UNREADABLE:
+                spare = -1
+            if spare < wanted:
+                return verdict, reasons + ["not looked at, the API allowance is low or could not be read: "
+                                           "whether GitHub started these jobs"], counts
             first, notes = never_started_report(runs, sha, lambda path: call(["api", f"repos/{repo}/{path}"]))
             return ("JOB_NOT_STARTED", [first, *reasons, *notes], counts) if first else (verdict, reasons + notes, counts)
         if verdict != "PENDING":

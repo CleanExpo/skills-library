@@ -42,7 +42,8 @@ IDLE_JOB = {"id": 77, "head_sha": SHA, "steps": [], "runner_name": ""}
 
 
 class GitHub:
-    """Answers gh by path. Any request it was not given an answer for fails the test."""
+    """Answers gh by path. Any request it was not given an answer for fails the test. Like GitHub, it takes
+    one off the hourly allowance for each answer except the allowance itself."""
 
     def __init__(self, runs, jobs=None, notes=None, remaining=4000):
         self.runs, self.remaining = runs, remaining
@@ -51,10 +52,16 @@ class GitHub:
         self.notes = {r["job"]["id"]: r["annotations"] for r in RECORDS}
         self.notes.update(notes or {})
         self.looked = []  # the job and note reads, in order
+        self.balances = None  # how many times the allowance can still be read; None is always
 
     def answer(self, path):
         if path == "rate_limit":
+            if self.balances is not None:
+                self.balances -= 1
+                if self.balances < 0:
+                    return HTTP_502
             return {"resources": {"core": {"remaining": self.remaining, "reset": 0}}}
+        self.remaining -= 1
         path = path.split("/", 3)[3]  # below repos/<owner>/<repo>/
         if path.startswith("contents/"):
             return (1, "", "gh: Not Found (HTTP 404)")
@@ -225,12 +232,30 @@ class ItOnlyExplainsARedHead(unittest.TestCase):
         self.assertTrue(lines[0].startswith(FIRST % 10), lines)
         self.assertIn("  - 2 more red job(s) were not looked at for this", lines)
 
+    def test_the_check_before_a_pull_request_has_the_same_limit_and_still_lists_every_red(self):
+        github = GitHub([red(i, f"job {i}") for i in range(1, 13)], {i: dict(IDLE_JOB, id=i) for i in range(1, 13)},
+                        {i: RECORDS[0]["annotations"] for i in range(1, 13)})
+        problems = before_pr(github)
+        self.assertEqual((len(problems), len(github.looked)), (12, 20), problems)
+        self.assertEqual(sum("GitHub never started it" in x for x in problems), 10, problems)
+        self.assertEqual(problems[10:], ["job 11: FAILURE", "job 12: FAILURE"])
+
     def test_the_wait_never_spends_the_allowance_other_sessions_need(self):
-        for spare, code, reads in ((3, 1, 0), (4, 5, 4)):
-            github = GitHub(REFUSED, remaining=ci_wait.RESERVE + spare)
-            got, lines = wait(github)
-            self.assertEqual((got, len(github.looked)), (code, reads), lines)
-            self.assertEqual(any("allowance is low" in x for x in lines), not reads, lines)
+        # One poll costs four reads before the jobs are looked at; two refused jobs cost four more.
+        for spare, code, reads in ((4, 1, 0), (7, 1, 0), (8, 5, 4)):
+            with self.subTest(spare=spare):
+                github = GitHub(REFUSED, remaining=ci_wait.RESERVE + spare)
+                got, lines = wait(github)
+                self.assertEqual((got, len(github.looked)), (code, reads), lines)
+                self.assertGreaterEqual(github.remaining, ci_wait.RESERVE)
+                self.assertEqual(any("allowance is low" in x for x in lines), not reads, lines)
+
+    def test_an_allowance_that_cannot_be_read_again_leaves_an_ordinary_failure(self):
+        github = GitHub(REFUSED)
+        github.balances = 1
+        code, lines = wait(github)
+        self.assertEqual((code, github.looked), (1, []), lines)
+        self.assertTrue(any("could not be read: whether GitHub started" in x for x in lines), lines)
 
 
 if __name__ == "__main__":

@@ -559,9 +559,11 @@ def is_placeholder(val: str) -> bool:
 #                       and a sentence, where a commit id or a few short labels are
 #                       ordinary.
 #
-# Two values are cleared under any name, because neither can be a credential: a date
-# and time that exists (a day its month has, an offset a clock keeps: is_timestamp), and
-# the NAME of an environment variable under a name that says it is one.
+# Four values are cleared under any name, because none can be a credential: a date and
+# time that exists (a day its month has, an offset a clock keeps: is_timestamp), the NAME
+# of an environment variable under a name that says it is one, and two that package files
+# hold (UNI-3678): a version range (is_version_range) and a name that refers to itself
+# (is_self_reference).
 #
 # A refusal prints the line, and the name unless the name itself reads as generated,
 # which is how a token used as a field name reads (shown_name). It never prints the
@@ -738,6 +740,39 @@ def is_credential_reference(name: str, val: str) -> bool:
                 and not looks_generated(val))
 
 
+# PACKAGE FILES (UNI-3678, 28/12/2026). `js-tokens` holds the word TOKEN and
+# `google-auth-library` the word AUTH, so every package-lock.json carrying the range
+# "^3.0.0 || ^4.0.0" and every RestoreAssist package.json was refused as a live credential.
+# The package NAMES are not listed: the next one would be refused too, and a real key under a
+# listed name would pass. What cannot be a credential is the VALUE.
+#
+# Each comparator needs an operator and three numbers of one to three digits, so a dotted
+# number code on its own is not a range. At most eight, and no prerelease or build suffix:
+# free text in a suffix could be anything. ASCII digits only.
+_COMPARATOR = r"(?:[~^=]|[<>]=?)[0-9]{1,3}(?:\.[0-9]{1,3}){2}"
+VERSION_RANGE = re.compile(_COMPARATOR + r"(?:(?: \|\| | )" + _COMPARATOR + r"){1,7}")
+
+
+def is_version_range(val: str) -> bool:
+    return bool(VERSION_RANGE.fullmatch(val))
+
+
+def is_self_reference(name: str, val: str) -> bool:
+    """npm's override form: the value is a dollar sign and the very name beside it, so it says
+    nothing the name does not. Any other name after the dollar sign is not cleared, nor is a
+    name that itself reads as generated: a key pasted in as a name is still a key."""
+    return val == "$" + name and not looks_generated(name)
+
+
+# The label the Claude and Codex handoff gives a chat (Pi-Dev-Ops .handoff/PROTOCOL.md and its
+# two mailbox files): a fixed prefix and the first eight characters of the chat's UUID. One such
+# line in each file refused 189 calls in three days. The two prefixes are listed exactly, the
+# way PUBLIC_DOCUMENT_HOSTS is, because a rule for "words, then hex" would admit a hand-made
+# key of that shape. Asked only under an ADJACENT name (session, from_session), never under a
+# credential name. A new prefix is refused until somebody lists it.
+HANDOFF_LABEL = re.compile(r"codex-(?:thread|messiah)-[0-9a-f]{8}")
+
+
 # AUTHOR NAMES: AN ALLOW-LIST, NOT looks_generated (UNI-3591). Two review rounds each
 # found a generated value that looks_generated, a list of token shapes, does not name:
 # a token behind a placeholder word, then QZAP-HRFK-MJDC-WTLV. A list of shapes to refuse
@@ -813,9 +848,12 @@ def plausibly_a_credential(name: str, val: str, always: re.Pattern) -> bool:
         return True
     if is_timestamp(val) or is_credential_reference(name, val):
         return False
+    if is_version_range(val) or is_self_reference(name, val):
+        return False
     if is_author_only_name(name):
         return not is_author_value(val)
-    return name_is_credential(name, always) or looks_generated(val)
+    return name_is_credential(name, always) or (
+        looks_generated(val) and not HANDOFF_LABEL.fullmatch(val))
 
 
 def shown_name(name: str) -> str:

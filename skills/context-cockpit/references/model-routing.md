@@ -2,9 +2,11 @@
 
 ## Contents
 
-- Which model does what, and the current IDs (below)
+- Models and what each does
 - Partner and parallel models
 - Single session, subagents or agent team: pick by task shape
+
+## Models and what each does
 
 Read this before planning work or handing any of it to another model. `~/.claude/CLAUDE.md`
 points here from its Orchestration section (kept short there to stay under the size cap
@@ -106,8 +108,11 @@ Choose before you spawn anything:
 | A feature where API, screen and data must agree | **Agent team**, one teammate per layer, separate files | A shared task list and direct messages keep the layers in step. |
 | Many agents editing one file, or a strict step-by-step pipeline | **Not a team**: a single session, or a queue job per step | Teams race on shared files. |
 
-- Agent teams are an experimental Claude Code feature. Set `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1` for that run
-  only, and check the current Claude Code docs first.
+- The shape does not change who does what: the model rows above still pick the writer, and a different model
+  family still reviews.
+- Agent teams are an experimental Claude Code feature. Read the current
+  [agent teams page](https://code.claude.com/docs/en/agent-teams) before relying on one, above all in an
+  unattended job. Set `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1` for that run only.
 - Every teammate and subagent runs on the subscription logins, never on a framework that needs an API key.
 - Each teammate gets its own files and about five or six tasks. A team is read-only unless its task needs edits.
 - The approval limits do not change with the shape: production, money and restricted merges stay Phill's.

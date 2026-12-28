@@ -29,7 +29,7 @@ For a failure that has already occurred in production or CI, strategy 2 is usual
 The same rule holds before you name a cause to anyone: read it in the primary log (the start and end lines of the
 job, run or request), not from a lock, a claim file or a status note. On 19/12/2026 a two-hour delay was blamed on
 the queue's shared lane; `runner.log` showed other jobs starting in that time, and the cause was two silent jobs
-holding lanes.
+holding lanes. The log is evidence for the loop, not a replacement: `diagnose` still waits for the red command.
 
 ## Phase 2 — Tighten it
 

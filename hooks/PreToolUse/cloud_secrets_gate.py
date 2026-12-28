@@ -87,6 +87,12 @@ WHAT THIS CANNOT SEE
     The file branch is lexical. A command that computes a path at runtime, or reads
     a credential store through a network mount, is invisible here.
 
+OPTION: --environment-only
+    Judges a Bash command by env_dump_reason alone: an environment, a secret-shaped variable
+    or a job's variables printed. Vendor CLIs and credential files over Bash are then NOT
+    judged. Only that exact single argument does this; anything else is the full gate. Read
+    and MCP calls are always judged in full.
+
 EXIT CODES: 0 = permit, 2 = block (stderr is shown to the agent).
 """
 
@@ -105,6 +111,8 @@ import sys
 import threading
 import time
 from pathlib import Path
+
+ENVIRONMENT_ONLY = False   # set in the __main__ guard alone, from the exact option
 
 # --------------------------------------------------------------------------- #
 # Surface 1: MCP tools.
@@ -1721,6 +1729,8 @@ def _positional(rest: list[str]) -> list[str]:
 
 def cli_reason(tokens: list[str]) -> str | None:
     """Default-deny on the vendor CLIs. The subcommand must be named to run."""
+    if ENVIRONMENT_ONLY:
+        return None
     tokens = _strip_wrappers(_without_redirects(tokens))
     name = _cmd_name(tokens)
     allow = CLI_ALLOW.get(name)
@@ -1863,6 +1873,8 @@ def _ssh_remote_start(tokens: list[str]) -> int | None:
 def file_reason(segment_tokens: list[str], whole_command: str,
                 bases: list[Path] | None = None, folder: Path | None = None) -> str | None:
     """Block when a credential FILE would be emitted, whatever reads it."""
+    if ENVIRONMENT_ONLY:
+        return None
     name = _cmd_name(segment_tokens)
     segment = " " + " ".join(segment_tokens)
     # The flag excuses only its own value, in the command that carries it (UNI-3649, 3670).
@@ -2890,10 +2902,26 @@ NEXT_STEP = (
     "     a read allowlist, the evidence is ONE real response confirmed to carry no\n"
     "     config.\n"
 )
+# With --environment-only every Bash refusal is about an environment, so it can hand over
+# forms that work. tests/test_cloud_secrets_gate_environment_only.py proves each is permitted.
+ENVIRONMENT_NEXT_STEP = (
+    "What to do instead. These forms are permitted, so carry on with one that fits:\n"
+    "  1. Is a variable set? `echo \"${NAME:+set}\"` says so without its value.\n"
+    "  2. The value of one ordinary variable: `echo \"$NODE_ENV\"`. A name that looks\n"
+    "     like a credential stays refused.\n"
+    "  3. A program that needs the environment already inherits it. Change one\n"
+    "     variable with `NAME=value program`, or os.environ[\"NAME\"] = \"value\" in\n"
+    "     inline Python, rather than copying the whole environment.\n"
+    "  4. Text that only mentions these commands: write it with the Write tool.\n"
+    "If none fits, stop and report it. Do not reach the values another way.\n"
+)
 
 
 def block(reason: str, tool: str) -> int:
     audit({"decision": "BLOCK", "tool": tool, "reason": reason})
+    if ENVIRONMENT_ONLY and tool == "Bash":
+        sys.stderr.write(f"Cloud secrets gate BLOCKED: {reason}\n\n{ENVIRONMENT_NEXT_STEP}")
+        return 2
     sys.stderr.write(
         f"Cloud secrets gate BLOCKED: {reason}\n"
         f"  tool: {tool}\n\n"
@@ -3050,6 +3078,7 @@ except ImportError:  # not installed beside this hook: decide exactly as before,
 
 
 if __name__ == "__main__":
+    ENVIRONMENT_ONLY = sys.argv[1:] == ["--environment-only"]
     try:
         _code = run_logged("cloud_secrets_gate", main)
     except BaseException as _exc:  # noqa: BLE001 - deliberate, see above

@@ -27,8 +27,8 @@ with `t3 --help`.
 3. Know which machine is the host. Agents run there and stop when it sleeps. T3 Code has no cloud
    sandbox, so work that must outlast a closed laptop needs an always-on host.
 4. One board, one service. The Cloudroom watchdog reports a worker it cannot see as `ORPHAN`, and its
-   router then starts a second one. Finish or block every Cloudroom ticket and delete that board's loop
-   before the first T3 Code worker.
+   router then starts a second one. Finish every Cloudroom ticket and delete that board's loop before the
+   first T3 Code worker. A blocked ticket keeps its old worker, so it is not finished.
 
 Completion: host named, logins confirmed, thread list readable, no Cloudroom worker on this board.
 
@@ -50,8 +50,8 @@ so uncommitted tickets are not in it.
 
 Fill the [worker brief](../cloudroom-router/references/worker-brief.md), replacing its Cloudroom
 child-thread wording with T3 Code's `delegate_task`. For a linked machine, its Cloudroom worktree step
-becomes the checkout rule below. For the script route, the worker's last message is its report: there is
-no router thread to reply to. Then pick one route:
+becomes the checkout rule below. For the script route, take out the step that messages the router: there is
+no router thread, so a decision it needs goes in its last message as BLOCKED. Then pick one route:
 
 | Route | Use when | How |
 |---|---|---|
@@ -68,8 +68,8 @@ t3 thread start . - --worktree <commit> --branch t3/<id>-<slug> --title "T<id> <
 `claudeAgent`; read the others from Settings, Providers. Record it at once:
 `b set <id> doing --worker <thread id>`. Then stop and do not poll. If a start was cut off before you
 saw an id, the ticket still reads `ready`: look for its title before you
-start it again, with `t3_thread_list` (it shows delegated workers; `t3 thread list` does not). If you
-cannot tell, mark it `blocked` and ask.
+start it again: `t3 thread list` for a script start, `t3_thread_list` for a delegated one. If you cannot
+tell, leave it and ask.
 
 **Another machine** sends only the task text: no commits, files or ticket folder. The worker runs in
 that machine's own checkout of the project, not a worktree, so send one ticket at a time to each

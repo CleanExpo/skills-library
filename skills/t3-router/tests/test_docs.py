@@ -7,6 +7,7 @@ apps/server/src/cli/thread.ts and apps/server/src/mcp/toolkits/*/tools.ts.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import subprocess
@@ -18,9 +19,9 @@ from pathlib import Path
 SKILL = Path(__file__).resolve().parent.parent
 OLD = SKILL.parent / "cloudroom-router"
 DOC = (SKILL / "SKILL.md").read_text(encoding="utf-8")
-# Every code term of the skill, in order, one per line. A pattern can only miss a spelling it did not foresee;
-# this list misses none. Changed a term on purpose? Check it against T3 Code, then edit its line here too.
-TERMS = (Path(__file__).resolve().parent / "code-terms.txt").read_text(encoding="utf-8").splitlines()
+# The exact text whose commands, flags, tool names and rules were checked against T3 Code. A test that reads the
+# text through a pattern misses the spelling or layout the pattern did not foresee; this one misses no edit at all.
+CHECKED_SHA256 = "380895c5fbaa827b60cabc913b1c3a3976eed9784c925b8a417032102d9befda"
 
 THREAD_FLAGS = {
     "list": {"--project", "--json"},
@@ -50,21 +51,14 @@ RULES = [
     "and pass its `environmentId` and `threadId` to `t3_thread_send`. Without `environmentId` the message goes to "
     "this host. `t3 thread send` is for local workers only.",
     "One board, one service. The Cloudroom watchdog reports a worker it cannot see as `ORPHAN`, and its router then "
-    "starts a second one. Finish or block every Cloudroom ticket and delete that board's loop before the first T3 "
-    "Code worker.",
+    "starts a second one. Finish every Cloudroom ticket and delete that board's loop before the first T3 Code "
+    "worker. A blocked ticket keeps its old worker, so it is not finished.",
 ]
 
 
-def code_terms(doc: str) -> list[str]:
-    """Each fenced line and each backticked span, in the order they appear, with single spaces."""
-    found = re.findall(r"^```[^\n]*\n(.*?)^```|(`+)(.+?)\2", doc, re.S | re.M)
-    out = [line for fence, _, span in found for line in (fence.splitlines() if fence else [span])]
-    return [" ".join(t.split()) for t in out if t.strip()]
-
-
 def problems(doc: str) -> list[str]:
-    """What the skill says that T3 Code v0.1.16 does not have, or a rule that no longer reads as agreed."""
-    out = [] if code_terms(doc) == TERMS else ["the code terms are not the checked list"]
+    """A second look, for whoever updates the fingerprint: names T3 Code v0.1.16 lacks, and rules that changed."""
+    out = []
     fences = re.findall(r"^```bash\n(.*?)^```", doc, re.S | re.M)
     prose = re.sub(r"^```.*?^```", "", doc, flags=re.S | re.M)
     spans = re.findall(r"`([^`]+)`", prose)
@@ -107,6 +101,10 @@ class Docs(unittest.TestCase):
     def test_the_skill_names_only_what_exists_and_keeps_its_rules(self):
         self.assertEqual(problems(DOC), [])
 
+    def test_the_skill_is_the_text_that_was_checked(self):
+        self.assertEqual(hashlib.sha256(DOC.encode("utf-8")).hexdigest(), CHECKED_SHA256,
+                         "SKILL.md changed. Check what it now says against T3 Code, then put its new fingerprint here.")
+
     def test_each_wrong_edit_is_caught(self):
         for old, new in (
             ("Paste the full", "Provide paths to"),
@@ -116,9 +114,7 @@ class Docs(unittest.TestCase):
             ("--worktree <commit>", "--worktree2 <commit>"),
             ("use `--wait` or", "use `--bogus` or"), ("`t3_thread_list`", "`t3_thread_list2`"),
             ("reads `room-cli` output", "reads `room-cli project list` output"), ("t3 --help", "t3 threads"),
-            ("Finish or block every Cloudroom ticket", "Leave the Cloudroom tickets"),
-            ("`t3_thread_interrupt`", "`t3_thread-interrupt`"), ("--model <model slug>", "-model <model slug>"),
-            ('`isolation: "worktree"`', '`isolation: "wrong"`'), ("`t3_thread_interrupt`", "t3_thread_interrupt"),
+            ("Finish every Cloudroom ticket", "Leave the Cloudroom tickets"),
         ):
             with self.subTest(new=new):
                 self.assertIn(old, DOC)
@@ -141,7 +137,7 @@ class Docs(unittest.TestCase):
                                 "set", "001", "doing", "--worker", worker], capture_output=True, text=True,
                                env=dict(os.environ, PYTHONUTF8="1"))
             self.assertEqual(p.returncode, 0, p.stderr)
-            self.assertIn(f"worker={worker}", (t / "status").read_text(encoding="utf-8"))
+            self.assertEqual((t / "status").read_text(encoding="utf-8"), f"doing worker={worker}\n")
 
 
 if __name__ == "__main__":

@@ -4546,6 +4546,10 @@ def head_github_problems(head: str, cwd: str, api=_gh_api) -> list[str]:
         # every push, so a head is rarely empty and this is the refusal agents actually see.
         diagnosis.append(f"no GitHub Actions run on {head[:12]}; another app's result is not "
                          "proof that this repo's workflows ran")
+    # pr_merge_ready owns "GitHub never started this job" and how many jobs are asked about. A job that
+    # was not asked about, or that cannot be read, is an ordinary red here, still refused.
+    rule = _merge_ready_module()
+    causes = rule.never_started_causes(runs, head, read)
     for run in runs:
         name = run.get("name") or "?"
         if run.get("status") != "completed":
@@ -4554,10 +4558,12 @@ def head_github_problems(head: str, cwd: str, api=_gh_api) -> list[str]:
         conclusion = (run.get("conclusion") or "").upper()
         if conclusion in REMOTE_OK:
             continue
-        job = api(f"repos/{{owner}}/{{repo}}/actions/jobs/{run.get('id')}", cwd) or {}
-        if not job.get("steps") and not job.get("runner_name"):
+        cause = causes.get(run.get("id"))
+        if cause and not isinstance(cause, Exception):
+            why = (f"account billing; re-running will not help, founder action, see {rule.BILLING_CARD}"
+                   if cause == "billing" else "runner offline or billing")
             problems.append(f"{name}: GitHub never started it (no runner, 0 steps). GitHub is "
-                            "not running jobs for this repo (runner offline or billing); a PR "
+                            f"not running jobs for this repo ({why}); a PR "
                             "opened now would show red")
         else:
             problems.append(f"{name}: {conclusion or 'UNKNOWN'}")

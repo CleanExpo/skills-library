@@ -74,7 +74,7 @@ class FakeGh:
     def kind(self, args):
         path = args[1] if len(args) > 1 else ""
         # "annotations" first: its path, repos/o/r/check-runs/<id>/annotations, also holds "/check-runs".
-        for key, frag in (("annotations", "/annotations?"), ("rate", "rate_limit"), ("checks", "/check-runs"),
+        for key, frag in (("annotations", "/annotations?"), ("rate", "rate_limit"), ("job", "/actions/jobs/"), ("checks", "/check-runs"),
                           ("status", "/status"),
                           ("workflows", "/actions/runs"),
                           ("founder", "/contents/.github/pr-release-gate-founder-steps"),
@@ -89,6 +89,8 @@ class FakeGh:
         self.calls.append(k)
         if k == "founder" and k not in self.queues:  # no declaration: the answer almost every repository gives
             return (1, "", "gh: Not Found (HTTP 404)")
+        if k == "job":  # it ran and failed; test_never_started.py covers a job that never started
+            return ok({"steps": [{"name": "Set up job"}], "runner_name": "runner-1"})
         if k == "workflowfile":
             m = re.fullmatch(r"repos/%s/contents/([^?]+)(\?ref=(.*))?" % REPO, args[1])
             assert m and m.group(1) == self.workflow_url and len(args) == 2, "unexpected file read: %r" % (args,)

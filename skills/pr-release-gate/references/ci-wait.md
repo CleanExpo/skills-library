@@ -56,6 +56,25 @@ Never use `gh run watch` at its default pace, and never write a polling loop by 
 | `CI_WAIT_FAILED` | 1 |
 | `CI_WAIT_UNKNOWN` | 3 |
 | `CI_WAIT_FOUNDER_STEP` | 4 |
+| `CI_WAIT_JOB_NOT_STARTED` | 5 |
+
+## Jobs GitHub never started (UNI-3706)
+
+From 13/09 to 25/09/2026, and again from 02/12/2026, GitHub refused to start jobs because of account
+billing. Such a job ends in about three seconds with no steps, no runner and one note from GitHub. It
+looks like a failed test, but nothing was tested.
+
+- `pr_merge_ready.never_started_cause` is the one owner of that question. `ci_wait.py`,
+  `pr_merge_ready.py` and the check before a pull request opens all ask it.
+- For billing, the FIRST line from `ci_wait.py` and `pr_merge_ready.py` is `JOB NOT STARTED: ACCOUNT
+  BILLING (...)` and the exit code is 5. Do not re-run the jobs and do not change billing: it is
+  Phill's to fix (RA-8831). Every other red check is still listed below that line.
+- Any other job that never started, for example because the runner is offline, is named as
+  "GitHub never started this job". The exit code stays 1.
+- It only explains a red result. It never makes one, and never turns one green. A job that cannot be
+  read stays an ordinary failure, with a line saying it could not be read.
+- Each of the three looks at most at 10 red jobs, two reads each (`never_started_causes`).
+  `ci_wait.py` reads the API allowance again first, and looks at none when it is low or unread.
 
 ## Founder steps (board card ONEPCT-CIWAIT-MIGRATION-RED-HIDES-PENDING-20261123)
 

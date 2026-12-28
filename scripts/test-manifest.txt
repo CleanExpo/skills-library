@@ -294,6 +294,7 @@ run  tests/test_cloud_secrets_gate_shipped.py
 run  tests/test_cloud_secrets_gate_single_line.py
 run  tests/test_cloud_secrets_gate_false_positives.py
 run  tests/test_cloud_secrets_gate_executables.py
+run  tests/test_cloud_secrets_gate_job_env.py
 run  skills/permission-bench/tests/test_permission_bench.py
 run  tests/test_harness_skill_slots.py
 run  tests/test_py39_floor.py

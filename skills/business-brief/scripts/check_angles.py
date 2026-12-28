@@ -30,7 +30,7 @@ SALES = ("buy", "buy now", "purchase", "subscri*", "pay", "paid", "order a", "or
          "discount", "available now", "on sale", "for sale", "$", "@")
 WEB_ADDRESS = re.compile(r"https?:|www\.|[a-z0-9]\.[a-z]{2,}")
 # Allow-list: an unusual character could hide inside a banned word, so it refuses the text instead.
-ALLOWED_CHARS = re.compile(r"[\n\x20-\x7e\u2018\u2019\u201c\u201d\u2013\u2026]*\Z")
+ALLOWED_CHARS = re.compile(r"[\t\r\n\x20-\x7e\u2018\u2019\u201c\u201d\u2013\u2026]*\Z")
 
 
 # The whole shape of both files. A wrong type, a missing key or an unknown key makes the input unusable,
@@ -138,7 +138,9 @@ def sentences(text: str) -> list[str]:
 
 
 def wording_faults(text: str, words: dict[str, str], closed: bool) -> list[str]:
-    faults = [] if ALLOWED_CHARS.match(text) else ["contains a character outside the allowed set"]
+    faults = []
+    if not ALLOWED_CHARS.match(text):
+        faults.append("contains a character outside the allowed set: use plain letters and punctuation")
     faults += [f"says {w!r} ({why})" for w, why in words.items() if has_phrase(text, w)]
     if closed and WEB_ADDRESS.search(flat(text)):
         faults.append("has a web address (or a full stop with no space after it), and the offer is not open for sale")
@@ -253,14 +255,14 @@ def check_set(data: dict, rules: dict, today: dt.date) -> list[str]:
     def allowed_lines(where: str, cited: list[str]) -> list[str]:
         """The sentences with numbers that the cited claims carry. Records every claim that cannot be relied on."""
         found: list[str] = []
-        for name in cited:
+        for name in dict.fromkeys(cited):
             claim = claims.get(name)
             if claim is None:
                 problems.append(f"{where}: claim {name!r} is not in the brief")
                 continue
             if today > claim["due"]:
                 problems.append(f"{where}: claim {name} was due for a recheck on {claim['due']}")
-            found += map(flat, (x.rstrip(".!?") for x in claim["number_lines"]))
+            found += [sentence for line in claim["number_lines"] for sentence in sentences(line)]
         return found
 
     general = allowed_lines("offer", data.get("offer_claims", []))
@@ -313,6 +315,9 @@ def main(argv: list[str], today: dt.date | None = None) -> int:
                 raise Unusable(f"no brief for {', '.join(absent)}")
             for name in names:
                 rules = load_brief(name, today=today)
+                overdue = [c["id"] for c in rules["claims"] if today > c["due"]]
+                if overdue:
+                    print(f"RECHECK FIRST: {name} claims {', '.join(overdue)} are past their date. Do not use them.")
                 print(f"ok: {name} ({len(rules['claims'])} claims, "
                       f"{'open' if rules['offer_open'] else 'NOT OPEN FOR SALE'})")
             return 0

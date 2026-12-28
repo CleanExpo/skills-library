@@ -142,7 +142,9 @@ class AngleSet(unittest.TestCase):
         good = "The trial covers 10 inspection reports over 15 days"
         for text, allowed in (
                 (good, True), (good + ".", True), ("Look here. " + good + "! Then decide.", True),
-                (good.upper(), True), ("Look here.\n" + good, True), (good.replace("reports over", "reports\nover"), True),
+                (good.upper(), True), ("Look here.\n" + good, True),
+                (good.replace("reports over", "reports\nover"), True),
+                (good.replace("reports over", "reports\r\nover"), True),
                 ("Look here\n" + good, False), (good + "\n/seat", False),
                 (good + ", every day.", False), (good + " (per month).", False), (good + "/week", False),
                 (good + " per team.", False), ("Weekly: " + good, False), (good.replace("15", "115"), False),
@@ -155,6 +157,8 @@ class AngleSet(unittest.TestCase):
                     self.data["angles"][0].update({"claims": ["RA-1"], field: text})
                     self.assertEqual(any(p.startswith(f"angle 1 (pain) {field}: ") and "has a number" in p
                                          for p in self.problems()), not allowed)
+                    if allowed and field == "body":
+                        self.assertEqual(self.problems(), [], "nothing else may refuse it either")
 
     def test_a_price_keeps_its_currency(self):
         for text, allowed in (("The plan is $99 a month including GST.", True),
@@ -166,6 +170,14 @@ class AngleSet(unittest.TestCase):
             with self.subTest(text=text):
                 self.data["angles"][5]["body"] = text
                 self.assertEqual(any("has a number" in p for p in self.problems()), not allowed)
+
+    def test_a_number_line_matches_itself_however_it_ends(self):
+        for ending in ("", ".", ". ", "!\n"):
+            with self.subTest(ending=ending):
+                line = "The plan is $99 a month including GST" + ending
+                next(c for c in self.rules["claims"] if c["id"] == "RA-3")["number_lines"][0] = line
+                self.data["angles"][5]["body"] = line
+                self.assertEqual(self.problems(), [])
 
     def test_offer_number_needs_its_claim(self):
         del self.data["offer_claims"]
@@ -327,6 +339,11 @@ class ClosedOffer(unittest.TestCase):
 
 
 class CommandLine(unittest.TestCase):
+    def test_the_brief_check_names_overdue_claims(self):
+        last_day = min(c["due"] for c in ca.load_brief("carsi")["claims"])
+        self.assertNotIn("RECHECK FIRST: carsi", run_on("--briefs", last_day)[1])
+        self.assertIn("RECHECK FIRST: carsi claims CAR-1", run_on("--briefs", last_day + dt.timedelta(days=1))[1])
+
     def test_exit_codes(self):
         self.assertEqual(run_cli("--briefs").returncode, 0)
         self.assertEqual(run_cli().returncode, 2)

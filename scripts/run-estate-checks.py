@@ -18,6 +18,18 @@ a suite can be unrun is if somebody wrote down why.
     python3 scripts/run-estate-checks.py --suite <path> [--suite <path> ...]  # only these
     python3 scripts/run-estate-checks.py --self-test  # prove the coverage and cap checks can fail
     python3 scripts/run-estate-checks.py --check-limits  # caps in suite-time-limits.json vs 2x run time
+    python3 scripts/run-estate-checks.py --hosted-skip  # only the suites GitHub cannot run
+    ESTATE_SHARD=3/8 python3 scripts/run-estate-checks.py    # Linux shard 3 of 8 (CI matrix)
+    ESTATE_SHARD=macos python3 scripts/run-estate-checks.py  # the macOS-only suites
+    python3 scripts/run-estate-checks.py --partition 8      # print the shards, run nothing
+
+SHARDS (19/12/2026). The suites ran one after another in one ~40-minute step (271 suites,
+2,400 s). estate-checks.yml now runs them as a matrix: each job sets ESTATE_SHARD=i/N and
+runs one slice: `macos` runs the suites in scripts/macos-suites.txt (on macos-latest), and
+i/N runs shard i of the rest (on ubuntu-latest). partition() is the one owner of the split:
+every `run` suite lands in exactly one shard, balanced by scripts/suite-durations.json, and the same input gives the
+same split on every runner. The required `checks` job then proves the shards ran the whole
+plan (scripts/verify-estate-shards.py). Weights decide balance only, never membership.
 
 Each suite runs under the shared TIMEOUT unless scripts/suite-time-limits.json gives it a
 measured cap; a cap below twice the recorded run time fails the build (UNI-3535).
@@ -39,6 +51,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / "scripts" / "test-manifest.txt"
 LIMITS = ROOT / "scripts" / "suite-time-limits.json"
+DURATIONS = ROOT / "scripts" / "suite-durations.json"
+MACOS_LIST = ROOT / "scripts" / "macos-suites.txt"  # suites that run on the macOS shard only
+DEFAULT_WEIGHT_S = 10.0  # a suite with no measurement yet (about the measured median)
+SHARD_ENV = "ESTATE_SHARD"            # "i/N": run only shard i of N
+SHARD_REPORT_ENV = "ESTATE_SHARD_REPORT"  # where a shard writes what it ran, for `checks`
+MAX_SHARDS = 64
 # Fallback cap used only when the limits file cannot be read; that case also fails the
 # build (see load_limits), so this never silently decides a real run.
 TIMEOUT = 900
@@ -111,6 +129,92 @@ def plan(found: list[str], decisions: dict[str, str], environ=None) -> tuple[lis
     skipped = [f for f in found if decisions.get(f) == "skip"]
     hosted_skipped = [f for f in found if decisions.get(f) == "hosted-skip" and hosted]
     return to_run, skipped, hosted_skipped
+
+
+def parse_shard(spec: str) -> tuple[int, int]:
+    """"i/N" -> (i, N), "macos" -> (0, 0). Anything else raises: a malformed shard must never
+    quietly mean "run everything" or "run nothing"."""
+    if str(spec).strip() == "macos":
+        return 0, 0
+    left, sep, right = str(spec).strip().partition("/")
+    if not sep or not left.isdigit() or not right.isdigit():
+        raise ValueError(f"{SHARD_ENV} must be i/N (for example 3/8), not {spec!r}")
+    i, n = int(left), int(right)
+    if not 1 <= n <= MAX_SHARDS or not 1 <= i <= n:
+        raise ValueError(f"{SHARD_ENV}={spec!r}: need 1 <= i <= N <= {MAX_SHARDS}")
+    return i, n
+
+
+def load_weights(path: Path = DURATIONS) -> dict[str, float]:
+    """Measured seconds per suite. Absent or unreadable gives {}: every suite then gets
+    DEFAULT_WEIGHT_S, which changes balance and nothing else."""
+    try:
+        got = json.loads(path.read_text())["seconds"]
+        return {str(k): float(v) for k, v in got.items()
+                if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0}
+    except Exception:
+        return {}
+
+
+def partition(suites: list[str], n: int, weights: dict[str, float]) -> list[list[str]]:
+    """Split `suites` into n shards of near-equal measured time (longest first, each to the
+    lightest shard; ties go to the lower shard). Deterministic, so every matrix job computes
+    the same split. Every suite is in exactly one shard: self_test() proves it."""
+    load = [0.0] * n
+    shards: list[list[str]] = [[] for _ in range(n)]
+    for rel in sorted(suites, key=lambda r: (-weights.get(r, DEFAULT_WEIGHT_S), r)):
+        k = min(range(n), key=lambda j: (load[j], j))
+        shards[k].append(rel)
+        load[k] += weights.get(rel, DEFAULT_WEIGHT_S)
+    return [sorted(sh) for sh in shards]
+
+
+def load_macos(path: Path = MACOS_LIST) -> tuple[list[str], list[str]]:
+    """-> (suites, errors). One path per line, `# why` required, as the manifest's skips."""
+    if not path.exists():
+        return [], []
+    found, errors = [], []
+    for n, raw in enumerate(path.read_text().splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        target, _, why = line.partition("#")
+        target = target.strip()
+        if not why.strip() or " " in target:
+            errors.append(f"{path.name}:{n}: expected `<suite path>  # why`")
+        elif target in found:
+            errors.append(f"{path.name}:{n}: {target} is listed twice")
+        else:
+            found.append(target)
+    return found, errors
+
+
+def split_plan(to_run: list[str], n: int, weights: dict[str, float],
+               macos: list[str]) -> tuple[list[str], list[list[str]]]:
+    """-> (the macOS shard, n Linux shards). The one owner of which suite runs where."""
+    mac = sorted(set(to_run) & set(macos))
+    rest = [r for r in to_run if r not in set(mac)]
+    return mac, partition(rest, n, weights)
+
+
+def plan_digest(suites: list[str]) -> str:
+    """One hash for the whole plan, so `checks` can prove every shard split the same plan."""
+    import hashlib
+    return hashlib.sha256("\n".join(sorted(suites)).encode()).hexdigest()
+
+
+def partition_problems(suites: list[str], shards: list[list[str]]) -> list[str]:
+    """Empty when the shards hold every suite exactly once and nothing else."""
+    flat = [s for sh in shards for s in sh]
+    problems = []
+    if len(flat) != len(set(flat)):
+        dup = sorted({s for s in flat if flat.count(s) > 1})
+        problems.append(f"in more than one shard: {dup}")
+    if missing := sorted(set(suites) - set(flat)):
+        problems.append(f"in no shard: {missing}")
+    if extra := sorted(set(flat) - set(suites)):
+        problems.append(f"not in the plan: {extra}")
+    return problems
 
 
 def check_coverage(found: list[str], decisions: dict[str, str]) -> list[str]:
@@ -633,6 +737,10 @@ def run_suite(rel: str, base: str | None = None,
         cap = cap_for(rel, default, suites)
     tmp = tempfile.mkdtemp(prefix="estate-suite-", dir=base or suite_temp_base())
     env = dict(os.environ, TMPDIR=tmp, TMP=tmp, TEMP=tmp, **HOST_NEUTRAL_ENV)
+    # The shard selects which suites THIS process runs. A suite that starts this runner on a
+    # fixture repo of its own must see a whole run, not a slice of its fixture.
+    for key in (SHARD_ENV, SHARD_REPORT_ENV):
+        env.pop(key, None)
     # A HUNG run keeps what it printed before it stuck: the only clue to where. It fails the
     # build, and its last line says it is HUNG, not that the code is wrong.
     state, code, output = run_bounded([sys.executable, rel], cwd=str(ROOT), env=env, cap=cap)[:3]
@@ -900,6 +1008,43 @@ def self_test() -> int:
                   + ("" if hit else f": raised={raised}, beat file grew {before} -> {after}"))
             failed += 0 if hit else 1
 
+    # SHARDS. The split is the one place a suite could fall between matrix jobs, so it has
+    # to prove both directions: every suite in exactly one shard, and a broken split caught.
+    import random
+    rng = random.Random(7)
+    names = [f"d{k % 9}/test_{k}.py" for k in range(271)]
+    weights = {r: rng.choice([0.2, 1.0, 5.0, 40.0, 110.0]) for r in names[::2]}
+    held = all(not partition_problems(names, partition(names, n, weights)) for n in range(1, 17))
+    print(f"{'ok  ' if held else 'FAIL'}  every suite lands in exactly one shard, for 1..16 shards")
+    failed += 0 if held else 1
+    same = partition(names, 8, weights) == partition(list(reversed(names)), 8, dict(weights))
+    print(f"{'ok  ' if same else 'FAIL'}  the split is the same whatever order the suites arrive in")
+    failed += 0 if same else 1
+    good = partition(names, 8, weights)
+    broken = [good[0] + [good[1][0]], *good[1:]]          # one suite in two shards
+    lost = [good[0][1:], *good[1:]]                       # one suite in none
+    caught = (any("more than one shard" in p for p in partition_problems(names, broken))
+              and any("in no shard" in p for p in partition_problems(names, lost)))
+    print(f"{'ok  ' if caught else 'FAIL'}  a duplicated or a dropped suite is caught")
+    failed += 0 if caught else 1
+    loads = [sum(weights.get(r, DEFAULT_WEIGHT_S) for r in sh) for sh in good]
+    even = max(loads) - min(loads) <= max(weights.values())
+    print(f"{'ok  ' if even else 'FAIL'}  shards differ by at most the longest suite")
+    failed += 0 if even else 1
+    mac, linux = split_plan(names, 6, weights, names[:20] + ["not/in/plan.py"])
+    whole = not partition_problems(names, [mac, *linux]) and set(mac) == set(names[:20])
+    print(f"{'ok  ' if whole else 'FAIL'}  macOS shard + Linux shards hold every suite once")
+    failed += 0 if whole else 1
+    rejected = 0
+    for spec in ("", "3", "0/8", "9/8", "1/0", "a/b", "1/65", "-1/8"):
+        try:
+            parse_shard(spec)
+        except ValueError:
+            rejected += 1
+    ok_spec = rejected == 8 and parse_shard(" 3/8 ") == (3, 8) and parse_shard("macos") == (0, 0)
+    print(f"{'ok  ' if ok_spec else 'FAIL'}  a malformed {SHARD_ENV} is refused, never read as all or none")
+    failed += 0 if ok_spec else 1
+
     print("\nself-test: " + ("all controls held" if not failed else f"{failed} BROKEN"))
     return 1 if failed else 0
 
@@ -926,6 +1071,10 @@ def main(argv: list[str]) -> int:
                                  f" ({LIMITS.name} is ABSENT: every suite gets the default)"))
         return 0
 
+    macos, mac_errors = load_macos()
+    problems += mac_errors + [
+        f"{MACOS_LIST.name}: {r} is not a `run` or `hosted-skip` suite in {MANIFEST.name}"
+        for r in macos if decisions.get(r) not in ("run", "hosted-skip")]
     to_run, skipped, hosted_skipped = plan(found, decisions)
     # UNI-3903: `--suite <path>` (repeatable) runs only the named suites, each exactly as the
     # full run does (same interpreter, cwd, temp folder, env and time cap). The gate's
@@ -938,6 +1087,61 @@ def main(argv: list[str]) -> int:
             problems.append("--suite must name suites this run would run (`run` in "
                             f"{MANIFEST.name}); not runnable here: {unknown or 'missing path'}")
         to_run, skipped, hosted_skipped = [f for f in to_run if f in wanted], [], []
+
+    sharding = "--partition" in argv or bool(os.environ.get(SHARD_ENV, "").strip())
+    # UNI-4123: the local CI mirror does not run the sharded jobs, so `checks` runs the
+    # `hosted-skip` suites with this option there. Only ever all of them, and nothing else.
+    if "--hosted-skip" in argv:
+        if sharding or "--suite" in argv:
+            problems.append(f"--hosted-skip cannot be combined with --suite, --partition or {SHARD_ENV}")
+        if on_hosted_runner():
+            problems.append("--hosted-skip: a GitHub-hosted runner cannot run these suites")
+        to_run, skipped = [f for f in to_run if decisions.get(f) == "hosted-skip"], []
+    # Splitting without the list would send every macOS-only suite to Linux, where it can pass by
+    # skipping what it guards. An unsplit run does not read the list, so it does not need one.
+    if sharding and not macos and not mac_errors:
+        problems.append(f"{MACOS_LIST.name} is missing or names no suite, so the plan cannot be split")
+
+    shard = None
+    if "--partition" in argv:
+        at = argv.index("--partition")
+        try:
+            n = parse_shard(f"1/{argv[at + 1]}")[1] if at + 1 < len(argv) else parse_shard("")[1]
+        except ValueError as e:
+            problems.append(f"--partition N: {e}")
+            n = 0
+        if problems:
+            print("MANIFEST COVERAGE FAILED:\n" + "\n".join("  " + p for p in problems))
+            return 1
+        weights = load_weights()
+        mac, linux = split_plan(to_run, n, weights, macos)
+        shards = [mac, *linux]
+        for k, sh in enumerate(shards):
+            est = sum(weights.get(r, DEFAULT_WEIGHT_S) for r in sh)
+            print(f"shard {'macos' if k == 0 else f'{k}/{n}'}: {len(sh)} suites, about {est:.0f}s")
+        bad = partition_problems(to_run, shards)
+        print(f"total {sum(len(sh) for sh in shards)} of {len(to_run)} planned suites; "
+              f"plan sha256 {plan_digest(to_run)}")
+        for rel in to_run:
+            print(f"  plan  {rel}")
+        for p in bad:
+            print("  PARTITION BROKEN: " + p)
+        return 1 if bad else 0
+    if os.environ.get(SHARD_ENV, "").strip():
+        if "--suite" in argv:
+            problems.append(f"{SHARD_ENV} and --suite cannot be combined")
+        try:
+            shard = parse_shard(os.environ[SHARD_ENV])
+        except ValueError as e:
+            problems.append(str(e))
+    if shard and not problems:
+        full_plan = list(to_run)
+        mac, linux = split_plan(full_plan, max(shard[1], 1), load_weights(), macos)
+        to_run = mac if shard == (0, 0) else linux[shard[0] - 1]
+        label = "macos" if shard == (0, 0) else f"{shard[0]}/{shard[1]}"
+        print(f"shard {label}: {len(to_run)} of {len(full_plan)} planned suites "
+              f"(the other shards run the rest; `checks` proves the union is the plan; "
+              f"plan sha256 {plan_digest(full_plan)})")
 
     print(f"discovered {len(found)} suite(s): {len(to_run)} to run, {len(skipped)} "
           f"declared skipped" + (f", {len(hosted_skipped)} hosted-skip" if hosted_skipped else ""))
@@ -972,8 +1176,10 @@ def main(argv: list[str]) -> int:
         print(f"TMPDIR {tempfile.gettempdir()!r} contains whitespace; suites use {base}")
 
     failures = []
+    results: dict[str, dict] = {}
     for f in to_run:
         ok, secs, output = run_suite(f, base, cap_for(f, default_cap, caps))
+        results[f] = {"status": "PASS" if ok else "FAIL", "seconds": round(secs, 1)}
         print(f"{'PASS' if ok else 'FAIL'}  {f}  ({secs:.1f}s)")
         if not ok:
             failures.append(f)
@@ -986,6 +1192,12 @@ def main(argv: list[str]) -> int:
              if skipped else ""))
     if failures:
         print("failed: " + ", ".join(failures))
+    report = os.environ.get(SHARD_REPORT_ENV, "").strip()
+    if shard and report:
+        Path(report).write_text(json.dumps({
+            "shard": "macos" if shard == (0, 0) else shard[0], "of": shard[1], "plan_total": len(full_plan),
+            "plan_sha256": plan_digest(full_plan), "suites": results}, indent=1) + "\n")
+        print(f"shard report: {report}")
     return 1 if failures else 0
 
 

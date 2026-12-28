@@ -5,7 +5,9 @@ name: tier2-auto-merge-reusable
 # every required check and `nexus/release-receipt` are green on its exact head. A Tier 1 PR
 # gets one comment, "Tier 1: waits for Phill", and nothing else. Every CARSI PR waits for
 # Phill. No agent runs `gh pr merge` or `gh pr ready`: the release-gate hook refuses both, so
-# this workflow, on GITHUB_TOKEN, is the only thing that enables auto-merge.
+# this workflow, on GITHUB_TOKEN, is the only thing that enables auto-merge. Since Phill's
+# ruling 22.2 (25/12/2026) it also marks a Tier 2 draft ready, when being a draft is the only
+# thing left and nobody parked it on purpose.
 #
 # The rules live in skills/pr-release-gate/scripts/auto_merge.py (decisions) and
 # tier_classify.py (the tier). This file only gathers the event and calls them.
@@ -16,17 +18,22 @@ name: tier2-auto-merge-reusable
 # head, and the tier list and receipt-publisher list are read from the PR's BASE branch
 # through the API. No PR-head code runs here, so a PR cannot change what judges it.
 #
-# A caller outside skills-library needs Actions access to this private repository
-# (skills-library > Settings > Actions > General > Access: "Accessible from repositories in
-# the CleanExpo organization") and `scripts-token` able to read skills-library.
+# A caller outside skills-library pins `uses:` and `scripts-ref` to the same full commit, so a
+# change here reaches it only through its own reviewed PR, and passes `runner`: '"ubuntu-latest"'
+# (this repository's runners do not serve other repositories). skills-library is public, so it
+# needs no `scripts-token`; a private copy would.
 
 on:
   workflow_call:
     inputs:
       scripts-ref:
-        description: skills-library ref whose scripts decide (a branch of skills-library)
+        description: skills-library ref whose scripts decide (a branch or full commit of skills-library)
         type: string
         default: main
+      runner:
+        description: runs-on for the decision job, as JSON
+        type: string
+        default: '["self-hosted", "mini"]'
     secrets:
       scripts-token:
         description: read token for CleanExpo/skills-library (not needed inside skills-library)
@@ -39,10 +46,10 @@ jobs:
   decide:
     # Refused here as well as in auto_merge.py: a CARSI caller never even starts the job.
     if: ${{ !contains(github.repository, 'CARSI') && !contains(github.repository, 'carsi') }}
-    runs-on: [self-hosted, mini]
+    runs-on: ${{ fromJSON(inputs.runner) }}
     timeout-minutes: 10
     permissions:
-      contents: write        # enablePullRequestAutoMerge / enqueuePullRequest
+      contents: write        # mark ready, enablePullRequestAutoMerge / enqueuePullRequest
       pull-requests: write   # same, and the one Tier 1 comment
       statuses: write        # merge-queue receipt carry only
       checks: read

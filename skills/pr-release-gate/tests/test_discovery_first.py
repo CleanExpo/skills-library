@@ -846,6 +846,17 @@ class SweepTests(_RepoCase):
                                                f"openrouter/{DEEPSEEK}"]))
         self.assertEqual(jobs[f"openrouter/{KIMI}"]["env"], {"PR_GATE_OPENROUTER_MODEL": KIMI})
 
+    def test_an_unavailable_lane_gives_its_own_reason_and_is_not_a_review(self):
+        def launch(cmd, env, cwd, timeout, log):
+            log.write_text("[lane] openrouter unavailable: no JSON object in the response\n\n"
+                           "A missing report is the finding.\nread any lane's exit code as a verdict.\n")
+            return 2, "read any lane's exit code as a verdict."
+        with patch.object(self, "fake_launch", lambda *a: launch):
+            code, text = self.run_sweep({})
+        self.assertIn("exit 2: no JSON object in the response", text)
+        self.assertEqual(code, 2, text)
+        self.assertIsNone(runner.find_discovery_record(self.repo, self.base, self.head))
+
     def test_sweep_merges_tags_and_groups_and_records(self):
         reports = {
             "codex": ([_finding("Amount accepts NaN", "pay.py", "unvalidated-amount")], []),

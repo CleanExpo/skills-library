@@ -60,6 +60,7 @@ BUILTIN_PATTERNS: tuple[tuple[str, str], ...] = (
     ("supabase", "database and RLS"),
     ("claim", "AI in insurance claims"),
     ("insur", "AI in insurance claims"),
+    ("customer", "customer or personal data"),
     ("personal", "customer or personal data"),
     ("pii", "customer or personal data"),
 )

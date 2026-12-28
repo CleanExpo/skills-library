@@ -16,10 +16,12 @@ Read on demand when selecting a workflow; keep routing descriptions concise. Int
 | "what's in my email" / "clean up my inbox" / "anything I need to answer" / the scheduled mail-overseer task | `mail-overseer` |
 | "run the goal loop" / "Run the Nexus goal loop" / "keep going on the Nexus goal" / "what is the next gap" / "rehearse the whole client journey" · keep building toward a registered goal (Nexus client portal) | `goal-loop` |
 | "run the proving ground" / "simulate customers" / "open the Simulation Lab" / "what should we test next" / "is it proven" · prove a product on the real commit and rank what to fix or prove next | `proving-ground` |
+| "/full-journey-audit" / "full journey audit" / "end-to-end audit" / "is the whole app working" / before signing off a release of any CleanExpo app · LIVE AND PROVEN | `full-journey-audit` (Claude Code lane A, Cursor lane B; sign-off = `scripts/signoff_gate.py` exit 0) |
 | "/gatehouse" / "run this under Gatehouse" / unattended, overnight or multi-session build or fix that needs a ledger, baton, receipts and one status page | `gatehouse` (under `done-harness` and `pr-release-gate`) |
 | "tests pass" / "it's green" / "verified" / "done" / "fixed" / "shipped" — before marking anything passing | `proof-discipline` |
 | start of ANY task on Phill's machines · "claim before work" / hand off with a result and a lesson | `source-of-truth` |
 | session start · "where are we" / "what's in flight" / "system state" / SYSTEM_STATE.md · WIP limit | `system-state` |
+| "which mains are red" / "red mains" / "key health" / "which keys are dead" / "what needs my decision" / "decision card" · RED-MAINS.md, KEY-HEALTH.md, DECISIONS.md | `estate-watch` |
 | tidy report shows LOST / STALLED · "why was this worktree / process / temp file removed" · the 2-hourly tidy schedule | `estate-tidy` |
 | factual reports, inspection scopes, training, research · "verify this report" / source authentication before publishing | `trd-truth-research-deliver` |
 | "add a check" / "write a test for" / "gate this" / "guard against" — before the control exists | `control-design` |
@@ -29,6 +31,7 @@ Read on demand when selecting a workflow; keep routing descriptions concise. Int
 | "is X ready to ship" / go-live / what's blocking launch · "ship the backlog" / "get X production ready" | `readiness-architect` · `gauntlet-ship` |
 | "/shipyard" / "run overnight" / "clear the shelf" / "finish these PRs" | `shipyard` |
 | "leave Claude working overnight" / a routine step refused or prompted and you need to know which layer did it / after a settings or hook change | `permission-bench` (measures; settings and hooks stay founder-gated) |
+| "/captain" / "Captain" / "steer the ship" / "what is stuck" / "what can land" / "finish what we started" | `captain` (jams and merge order across repos; one repo's PR queue stays `repo-captain`) |
 | "/repo-captain" / "captain for <repo>" / "run the <repo> PR queue" / any build-to-PR work in a CleanExpo repo (replaces tao, gatehouse, tier-orchestrator for this) | `repo-captain` (per-PR runner: `shipyard`) |
 | "/spm" / "plan this feature" / plan, build, fix or investigate a project task | `spm` |
 | "/tandem" / "god mode" / "boil the ocean" / "use Astra" / "two models" | `tandem` (runs inside `spm`) |
@@ -67,7 +70,7 @@ Read on demand when selecting a workflow; keep routing descriptions concise. Int
 | "/context-cockpit" / "why is this session heavy" · Mac Mini disk full | `context-cockpit` · `mac-mini-external-storage` |
 | "ingest wiki" / "update brain" · "/wiki-growth" · "adopt the second brain standard" | `wiki-ingest` · `wiki-growth` · `second-brain-adopt` |
 | "QA gate" / "PASS or FAIL" · "/build-tournament" · "/gauntlet-loop" / "loop until it beats X" | `qa-lead` · `build-tournament` · `gauntlet-loop` |
-| "make X better" / improve, upgrade, migrate, swap the model, rewrite the prompt or copy, lift conversions, cut the cost of something that exists · "prove it" / "prove it better" / "beat the current version" | `gauntlet-loop` |
+| "make X better" / improve, upgrade, migrate, swap the model, rewrite the prompt or copy, lift conversions, cut the cost of something that exists · "prove it" / "prove it better" / "beat the current version" · "10x" / "ratchet" / "push it past passing" | `gauntlet-loop` |
 | "morning brief" · "triage my inbox" · "reticle" / "verify the flow" (CARSI) | `daily-intel-brief` · `inbox-triage` · `reticle-verify` |
 | "council" / specialists consult each other · "nexus prompt" · "actions vs services" | `specialist-council` · `nexus` · `code-structure` |
 

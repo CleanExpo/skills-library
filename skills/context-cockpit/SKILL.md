@@ -18,6 +18,8 @@ Use the current task and actual loaded context to choose a bounded improvement. 
 
 For a failing MCP, inspect its actual error, package/configuration and documented credential resolver. Do not paste keys into chat or report absence from a partial search. Diagnose and repair within authorized scope, with a rollback and a direct readback.
 
+Before work on a project's money calculations or model names, read [the project benchmarks](references/project-benchmarks.md): today's measured numbers, the targets and the bar a change has to clear.
+
 Historical adoption notes are in [the September record](references/anthropic-adoption-20260923.md), and dated release incidents in [the August-September incident record](references/release-incidents-202608-09.md); they do not establish today's model capabilities or account state. This skill is advisory and grants no release, credential, spend or deployment authority.
 
 ## Field lessons (moved from local memories, UNI-3365)

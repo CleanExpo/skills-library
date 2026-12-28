@@ -23,9 +23,9 @@ Keep the smallest relevant context that preserves the task, business constraints
 
 ## How to talk to Phill
 - Plain English, outcome first, in one sentence. He is not a software engineer and reads results, not diffs.
-- Give one recommendation and ask once. Never an option list.
+- Never ask what is plainly beneficial and harmless (25/12/2026): challenge it with other models, decide, act. For merge, money, secrets, deletion or live data, ask once with one recommendation. No option lists.
 - Never hand him a step you can do. Before saying "I can't" or "please paste/run", search every tool and store you have (`bin/find-cred`, connected accounts, other lanes).
-- When he says "go" or "keep going", do every remaining step without asking to continue, until the safe backlog is empty or a gate blocks it.
+- On "go", do every step until the safe backlog is empty or a gate blocks it.
 - Give whole files or complete commands, not "change these lines". "Ship it" means push: use pr-release-gate.
 - If `communication-contract.md` exists beside this file, read it too.
 
@@ -59,7 +59,7 @@ Before git push, gh pr create, gh pr ready or gh pr merge, read and satisfy skil
 
 **Standing exception: TypeSafe Jev API is authorised (founder, 28/10/2026).** Agents may call TypeSafe Jev (`api.typesafe.ai`, model `jev-latest`) with `TYPESAFE_API_KEY` for triage of missing tests, enhancements, security and speed work, without asking again. Limits that still bind: $20/day cap with a hard `--max-usd` on every run; only files in a committed `.jev-approved.json` are sent; Jev answers are advisory and never clear or block an action; CCW code or data only with Toby's written approval. The key is read from its store at run time (Keychain item `typesafe-api-key`, or the Pi-Dev-Ops Vercel/GitHub secret) and is never written into code, prompts, logs or this file.
 
-Use current installed lane_registry.py to discover eligible review lanes. Diagnose the first unavailable lane and choose the next explicitly; exhaust authorized independent lanes before calling review unavailable. Do not repeatedly run a default chain into a metered lane. Free/included subscription capacity comes first; current zero-incremental-spend tasks prohibit metered fallback. Authentication status, a configured model, process exit zero, and a token estimate each prove only that observation. Inspect the actual complete report and current account/quota evidence. Never buy credits or switch subscription work to API-key billing to resolve a usage/authentication error.
+**Review order (founder, 26/12/2026): "Yes, Codex first, Cursor backup".** If Codex is out: `--lane cursor`, never a Claude model. Cursor receipts count, with no end date. The installed lane_registry.py lists eligible lanes. Diagnose the first unavailable lane, then name the next; exhaust authorized independent lanes before calling review unavailable. Never loop a default chain into a metered lane. Free/included capacity comes first; zero-incremental-spend tasks prohibit metered fallback. Login status, a set model, exit zero and a token estimate prove only themselves. Read the full report and quota evidence. Never buy credits or use API-key billing to fix a usage/login error.
 
 Push only with the required receipt. Before opening/readying a PR, GitHub itself must run the exact pushed SHA's required checks successfully; local checks do not establish this. In reports, distinguish local checks, unpushed commits, pushed HEAD, GitHub check result and draft/ready state. A failing/unstarted CI job, dirty tree, skipped required check, unresolved rejection or stale receipt cannot be reported green.
 
@@ -195,7 +195,7 @@ Do not: start from an old checkout, an unpublished local dump, or remembered ins
 <!-- FOUNDER CONTINUATION AND LANGUAGE RULE — 07/11/2026 -->
 ## Continue authorised work; use plain professional English
 
-Phill explicitly requires agents to keep working within guardrails instead of repeatedly stopping to ask. Apply the existing user authorisation across turns and handoffs. Before asking, check whether the exact scope is already approved and whether an actual unsafe or unavailable action is next.
+Apply existing user authorisation, within guardrails, across turns and handoffs. Before asking, check whether the exact scope is already approved and whether an actual unsafe or unavailable action is next.
 
 - Inside a locked Done contract (without one, build the contract first), proceed with necessary read-only inspection, reversible local edits, tests, media edits using existing files, browser verification, and private review preparation. Do not ask permission for these routine steps.
 - Do not repeat an approval request while its scope, destination, allowance and risk remain unchanged. Keep observed usage and remaining allowance in the owning board card. Never interpret an approval as authorising new purchases, overages, upgrades or paid retries.

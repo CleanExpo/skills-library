@@ -140,7 +140,58 @@ CASES = [
     (PERMIT, "", "os.environ.get of a named key", "python3 -c \"import os; os.environ.get('HOME')\"", None),
 ]
 
-fails = 0
+
+# UNI-3607: exercise Read itself with synthetic data only. Never open a project template.
+def check_pem_examples():
+    begin = "-----BEGIN " + "PRIVATE KEY-----"
+    end = "-----END " + "PRIVATE KEY-----"
+    prefix = 'EXAMPLE_KEY="' + begin + r'\n'
+    suffix = r'\n' + end + '"'
+    stub = prefix + "..." + suffix
+    sample = secrets.token_hex(32)
+    vendor = "gh" + "p_" + secrets.token_hex(18)
+    cases = [
+        (PERMIT, stub), (PERMIT, stub + "\r\nENABLED=false\r\n"),
+        (BLOCK, prefix + sample + suffix), (BLOCK, begin),
+        (BLOCK, prefix + "placeholder" + suffix),
+        (BLOCK, stub + sample), (BLOCK, stub + "\n" + begin),
+        (BLOCK, stub + "\nAPI_SECRET=" + sample),
+        (BLOCK, stub + "\r\nAPI_SECRET=" + sample + "\r\n"),
+        (BLOCK, stub + "\nnote " + vendor),
+        (BLOCK, stub + "\n" + prefix + sample + suffix),
+    ]
+    path = os.path.join(TMP, ".env.example")
+    errors = 0
+    for number, (expected, body) in enumerate(cases):
+        with open(path, "w", newline="") as stream:
+            stream.write(body)
+        payload = {"tool_name": "Read", "tool_input": {"file_path": path}, "cwd": TMP}
+        result = subprocess.run([sys.executable, GATE], input=json.dumps(payload),
+                                text=True, capture_output=True, timeout=30,
+                                env=dict(os.environ, **home_env(HOMEDIR)), cwd=TMP)
+        diagnostic = result.stdout + result.stderr
+        reason = ""
+        if expected == BLOCK:
+            line = 2 if body.startswith((stub + "\n", stub + "\r\n")) else 1
+            reason = (f"line {line}, name `API_SECRET`" if "API_SECRET=" in body
+                      else f"private key marker (line {line})")
+        if vendor in body:
+            reason = "vendor credential (line 2)"
+            with open(os.path.join(HOMEDIR, ".claude", "logs", "cloud-secrets-gate.jsonl")) as log:
+                record = json.loads(log.readlines()[-1])
+            if reason not in record["reason"] or vendor[:12] in record["reason"]:
+                print("FAIL synthetic refusal audit redaction")
+                errors += 1
+                continue
+        if (result.returncode != expected or sample in diagnostic or vendor[:12] in diagnostic
+                or "-----BEGIN" in diagnostic or reason not in diagnostic
+                or (expected == BLOCK and "BLOCKED" not in diagnostic)):
+            print(f"FAIL synthetic PEM case {number}: expected {expected}, got {result.returncode}")
+            errors += 1
+    return errors, len(cases)
+
+
+fails, pem_count = check_pem_examples()
 for want, fragment, label, command, payload_cwd in CASES:
     code, text = run(command, payload_cwd=payload_cwd)
     shown = command.replace(TMP, "<tmp>")
@@ -151,5 +202,5 @@ for want, fragment, label, command, payload_cwd in CASES:
         fails += 1
         print(f"FAIL {label}: refused, but not for the expected reason {fragment!r}: {text.strip()[:160]!r}")
 
-print(f"{len(CASES) - fails}/{len(CASES)} passed")
+print(f"{len(CASES) + pem_count - fails}/{len(CASES) + pem_count} passed")
 sys.exit(1 if fails else 0)

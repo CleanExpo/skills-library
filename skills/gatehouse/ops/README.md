@@ -15,7 +15,7 @@ Usage: `python3 tick.py --dir OPS_DIR [--once] [--baton FILE] [--heartbeat FILE]
 ## Rules
 
 - tick_status is BLOCKED when the watchdog alert is active, DEGRADED when codex or claude is not LIVE, else OK. Cursor, Jev, abliteration and openrouter never change it.
-- Cursor is opportunistic only. It is probed once (`agent status`), never retried, and never affects another lane.
+- Cursor is the backup reviewer to Codex (founder, 26/12/2026). Here it is probed once (`agent status`), never retried, and never affects another lane.
 - abliteration and openrouter are NOT PROBED (accounts-only rule, founder, 26/10/2026). Jev is checked for key presence in the keychain (exit code only) and for HTTPS reachability; no key is sent.
 - Codex quota is read from Codex's own newest session record (same method as pr-release-gate `_codex_limit_reached`). With no record it says UNKNOWN.
 - Heartbeat older than 20 minutes, or missing, is an alert.

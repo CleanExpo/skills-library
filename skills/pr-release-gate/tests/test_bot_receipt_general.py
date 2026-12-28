@@ -312,6 +312,14 @@ class GeneralAttempt(shared.RealRepoCase):
         self.assertEqual(sweep[sweep.index("--head") + 1], head)
         self.assertEqual(sweep[sweep.index("--lane") + 1], bot.REVIEW_LANE)
 
+    def test_a_pass_with_non_blocking_findings_says_so_in_its_result(self):
+        # Nobody reads this lane's log, so a P2 only it printed would be lost (UNI-4315).
+        head = self.commit("fix/a", f"fix\n\n{CLAUDE}")
+        result, why, _, _, _ = self.run_general_gate(
+            head, "fix/a", {"verdict": "PASS", "blocking_findings": [], "warnings": [{"title": "copied helper"}]})
+        self.assertEqual(result, "published", why)
+        self.assertIn("1 non-blocking finding(s) need ONE ticket", why)
+
     def test_a_sweep_with_blocking_findings_is_the_verdict(self):
         head = self.commit("fix/a", f"fix\n\n{CLAUDE}")
         sweep = {"groups": [{"findings": [

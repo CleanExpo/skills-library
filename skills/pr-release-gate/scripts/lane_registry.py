@@ -50,6 +50,10 @@ FILE_REVIEW = "file_review"          # B2: runner supplies files; reviewer has n
 # deliberately and last, never by default.
 COST_ORDER = {"owned_subscription": 0, "free": 1, "prepaid": 2, "metered": 3}
 
+# Phill, 19/12/2026: "Yes, use Grok". Named here because "auto" can pick a Claude model, which
+# is not an independent reviewer of Claude-built code.
+CURSOR_MODEL = "grok-4.7-high"
+
 LANES: list[dict] = [
     {
         "id": "codex",
@@ -79,16 +83,17 @@ LANES: list[dict] = [
         "transport": "cli",
         "capabilities": [SHELL, MUTATION, CORROBORATION],
         "cost_class": "owned_subscription",
-        # Removed by founder rule 28/11/2026 (UNI-3617): "CURSOR is not working, never works,
-        # always breaks ... USE CODEX NOW". The row stays so older cursor-labelled reports
-        # and lane-status still name it; `removed` is what --lane cursor prints.
-        "enabled": False,
+        # Phill, 26/12/2026, asked "Keep Cursor as the backup reviewer once Codex is back
+        # tomorrow?": "Yes, Codex first, Cursor backup". No end date. It replaces his 28/11/2026
+        # removal (UNI-3617) and the 18/12 and 21/12/2026 rulings that put Cursor first.
+        # Order is the declared order: keep this row below codex. While it is enabled, every
+        # receipt reader accepts reviewer=cursor, so receipts already issued stay valid.
+        "enabled": True,
         "credential": {"kind": "binary", "bin": "cursor-agent",
                        "also": "~/.local/bin/cursor-agent"},
         "usage_policy": {},
-        "removed": "Cursor is removed by founder rule (28/11/2026); use --lane codex",
-        "note": "REMOVED by founder rule, 28/11/2026 (UNI-3617): Cursor is not a review lane. "
-                "Kept registered, disabled, so older cursor-labelled reports still parse.",
+        "note": "BACKUP to Codex by founder ruling 26/12/2026, no end date. Cursor plan, never "
+                "API credits; model " + CURSOR_MODEL + ".",
     },
     {
         "id": "minimax",
@@ -147,10 +152,28 @@ LANES: list[dict] = [
         "usage_policy": {
             "allowed_models": ["moonshotai/kimi-k3.1-pro", "deepseek/deepseek-v4.1-flash-1017"],
             "daily_cap_usd": 5,
+            # Founder 25/12/2026 ("Yes, US$20 a month in total", for DeepSeek on this key):
+            # DeepSeek stops when the key's spend this UTC month plus a request's worst case
+            # would pass this. A second limit beside the daily cap. Every allowed model is
+            # named in exactly one of these two rules, or the lane refuses it.
+            "monthly_cap_usd": {"deepseek/deepseek-v4.1-flash-1017": 20},
+            "no_monthly_cap": ["moonshotai/kimi-k3.1-pro"],
+            # Sent as the request's `provider` object. Hosts of one model differ many times in
+            # price, so the ceiling (USD: per million tokens, and per request) is what makes
+            # the worst case real. A model with no ceiling here is refused.
+            "provider": {
+                "moonshotai/kimi-k3.1-pro": {
+                    "max_price": {"prompt": 2, "completion": 10, "request": 0}},
+                "deepseek/deepseek-v4.1-flash-1017": {
+                    "max_price": {"prompt": 0.3, "completion": 1.2, "request": 0}}},
         },
         "note": "Corroboration only: no shell, so it cannot discharge mutation-control. "
                 "Any model not in allowed_models is refused by the lane itself; each request "
-                "is refused if today's spend plus its worst case would pass daily_cap_usd.",
+                "is refused if today's spend plus its worst case would pass daily_cap_usd, or the "
+                "month's spend would pass the model's monthly_cap_usd. "
+                "Checked 19/12/2026: newer deepseek/deepseek-v4.1-flash-1214 exists; the swap "
+                "waits for the founder (list fixed 20/11/2026). Recorded in the 19/12/2026 "
+                "audit only: estate-latest.json keeps the gateway catalogue out.",
     },
 ]
 
@@ -227,7 +250,9 @@ def _self_test(require_refusal_control: bool) -> int:
     check(all(api_key_route_allowed(l) for l in ordered()),
           "no routed lane authenticates with an API key unless founder-excepted "
           "(26/10/2026 rule, 19/11/2026 openrouter exception)", f"order={order}")
-    check(order[:1] == ["codex"], "Codex (ChatGPT Pro login) is tried first", f"order={order}")
+    chain = [l["id"] for l in ordered() if not l.get("explicit_only")]
+    check(chain[:2] == ["codex", "cursor"], "Codex (ChatGPT Pro login) is tried first and Cursor "
+          "is its backup (founder ruling 26/12/2026, no end date)", f"chain={chain}")
 
     if require_refusal_control:
         # The guard has to be watched REFUSING, not merely allowing. A guard only ever

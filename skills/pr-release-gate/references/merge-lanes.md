@@ -51,8 +51,9 @@ not waive any gate.
 
 A second exception, narrower than the above, for repositories that opt in by committing
 `.github/tier1-paths.txt` and a `tier2-auto-merge` caller workflow (pilot: skills-library):
-a **Tier 2** PR merges through GitHub auto-merge or the merge queue once it is not a draft and
-every required check plus `nexus/release-receipt` are green on its exact head. A **Tier 1** PR
+a **Tier 2** PR merges through GitHub auto-merge or the merge queue once every check plus
+`nexus/release-receipt` are green on its exact head. The workflow marks a finished draft ready
+itself (Phill's ruling 22.2, 25/12/2026) unless it was parked on purpose. A **Tier 1** PR
 always waits for Phill. **CARSI** always waits for Phill, and `UG-AUTONOMY-001` does not reach
 CARSI merges either while this ruling stands (no agent readies or merges a CARSI PR).
 

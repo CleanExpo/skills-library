@@ -51,10 +51,12 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 import urllib.error
 from collections import Counter
 from contextlib import contextmanager
+from decimal import Decimal
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PureWindowsPath
@@ -307,7 +309,7 @@ def _check_schema2_pass(d: dict) -> tuple[bool, str]:
         verdict = str(entry.get("verdict", "")).strip()
         if verdict not in CHECKLIST_VERDICTS:
             return False, (f"checklist item {cid!r} verdict {verdict!r} is not PASS or "
-                           "N/A — a real failure is a blocking finding, not a checklist FAIL")
+                           "N/A — report a failure as a finding graded by what-blocks.md, not a checklist FAIL")
         if not str(entry.get("evidence", "")).strip():
             return False, f"checklist item {cid!r} has no evidence"
         if verdict == "N/A" and not str(entry.get("reason", "")).strip():
@@ -414,6 +416,10 @@ def validate_report(path: Path, base: str, head: str, reviewer: str,
         ok, why = _check_schema2_pass(d)
         if not ok:
             return False, why
+        import pr_release_gate as gate
+        problem = gate.misfiled_blocker(d)
+        if problem:
+            return False, problem
         # Only a PASS reaches the receipt, and the receipt parses this field before it signs.
         problem = _reviewed_at_problem(d.get("reviewed_at"))
         if problem:
@@ -464,7 +470,41 @@ CURSOR_TIMEOUT_S = 2400
 # Named on every call (11/11/2026): without --model, cursor-agent uses the saved default,
 # which Cursor overwrites with the last model any session used. A saved model that was out
 # of usage failed this lane three times while the plan's included Auto model answered.
-CURSOR_MODEL = "auto"
+# Never "auto": it can pick a Claude model. The registry holds the ruled name.
+CURSOR_MODEL = lane_registry.CURSOR_MODEL
+
+
+CODEX_TIMEOUT_S = 3600
+# UNI-4186 (21/12/2026): two reviews of RestoreAssist PR 2831 ended with no report, one logged as
+# "cursor timed out after 2400s", and the caller's longer outer `timeout` could not lengthen the
+# limit in here. --lane-timeout does, for the lanes in this table. main() sets the override on
+# every run, None included.
+LANE_TIMEOUT_DEFAULTS_S = {"cursor": CURSOR_TIMEOUT_S, "codex": CODEX_TIMEOUT_S}
+LANE_TIMEOUT_OVERRIDE_S: int | None = None
+
+
+def lane_timeout_s(lane: str) -> int:
+    """Seconds the reviewer process of `lane` may run. ONE OWNER: the lane, its timeout message
+    and the report's `lane_timeout` all read it here."""
+    return LANE_TIMEOUT_OVERRIDE_S or LANE_TIMEOUT_DEFAULTS_S[lane]
+
+
+def _lane_timeout_stamp(lane: str) -> dict:
+    """The report's record of the limit `lane` ran under; {} for a lane the flag cannot reach."""
+    if lane not in LANE_TIMEOUT_DEFAULTS_S:
+        return {}
+    source = "--lane-timeout" if LANE_TIMEOUT_OVERRIDE_S else "default"
+    return {"lane_timeout": {"lane": lane, "seconds": lane_timeout_s(lane), "source": source}}
+
+
+def _positive_seconds(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        value = 0
+    if value <= 0:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a whole number of seconds above 0")
+    return value
 
 
 class ReviewTempError(RuntimeError):
@@ -1058,13 +1098,13 @@ def lane_cursor(brief: str, workdir: Path, out: Path, base: str, head: str) -> t
                 [exe, "--print", "--force", "--model", CURSOR_MODEL, "--output-format", "text",
                  brief + _shell_run_facts(base, head, "cursor", temp_folder=_tmp)],
                 cwd=str(workdir), text=True, stdin=subprocess.DEVNULL, env=env,
-                capture_output=True, timeout=CURSOR_TIMEOUT_S,
+                capture_output=True, timeout=lane_timeout_s("cursor"),
             )
     except ReviewTempError as exc:
         return False, f"cursor not launched: {exc}"
     except subprocess.TimeoutExpired:
         _restore_head(workdir, start)
-        return False, f"cursor timed out after {CURSOR_TIMEOUT_S}s"
+        return False, f"cursor timed out after {lane_timeout_s('cursor')}s"
     _restore_head(workdir, start)
     for candidate in (workdir / "reviewer-report.json", out):
         ok, why = validate_report(candidate, base, head, "cursor")
@@ -1176,12 +1216,12 @@ def lane_codex(brief: str, workdir: Path, out: Path, base: str, head: str) -> tu
                         brief + _shell_run_facts(base, head, "codex", temp_folder=tmp,
                                                  deps=deps),
                         cwd=str(copy), env=env,
-                        capture_output=True, timeout=3600,
+                        capture_output=True, timeout=lane_timeout_s("codex"),
                     )
             except subprocess.TimeoutExpired:
                 _evict_new_untracked(copy, before, out)
                 _keep_copy_report(report, out, "reviewer-report.unvalidated.json")
-                return False, "codex timed out after 3600s"
+                return False, f"codex timed out after {lane_timeout_s('codex')}s"
             _evict_new_untracked(copy, before, out)
             # The report is the verdict, NOT proc.returncode — codex exits 0 on quota exhaustion.
             # Judged while the copy still exists; it is removed when this block ends.
@@ -1710,7 +1750,9 @@ Reply with ONE JSON object and NOTHING else. No prose, no markdown fence.
 
 def _report_shape(base: str, head: str, reviewer: str) -> str:
     """The report's JSON shape and the rules validate_report enforces. Shared by the API
-    lanes' reply contract and the shell lanes' run facts, so neither depends on the brief."""
+    lanes' reply contract and the shell lanes' run facts, so neither depends on the brief.
+    Every lane's prompt ends with this text, and it ends with the rule for what blocks: nothing
+    a brief or a run fact says comes after that definition (UNI-4315)."""
     return f"""{{
   "schema": 2,
   "implementation_agent": "claude",
@@ -1723,8 +1765,12 @@ def _report_shape(base: str, head: str, reviewer: str) -> str:
     {{"severity": "P0"|"P1", "title": "<short name for the defect>",
       "file": "<repo-relative path>", "line": <int>,
       "quoted_line": "<a line that EXISTS verbatim in the diff under that file>",
-      "reproduction": "<what in the diff shows it>",
+      "reproduction": "HARM: <which> | WHO: <who is hurt> | STEPS: <what causes it>. <what in the diff shows it>",
       "suggested_fix": "<what closes it>"}}
+  ],
+  "warnings": [
+    {{"severity": "P2", "title": "<short name>", "file": "<repo-relative path>", "line": <int>,
+      "reproduction": "<what in the diff shows it>", "suggested_fix": "<what closes it>"}}
   ],
   "checklist": [
     {{"id": "<one of the eight ids below>", "verdict": "PASS" or "N/A",
@@ -1739,7 +1785,8 @@ def _report_shape(base: str, head: str, reviewer: str) -> str:
 
 RULES THAT ARE CHECKED MECHANICALLY, so violating them discards your finding unread:
 - Every blocking finding must quote a line that exists in the diff UNDER THE FILE IT NAMES.
-- blocking_findings is P0/P1 ONLY. P2s do not block; leave them out.
+- blocking_findings is P0/P1 ONLY. P2s do not block: list each one in the top-level "warnings"
+  list (in discover mode, "other_findings"). The runner and the receipt print them for the builder.
 - verdict PASS means zero P0/P1. A FAIL must name at least one P0/P1 in `blocking_findings`; a FAIL with none is rejected unread. An item you could not run is N/A with a reason, not a FAIL.
 - Do not quote a `-` (removed) line and report the branch's own fix as the defect.
 
@@ -1748,7 +1795,8 @@ ALL EIGHT checklist ids are REQUIRED, spelled exactly:
   guard-falsification, clean-environment-suite, blast-radius, outbound-actions
 A checklist verdict is PASS or N/A ONLY, never FAIL. An item you could not discharge is
 N/A WITH a reason. EVERY item, N/A included, also carries a non-empty "evidence" string
-(for N/A: what you checked in the diff instead). A real failure is a blocking finding and takes the verdict with it.
+(for N/A: what you checked in the diff instead). A real failure that WHAT BLOCKS
+makes P0/P1 is a blocking finding and takes the verdict with it.
 coverage-ledger, plan-conformance, weakened-checks, blast-radius and outbound-actions need
 only the diff. A PASS must answer coverage-ledger PASS and may leave at most ONE of the other
 four N/A, with a specific reason; more reads as a review that did not finish and is refused.
@@ -1756,15 +1804,30 @@ four N/A, with a specific reason; more reads as a review that did not finish and
 - coverage.reviewed plus coverage.not_reviewed must together name EVERY changed file
   EXACTLY ONCE, spelled exactly as supplied to you, and NOTHING that is not in the diff.
   An omitted file and an invented path are equally fatal to the ledger.
-"""
+
+""" + what_blocks_rule()
 
 
-def _http_json(url: str, payload: dict, headers: dict, timeout: int = 900) -> dict:
+def _no_repeated_keys(pairs: list) -> dict:
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("a JSON object repeats a key")
+    return obj
+
+
+def _money_json(text: str | bytes) -> object:
+    """The one reader for JSON that holds money: decimals stay exact, and an object that
+    states a key twice is refused, because either figure could be the true one."""
+    return json.loads(text, parse_float=Decimal, object_pairs_hook=_no_repeated_keys)
+
+
+def _http_json(url: str, payload: dict, headers: dict, timeout: int = 900,
+               loads=json.loads) -> dict:
     req = urllib.request.Request(
         url, data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json", **headers})
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read())
+        return loads(r.read())
 
 
 REPORT_MARKERS = ("schema", "base_sha", "head_sha", "checklist", "coverage",
@@ -1838,36 +1901,170 @@ def _cap_check_failure(step: str, exc: BaseException, source: str) -> str:
     return f"spend cap could not be checked ({step}: {what}); refusing to spend"
 
 
-def _openrouter_cap_refusal(key: str, model: str, prompt: str, cap: float,
-                            max_tokens: int, source: str = "an unnamed source") -> str | None:
-    """Refuse unless today's spend plus this request's worst case stays under the cap.
+# Requests started together all read the same meter, and OpenRouter documents no delay for
+# it, so each request holds its worst case here before it is sent. A hold becomes the real
+# cost once that is known, and lasts an hour either way: four times the request timeout,
+# and long enough for the meter to show it. Counting both for a while only stops us early.
+# Named limit: another tool or another machine using the key is seen by the meter alone.
+OPENROUTER_HOLDS = Path.home() / ".local" / "state" / "pr-release-gate" / "openrouter-holds.json"
+OPENROUTER_HOLD_S = 3600
 
-    Fails CLOSED: if spend or pricing cannot be read, the request is refused, because
-    an unreadable meter is not evidence of headroom. Worst case = every prompt char as
-    a token (an overestimate) plus max_tokens of output, at the model's listed prices.
-    Two reviews started at the same moment each see the same spend, so concurrent runs
-    can exceed the cap by at most one worst-case request each.
+
+def _amount(value: object) -> Decimal:
+    """An exact amount of zero or more; the one check every figure passes. Anything else is
+    unreadable, like a missing figure: ValueError or TypeError, and the caller refuses. A
+    negative would cancel real spend, and one too small to store arrives as -0. Text is not
+    a number here. The upper bound is far above any price, cost or clock time."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
+        raise TypeError("not an amount")
+    number = Decimal(repr(value)) if isinstance(value, float) else Decimal(value)
+    if not number.is_finite() or number.is_signed() or number >= 10**12:
+        raise ValueError("not a finite amount of zero or more")
+    return number
+
+
+def _try_exclusive_lock(fd: int) -> None:
+    """Take an exclusive lock without waiting; OSError when it is held. Closing fd frees it."""
+    try:
+        import fcntl
+    except ImportError:  # Windows
+        import msvcrt
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        return
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+@contextmanager
+def _openrouter_holds():
+    """Yield the live holds, {id: {"usd", "until", "settled"}}, under a lock; saved on a
+    clean exit. "settled" is true once the real cost has replaced the worst case.
+    Raises on a held lock or an unreadable file: the caller then refuses to spend."""
+    OPENROUTER_HOLDS.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(OPENROUTER_HOLDS.with_suffix(".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                _try_exclusive_lock(fd)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
+        holds = {}
+        if OPENROUTER_HOLDS.exists():
+            holds = {k: {"usd": _amount(h["usd"]), "until": _amount(h["until"]),
+                         "settled": h.get("settled") is True}
+                     for k, h in _money_json(OPENROUTER_HOLDS.read_text(encoding="utf-8")).items()}
+            holds = {k: h for k, h in holds.items() if h["until"] > time.time()}
+        yield holds
+        state_write.write_atomic(OPENROUTER_HOLDS, json.dumps(holds, default=float).encode())
+    finally:
+        os.close(fd)
+
+
+def _openrouter_usage(reply: object) -> tuple[dict, dict]:
+    """The reply's usage and its output-token details, each {} when missing or misshapen."""
+    usage = reply.get("usage") if isinstance(reply, dict) else None
+    usage = usage if isinstance(usage, dict) else {}
+    details = usage.get("completion_tokens_details")
+    return usage, details if isinstance(details, dict) else {}
+
+
+def _settle_openrouter_hold(hold: str, reply: object) -> None:
+    """Log the host, tokens and cost of a paid reply, and replace the hold's worst case with
+    that cost. An unknown cost, or a ledger that cannot be written, leaves the worst case held
+    until it expires. A reply of the wrong shape never raises: the request is already paid."""
+    usage, details = _openrouter_usage(reply)
+    host = reply.get("provider") if isinstance(reply, dict) else None
+    cost = usage.get("cost")
+    print(f"[usage] host {host}: {usage.get('prompt_tokens')} in, {usage.get('completion_tokens')} "
+          f"out, of which {details.get('reasoning_tokens')} reasoning", flush=True)
+    try:
+        cost = _amount(cost)
+    except (TypeError, ValueError):
+        print("[cost] not reported by OpenRouter; the worst case stays held", flush=True)
+        return
+    print(f"[cost] ${cost:.6f}", flush=True)
+    try:
+        with _openrouter_holds() as holds:
+            if hold in holds and not holds[hold]["settled"]:
+                holds[hold].update(usd=cost, settled=True)
+    except Exception as exc:  # noqa: BLE001 - never lose a paid report over bookkeeping
+        print(f"[cost] hold not updated ({type(exc).__name__}); the worst case stays held",
+              flush=True)
+
+
+def _over_cap(limits: list, held: Decimal, worst: Decimal) -> str | None:
+    """The refusal for the first cap this request could pass, else None. Every figure here
+    has been through _amount, which refuses NaN, infinite and negative ones."""
+    for name, period, spent, cap in limits:
+        if spent + held + worst > cap:
+            return (f"{name} cap: ${spent:.4f} spent {period} + ${held:.4f} held for other "
+                    f"requests + ${worst:.4f} worst case for this request would exceed "
+                    f"${cap:.2f}; refused")
+        print(f"[cap] ${spent:.4f} spent {period}, ${held:.4f} held; this request at most "
+              f"${worst:.4f}; {name} cap ${cap:.2f}", flush=True)
+    return None
+
+
+def _openrouter_limits(policy: dict, model: str) -> tuple[dict, object, object]:
+    """The model's provider object, daily cap and monthly cap (None = no monthly cap).
+
+    Raises when the registry does not state them plainly. A model is without a monthly cap
+    only when no_monthly_cap names it: a missing or empty rule is a mistake, not a choice.
+    """
+    provider = policy["provider"][model]
+    if not isinstance(provider, dict) or not isinstance(provider["max_price"], dict):
+        raise TypeError("the price ceiling is not a mapping")
+    capped, exempt = policy["monthly_cap_usd"], policy["no_monthly_cap"]
+    if not isinstance(capped, dict) or not isinstance(exempt, list):
+        raise TypeError("the monthly rules are the wrong shape")
+    if (model in capped) == (model in exempt):
+        raise ValueError("a model needs exactly one monthly rule")
+    return (provider, _amount(policy["daily_cap_usd"]),
+            _amount(capped[model]) if model in capped else None)
+
+
+def _openrouter_cap_refusal(key: str, max_price: dict, prompt: str, cap: object,
+                            max_tokens: int, source: str, monthly_cap: object,
+                            hold: str) -> str | None:
+    """Refuse unless spend plus this request's worst case stays under every cap: today's,
+    and this UTC month's when the model has one.
+
+    Fails CLOSED: if spend, a cap or the ceiling cannot be read, the request is refused,
+    because an unreadable meter is not evidence of headroom. Worst case = every prompt char
+    as a token (an overestimate) plus max_tokens of output and any request fee, at max_price
+    (USD, per million tokens), the ceiling the request itself carries. Listed prices are not
+    a ceiling: hosts of one model differ many times over. Other requests' holds count as
+    spent, and this one is recorded under `hold` in the same locked step, so requests
+    started together cannot pass a cap between them.
     """
     step = CAP_KEY_STEP
     try:
         auth = {"Authorization": f"Bearer {key}"}
         req = urllib.request.Request("https://openrouter.ai/api/v1/key", headers=auth)
         with urllib.request.urlopen(req, timeout=30) as r:
-            spent = float(json.loads(r.read())["data"]["usage_daily"])
-        step = "GET /api/v1/models"
-        with urllib.request.urlopen("https://openrouter.ai/api/v1/models", timeout=30) as r:
-            models = {m["id"]: m for m in json.loads(r.read())["data"]}
-        step = f"pricing for {model}"
-        price = models[model]["pricing"]
-        worst = len(prompt) * float(price["prompt"]) + max_tokens * float(price["completion"])
+            meter = _money_json(r.read())["data"]
+        limits = [("daily", "today", _amount(meter["usage_daily"]), _amount(cap))]
+        if monthly_cap is not None:
+            limits.append(("monthly", "this month", _amount(meter["usage_monthly"]),
+                           _amount(monthly_cap)))
+        step = "the price ceiling in lane_registry"
+        price = {k: _amount(max_price[k]) for k in ("prompt", "completion", "request")}
+        worst = _amount((len(prompt) * price["prompt"] + max_tokens * price["completion"]) / 10**6
+                        + price["request"])
+        step = "the holds of other requests"
+        with _openrouter_holds() as holds:
+            if hold in holds:
+                raise ValueError("this hold is already in use")
+            refusal = _over_cap(limits, sum(h["usd"] for h in holds.values()), worst)
+            if refusal is None:
+                holds[hold] = {"usd": worst, "until": time.time() + OPENROUTER_HOLD_S,
+                               "settled": False}
+        return refusal
     except Exception as exc:  # noqa: BLE001 - fail closed on any unreadable meter
         return _cap_check_failure(step, exc, source)
-    if spent + worst > cap:
-        return (f"daily cap: ${spent:.4f} spent today + ${worst:.4f} worst case for this "
-                f"request would exceed ${cap:.2f}; refused")
-    print(f"[cap] ${spent:.4f} spent today; this request at most ${worst:.4f}; cap ${cap:.2f}",
-          flush=True)
-    return None
 
 
 # REPOSITORY CODE ONLY (founder scope for this lane, 19-20/11/2026). An allow-list, not a
@@ -1917,25 +2114,31 @@ def lane_openrouter(brief: str, workdir: Path, out: Path, base: str, head: str) 
     if not key:
         return False, (f"OPENROUTER_API_KEY not resolved: {source}" if source else
                        "OPENROUTER_API_KEY not found in env, Keychain or any known file")
-    # FOUNDER-NAMED MODELS ONLY, $5/DAY CAP (founder, 19-20/11/2026). The founder named
+    # FOUNDER-NAMED MODELS ONLY, $5/DAY CAP (founder, 19-20/11 and 25/12/2026). The founder named
     # exactly two review models: Kimi (moonshotai/kimi-k3.1-pro) and DeepSeek
     # (deepseek/deepseek-v4.1-flash-1017). This replaces the earlier free-models-only
     # rule (18/09/2026). The list and the cap live in lane_registry (one owner); any
     # other model, env override included, is refused before a request is made.
     policy = (lane_registry.lane("openrouter") or {}).get("usage_policy", {})
-    allowed = list(policy.get("allowed_models") or [])
-    cap = float(policy.get("daily_cap_usd") or 0)
-    if not allowed or cap <= 0:
-        return False, "openrouter lane has no allowed_models or daily_cap_usd in lane_registry"
+    allowed = policy.get("allowed_models")
+    if not isinstance(allowed, list) or not allowed:
+        return False, "openrouter lane has no allowed_models list in lane_registry; refused"
     model = os.environ.get("PR_GATE_OPENROUTER_MODEL", allowed[0])
     if model not in allowed:
         return False, (f"refused OpenRouter model {model!r}: only the founder-named review "
                        f"models are allowed ({', '.join(allowed)})")
+    try:
+        provider, cap, monthly_cap = _openrouter_limits(policy, model)
+    except Exception as exc:  # noqa: BLE001 - an unclear limit is not permission to spend
+        return False, _cap_check_failure(
+            "the price ceiling in lane_registry, or its caps", exc, source)
     diff_block, diff_note, coverage = _diff_block(workdir, base, head)
     if not diff_block:
         return False, diff_note
     prompt = brief + diff_block + _report_instruction(base, head, f"openrouter/{model}")
-    refusal = _openrouter_cap_refusal(key, model, prompt, cap, OPENROUTER_MAX_TOKENS, source)
+    hold = uuid.uuid4().hex
+    refusal = _openrouter_cap_refusal(key, provider["max_price"], prompt, cap,
+                                      OPENROUTER_MAX_TOKENS, source, monthly_cap, hold)
     if refusal:
         return False, refusal
     try:
@@ -1943,27 +2146,33 @@ def lane_openrouter(brief: str, workdir: Path, out: Path, base: str, head: str) 
             "https://openrouter.ai/api/v1/chat/completions",
             {"model": model, "messages": [{"role": "user", "content": prompt}],
              "temperature": 0.1, "max_tokens": OPENROUTER_MAX_TOKENS,
-             "reasoning": {"max_tokens": OPENROUTER_REASONING_MAX_TOKENS}},
+             "reasoning": {"max_tokens": OPENROUTER_REASONING_MAX_TOKENS},
+             "provider": provider},
             {"Authorization": f"Bearer {key}",
              "HTTP-Referer": "https://github.com/CleanExpo",
-             "X-Title": "pr-release-gate independent review"})
+             "X-Title": "pr-release-gate independent review"}, loads=_money_json)
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403):
             return False, f"key from {source} rejected ({exc.code}) by OpenRouter"
         return False, f"HTTP {exc.code}: {exc.read()[:200].decode(errors='replace')}"
     except Exception as exc:  # noqa: BLE001 - report the blocker, never swallow it
         return False, f"{type(exc).__name__}: {exc}"
+    _settle_openrouter_hold(hold, d)
     try:
         text = d["choices"][0]["message"]["content"]
-    except (KeyError, IndexError):
-        return False, f"unexpected response shape: {json.dumps(d)[:200]}"
-    obj = _extract_json(text or "")
+        if not isinstance(text, (str, type(None))):
+            raise TypeError("content is not text")
+    except (KeyError, IndexError, TypeError):
+        return False, f"unexpected response shape: {json.dumps(d, default=str)[:200]}"
+    try:
+        obj = _extract_json(text or "")
+    except (ValueError, RecursionError):  # digits or nesting past the parser's limits
+        obj = None
     if obj is None:
         # Name the cause: an empty reply with finish_reason "length" means the model
         # spent the whole output allowance reasoning, a sizing fault, not a verdict.
         finish = d["choices"][0].get("finish_reason")
-        usage = d.get("usage") or {}
-        details = usage.get("completion_tokens_details") or {}
+        usage, details = _openrouter_usage(d)
         return False, (f"no JSON object in the response (finish_reason={finish}, "
                        f"completion_tokens={usage.get('completion_tokens')}, "
                        f"reasoning_tokens={details.get('reasoning_tokens')}, "
@@ -2177,6 +2386,35 @@ def brief_problem(path) -> str | None:
 # reads through it.
 DISCOVERY_BRIEF = Path(__file__).resolve().parent.parent / "references" / "discovery-brief.md"
 MODES = ("verdict", "discover")
+# The one definition of P0 and P1 (founder ruling 22.1, 25/12/2026, UNI-4315). _report_shape puts
+# it last in every lane's prompt in both modes (b2_review adds it to its own), so a brief that
+# omits it or says otherwise cannot leave each reviewer to decide alone what blocks.
+WHAT_BLOCKS = DISCOVERY_BRIEF.with_name("what-blocks.md")
+
+
+def what_blocks_rule() -> str:
+    """The rule text. ValueError when it cannot be read: no review runs without it."""
+    try:
+        rule = WHAT_BLOCKS.read_text(encoding="utf-8")
+    except (OSError, ValueError) as exc:  # UnicodeDecodeError is a ValueError
+        raise ValueError(f"cannot read what blocks a release, {WHAT_BLOCKS}: {exc}") from exc
+    if not rule.strip():
+        raise ValueError(f"cannot read what blocks a release, {WHAT_BLOCKS}: the file is empty")
+    return rule
+
+
+def _print_after_verdict(out: Path) -> None:
+    """What the builder must see in an accepted verdict and no gate acts on: every P2, and a
+    blocking finding that names no harm. Printed only; neither changes the verdict."""
+    import pr_release_gate as gate
+    d = json.loads(out.read_text(encoding="utf-8-sig"))
+    for line in gate.open_warnings(d):
+        print(line)
+    for f in d.get("blocking_findings") or []:
+        text = f"{f.get('reproduction', '')} {f.get('demonstration', '')}" if isinstance(f, dict) else ""
+        if "HARM:" not in text:
+            title = f.get("title") if isinstance(f, dict) else f
+            print(f"[harm] blocking finding names no harm; check it against what-blocks.md: {title}")
 
 
 def discovery_dir() -> Path:
@@ -2635,12 +2873,16 @@ def _test_command(root: Path, base: str, head: str,
     if skip is not None:
         print(f"[test precheck] skipped: {skip.strip()}", flush=True)
         return {"skipped": skip.strip()}, None, None
-    if not tests.get("heavy_lock"):
-        return {}, None, (
-            "no --heavy-lock given, so the tests this change can affect cannot run before "
-            "the review. Pass the same --heavy-lock (and --full-command, if any) you will give "
-            "`issue --affected-tests`, or --skip-tests \"<reason>\" (written into the report)")
-    ns = argparse.Namespace(heavy_lock=tests["heavy_lock"],
+    lock = tests.get("heavy_lock")
+    if not lock:
+        # L27: the gate's one owner names the lock from origin, the same file `issue` derives.
+        try:
+            lock = str(gate.heavy_lock_for(root))
+        except ValueError as exc:
+            return {}, None, (
+                f"{exc}. Pass --heavy-lock (the path `issue --affected-tests` will use), or "
+                "--skip-tests \"<reason>\" (written into the report)")
+    ns = argparse.Namespace(heavy_lock=lock,
                             full_command=tests.get("full_command"),
                             lock_timeout=tests.get("lock_timeout", 14400.0))
     try:
@@ -2737,6 +2979,12 @@ def main() -> int:
                          "in a disposable copy of it at --head; the cursor lane runs in it)")
     ap.add_argument("--lane", action="append",
                     help="restrict to these lanes, in order (repeatable)")
+    ap.add_argument("--lane-timeout", type=_positive_seconds, metavar="SECONDS",
+                    help="how long the reviewer process may run, for the lanes "
+                         f"{', '.join(LANE_TIMEOUT_DEFAULTS_S)} (defaults: "
+                         f"{', '.join(f'{k} {v}' for k, v in LANE_TIMEOUT_DEFAULTS_S.items())}); "
+                         "recorded in the report as lane_timeout. An outer `timeout` around this "
+                         "script must be longer: it also covers the checks before the lane")
     ap.add_argument("--b2-evidence", help="explicit Claude B2 exact-SHA test-result manifest")
     ap.add_argument("--implementation-agent", choices=("codex", "claude"),
                     help="required for B2 different-vendor admission")
@@ -2763,6 +3011,8 @@ def main() -> int:
                          "in the report")
     add_test_precheck_args(ap)
     args = ap.parse_args()
+    global LANE_TIMEOUT_OVERRIDE_S
+    LANE_TIMEOUT_OVERRIDE_S = args.lane_timeout
 
     b2 = args.b2_evidence is not None
     if b2 and (args.lane != ["claude"] or args.implementation_agent != "codex"
@@ -2770,6 +3020,10 @@ def main() -> int:
         ap.error("B2 needs --lane claude, --implementation-agent codex, verdict mode and whole diff")
     if args.lane == ["claude"] and not b2:
         ap.error("registered Claude lane requires --b2-evidence and --implementation-agent codex")
+    if args.lane_timeout is not None and not (
+            set(args.lane or [n for n, _ in LANES]) & set(LANE_TIMEOUT_DEFAULTS_S)):
+        ap.error("--lane-timeout applies to the lanes "
+                 f"{', '.join(LANE_TIMEOUT_DEFAULTS_S)} only, and this run uses none of them")
 
     if args.list_lanes:
         # Derived from LANES, never hardcoded. The hardcoded version of this
@@ -2819,6 +3073,11 @@ def main() -> int:
         except OSError as exc:
             print(f"discover mode refused: cannot read {DISCOVERY_BRIEF}: {exc}")
             return 3
+    try:
+        what_blocks_rule()  # refused here, before any lane; _report_shape puts it in the prompt
+    except ValueError as exc:
+        print(f"review refused: {exc}")
+        return 3
     SCOPE_PATHS.extend(args.paths)
     workdir = Path(args.repo).resolve()
     out = Path(args.out).resolve()
@@ -2903,7 +3162,7 @@ def main() -> int:
               "come back for one verdict round:")
         print(f"  python3 {Path(__file__).resolve().parent / 'discovery_sweep.py'} "
               f"--brief {args.brief} --base {args.base} --head {args.head} "
-              f"--repo {workdir} --out-dir <dir> --heavy-lock <the repo's heavy-lock file>")
+              f"--repo {workdir} --out-dir <dir>  (the heavy lock is derived from origin)")
         print('Or, when a sweep genuinely does not apply, pass --skip-discovery "<reason>"; '
               "the reason is written into the report.")
         return 3
@@ -2944,7 +3203,7 @@ def main() -> int:
             # The runner, not the model, says what kind of report this is. If the mark
             # cannot be written, the report is moved aside: an unmarked discover report
             # would read as verdict evidence.
-            problem = _stamp_report(out, stamp)
+            problem = _stamp_report(out, {**stamp, **_lane_timeout_stamp(name)})
             if problem:
                 set_aside(out, ".unstamped")
                 print(f"[lane] {name} report could not be marked {stamp}: {problem}")
@@ -2972,6 +3231,8 @@ def main() -> int:
                     return 2
                 print(f"[ledger] FAIL on {args.head} recorded in {ledger}; the sweep behind "
                       "this round no longer counts. Sweep the fixed head before the next round.")
+            if args.mode == "verdict":
+                _print_after_verdict(out)
             return 0
         if str(why).startswith(MUTANT_REFUSAL):
             print(f"[lane] {name} wrote a report the gate would refuse: {why}")

@@ -120,21 +120,23 @@ class HeavyLockTests(Base):
     def run_check(self, flags):
         return pre.check_heavy_lock(gate, self.repo, flags)
 
-    def test_affected_tests_without_lock_is_a_problem_naming_the_queue_lock(self):
-        (self.state / "skills-library-heavy.lock.queue").write_text("")
-        problems, unknown = self.run_check("--primary-agent claude --affected-tests")
-        self.assertEqual((len(problems), unknown), (1, []))
-        self.assertIn("heavy-lock", problems[0])
-        self.assertIn("--heavy-lock ~/.local/state/pr-release-gate/skills-library-heavy.lock", problems[0])
+    # L27: `issue` derives the lock from origin, so typing none is ready; typing a DIFFERENT
+    # file is the mistake (on 20/12 CARSI receipts ran on three spellings and excluded nobody).
+    def test_affected_tests_without_a_typed_lock_is_ready(self):
+        self.assertEqual(self.run_check("--primary-agent claude --affected-tests"), ([], []))
 
-    def test_no_queue_file_still_a_problem_without_a_guessed_path(self):
-        problems, _ = self.run_check("--affected-tests")
-        self.assertEqual(len(problems), 1)
-        self.assertIn("<this repo's heavy-lock file>", problems[0])
-
-    def test_with_lock_is_ready(self):
+    def test_a_typed_lock_that_is_not_the_owner_is_a_problem_naming_the_owner(self):
+        owner = gate.heavy_lock_for(self.repo)
+        self.assertEqual(owner, self.state / "heavy" / "skills-library.lock")
         for flags in ("--affected-tests --heavy-lock /tmp/x.lock", "--affected-tests --heavy-lock=/tmp/x.lock"):
-            self.assertEqual(self.run_check(flags), ([], []))
+            problems, unknown = self.run_check(flags)
+            self.assertEqual((len(problems), unknown), (1, []), flags)
+            self.assertIn(str(owner), problems[0])
+            self.assertIn("drop --heavy-lock", problems[0])
+
+    def test_the_typed_owner_path_is_ready(self):
+        owner = gate.heavy_lock_for(self.repo)
+        self.assertEqual(self.run_check(f"--affected-tests --heavy-lock '{owner}'"), ([], []))
 
     def test_without_affected_tests_is_ready(self):
         self.assertEqual(self.run_check("--test 'npm test'"), ([], []))
@@ -354,11 +356,11 @@ class CommandLineTests(Base):
         return code, out.getvalue()
 
     def test_ready_exits_zero(self):
-        code, out = self.cli("--action", "issue", "--issue-args", "--test x --affected-tests --heavy-lock /tmp/l")
+        code, out = self.cli("--action", "issue", "--issue-args", "--test x --affected-tests")
         self.assertEqual((code, out.strip()), (0, "RELEASE_PRECHECK_READY"))
 
     def test_problem_exits_one_with_one_line_each(self):
-        code, out = self.cli("--action", "issue", "--issue-args", "--affected-tests")
+        code, out = self.cli("--action", "issue", "--issue-args", "--affected-tests --heavy-lock /tmp/l")
         self.assertEqual(code, 1)
         self.assertEqual(len(out.strip().splitlines()), 1)
         self.assertTrue(out.startswith("RELEASE_PRECHECK_PROBLEM heavy-lock: "))

@@ -86,7 +86,8 @@ keeping B2 and B5 intact. Final readiness and autopublish now share the same ful
 receipt-description predicate. Its reviewer identities come from enabled,
 owned-subscription CLI review rows in the existing registry that offer shell or
 file-review capability and authenticate through an installed binary. The current
-rows are Codex and Claude. Disabled Cursor, unknown labels, API and metered rows
+rows are Codex, Claude and Cursor (Cursor since the founder's 26/12/2026 ruling: Codex
+first, Cursor backup). Disabled rows, unknown labels, API and metered rows
 do not gain receipt authority. No extra lane or transport is created.
 
 Publication continues to retain the actual admitted reviewer's identity and report

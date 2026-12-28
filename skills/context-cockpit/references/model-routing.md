@@ -4,24 +4,38 @@ Read this before planning work or handing any of it to another model. `~/.claude
 points here from its Orchestration section (kept short there to stay under the size cap
 checked by `tests/test_context_entrypoint.py`). Ticket: UNI-3945.
 
-Only these models exist on our plans (checked 13/12/2026; recheck before naming a new one):
-Claude `claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`
-(effort low / medium / high / xhigh / max). Codex `gpt-6.3-astra` (confirmed on the PC 15/12/2026,
-codex-cli 0.177.4), `gpt-6-sol`, `gpt-6-luna` and the older ids in `~/.codex/models_cache.json`
-(effort low to ultra; luna to max). All run on subscription logins only.
+Latest IDs are recorded in `estate-latest.json` beside this file (vendor sources and
+retrieval dates per row; Claude rows rechecked 25/12/2026, the rest 19/12/2026, against Anthropic's model overview, OpenAI's
+model list and Codex changelog, and Google's Gemini model pages).
+Read that file before naming a model; never name one from memory. Before moving code to a 5.6
+model, or to see which models vendors switch off next, read
+[model-5-6-changes.md](model-5-6-changes.md). A pin older than the
+registry fails `skills/context-cockpit/scripts/check_model_pins.py` when that check is run on a
+repository; no repository's CI runs it yet, so a stale pin is only caught when someone runs it.
 
-- **Orchestrator: `claude-opus-5-5` (this session).** Planning, architecture, briefs,
+On our plans, 25/12/2026: Claude `claude-fable-5-2` (top tier), `claude-opus-5-6`,
+`claude-sonnet-5-6`, `claude-haiku-5-5` (effort low / medium / high / xhigh / max). Codex
+`gpt-6.3-astra` (bundled default since codex-cli 0.177.3, 11/12/2026; latest codex-cli is
+0.179.0, 17/12/2026). OpenAI's model list now names `gpt-6.2-sol` (successor to `gpt-6-sol`),
+`gpt-6.1-terra` and `gpt-6-luna`. Whether `codex` on the ChatGPT login accepts `gpt-6.2-sol`
+is UNVERIFIED: probe it once (`codex exec -m gpt-6.2-sol` on a scratch prompt) before using
+it. Until that probe passes, the routine lane stays on `gpt-6-sol`; when it passes, change the
+routine rule below and the session-handoff table together (a test ties them). All run on subscription logins
+only. TypeSafe Jev's newest model is Jev 1.16 (16/12/2026, 24-month LTS); `jev-latest`
+resolves to it, and the exact pinned ID is UNVERIFIED.
+
+- **Orchestrator: `claude-opus-5-6` (this session).** Planning, architecture, briefs,
   verification and the final report. Never delegated.
 - **Hard implementation: Codex `gpt-6.3-astra`, effort `high`.** Self-contained work where
   correctness matters: tricky logic, maths, edge cases, anything Tier 1.
 - **Routine implementation: Codex `gpt-6-sol`, effort `medium`.** Boilerplate, simple tests,
   renames, formatting.
-- **Read-only help: Claude subagent on `claude-haiku-5-5`** (`claude-sonnet-5-5` when the
+- **Read-only help: Claude subagent on `claude-haiku-5-5`** (`claude-sonnet-5-6` when the
   reading needs judgement). Searching the codebase, reading docs, summarising files.
   Never writes code.
 - **Review: a different model family from the writer.** Codex-written code is reviewed by
   Claude; Claude-written code is reviewed by Codex. The codex review lane runs
-  `gpt-6.3-astra` for every tier (UNI-3954); set `CODEX_REVIEW_MODEL=gpt-6-sol` only when the
+  `gpt-6.3-astra` for every tier (UNI-3954); set `CODEX_REVIEW_MODEL` to the Sol ID that passed the probe only when the
   ChatGPT allowance runs short, and say so on the card. The release-gate rules in CLAUDE.md
   still apply.
 
@@ -42,24 +56,27 @@ new session never loads another folder's memory.
   this (UNI-3971, staged), read `lanes_with_report` in the discovery record yourself before
   every verdict round. If fewer than two families answered, add a second family before the
   round: fix the dead lane, or on the Mini use the parallel Claude reviewer described below.
-- **What counts as a family:** the vendor behind the model. GPT-6.3-Astra, gpt-6-sol and the
+- **What counts as a family:** the vendor behind the model. GPT-6.3-Astra, the Sol models and the
   codex review lane all run on the same codex CLI and ChatGPT account. They are one family
   (OpenAI). Astra plus the codex lane is still a one-family sweep.
 - **Review:** the built code is reviewed by a family other than the writer's, as above.
 - **A dead lane is part of the task.** Diagnose it, then fix or replace it. Never drop quietly
   to one model.
 - **Which lanes answer on each machine** (checked 14/12/2026; recheck before relying on it):
-  - Mac mini: only codex (OpenAI) answers. The Kimi and DeepSeek review lanes have no key
+  - Mac mini: codex (OpenAI) answers. Cursor (Grok, so a second family) is a lane again since
+    26/12/2026, but its plan was out of usage on 27/12/2026: probe it first. The Kimi and DeepSeek review lanes have no key
     here (it is kept on the MacBook). The Claude lane is held and its driver refuses current CLI output (UNI-3950).
-    So a sweep run only through discovery_sweep.py on the Mini reaches at most one family,
-    and none if codex also fails (then no record is written: restore a lane and rerun). Until
-    UNI-3971 gives the Mini a second discovery family, run a Claude reviewer subagent on the
-    same brief in parallel and fold its findings into the list. It is not release evidence.
+    So a sweep run only through discovery_sweep.py on the Mini reaches two families when both
+    answer, and none if both fail (then no record is written: restore a lane and rerun). When
+    only one answers, run a Claude reviewer subagent on the same brief in parallel and fold
+    its findings into the list. It is not release evidence.
   - MacBook: the Kimi and DeepSeek lane key is kept there (skills/library/connections.md
     says where). Whether those lanes answer there is not checked from the Mini: UNVERIFIED.
-  - Cursor is not a review lane (UNI-3617).
+  - Review order: Codex first, Cursor as the backup when Codex is out, with no end date
+    (founder, 26/12/2026: "Yes, Codex first, Cursor backup").
 - **While the Claude verdict lane is held** (B2 hold, UNI-3696, UNI-3950): code built by
-  Codex has no eligible release reviewer on the Mini. So Claude builds releasable code and
+  Codex has only one release reviewer on the Mini, Cursor, and only when its plan answers.
+  So Claude builds releasable code and
   Astra reviews it. Astra still challenges every design and drafts the work it is suited
   to. This interim rule ends when the Claude lane is cleared for verdicts.
 
@@ -69,3 +86,4 @@ in `RUNLOG.md` in the task's working folder (not committed to a public repo).
 Escalation ladder: `gpt-6-sol` medium, then `gpt-6.3-astra` medium, then `gpt-6.3-astra`
 high, then `gpt-6.3-astra` xhigh. A task that fails verification twice on one rung moves
 up one rung before the next try. Each failed attempt still counts under RELIABILITY-RULE.md.
+

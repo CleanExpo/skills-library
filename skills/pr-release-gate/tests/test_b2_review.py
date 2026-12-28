@@ -521,6 +521,25 @@ class B2Controls(unittest.TestCase):
         result["result"] = self.final_text_block(events)["text"] = text
         self.refuse_real(events, "unreadable")
 
+    def with_nested_detail(self, depth):
+        # The report object is one level; "detail" adds depth - 1 nested arrays.
+        # Brackets inside the string must not count toward the nesting depth.
+        events = self.bare()
+        result = events[self.index_of(events, "result", "success")]
+        detail = "[" * (depth - 1) + "]" * (depth - 1)
+        text = (result["result"][:-1].rstrip() + ', "quoted": ' + json.dumps("[{\\\"" * 500)
+                + ', "detail": ' + detail + "}")
+        result["result"] = self.final_text_block(events)["text"] = text
+        return events
+
+    def test_nesting_one_past_the_limit_is_refused(self):
+        # UNI-4049: parses on every Python, so only the explicit limit can refuse it.
+        self.refuse_real(self.with_nested_detail(b2.MAX_JSON_DEPTH + 1), "unreadable")
+
+    def test_nesting_at_the_limit_is_admitted(self):
+        report, why, _ = self.admit_real(self.with_nested_detail(b2.MAX_JSON_DEPTH))
+        self.assertIsNotNone(report, why)
+
     def test_notifications_are_refused(self):
         events = self.bare()
         for key in ("stop-hook-error", "stop-hook-failed", "turn-complete", "", None):
@@ -1843,8 +1862,8 @@ class B2Controls(unittest.TestCase):
         with patch.object(accept_verdict.gate, "CHECKLIST_VERDICTS", {"PASS", "N/A", "PROBE"}), \
              patch.object(verify_reviewer_citations, "QUOTED_FIELD", "probe_quote"):
             _, prompt = b2.prepare(repo, capture, evidence, base, head, "brief", SESSION)
-        self.assertIn("Every checklist verdict is one of N/A, PASS, PROBE; a defect is a blocking "
-                      "finding, never a checklist verdict.", prompt)
+        self.assertIn("Every checklist verdict is one of N/A, PASS, PROBE; a defect goes in "
+                      "blocking_findings or warnings (P2), never in a checklist verdict.", prompt)
         self.assertIn("Every blocking finding carries probe_quote: one whole line of that file "
                       "copied from diff.patch, without its leading + or - marker.", prompt)
 

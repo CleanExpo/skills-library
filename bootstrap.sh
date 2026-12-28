@@ -107,6 +107,8 @@ step python3 "$DEST/skills/pr-release-gate/scripts/install_pr_release_gate.py"
 # other checks are green, so a PR never sits BLOCKED because nobody re-ran `publish`.
 # macOS launchd only; the installer skips elsewhere and refuses to touch a plist it did not write.
 step python3 "$DEST/skills/pr-release-gate/install/install-receipt-autopublish.py"
+# Daily receipt sweep (UNI-4097): queues the PRs nobody owns a receipt for. Skips a Mac with no job queue.
+step python3 "$DEST/skills/pr-release-gate/install/install-receipt-autopublish.py" --sweep
 
 # Keep-working installer: installs the lockout_handoff hook only. The keep-working Stop hook
 # was removed by founder directive 12/11/2026 (board cards never prevent a session from

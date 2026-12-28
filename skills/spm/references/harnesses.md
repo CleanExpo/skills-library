@@ -9,10 +9,40 @@ running it by hand, turn after turn.
 |---|---|---|
 | A repeat job (the same multi-agent shape twice, or a fan-out over many items) | Claude Code dynamic workflow | Write `.claude/workflows/<name>.js` from the spec (load `workflow-authoring` first: a Claude Code built-in skill, not in this repo), pilot it on a small slice, read the pilot's output, then save it and run it as `/<name>`. Commit the script with the work so the next run reuses it. |
 | A capability the estate does not have | `forge` | Hand over the gap as a verdict; forge returns a quarantined, evaluated skill. Never write the skill inline. |
-| "Beat X" / make something that exists better | `gauntlet-loop` | Bar mode against a named reference, or prove mode against the current version. |
+| "Beat X" / make something that exists better, or any T2+ build after its first verified pass | `gauntlet-loop` | Bar mode against a named reference, or prove mode against the current version. After a first pass this is the default (SKILL.md step 12a): run it as the ratchet below. |
 | A substantial build, migration, stubborn bug or risky change, or Phill says tandem, god mode, use Astra or both models | `tandem` | Load it once the job is sized as Full, and stay in charge of spec, Done contract and release gate. It adds a blind second plan and an attack by the model that did not build. If its `probe` exits 2, carry on as plain /spm and say Astra was unavailable. |
 | An overnight backlog (several PRs, branches or specs) | `shipyard` | Queue the items; it runs each to merge-ready and writes a morning report. |
 | A `/goal` judge repeating the same "not met" verdict | `goal-circuit-breaker` | Classify the stuck residual and break the loop instead of rewording status. |
+
+## Ratchet past the first pass (SKILL.md step 12a)
+
+Founder directive (20/12/2026): a first pass is the floor, not Done. The incumbent is the best
+verified version so far; each round tries to beat it, and the bar never goes down.
+
+1. **Before spending anything**, spec §4 holds: one metric from the real project, its baseline and
+   the command that measured it, a ×10 target, the Gate 1 checks, and the budget (default 3 rounds,
+   3 challengers a round, 5 overnight, 2 hours or the overnight window). A task with no metric
+   goes to the Board instead.
+2. **Fan out** 3 to 5 challengers, each in its own worktree on a different strategy: polish
+   harder, the smallest change, a different architecture, the best open-source pattern, another
+   model family. Spread them over the machines (`fleet.py probe`) and subscription accounts.
+   Subscription capacity only, never an API key or paid credits.
+3. **Gate 1, machine checks first**: build, tests, lint, smoke. Each check must have been seen to
+   fail once (a positive control). A challenger that fails one is out, and no judge can rescue it.
+4. **Gate 2, the metric**, measured exactly as the baseline was. **Gate 3, taste**: `gauntlet-loop`
+   prove mode (`scripts/prove_judge.py`, blind, both orders) by a vendor that built none of the
+   challengers, picked from `lane_registry.py`.
+5. **Keep** a challenger only if it beats the incumbent by at least 5% on the metric, passes every
+   check and does not lose Gate 3. Log each challenger in one line (round, strategy, metric, kept
+   or out, why) and carry the best idea from each loser into the next round's briefs.
+6. **Stop** when two rounds in a row keep nothing (with a 5% keep margin, that is the plateau:
+   gains under 5% never register), when the budget is spent, or when the work reaches a protected
+   area. A plateau goes to the Board as "what different approach would jump this?"; a spent budget
+   leaves a handoff with the incumbent, its numbers and the next 3 strategies.
+
+Ratchet rounds are not review rounds. The final incumbent goes through the normal Done contract
+and `pr-release-gate` once, and those review rounds count toward the CLAUDE.md three-round cap.
+The ratchet never merges.
 
 ## The four kinds of loop
 

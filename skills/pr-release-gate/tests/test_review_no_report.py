@@ -116,6 +116,7 @@ class Base(unittest.TestCase):
         # it for the child, so the test starts from an environment without it.
         with mock.patch.dict(os.environ, env), \
                 mock.patch.object(review, "which", return_value=self.fake), \
+                mock.patch.object(review, "resolve_codex", return_value=(self.fake, "test codex")), \
                 mock.patch.object(review, "_codex_limit_reached", return_value=None), \
                 mock.patch.object(review, "_codex_tmp_preflight", return_value=None):
             os.environ.pop("SOT_REVIEWER_RUN", None)
@@ -169,6 +170,7 @@ class RunnerHalfTests(Base):
         buf = io.StringIO()
         with mock.patch.dict(os.environ, env), mock.patch.object(sys, "argv", argv), \
                 mock.patch.object(review, "which", return_value=self.fake), \
+                mock.patch.object(review, "resolve_codex", return_value=(self.fake, "test codex")), \
                 mock.patch.object(review, "_codex_limit_reached", return_value=None), \
                 mock.patch.object(review, "_codex_tmp_preflight", return_value=None), \
                 contextlib.redirect_stdout(buf):

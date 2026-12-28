@@ -74,6 +74,7 @@ class Harness:
         exe = "/bin/codex" if self.lane == "lane_codex" else "/bin/cursor-agent"
         head = git(self.repo, "rev-parse", "HEAD").strip()   # the review copy is made at a real commit
         with mock.patch.object(review, "which", return_value=exe), \
+                mock.patch.object(review, "resolve_codex", return_value=(exe, "test codex")), \
                 mock.patch.object(review, "_codex_limit_reached", return_value=None), \
                 mock.patch.object(review.subprocess, "run", side_effect=fake_run):
             return getattr(review, self.lane)("brief", self.repo, self.out, BASE, head)
@@ -309,7 +310,7 @@ class CandidateStaysUnchangedTests(unittest.TestCase):
             self.formatter(argv, kw)
             return subprocess.CompletedProcess(argv, 0, "DONE", "")
 
-        with mock.patch.object(review, "which", return_value="/bin/codex"), \
+        with mock.patch.object(review, "resolve_codex", return_value=("/bin/codex", "test codex")), \
                 mock.patch.object(review.subprocess, "run", side_effect=fake_run):
             review._codex_tmp_preflight(self.repo, self.out)
         self.assert_candidate_unchanged()
@@ -325,7 +326,7 @@ class CandidateStaysUnchangedTests(unittest.TestCase):
 
     def test_a_head_that_is_not_a_commit_is_refused_before_launch(self):
         calls = []
-        with mock.patch.object(review, "which", return_value="/bin/codex"), \
+        with mock.patch.object(review, "resolve_codex", return_value=("/bin/codex", "test codex")), \
                 mock.patch.object(review.subprocess, "run",
                                   side_effect=lambda a, **k: REAL_RUN(a, **k) if str(a[0]) == "git"
                                   else calls.append(a)):
@@ -366,7 +367,7 @@ class CodexWritableRootsTests(unittest.TestCase):
             return subprocess.CompletedProcess(argv, 1, "", "")
 
         head = git(self.repo, "rev-parse", "HEAD").strip()
-        with mock.patch.object(review, "which", return_value="/bin/codex"), \
+        with mock.patch.object(review, "resolve_codex", return_value=("/bin/codex", "test codex")), \
                 mock.patch.object(review, "_codex_limit_reached", return_value=None), \
                 mock.patch.object(review.subprocess, "run", side_effect=fake_run):
             results.append(review._codex_tmp_preflight(self.repo, out))
@@ -502,7 +503,7 @@ class CodexPreflightTests(unittest.TestCase):
             behaviour(nonce, Path(kw["env"]["TMPDIR"]))
             return subprocess.CompletedProcess(argv, 0, "DONE", "")
 
-        with mock.patch.object(review, "which", return_value="/bin/codex"), \
+        with mock.patch.object(review, "resolve_codex", return_value=("/bin/codex", "test codex")), \
                 mock.patch.object(review.subprocess, "run", side_effect=fake_run):
             return review._codex_tmp_preflight(self.repo, self.out)
 
@@ -548,14 +549,20 @@ class CodexPreflightTests(unittest.TestCase):
                 return REAL_RUN(argv, **kw)
             raise subprocess.TimeoutExpired("codex", 1)
 
-        with mock.patch.object(review, "which", return_value="/bin/codex"), \
+        with mock.patch.object(review, "resolve_codex", return_value=("/bin/codex", "test codex")), \
                 mock.patch.object(review.subprocess, "run", side_effect=codex_times_out):
             why = review._codex_tmp_preflight(self.repo, self.out)
         self.assertIn("timed out", why)
 
     def test_no_codex_on_path_is_a_reason(self):
-        with mock.patch.object(review, "which", return_value=None):
-            self.assertEqual(review._codex_tmp_preflight(self.repo, self.out), "codex not on PATH")
+        empty = self.root / "empty bin"
+        empty.mkdir()
+        absent = (str(self.root / "absent one"), str(self.root / "absent two"))
+        for known, reason in (((), "codex not on PATH"),
+                              (absent, f"codex not on PATH (also searched {absent[0]}, {absent[1]})")):
+            with self.subTest(known=known), mock.patch.dict(os.environ, {"PATH": str(empty)}), \
+                    mock.patch.object(review, "CODEX_KNOWN_DIRS", known):
+                self.assertEqual(review._codex_tmp_preflight(self.repo, self.out), reason)
 
     def test_leaves_nothing_behind(self):
         self.run_preflight(self.good)

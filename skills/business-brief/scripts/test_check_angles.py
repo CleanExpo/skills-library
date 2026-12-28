@@ -219,15 +219,16 @@ class AngleSet(unittest.TestCase):
                     node[path[-1]] = wrong
                 else:
                     data = wrong
-                with self.subTest(path=path, wrong=wrong), self.assertRaises(ca.Unusable):
+                with self.subTest(path=path, wrong=wrong), self.assertRaisesRegex(
+                        ca.Unusable, "must be an? |must be [a-z]+, not |missing or unknown key"):
                     ca.check_set(data, self.rules, self.today)
         for where in (lambda d: d, lambda d: d["angles"][0]):
             data = copy.deepcopy(EXAMPLE)
             where(data)["offer_claim"] = ["RA-1"]
-            with self.assertRaises(ca.Unusable):
+            with self.assertRaisesRegex(ca.Unusable, "offer_claim"):
                 ca.check_set(data, self.rules, self.today)
         del self.data["angles"][0]["claims"]
-        with self.assertRaises(ca.Unusable):
+        with self.assertRaisesRegex(ca.Unusable, "unknown key 'claims'"):
             self.problems()
 
     def test_banned_words_in_every_copy_field(self):
@@ -317,7 +318,7 @@ class ClosedOffer(unittest.TestCase):
 
     def test_rules_of_another_business(self):
         self.data["brief"] = "restoreassist"
-        with self.assertRaises(ca.Unusable):
+        with self.assertRaisesRegex(ca.Unusable, "but these rules are for"):
             self.problems()
 
     def test_the_command_says_draft_only(self):
@@ -468,7 +469,7 @@ class Briefs(unittest.TestCase):
             "rule with no letters": good.replace('"iicrc":', '"...":'),
             "banned action": good.replace('"claims": [', '"allowed_ctas": ["Get certified"], "claims": [', 1),
             "blank line": good.replace('"required_line": ""', '"required_line": " "'),
-            "number line list": good.replace('"number_lines": [', '"number_lines": "x", "y": [', 1),
+            "number line list": good.replace('"number_lines": []', '"number_lines": ""', 1),
             "list": good[:good.index("```json")] + "```json\n[]\n```\n",
             "open or closed": good.replace('"offer_open": true', '"offer_open": false'),
             "closed": good.replace('"offer_open": true', '"offer_open": false').replace("** open.",
@@ -477,13 +478,61 @@ class Briefs(unittest.TestCase):
             "repeat": good.replace('"id": "CAR-2"', '"id": "CAR-1"'),
             "open": good.replace('"offer_open": true', '"offer_open": "yes"'),
         }
+        # What each fault must be refused for, written by hand: a refusal for another reason hides a lost check.
+        reasons = {
+            "heading": "needs this heading once: ## Never say",
+            "json": "not valid JSON",
+            "rung": "CAR-1 has rung 'PENDING'",
+            "source": "CAR-1 needs text and a source",
+            "text type": "text: must be str, not int",
+            "future": "was checked in the future",
+            "list rung": "rung: must be str, not list",
+            "unknown key": "unknown key 'expires'",
+            "endless days": "CAR-1 needs a real checked date and recheck_days",
+            "huge days": "CAR-1 needs a real checked date and recheck_days",
+            "repeated key": "repeated key 'offer_open'",
+            "repeated claim key": "repeated key 'recheck_days'",
+            "deep": "not valid JSON (RecursionError)",
+            "other business": "must be the same name",
+            "no business": "must be the same name",
+            "wrong file": "must be the same name",
+            "block too early": "belongs under ## Machine rules",
+            "title": "must be the same name",
+            "near heading": "needs this heading once: ## Who it is",
+            "second heading": "needs this heading once: ## Never say",
+            "open fence": "exactly one json block",
+            "second block": "exactly one json block",
+            "zero days": "recheck_days must be 1 or more",
+            "missing key": "unknown key 'recheck_days'",
+            "stale figure": "$795 a year' has a number the claim does not",
+            "line without a number": "must be one sentence with a number in it",
+            "line of two sentences": "must be one sentence with a number in it",
+            "number the claim lost": "has a number the claim does not",
+            "no page status": "offer_open says it is open.",
+            "nothing written": "nothing is written under ## Who it helps",
+            "rules first": "belongs under ## Machine rules",
+            "wrong section": "belongs under ## Machine rules",
+            "second title": "must be the same name",
+            "rule with no letters": "one could never match",
+            "banned action": "'Get certified' breaks the brief's own rules",
+            "blank line": "breaks the brief's own rules: no words",
+            "number line list": "number_lines: must be a list",
+            "list": "must be an object",
+            "open or closed": "offer_open says it is not open for sale.",
+            "closed": "a closed offer must list its allowed_ctas",
+            "date": "CAR-1 needs a real checked date and recheck_days",
+            "repeat": "claim id missing or repeated: 'CAR-1'",
+            "open": "offer_open: must be bool, not str",
+        }
+        self.assertEqual(faults.keys(), reasons.keys())
         with tempfile.TemporaryDirectory() as tmp:
             for name, page in faults.items():
                 with self.subTest(fault=name):
                     self.assertNotEqual(page, good, "the fault was not planted")
                     (Path(tmp) / "carsi.md").write_text(page, encoding="utf-8")
-                    with self.assertRaises(ca.Unusable):
+                    with self.assertRaises(ca.Unusable) as refusal:
                         ca.load_brief("carsi", Path(tmp))
+                    self.assertIn(reasons[name], str(refusal.exception))
             (Path(tmp) / "carsi.md").write_text(good, encoding="utf-8")
             ca.load_brief("carsi", Path(tmp))  # the control: only the planted fault was refused
 

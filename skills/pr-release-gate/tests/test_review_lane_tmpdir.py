@@ -557,10 +557,12 @@ class CodexPreflightTests(unittest.TestCase):
     def test_no_codex_on_path_is_a_reason(self):
         empty = self.root / "empty bin"
         empty.mkdir()
-        with mock.patch.dict(os.environ, {"PATH": str(empty)}), \
-                mock.patch.object(review, "CODEX_KNOWN_DIRS", ()):
-            self.assertTrue(review._codex_tmp_preflight(self.repo, self.out)
-                            .startswith("codex not on PATH"))
+        absent = (str(self.root / "absent one"), str(self.root / "absent two"))
+        for known, reason in (((), "codex not on PATH"),
+                              (absent, f"codex not on PATH (also searched {absent[0]}, {absent[1]})")):
+            with self.subTest(known=known), mock.patch.dict(os.environ, {"PATH": str(empty)}), \
+                    mock.patch.object(review, "CODEX_KNOWN_DIRS", known):
+                self.assertEqual(review._codex_tmp_preflight(self.repo, self.out), reason)
 
     def test_leaves_nothing_behind(self):
         self.run_preflight(self.good)

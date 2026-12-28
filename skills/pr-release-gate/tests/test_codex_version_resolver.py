@@ -15,8 +15,10 @@ import contextlib
 import io
 import os
 import stat
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -85,9 +87,8 @@ class CodexVersionResolverTests(unittest.TestCase):
     def test_only_an_old_copy_is_unavailable_and_names_it(self):
         exe, why = review.resolve_codex("gpt-6.3-astra", path=self._path(self.old_dir))
         self.assertIsNone(exe)
-        self.assertIn(str(self.old_dir / "codex"), why)
-        self.assertIn(OLD, why)
-        self.assertIn("0.177.3", why)
+        self.assertEqual(why, "no codex confirmed new enough for review model gpt-6.3-astra (needs >= 0.177.3); "
+                              f"found: {self.old_dir / 'codex'} = {OLD}")
 
     def test_unknown_model_takes_the_first_copy(self):
         exe, _ = review.resolve_codex("some-future-model",
@@ -109,7 +110,7 @@ class CodexVersionResolverTests(unittest.TestCase):
         lane is unavailable) and before a good copy (the good copy is found)."""
         outputs = {
             "banner then an old codex": "Node 22.12.0\\ncodex-cli 0.163.0\\n",
-            "banner on the same line": "Node 22.12.0 codex-cli 0.163.0\\n",
+            "banner on the same line": "Node 22.12.0 codex-cli 0.177.4\\n",
             "banner alone": "Node 22.12.0\\n",
             "two codex versions": "codex-cli 0.177.4\\ncodex-cli 0.163.0\\n",
             "a pre-release": "codex-cli 0.177.3-alpha.1\\n",
@@ -156,8 +157,16 @@ class CodexVersionResolverTests(unittest.TestCase):
         os.environ["PATH"] = self._path(self.old_dir)
         review.CODEX_REVIEW_MODEL = "gpt-6.3-astra"
         got = review._probe_credential(lane_registry.lane("codex"))
-        self.assertNotIn("PATH ok", got)
-        self.assertIn(OLD, got)
+        self.assertEqual(got, "no codex confirmed new enough for review model gpt-6.3-astra (needs >= 0.177.3); "
+                              f"found: {self.old_dir / 'codex'} = {OLD}")
+
+    def test_lane_listing_names_the_copy_it_will_start(self):
+        os.environ["PATH"] = ""
+        review.CODEX_KNOWN_DIRS = (str(self.new_dir),)
+        review.CODEX_REVIEW_MODEL = "gpt-6.3-astra"
+        got = review._probe_credential(lane_registry.lane("codex"))
+        self.assertEqual(got, f"ok: codex {NEW} at {self.new_dir / 'codex'} "
+                              "(review model gpt-6.3-astra needs >= 0.177.3)")
 
     def test_preflight_refuses_before_launching_an_old_codex(self):
         """The codex lane's first step stops on an old copy and names it, so the chain moves
@@ -191,6 +200,38 @@ class CodexVersionResolverTests(unittest.TestCase):
         got, why = review.resolve_codex("gpt-6.3-astra", path=self._path(failing))
         self.assertIsNone(got)
         self.assertIn("unreadable (exit 1", why)
+
+    def test_the_default_review_model_has_a_minimum(self):
+        """A new default model without a line in the table would bring the first-on-PATH fault back."""
+        code = "import independent_review as r; print(r.CODEX_REVIEW_MODEL in r.CODEX_MIN_VERSION)"
+        env = {k: v for k, v in os.environ.items() if k != "CODEX_REVIEW_MODEL"}
+        got = subprocess.run([sys.executable, "-B", "-c", code], env=env, capture_output=True, text=True,
+                             cwd=str(HERE.parent / "scripts"))
+        self.assertEqual(got.stdout.strip(), "True", got.stderr)
+
+    def test_the_known_install_folders(self):
+        want = [str(Path(p).expanduser()) for p in
+                ("~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "~/.npm-global/bin")]
+        self.assertEqual(list(self._saved[1])[:4], want)
+
+    def test_a_copy_on_path_wins_over_a_known_folder(self):
+        other = self._fake("known bin", "0.180.0")
+        review.CODEX_KNOWN_DIRS = (str(other),)
+        got, _ = review.resolve_codex("gpt-6.3-astra", path=self._path(self.new_dir))
+        self.assertEqual(got, str(self.new_dir / "codex"))
+
+    def test_a_relative_path_entry_gives_an_absolute_program(self):
+        """The lane starts codex from another folder, so a relative program would not be found."""
+        got, _ = review.resolve_codex("gpt-6.3-astra", path=os.path.relpath(self.new_dir))
+        self.assertTrue(got and os.path.isabs(got), got)
+
+    def test_a_copy_that_hangs_does_not_stop_the_search(self):
+        hung = self._fake("hung bin", NEW)
+        (hung / "codex").write_text("#!/bin/sh\nexec /bin/sleep 20\n", encoding="utf-8")
+        started = time.monotonic()
+        got, _ = review.resolve_codex("gpt-6.3-astra", path=self._path(hung, self.new_dir))
+        self.assertEqual(got, str(self.new_dir / "codex"))
+        self.assertLess(time.monotonic() - started, 15)
 
     def test_a_known_install_folder_is_searched_after_path(self):
         review.CODEX_KNOWN_DIRS = (str(self.new_dir),)

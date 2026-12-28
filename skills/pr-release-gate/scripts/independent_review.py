@@ -1185,7 +1185,7 @@ CODEX_REVIEW_MODEL = os.environ.get("CODEX_REVIEW_MODEL", "gpt-6.3-astra")
 # UNI-4048, 17/12/2026: a run whose PATH put /opt/homebrew/bin (codex-cli 0.163.0) before
 # ~/.local/bin (0.177.4) lost two verdict rounds, because the first `codex` on PATH refused the
 # review model. The lane now picks a codex by version through resolve_codex(), the one place
-# any script here finds the codex binary. A model not listed has no minimum.
+# this review lane finds the codex binary. A model not listed has no minimum.
 CODEX_MIN_VERSION: dict[str, tuple[int, int, int]] = {
     "gpt-6.3-astra": (0, 177, 3),
 }
@@ -1251,7 +1251,7 @@ def resolve_codex(model: str | None = None, *, path: str | None = None,
     dirs = CODEX_KNOWN_DIRS if known_dirs is None else known_dirs
     copies = _codex_candidates(path, dirs)
     if not copies:
-        return None, "codex not on PATH (also searched " + ", ".join(dirs) + ")"
+        return None, "codex not on PATH" + (f" (also searched {', '.join(dirs)})" if dirs else "")
     need = ".".join(map(str, minimum)) if minimum else None
     seen = []
     for exe in copies:
@@ -1263,7 +1263,7 @@ def resolve_codex(model: str | None = None, *, path: str | None = None,
             line = f"codex {shown} at {exe} ({rule})"
             print(f"[lane] codex chosen: {line}", file=sys.stderr, flush=True)
             return exe, line
-    return None, (f"no codex new enough for review model {model} (needs >= {need}); found: "
+    return None, (f"no codex confirmed new enough for review model {model} (needs >= {need}); found: "
                   + "; ".join(seen))
 
 
@@ -2396,7 +2396,7 @@ def _probe_credential(row: dict | None) -> str:
     if cred["kind"] == "binary":
         if cred["bin"] == "codex":
             exe, why = resolve_codex()
-            return f"PATH ok: {why}" if exe else why
+            return f"ok: {why}" if exe else why
         if which(cred["bin"]):
             return "PATH ok"
         also = cred.get("also")

@@ -136,6 +136,9 @@ def run(command, cwd=WORK, tool="Bash", file_path=None):
     return done.returncode, done.stderr + done.stdout
 
 
+VENDOR_1 = "contains a vendor credential (line 1)"
+VENDOR_2 = "contains a vendor credential (line 2)"
+
 # (want exit, reason fragment for a refusal, label, tool, command or path)
 CASES = [
     # --- (a) a program that carries token-shaped strings is not a credential store -----------
@@ -155,26 +158,26 @@ CASES = [
     (PERMIT, "", "(b) ssh whose remote text names a big text file that is not the one being read",
      "Bash", f"ssh mini 'ls {BIGTEXT}'"),
     # --- negative controls: the same value or the same size in anything that is not a program --
-    (BLOCK, "gho_", "text file holding the token", "Bash", f"grep note {q(TEXT)}"),
-    (BLOCK, "gho_", "cat of the text file", "Bash", f"cat {q(TEXT)}"),
-    (BLOCK, "gho_", "shell script holding the token", "Bash", f"grep export {q(SCRIPT)}"),
-    (BLOCK, "gho_", "binary blob with no executable header", "Bash", f"grep -a x {q(BLOB)}"),
-    (BLOCK, "gho_", "file that only begins with the Mach-O magic", "Bash", f"grep -a x {q(MAGIC_ONLY)}"),
-    (BLOCK, "gho_", "Mach-O header with an impossible file type", "Bash", f"grep -a x {q(BAD_TYPE)}"),
-    (BLOCK, "gho_", "Java class file (shares the fat Mach-O magic)", "Bash", f"grep -a x {q(JAVA)}"),
-    (BLOCK, "gho_", "file that only begins with the ELF magic", "Bash", f"grep -a x {q(ELF_MAGIC_ONLY)}"),
-    (BLOCK, "gho_", "fat table claiming 17 slices", "Bash", f"grep -a x {q(FAT17)}"),
-    (BLOCK, "gho_", "fat slice that runs past the end of the file", "Bash", f"grep -a x {q(FAT_OVERRUN)}"),
-    (BLOCK, "gho_", "ELF core dump (type 4, process memory)", "Bash", f"grep -a x {q(CORE)}"),
-    (BLOCK, "gho_", "the Read tool on the text file", "Read", TEXT),
+    (BLOCK, VENDOR_2, "text file holding the token", "Bash", f"grep note {q(TEXT)}"),
+    (BLOCK, VENDOR_2, "cat of the text file", "Bash", f"cat {q(TEXT)}"),
+    (BLOCK, VENDOR_2, "shell script holding the token", "Bash", f"grep export {q(SCRIPT)}"),
+    (BLOCK, VENDOR_1, "binary blob with no executable header", "Bash", f"grep -a x {q(BLOB)}"),
+    (BLOCK, VENDOR_1, "file that only begins with the Mach-O magic", "Bash", f"grep -a x {q(MAGIC_ONLY)}"),
+    (BLOCK, VENDOR_1, "Mach-O header with an impossible file type", "Bash", f"grep -a x {q(BAD_TYPE)}"),
+    (BLOCK, VENDOR_1, "Java class file (shares the fat Mach-O magic)", "Bash", f"grep -a x {q(JAVA)}"),
+    (BLOCK, VENDOR_1, "file that only begins with the ELF magic", "Bash", f"grep -a x {q(ELF_MAGIC_ONLY)}"),
+    (BLOCK, VENDOR_1, "fat table claiming 17 slices", "Bash", f"grep -a x {q(FAT17)}"),
+    (BLOCK, VENDOR_1, "fat slice that runs past the end of the file", "Bash", f"grep -a x {q(FAT_OVERRUN)}"),
+    (BLOCK, VENDOR_1, "ELF core dump (type 4, process memory)", "Bash", f"grep -a x {q(CORE)}"),
+    (BLOCK, VENDOR_2, "the Read tool on the text file", "Read", TEXT),
     (BLOCK, "too large to scan", "big text file read locally", "Bash", f"cat {q(BIGTEXT)}"),
     (BLOCK, "too large to scan", "big text file searched locally", "Bash", f"grep x {q(BIGTEXT)}"),
     # --- ssh: a real token in a local text file named in the remote text is still refused ----
-    (BLOCK, "gho_", "ssh remote text naming a local text file with a token",
+    (BLOCK, VENDOR_1, "ssh remote text naming a local text file with a token",
      "Bash", f"ssh mini 'cat {HOMETEXT}'"),
-    (BLOCK, "gho_", "ssh remote text naming it by ~", "Bash", "ssh mini 'cat ~/creds.txt'"),
-    (BLOCK, "gho_", "ssh, a local file fed by redirect", "Bash", f"ssh mini 'cat' < {q(TEXT)}"),
-    (BLOCK, "gho_", "ssh, a local file named before the host (an ssh option)", "Bash",
+    (BLOCK, VENDOR_1, "ssh remote text naming it by ~", "Bash", "ssh mini 'cat ~/creds.txt'"),
+    (BLOCK, VENDOR_2, "ssh, a local file fed by redirect", "Bash", f"ssh mini 'cat' < {q(TEXT)}"),
+    (BLOCK, VENDOR_2, "ssh, a local file named before the host (an ssh option)", "Bash",
      f"ssh -F {q(TEXT)} mini true"),
     (BLOCK, "too large to scan", "ssh, a big local file as the value of a second option", "Bash",
      f"ssh -i {q(PLAIN)} -F {q(BIGTEXT)} mini true"),
@@ -199,6 +202,10 @@ if hasattr(_gate, "is_compiled_program"):
 for want, fragment, label, tool, target in CASES:
     code, text = run(target) if tool == "Bash" else run("", tool=tool, file_path=target)
     shown = target.replace(TMP, "<tmp>")
+    if want == BLOCK and ("gho_" in text or "FakeFake" in text):
+        fails += 1
+        print(f"FAIL {label}: diagnostic exposed part of the synthetic token")
+        continue
     if code != want:
         fails += 1
         print(f"FAIL {label}: want exit {want}, got {code} for {shown!r}: {text.strip()[:140]!r}")

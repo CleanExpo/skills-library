@@ -21,7 +21,7 @@ OLD = SKILL.parent / "cloudroom-router"
 DOC = (SKILL / "SKILL.md").read_text(encoding="utf-8")
 # The exact text whose commands, flags, tool names and rules were checked against T3 Code. A test that reads the
 # text through a pattern misses the spelling or layout the pattern did not foresee; this one misses no edit at all.
-CHECKED_SHA256 = "380895c5fbaa827b60cabc913b1c3a3976eed9784c925b8a417032102d9befda"
+CHECKED_SHA256 = "63ad0e6cc7e2715f0befe71aeef3d466ca92a4a40a505be4b0a968d303f2a42e"
 
 THREAD_FLAGS = {
     "list": {"--project", "--json"},
@@ -50,6 +50,8 @@ RULES = [
     "A linked worker needs both ids: `delegate_task` returned only `taskId`, so read `remoteChild` from `task_status` "
     "and pass its `environmentId` and `threadId` to `t3_thread_send`. Without `environmentId` the message goes to "
     "this host. `t3 thread send` is for local workers only.",
+    "On every route, record the worker as soon as the start returns: `b set <id> doing --worker <thread id>`, with the "
+    "id alone, never the whole JSON object. Until then the ticket reads `ready` and could be started twice.",
     "One board, one service. The Cloudroom watchdog reports a worker it cannot see as `ORPHAN`, and its router then "
     "starts a second one. Finish every Cloudroom ticket and delete that board's loop before the first T3 Code "
     "worker. A blocked ticket keeps its old worker, so it is not finished.",

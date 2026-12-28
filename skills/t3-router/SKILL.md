@@ -48,15 +48,16 @@ so uncommitted tickets are not in it.
 
 ## 2. Dispatch
 
-Fill the [worker brief](../cloudroom-router/references/worker-brief.md), replacing its Cloudroom
-child-thread wording with T3 Code's `delegate_task`. For a linked machine, its Cloudroom worktree step
-becomes the checkout rule below. For the script route, take out the step that messages the router: there is
+Fill the [worker brief](../cloudroom-router/references/worker-brief.md), and change every Cloudroom
+line in it: the send command at the top goes, "Cloudroom worktree" is the worker's own T3 Code worktree,
+and team mode's spawn command is `delegate_task`. For a linked machine, the worktree step becomes the
+checkout rule below. For the script route, take out the step that messages the router: there is
 no router thread, so a decision it needs goes in its last message as BLOCKED. Then pick one route:
 
 | Route | Use when | How |
 |---|---|---|
-| **Delegate** (default) | The router itself runs inside a T3 Code thread | MCP tool `delegate_task` with `task`, `title`, `isolation: "worktree"` and a `target` from `orchestrator_capabilities`. Keep `taskId` and `childThreadId`. Finishing wakes the router. |
-| **Script** | A shell on the host, no T3 thread | `t3 thread start` (below). Prints the thread id. Nothing wakes the caller; use `--wait` or check later. |
+| **Delegate** (default) | The router itself runs inside a T3 Code thread | MCP tool `delegate_task` with `task`, `title`, `isolation: "worktree"` and a `target` from `orchestrator_capabilities`. Keep `taskId`, and save `childThreadId` as the ticket's worker at once (below). Finishing wakes the router. |
+| **Script** | A shell on the host, no T3 thread | `t3 thread start` (below). Prints the thread id, or with `--json` an object that holds it as `threadId`. Nothing wakes the caller; use `--wait` or check later. |
 | **Another machine** | The ticket needs that machine | `delegate_task` with `target.environmentId`, after the human links it (Settings, Environments). Omit `isolation`: `worktree` is refused there. Put the ticket in `task` (below). |
 
 ```bash
@@ -65,8 +66,9 @@ t3 thread start . - --worktree <commit> --branch t3/<id>-<slug> --title "T<id> <
 ```
 
 `--provider` and `--model` go together; omit both for the project default. Claude's provider id is
-`claudeAgent`; read the others from Settings, Providers. Record it at once:
-`b set <id> doing --worker <thread id>`. Then stop and do not poll. If a start was cut off before you
+`claudeAgent`; read the others from Settings, Providers. On every route, record the
+worker as soon as the start returns: `b set <id> doing --worker <thread id>`, with the id alone, never the
+whole JSON object. Until then the ticket reads `ready` and could be started twice. Then stop and do not poll. If a start was cut off before you
 saw an id, the ticket still reads `ready`: look for its title before you
 start it again: `t3 thread list` for a script start, `t3_thread_list` for a delegated one. If you cannot
 tell, leave it and ask.
@@ -94,7 +96,8 @@ In this section `<id>` is the ticket's number and `<thread id>` is the worker sa
 4. Unmet: send the failing lines to the same worker, then `b set <id> doing`:
    `t3_thread_send` inside T3 Code, or `t3 thread send <thread id> "Eval line 3 fails: ..."`. A busy thread
    queues it. If the thread is waiting on a question, `t3 thread send` ANSWERS that question, so
-   run `t3 thread show <thread id>` first.
+   run `t3 thread show <thread id>` first. `t3_thread_send` is refused in that state: read the question with
+   `task_status`, then answer it or ask the human.
    A linked worker needs both ids: `delegate_task` returned only `taskId`, so read `remoteChild` from
    `task_status` and pass its `environmentId` and `threadId` to `t3_thread_send`. Without
    `environmentId` the message goes to this host. `t3 thread send` is for local workers only.

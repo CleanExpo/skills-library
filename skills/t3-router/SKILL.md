@@ -26,10 +26,9 @@ with `t3 --help`.
    Missing login: name it and wait. Never switch providers silently.
 3. Know which machine is the host. Agents run there and stop when it sleeps. T3 Code has no cloud
    sandbox, so work that must outlast a closed laptop needs an always-on host.
-
 4. One board, one service. The Cloudroom watchdog reports a worker it cannot see as `ORPHAN`, and its
    router then starts a second one. Finish or block every Cloudroom ticket and delete that board's loop
-   before the first T3 Code worker, or give the T3 Code work its own folder (`--tickets`).
+   before the first T3 Code worker.
 
 Completion: host named, logins confirmed, thread list readable, no Cloudroom worker on this board.
 
@@ -68,7 +67,9 @@ t3 thread start . - --worktree <commit> --branch t3/<id>-<slug> --title "T<id> <
 `--provider` and `--model` go together; omit both for the project default. Claude's provider id is
 `claudeAgent`; read the others from Settings, Providers. Record it at once:
 `b set <id> doing --worker <thread id>`. Then stop and do not poll. If a start was cut off before you
-saw an id, the ticket still reads `ready`: look for its title in the thread list before you start it again.
+saw an id, the ticket still reads `ready`: look for its title before you
+start it again, with `t3_thread_list` (it shows delegated workers; `t3 thread list` does not). If you
+cannot tell, mark it `blocked` and ask.
 
 **Another machine** sends only the task text: no commits, files or ticket folder. The worker runs in
 that machine's own checkout of the project, not a worktree, so send one ticket at a time to each

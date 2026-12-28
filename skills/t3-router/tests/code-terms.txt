@@ -1,0 +1,105 @@
+eval.md
+v0.1.16
+pingdotgg/t3code
+64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff
+t3 thread start --provider claudeAgent --wait
+t3 --help
+t3 thread list --project .
+t3 status
+t3
+~/.t3/bin/t3
+cloudroom-router
+claude auth login
+codex login
+ORPHAN
+APPROVED
+b() { python3 "$HOME/.claude/skills/cloudroom-router/scripts/board.py" --tickets specs/tickets "$@"; }
+b validate && b next --cap 3
+delegate_task
+delegate_task
+task
+title
+isolation: "worktree"
+target
+orchestrator_capabilities
+taskId
+childThreadId
+t3 thread start
+--wait
+delegate_task
+target.environmentId
+isolation
+worktree
+task
+t3 thread start . - --worktree <commit> --branch t3/<id>-<slug> --title "T<id> <slug>" \
+--provider <provider id> --model <model slug> --json < brief.md
+--provider
+--model
+claudeAgent
+b set <id> doing --worker <thread id>
+ready
+t3_thread_list
+t3 thread list
+blocked
+prd.md
+eval.md
+task
+taskId
+threadId
+remoteChild
+task_status
+<id>
+<thread id>
+b set <id> review
+task_status
+t3 thread show <thread id>
+t3 thread show
+git -C <worktree path> diff <base>...HEAD
+eval.md
+b set <id> done
+b set <id> doing
+t3_thread_send
+t3 thread send <thread id> "Eval line 3 fails: ..."
+t3 thread send
+t3 thread show <thread id>
+delegate_task
+taskId
+remoteChild
+task_status
+environmentId
+threadId
+t3_thread_send
+environmentId
+t3 thread send
+b set <id> blocked
+pr-release-gate
+watchdog.py
+room-cli
+schedule_task
+everyMs
+bindToCurrentThread: true
+doing
+t3_thread_list
+failed
+waitingForInput
+doing
+updatedAt
+t3 thread list
+t3_thread_list
+task_status
+delete_scheduled_task
+op://vault/item/field
+request_secret
+~/.claude/bin/find-cred
+credential-custody
+--title
+specs/tickets/
+ready
+done
+eval.md
+task_cancel
+t3_thread_interrupt
+t3_thread_organize
+archive
+t3 thread
+python3 skills/t3-router/tests/test_docs.py

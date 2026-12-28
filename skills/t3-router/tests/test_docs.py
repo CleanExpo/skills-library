@@ -18,6 +18,9 @@ from pathlib import Path
 SKILL = Path(__file__).resolve().parent.parent
 OLD = SKILL.parent / "cloudroom-router"
 DOC = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+# Every code term of the skill, in order, one per line. A pattern can only miss a spelling it did not foresee;
+# this list misses none. Changed a term on purpose? Check it against T3 Code, then edit its line here too.
+TERMS = (Path(__file__).resolve().parent / "code-terms.txt").read_text(encoding="utf-8").splitlines()
 
 THREAD_FLAGS = {
     "list": {"--project", "--json"},
@@ -48,13 +51,20 @@ RULES = [
     "this host. `t3 thread send` is for local workers only.",
     "One board, one service. The Cloudroom watchdog reports a worker it cannot see as `ORPHAN`, and its router then "
     "starts a second one. Finish or block every Cloudroom ticket and delete that board's loop before the first T3 "
-    "Code worker, or give the T3 Code work its own folder (`--tickets`).",
+    "Code worker.",
 ]
+
+
+def code_terms(doc: str) -> list[str]:
+    """Each fenced line and each backticked span, in the order they appear, with single spaces."""
+    found = re.findall(r"^```[^\n]*\n(.*?)^```|(`+)(.+?)\2", doc, re.S | re.M)
+    out = [line for fence, _, span in found for line in (fence.splitlines() if fence else [span])]
+    return [" ".join(t.split()) for t in out if t.strip()]
 
 
 def problems(doc: str) -> list[str]:
     """What the skill says that T3 Code v0.1.16 does not have, or a rule that no longer reads as agreed."""
-    out = []
+    out = [] if code_terms(doc) == TERMS else ["the code terms are not the checked list"]
     fences = re.findall(r"^```bash\n(.*?)^```", doc, re.S | re.M)
     prose = re.sub(r"^```.*?^```", "", doc, flags=re.S | re.M)
     spans = re.findall(r"`([^`]+)`", prose)
@@ -76,7 +86,7 @@ def problems(doc: str) -> list[str]:
             out.append(f"not a checked command: {command}")
     if not {"list", "start", "send", "show"} <= seen:
         out.append(f"the reader found only {sorted(seen)}")    # an empty read must not look clean
-    known = set().union(*THREAD_FLAGS.values()) | {"--tickets"}   # board.py's own option
+    known = set().union(*THREAD_FLAGS.values())
     out += [f"no such flag: {s}" for s in spans if s.startswith("--") and s.split()[0] not in known]
     tools = {s for s in spans if re.fullmatch(r"[A-Za-z0-9]+(?:_[A-Za-z0-9]+)+", s)}
     out += [f"no such tool: {t}" for t in sorted(tools - MCP_TOOLS)]
@@ -107,6 +117,8 @@ class Docs(unittest.TestCase):
             ("use `--wait` or", "use `--bogus` or"), ("`t3_thread_list`", "`t3_thread_list2`"),
             ("reads `room-cli` output", "reads `room-cli project list` output"), ("t3 --help", "t3 threads"),
             ("Finish or block every Cloudroom ticket", "Leave the Cloudroom tickets"),
+            ("`t3_thread_interrupt`", "`t3_thread-interrupt`"), ("--model <model slug>", "-model <model slug>"),
+            ('`isolation: "worktree"`', '`isolation: "wrong"`'), ("`t3_thread_interrupt`", "t3_thread_interrupt"),
         ):
             with self.subTest(new=new):
                 self.assertIn(old, DOC)

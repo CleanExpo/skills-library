@@ -54,6 +54,7 @@ Read on demand when selecting a workflow; keep routing descriptions concise. Int
 | any scientific task or library (genomics, rdkit, scanpy, astropy, pymc, literature review) | `nexus-scientific` |
 | "make a video" / explainer / promo · styled brand reel · avatar / talking head | `video-director` · `brand-video` · `heygen-director` |
 | "viral" / "short-form" / "reel" / "TikTok" · "repurpose this video into posts" | `nexus-viral` · `content-cascade` |
+| "business brief" / "ad angles" / "12 angles" · any public words for Colosseum, RestoreAssist or CARSI: read its brief first | `business-brief` |
 | "campaign" / "GTM" / "positioning" · "write/draft copy" / "post" / any public-facing words | `marketing-orchestrator` · `nexus-copywriter` |
 | "SEO" / "keyword research" / "backlinks" · "GEO" / "AI search visibility" · "E-E-A-T" | `seo` · `geo-optimization` · `eeat` |
 | "build me a deck / poster / page / prototype" from a short prompt · "AI website" / "GBP to site" | `creative-director` · `ai-website` |

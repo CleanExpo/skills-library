@@ -1,0 +1,162 @@
+{
+ "brief": "restoreassist",
+ "offer": "The RestoreAssist 15-day free trial",
+ "offer_claims": [
+  "RA-1"
+ ],
+ "footer": "",
+ "test_first": [
+  "proof",
+  "comparison",
+  "objection"
+ ],
+ "angles": [
+  {
+   "lens": "pain",
+   "audience": "Owners who write reports after hours",
+   "headline": "The job is finished. The report is not.",
+   "body": "RestoreAssist gives the report a structure to start from, so nobody begins with a blank page.",
+   "cta": "Start the free trial",
+   "claims": [
+    "RA-5"
+   ],
+   "hypothesis": "The pain reason earns more trial starts than the current advert.",
+   "stop_rule": "Stop if it earns fewer trial starts than the current advert over the same two weeks."
+  },
+  {
+   "lens": "time",
+   "audience": "Estimators with a backlog",
+   "headline": "Start with the oldest job on the list",
+   "body": "Pick the jobs that are waiting and put them through the trial. It covers 10 inspection reports over 15 days.",
+   "cta": "Try it on a waiting job",
+   "claims": [
+    "RA-1"
+   ],
+   "hypothesis": "The time reason earns more trial starts than the current advert.",
+   "stop_rule": "Stop if it earns fewer trial starts than the current advert over the same two weeks."
+  },
+  {
+   "lens": "clarity",
+   "audience": "Technicians new to report writing",
+   "headline": "Every section already has its place",
+   "body": "Reports are structured on IICRC S500:2021 sections, so nobody has to remember what comes next.",
+   "cta": "See the report layout",
+   "claims": [
+    "RA-5"
+   ],
+   "hypothesis": "The clarity reason earns more trial starts than the current advert.",
+   "stop_rule": "Stop if it earns fewer trial starts than the current advert over the same two weeks."
+  },
+  {
+   "lens": "proof",
+   "audience": "Owners tired of sales calls",
+   "headline": "Judge it on your own job",
+   "body": "Put a real job through the trial and read what comes out. No credit card is needed.",
+   "cta": "Run your own job",
+   "claims": [
+    "RA-1"
+   ],
+   "hypothesis": "The proof reason earns more trial starts than the current advert.",
+   "stop_rule": "Stop if it earns fewer trial starts than the current advert over the same two weeks."
+  },
+  {
+   "lens": "gap",
+   "audience": "Supervisors who check reports",
+   "headline": "Spot the empty section before the client does",
+   "body": "A fixed layout makes a missing reading or room easy to notice while the crew is still nearby.",
+   "cta": "Check a recent report",
+   "claims": [
+    "RA-5"
+   ],
+   "hypothesis": "The gap reason earns more trial starts than the current advert.",
+   "stop_rule": "Stop if it earns fewer trial starts than the current advert over the same two weeks."
+  },
+  {
+   "lens": "risk",
+   "audience": "Owners wary of monthly bills",
+   "headline": "Know the bill before you start",
+   "body": "The plan is $99 a month including GST. Enhanced and Optimised reports also use your own AI key, billed by that provider.",
+   "cta": "Read the plan details",
+   "claims": [
+    "RA-3",
+    "RA-4"
+   ],
+   "hypothesis": "The risk reason earns more trial starts than the current advert.",
+   "stop_rule": "Stop if it earns fewer trial starts than the current advert over the same two weeks."
+  },
+  {
+   "lens": "handover",
+   "audience": "Office staff who finish site notes",
+   "headline": "The same sections, whoever writes the report",
+   "body": "Reports follow one structure, so the office and the technician are looking for the same headings.",
+   "cta": "Show your office",
+   "claims": [
+    "RA-5"
+   ],
+   "hypothesis": "The handover reason earns more trial starts than the current advert.",
+   "stop_rule": "Stop if it earns fewer trial starts than the current advert over the same two weeks."
+  },
+  {
+   "lens": "comparison",
+   "audience": "Teams using a word processor",
+   "headline": "Stop editing last month's report",
+   "body": "Copying an old report can carry old details into a new job. Start from the structure instead.",
+   "cta": "Start a clean report",
+   "claims": [
+    "RA-5"
+   ],
+   "hypothesis": "The comparison reason earns more trial starts than the current advert.",
+   "stop_rule": "Stop if it earns fewer trial starts than the current advert over the same two weeks."
+  },
+  {
+   "lens": "objection",
+   "audience": "People who do not have an AI key",
+   "headline": "No AI key? Start anyway",
+   "body": "Basic reports on the trial need no key. Enhanced and Optimised reports need the paid plan and your own AI key, billed by that provider.",
+   "cta": "Start with Basic",
+   "claims": [
+    "RA-2",
+    "RA-4"
+   ],
+   "hypothesis": "The objection reason earns more trial starts than the current advert.",
+   "stop_rule": "Stop if it earns fewer trial starts than the current advert over the same two weeks."
+  },
+  {
+   "lens": "moment",
+   "audience": "Businesses heading into storm season",
+   "headline": "Set it up before the phones start",
+   "body": "Learn the tool on a quiet day. A busy week is a hard time to change how reports are done.",
+   "cta": "Set up today",
+   "claims": [
+    "RA-1"
+   ],
+   "hypothesis": "The moment reason earns more trial starts than the current advert.",
+   "stop_rule": "Stop if it earns fewer trial starts than the current advert over the same two weeks."
+  },
+  {
+   "lens": "role",
+   "audience": "Business owners watching volume",
+   "headline": "One plan, one monthly number to watch",
+   "body": "The plan includes 50 inspection reports a month and can be cancelled any time.",
+   "cta": "Compare with your month",
+   "claims": [
+    "RA-3",
+    "RA-6"
+   ],
+   "hypothesis": "The role reason earns more trial starts than the current advert.",
+   "stop_rule": "Stop if it earns fewer trial starts than the current advert over the same two weeks."
+  },
+  {
+   "lens": "limits",
+   "audience": "Careful buyers",
+   "headline": "What the software will not do",
+   "body": "It does not inspect the building or replace a technician's judgement. It structures what your people record.",
+   "cta": "Read before you try",
+   "claims": [
+    "RA-5"
+   ],
+   "hypothesis": "The limits reason earns more trial starts than the current advert.",
+   "stop_rule": "Stop if it earns fewer trial starts than the current advert over the same two weeks."
+  }
+ ]
+}

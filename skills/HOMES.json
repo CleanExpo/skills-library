@@ -29,6 +29,7 @@
     "browser-harness": "machine-local",
     "browser-routing": "pi-dev-ops",
     "build-tournament": "library",
+    "business-brief": "library",
     "calendar-watcher": "pi-dev-ops",
     "captain": "library",
     "capture-intent": "library",

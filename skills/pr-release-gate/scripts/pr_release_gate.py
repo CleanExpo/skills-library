@@ -224,7 +224,9 @@ def run_git(*args: str, cwd: Path | None = None) -> str:
         ["git", *args], cwd=cwd, text=True, capture_output=True, check=False
     )
     if result.returncode:
-        raise RuntimeError(result.stderr.strip() or "git command failed")
+        raise RuntimeError(
+            f"{shlex.join(['git', *args])} failed (exit {result.returncode}), "
+            f"stderr: {result.stderr.strip() or '<empty>'}")
     return result.stdout.strip()
 
 
@@ -272,7 +274,13 @@ def repo_state(cwd: Path | None = None) -> tuple[Path, str, str]:
     try:
         base = run_git("merge-base", "HEAD", "origin/main", cwd=root)
     except Exception:
-        base = run_git("rev-parse", "origin/main", cwd=root)
+        try:
+            base = run_git("rev-parse", "--verify", "origin/main", cwd=root)
+        except RuntimeError as exc:
+            raise RuntimeError(
+                f"origin/main is missing from this clone. {exc}. Run git fetch origin "
+                "+refs/heads/main:refs/remotes/origin/main. If the clone is shallow, set "
+                "fetch-depth: 0 or run git fetch --unshallow.") from exc
     return root, head, base
 
 
@@ -285,14 +293,61 @@ def clean(root: Path) -> bool:
     return not run_git("status", "--porcelain", cwd=root)
 
 
+DIRTY_SHOWN = 20
+
+
+def dirty_paths(root: Path) -> str:
+    """The rows clean() refuses on, status columns intact, untracked directories expanded."""
+    def status(*extra: str) -> str:
+        # Not run_git: its strip() moves an unstaged mark into the staged column.
+        return subprocess.run(["git", "status", "--porcelain", *extra], cwd=root, text=True,
+                              encoding="utf-8", errors="replace",
+                              capture_output=True, check=False).stdout.rstrip()
+    text = status()
+    if re.search(r"^\?\? ", text, re.M):
+        text = status("--untracked-files=all") or text  # a failed second read keeps the first
+    rows = text.split("\n")
+    more = len(rows) - DIRTY_SHOWN  # an untracked dependency folder can hold thousands of files
+    return "\n".join(rows[:DIRTY_SHOWN] + ([f"... and {more} more"] if more > 0 else []))
+
+
 def tree_entry(root: Path, ref: str, path: str) -> str:
     return run_git("ls-tree", ref, "--", path, cwd=root)
 
 
+def merge_base_of(root: Path, base: str, head: str) -> str:
+    try:
+        return run_git("merge-base", base, head, cwd=root)
+    except RuntimeError as exc:
+        raise RuntimeError(
+            f"merge-base could not be computed for origin/main and HEAD. {exc}. "
+            "This is usually a shallow clone. Set fetch-depth: 0 or run git fetch --unshallow. "
+            "With full history, check origin/main for unrelated history after a force-push."
+        ) from exc
+
+
 def has_content_delta(root: Path, base: str, head: str) -> bool:
-    merge_base = run_git("merge-base", base, head, cwd=root)
-    changed = run_git(*_repo_paths().git_diff("--name-only", merge_base, head), cwd=root).splitlines()
-    return any(tree_entry(root, base, path) != tree_entry(root, head, path) for path in changed)
+    return any(tree_entry(root, base, path) != tree_entry(root, head, path)
+               for path in changed_files(root, base, head))
+
+
+def check_candidate(root: Path, base: str, head: str) -> None:
+    """Refuse a dirty worktree or a candidate with no content, naming each cause that is true."""
+    problems = []
+    if not clean(root):
+        problems.append("dirty worktree: commit or move these changes before retrying:\n"
+                        + dirty_paths(root))
+    try:
+        if not has_content_delta(root, base, head):
+            problems.append(
+                f"empty effective content delta: no candidate paths differ between base {base} "
+                f"and HEAD {head}. Check the branch and commit a change before retrying.")
+    except (RuntimeError, ValueError) as exc:  # ValueError: a path that is not UTF-8 (repo_paths)
+        if not problems:
+            raise
+        problems.append(str(exc))
+    if problems:
+        raise ValueError("\n".join(problems))
 
 
 def is_release_command(command: str) -> bool:
@@ -2349,11 +2404,12 @@ def changed_files(root: Path, base: str, head: str) -> set[str]:
     NUL-delimited and exact (UNI-3950): the text listing was stripped as a whole and
     line by line, which turned ` one.py` into `one.py`, and C-quoted non-ASCII names.
     """
-    merge_base = run_git("merge-base", base, head, cwd=root)
-    proc = subprocess.run(["git", *_repo_paths().git_diff("--name-only", "-z", merge_base, head)],
-                          cwd=root, capture_output=True, check=False)
+    merge_base = merge_base_of(root, base, head)
+    command = ["git", *_repo_paths().git_diff("--name-only", "-z", merge_base, head)]
+    proc = subprocess.run(command, cwd=root, capture_output=True, check=False)
     if proc.returncode:
-        raise RuntimeError(proc.stderr.decode("utf-8", "replace").strip() or "git command failed")
+        raise RuntimeError(f"{shlex.join(command)} failed (exit {proc.returncode}), stderr: "
+                           + (proc.stderr.decode("utf-8", "replace").strip() or "<empty>"))
     return set(_repo_paths().nul_paths(proc.stdout))
 
 
@@ -2689,9 +2745,7 @@ def check_engineering_requirements(root: Path, base: str, head: str) -> None:
     Scoped to the branch diff on purpose: new specs only, no retro-fit of the existing estate.
     Inert on repos with no spec, and on branches that did not touch one.
     """
-    merge_base = run_git("merge-base", base, head, cwd=root)
-    changed = run_git("diff", "--name-only", merge_base, head, cwd=root).splitlines()
-    specs = [path for path in changed if Path(path).name == "spec.md" and (root / path).exists()]
+    specs = [path for path in sorted(changed_files(root, base, head)) if Path(path).name == "spec.md" and (root / path).exists()]
     if not specs:
         return
     gate = load_engineering_gate()
@@ -4615,8 +4669,7 @@ def issue_preflight(args: argparse.Namespace) -> dict:
     if expected and branch != expected:
         raise ValueError(f"this worktree is on branch {branch!r} but --expect-branch is "
                          f"{expected!r}; switch to {expected!r} and run again")
-    if not clean(root) or not has_content_delta(root, base, head):
-        raise ValueError("dirty worktree or no effective candidate content")
+    check_candidate(root, base, head)
     ensure_branch_not_reused(root)
     check_engineering_requirements(root, base, head)
     review_path = Path(args.review_report).expanduser().resolve()
@@ -5064,8 +5117,7 @@ def verify_receipt(root: Path | None = None, rerun_tests: bool = True,
     check_ci_mirror(receipt, review_head)
     check_stacked_receipt(root, review_head, receipt)
     check_engineering_requirements(root, base, head)
-    if not clean(root) or not has_content_delta(root, base, head):
-        raise ValueError("dirty worktree or empty effective content delta")
+    check_candidate(root, base, head)
     check_recorded_tests(receipt.get("tests"))
     if rerun_tests and rerun_needed(root, base, head, receipt, published):
         ensure_node(root)

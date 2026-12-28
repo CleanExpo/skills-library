@@ -411,7 +411,7 @@ class BannedFamilies(unittest.TestCase):
                       "Leak finding training"),
             "colosseum": ("Certified", "A certificate", "Compliant", "Compliance", "Proven", "It proves", "Biased",
                           "Validated", "Guarantees", "Endorsement", "Scientifically", "An inspection",
-                              "Safe to re-occupy"),
+                          "Safe to re-occupy", "Colosseum lists the gap", "Colosseum spots the conflict"),
             "restoreassist": ("Certified", "Compliance", "Guarantees", "Syncing with", "It syncs",
                               "Connected to Ascora", "Migrating from ServiceM8", "Integrates with", "Unlimited inspection reports"),
         }

@@ -27,7 +27,7 @@ Calm, exact and even-handed. Short sentences. It describes what the records show
 
 ## Look
 Near-black `#13100f`, cream `#fff9f3`, terracotta `#c94c06`. Headlines in Sora, text in DM Sans. Source:
-`app/theme.css` and `app/layout.tsx` in the Colosseum repository.
+`app/gradient.css` and `app/layout.tsx` in the Colosseum repository.
 
 ## Machine rules
 
@@ -74,14 +74,14 @@ The checker reads this block. Rungs: `PROVEN` (a record shows it), `SHOWN` (seen
   "inspect*": "it reads records, it does not inspect"
  },
  "claims": [
-  {"id": "COL-1", "text": "Colosseum puts the records of a mould or indoor-air job into one neutral evidence report.", "figures": [], "rung": "SHOWN", "source": "CleanExpo/Colosseum-Evidence-reporting at 46975fe: lib/copy.ts and public/screens/report.webp", "checked": "2026-12-28", "recheck_days": 30},
-  {"id": "COL-2", "text": "Each finding shows the records that support it and the records that conflict with it.", "figures": [], "rung": "SHOWN", "source": "CleanExpo/Colosseum-Evidence-reporting at 46975fe: public/screens/findings.webp and .unite/PROMISES.md PM-35", "checked": "2026-12-28", "recheck_days": 30},
-  {"id": "COL-3", "text": "Missing records are listed, each with a neutral question and who is likely to hold the answer.", "figures": [], "rung": "SHOWN", "source": "CleanExpo/Colosseum-Evidence-reporting at 46975fe: public/screens/findings.webp and .unite/PROMISES.md PM-37", "checked": "2026-12-28", "recheck_days": 30},
-  {"id": "COL-4", "text": "Records sit in one evidence library and one timeline.", "figures": [], "rung": "SHOWN", "source": "CleanExpo/Colosseum-Evidence-reporting at 46975fe: public/screens/overview.webp and public/screens/timeline.webp", "checked": "2026-12-28", "recheck_days": 30},
-  {"id": "COL-5", "text": "Free drafts carry a watermark.", "figures": [], "rung": "SHOWN", "source": "CleanExpo/Colosseum-Evidence-reporting at 46975fe: public/screens/report.webp and .unite/PROMISES.md PM-9", "checked": "2026-12-28", "recheck_days": 30},
-  {"id": "COL-6", "text": "In the founder's experience, reading a report and turning it into a scope of works can take from 2 to 40 hours. That is experience, not a measured statistic.", "figures": ["2 to 40 hours"], "rung": "STATED", "source": "CleanExpo/Colosseum-Evidence-reporting at 46975fe: lib/copy.ts MESSAGE.time", "checked": "2026-12-28", "recheck_days": 30},
-  {"id": "COL-7", "text": "The job on screen is fictional.", "figures": [], "rung": "PROVEN", "source": "CleanExpo/Colosseum-Evidence-reporting at 46975fe: lib/demo-data.ts", "checked": "2026-12-28", "recheck_days": 30},
-  {"id": "COL-8", "text": "Colosseum organises the evidence. It does not decide who is right or whether a building is clear. That stays with the qualified assessor, and the judgement stays with the reader.", "figures": [], "rung": "STATED", "source": "CleanExpo/Colosseum-Evidence-reporting at 46975fe: components/marketing-site.tsx (What it won't do) and components/colosseum-app.tsx (The judgement stays with you)", "checked": "2026-12-28", "recheck_days": 30}
+  {"id": "COL-1", "text": "Colosseum puts the records of a mould or indoor-air job into one neutral evidence report.", "number_lines": [], "rung": "SHOWN", "source": "CleanExpo/Colosseum-Evidence-reporting at 46975fe: lib/copy.ts and public/screens/report.webp", "checked": "2026-12-28", "recheck_days": 30},
+  {"id": "COL-2", "text": "Each finding shows the records that support it and the records that conflict with it.", "number_lines": [], "rung": "SHOWN", "source": "CleanExpo/Colosseum-Evidence-reporting at 46975fe: public/screens/findings.webp and .unite/PROMISES.md PM-35", "checked": "2026-12-28", "recheck_days": 30},
+  {"id": "COL-3", "text": "Missing records are listed, each with a neutral question and who is likely to hold the answer.", "number_lines": [], "rung": "SHOWN", "source": "CleanExpo/Colosseum-Evidence-reporting at 46975fe: public/screens/findings.webp and .unite/PROMISES.md PM-37", "checked": "2026-12-28", "recheck_days": 30},
+  {"id": "COL-4", "text": "Records sit in one evidence library and one timeline.", "number_lines": [], "rung": "SHOWN", "source": "CleanExpo/Colosseum-Evidence-reporting at 46975fe: public/screens/overview.webp and public/screens/timeline.webp", "checked": "2026-12-28", "recheck_days": 30},
+  {"id": "COL-5", "text": "Free drafts carry a watermark.", "number_lines": [], "rung": "SHOWN", "source": "CleanExpo/Colosseum-Evidence-reporting at 46975fe: public/screens/report.webp and .unite/PROMISES.md PM-9", "checked": "2026-12-28", "recheck_days": 30},
+  {"id": "COL-6", "text": "In the founder's experience, reading a report and turning it into a scope of works can take from 2 to 40 hours. That is experience, not a measured statistic.", "number_lines": ["In the founder's experience, going from a report to a scope of works can take from 2 to 40 hours"], "rung": "STATED", "source": "CleanExpo/Colosseum-Evidence-reporting at 46975fe: lib/copy.ts MESSAGE.time", "checked": "2026-12-28", "recheck_days": 30},
+  {"id": "COL-7", "text": "The job on screen is fictional.", "number_lines": [], "rung": "PROVEN", "source": "CleanExpo/Colosseum-Evidence-reporting at 46975fe: lib/demo-data.ts", "checked": "2026-12-28", "recheck_days": 30},
+  {"id": "COL-8", "text": "Colosseum organises the evidence. It does not decide who is right or whether a building is clear. That stays with the qualified assessor, and the judgement stays with the reader.", "number_lines": [], "rung": "STATED", "source": "CleanExpo/Colosseum-Evidence-reporting at 46975fe: components/marketing-site.tsx (What it won't do) and components/colosseum-app.tsx (The judgement stays with you)", "checked": "2026-12-28", "recheck_days": 30}
  ]
 }
 ```

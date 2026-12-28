@@ -39,7 +39,7 @@ The checker reads this block. Rungs: `PROVEN` (a record shows it), `SHOWN` (seen
   "founding trial": "not open",
   "90 days": "not open",
   "60 days": "out of date",
-  "unlimited reports": "the plan has a monthly number",
+  "unlimited": "the plan has a monthly number",
   "no extra costs": "AI provider costs are separate",
   "all-inclusive": "AI provider costs are separate",
   "trusted by": "no customer counts",
@@ -52,12 +52,12 @@ The checker reads this block. Rungs: `PROVEN` (a record shows it), `SHOWN` (seen
   "integrat* with": "check the live page first"
  },
  "claims": [
-  {"id": "RA-1", "text": "The 15-day free trial is $0 for 15 days, with no credit card. It covers 10 inspection reports.", "figures": ["$0 for 15 days", "15 days", "15-day", "10 inspection reports"], "rung": "PROVEN", "source": "https://restoreassist.app/pricing", "checked": "2026-12-28", "recheck_days": 30},
-  {"id": "RA-2", "text": "The trial makes Basic reports, which need no API key.", "figures": [], "rung": "PROVEN", "source": "https://restoreassist.app/pricing", "checked": "2026-12-28", "recheck_days": 30},
-  {"id": "RA-3", "text": "The monthly plan is $99 a month including GST, in Australian dollars, with 50 inspection reports a month.", "figures": ["$99 a month including GST", "50 inspection reports a month"], "rung": "PROVEN", "source": "https://restoreassist.app/pricing", "checked": "2026-12-28", "recheck_days": 30},
-  {"id": "RA-4", "text": "Enhanced and Optimised reports need the paid plan and use the customer's own Anthropic or OpenAI key, and that provider bills the customer directly.", "figures": [], "rung": "PROVEN", "source": "https://restoreassist.app/pricing", "checked": "2026-12-28", "recheck_days": 30},
-  {"id": "RA-5", "text": "Reports are structured on IICRC S500:2021 sections. That is alignment, not certification.", "figures": ["IICRC S500:2021"], "rung": "PROVEN", "source": "https://restoreassist.app/pricing", "checked": "2026-12-28", "recheck_days": 30},
-  {"id": "RA-6", "text": "The monthly plan can be cancelled any time.", "figures": [], "rung": "PROVEN", "source": "https://restoreassist.app/pricing", "checked": "2026-12-28", "recheck_days": 30}
+  {"id": "RA-1", "text": "The 15-day free trial is $0 for 15 days, with no credit card. It covers 10 inspection reports.", "number_lines": ["The RestoreAssist 15-day free trial", "The trial lasts 15 days", "The trial covers 10 inspection reports over 15 days"], "rung": "PROVEN", "source": "https://restoreassist.app/pricing", "checked": "2026-12-28", "recheck_days": 30},
+  {"id": "RA-2", "text": "The trial makes Basic reports, which need no API key.", "number_lines": [], "rung": "PROVEN", "source": "https://restoreassist.app/pricing", "checked": "2026-12-28", "recheck_days": 30},
+  {"id": "RA-3", "text": "The monthly plan is $99 a month including GST, in Australian dollars, with 50 inspection reports a month.", "number_lines": ["The plan is $99 a month including GST", "The plan includes 50 inspection reports a month"], "rung": "PROVEN", "source": "https://restoreassist.app/pricing", "checked": "2026-12-28", "recheck_days": 30},
+  {"id": "RA-4", "text": "Enhanced and Optimised reports need the paid plan and use the customer's own Anthropic or OpenAI key, and that provider bills the customer directly.", "number_lines": [], "rung": "PROVEN", "source": "https://restoreassist.app/pricing", "checked": "2026-12-28", "recheck_days": 30},
+  {"id": "RA-5", "text": "Reports are structured on IICRC S500:2021 sections. That is alignment, not certification.", "number_lines": ["Reports are structured on IICRC S500:2021 sections"], "rung": "PROVEN", "source": "https://restoreassist.app/pricing", "checked": "2026-12-28", "recheck_days": 30},
+  {"id": "RA-6", "text": "The monthly plan can be cancelled any time.", "number_lines": [], "rung": "PROVEN", "source": "https://restoreassist.app/pricing", "checked": "2026-12-28", "recheck_days": 30}
  ]
 }
 ```

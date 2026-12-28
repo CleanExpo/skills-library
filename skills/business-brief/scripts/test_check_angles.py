@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """The angle checker must refuse each planted fault, and pass the clean set."""
 import copy
+import contextlib
 import datetime as dt
+import io
 import json
 import subprocess
 import sys
@@ -22,6 +24,14 @@ COPY_FIELDS = ("headline", "body", "cta")  # written out, so dropping one from t
 def run_cli(*args):
     return subprocess.run([sys.executable, str(HERE / "check_angles.py"), *map(str, args)],
                           capture_output=True, text=True, timeout=30)
+
+
+def run_on(path, today):
+    """The command itself, on a chosen day, so no test starts to fail when a real claim falls due."""
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        code = ca.main([str(path)], today)
+    return code, out.getvalue()
 
 
 def checked_on(rules):
@@ -64,7 +74,10 @@ class AngleSet(unittest.TestCase):
                 (("Start now", "See it here"), ("\u2018Start now\u2019", "\u2018See it here\u2019"), "headline"),
                 (("Start now", "See it here"), ("Begin", "'See it here'"), "body"),
                 (("Don't wait", "a b"), ("Don\u2019t wait", "c d"), "headline"),
-                (("Start now", "See it here"), ("See it here", "Start now"), "whole ad")):
+                (("Start now", "See it here"), ("See it here", "Start now"), "whole ad"),
+                (("Easy setup", "a b"), ("Easy set-up", "c d"), "headline"),
+                (("Easy setup", "a b"), ("Easy set up", "c d"), "headline"),
+                (("Don't wait", "a b"), ("Don\u2018t wait", "c d"), "headline")):
             with self.subTest(second=second):
                 (one["headline"], one["body"]), (two["headline"], two["body"]) = first, second
                 self.refused(f"angles 1 and 2: {field} is nearly the same")
@@ -77,22 +90,41 @@ class AngleSet(unittest.TestCase):
                     self.data["angles"][0][field] = text
                     self.refused(f"angle 1 (pain): {field} is empty")
 
+    def test_the_offer_needs_a_word(self):
+        for text in ("...", "$", " "):
+            self.data["offer"] = text
+            self.refused("offer: name the one offer")
+
+    def test_broken_text_is_still_a_readable_refusal(self):
+        self.data["angles"][0].update(lens="\ud800", headline="Certified")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "angles.json"
+            path.write_text(json.dumps(self.data), encoding="utf-8")
+            run = run_cli(path)
+        self.assertEqual((run.returncode, run.stderr), (1, ""))
+        self.assertIn("headline: says 'certif*'", run.stdout)
+
     def test_punctuation_does_not_split_a_banned_phrase(self):
-        for text in ("Unlimited \u201creports\u201d", "Unlimited *reports*", "Unlimited: reports", "Unlimited_reports",
-                     "Unlimited - reports", "Unlimited\u2026reports"):
+        for text in ("Founding \u201ctrial\u201d", "Founding *trial*", "Founding: trial", "Founding_trial",
+                     "Founding - trial", "Founding\u2026trial", "#FoundingTrial", "Found-ing trial"):
             for field in COPY_FIELDS:
                 with self.subTest(field=field, text=text):
                     self.data = copy.deepcopy(EXAMPLE)
                     self.data["angles"][0][field] = text
-                    self.refused(f"angle 1 (pain) {field}: says 'unlimited reports'")
+                    self.refused(f"angle 1 (pain) {field}: says 'founding trial'")
 
     def test_a_phrase_cannot_hide_across_two_fields(self):
         angle = self.data["angles"][0]
-        for change in ({"headline": "Unlimited", "body": "reports for every team"},
-                       {"body": "It is unlimited", "cta": "Reports for you"}):
+        for change in ({"headline": "Founding", "body": "trial for every team"},
+                       {"body": "It is founding", "cta": "Trial for you"}):
             with self.subTest(change=change):
                 angle.update({"headline": "Look", "body": "Look here", "cta": "Look now", **change})
-                self.refused("angle 1 (pain) as a whole: says 'unlimited reports'")
+                self.refused("angle 1 (pain) as a whole: says 'founding trial'")
+        angle.update({"headline": "Trial for you", "body": "Look here", "cta": "It is founding"})
+        self.data["offer"] = "A founding"
+        self.refused("angle 1 (pain) as a whole: says 'founding trial'")
+        self.data.update(offer="A walkthrough", footer="Trial")
+        self.refused("angle 1 (pain) as a whole: says 'founding trial'")
 
     def test_claims(self):
         self.data["angles"][0]["claims"] = []
@@ -106,43 +138,36 @@ class AngleSet(unittest.TestCase):
         self.today += dt.timedelta(days=1)
         self.refused("due for a recheck")
 
-    def test_numbers_keep_their_meaning(self):
-        """RA-1 is $0 for 15 days and 10 reports; RA-3 is $99 a month and 50 reports."""
-        for claim, text, allowed in (
-                ("RA-1", "Make 10 inspection reports over 15 days.", True),
-                ("RA-1", "Make 15 inspection reports over 10 days.", False),
-                ("RA-1", "Make 10 inspection reports. Saves 6 hours.", False),
-                ("RA-1", "Save 15% today.", False),
-                ("RA-1", "Only $15 days to go.", False),
-                ("RA-1", "Try it for 115 days.", False),
-                ("RA-1", "The plan is $99 a month including GST.", False),
-                ("RA-3", "The plan is $99 a month including GST.", True),
-                ("RA-3", "The plan is $50 a month including GST.", False),
-                ("RA-3", "The plan is $99 a week.", False),
-                ("RA-1", "Make 10 inspection reports/week.", False),
-                ("RA-1", "Make 10 inspection reports / month.", False),
-                ("RA-1", "Make 10 inspection reports a month.", False),
-                ("RA-1", "Make 10 inspection reports per week.", False),
-                ("RA-1", "Make 10 inspection reports weekly.", False),
-                ("RA-1", "Make 10 inspection reports, then decide.", True),
-                ("RA-3", "The plan is USD $99 a month including GST.", False),
-                ("RA-3", "The plan is US$99 a month including GST.", False),
-                ("RA-3", "The plan is $99 a month including GST NZD.", False)):
+    def test_a_number_needs_its_whole_sentence(self):
+        good = "The trial covers 10 inspection reports over 15 days"
+        for text, allowed in (
+                (good, True), (good + ".", True), ("Look here. " + good + "! Then decide.", True),
+                (good.upper(), True), ("Look here\n" + good, True),
+                (good + ", every day.", False), (good + " (per month).", False), (good + "/week", False),
+                (good + " per team.", False), ("Weekly: " + good, False), (good.replace("15", "115"), False),
+                ("The trial covers 15 inspection reports over 10 days.", False),
+                ("The trial covers 10 inspection visits.", False), ("Save 15% today.", False), ("#10reports", False),
+                ("Only $15.", False), ("The plan is $99 a month including GST.", False)):
             for field in COPY_FIELDS:
                 with self.subTest(text=text, field=field):
                     self.data = copy.deepcopy(EXAMPLE)
-                    self.data["angles"][0].update({"claims": [claim], field: text})
-                    self.assertEqual(any(f"angle 1 (pain) {field}: has a number" in p for p in self.problems()),
-                                     not allowed)
+                    self.data["angles"][0].update({"claims": ["RA-1"], field: text})
+                    self.assertEqual(any(p.startswith(f"angle 1 (pain) {field}: ") and "has a number" in p
+                                         for p in self.problems()), not allowed)
 
-    def test_a_figure_is_only_taken_out_whole(self):
-        for text in ("40%", "140", "$40", "40x"):
-            self.assertTrue(ca.loose_digits(text, ["40"]), text)
-        self.assertFalse(ca.loose_digits("40, or so", ["40"]))
+    def test_a_price_keeps_its_currency(self):
+        for text, allowed in (("The plan is $99 a month including GST.", True),
+                              ("The plan is $99 a month including GST (USD).", False),
+                              ("USD: The plan is $99 a month including GST.", False),
+                              ("The plan is HKD $99 a month including GST.", False),
+                              ("The plan is US$99 a month including GST.", False)):
+            with self.subTest(text=text):
+                self.data["angles"][5]["body"] = text
+                self.assertEqual(any("has a number" in p for p in self.problems()), not allowed)
 
     def test_offer_number_needs_its_claim(self):
         del self.data["offer_claims"]
-        self.refused("offer: has a number")
+        self.refused("offer: 'the restoreassist 15-day free trial' has a number")
 
     def test_offer_claims_are_checked_without_a_number(self):
         self.data["offer"] = "The RestoreAssist free trial"
@@ -154,7 +179,7 @@ class AngleSet(unittest.TestCase):
 
     def test_footer_numbers(self):
         self.data["footer"] = "Save 25%"
-        self.refused("footer: has a number")
+        self.refused("footer: 'save 25%' has a number")
         self.data["footer"] = "The trial lasts 15 days"
         self.assertEqual(self.problems(), [])
 
@@ -228,7 +253,8 @@ class ClosedOffer(unittest.TestCase):
         self.rules = ca.load_brief("colosseum")
         self.rules["offer_open"] = False
         self.data = copy.deepcopy(EXAMPLE)
-        self.data.update(brief="colosseum", offer="A private walkthrough", offer_claims=[], footer=self.rules["required_line"])
+        self.data.update(brief="colosseum", offer="A private walkthrough", offer_claims=[],
+            footer=self.rules["required_line"])
         for angle, noun in zip(self.data["angles"], ("leak", "photo", "worksheet", "log", "survey", "note",
                                                      "invoice", "diary", "sample", "question", "gap", "finding")):
             angle.update(claims=["COL-1"], headline=f"The {noun}", cta=self.rules["allowed_ctas"][0],
@@ -248,9 +274,10 @@ class ClosedOffer(unittest.TestCase):
                 self.assertTrue(any(p.startswith("angle 1 (pain) cta: is not one") for p in self.problems()))
 
     def test_buying_words_and_addresses_elsewhere(self):
-        for text in ("Buy a report", "Purchasing is easy", "Order your report", "Order a report today", "Ask for prices",
+        for text in ("Buy a report", "Purchasing is easy", "Order your report", "Order a report today",
+            "Ask for prices",
                      "Paying is simple", "Pay now", "Sign-ups open", "Sign ups are open", "Signups",
-                     "Free \u201ctrial\u201d", "Order: now", "Only $",
+                     "Free \u201ctrial\u201d", "Order: now", "Go to check-out", "See #BuyNow", "Fast/buy it", "Only $",
                      "See https://example.com", "Visit colosseum.com.au", "Write to me@example"):
             for field in ("headline", "body"):
                 with self.subTest(text=text, field=field):
@@ -281,9 +308,13 @@ class ClosedOffer(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "closed.json"
             path.write_text(json.dumps(self.data), encoding="utf-8")
-            run = run_cli(path)
-        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        self.assertIn("DRAFT ONLY", run.stdout)
+            last_day = min(c["due"] for c in self.rules["claims"])
+            code, said = run_on(path, last_day)
+            self.assertEqual(code, 0, said)
+            self.assertIn("DRAFT ONLY", said)
+            code, said = run_on(path, last_day + dt.timedelta(days=1))
+            self.assertEqual(code, 1, said)
+            self.assertIn("due for a recheck", said)
 
     def test_required_line(self):
         line = self.rules["required_line"]
@@ -297,12 +328,21 @@ class CommandLine(unittest.TestCase):
     def test_exit_codes(self):
         self.assertEqual(run_cli("--briefs").returncode, 0)
         self.assertEqual(run_cli().returncode, 2)
+        whole = ca.BRIEFS
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                ca.BRIEFS = Path(tmp)
+                (ca.BRIEFS / "carsi.md").write_text((whole / "carsi.md").read_text(encoding="utf-8"), encoding="utf-8")
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(ca.main(["--briefs"]), 2, "two businesses are missing")
+        finally:
+            ca.BRIEFS = whole
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "short.json"
             path.write_text(json.dumps({**EXAMPLE, "angles": EXAMPLE["angles"][:11]}), encoding="utf-8")
             run = run_cli(path)
             self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
-            self.assertNotIn("PASSED", run.stdout)
+            self.assertNotIn("NO LISTED FAULT", run.stdout)
 
 
 class BannedFamilies(unittest.TestCase):
@@ -325,6 +365,10 @@ class BannedFamilies(unittest.TestCase):
             with self.subTest(listed=listed, text=text):
                 self.assertFalse(ca.has_phrase(text, listed))
 
+    def test_a_rule_written_with_punctuation(self):
+        for phrase in ("owner's", "mould/moisture", "C.E.C."):
+            self.assertTrue(ca.has_phrase(f"See {phrase} here", phrase), phrase)
+
     def test_plurals_of_every_listed_phrase(self):
         for path in ca.BRIEFS.glob("*.md"):
             for phrase in [*ca.load_brief(path.stem)["banned"], *ca.SALES]:
@@ -338,11 +382,13 @@ class BannedFamilies(unittest.TestCase):
             "carsi": ("Earn a certificate", "Earn certificates", "Get certified", "Earn a credit hour",
                       "Earn credit hours", "Fully accredited", "Our accreditation", "Get licensed", "A licence",
                       "Become qualified", "A qualification", "Nationally recognised", "Guaranteed", "Earn CECs",
-                      "Finding leaks", "Find the leak"),
+                      "Finding leaks", "Find the leak", "Earn C.E.C.s", "I.I.C.R.C. training", "We are an R.T.O.",
+                      "Leak finding training"),
             "colosseum": ("Certified", "A certificate", "Compliant", "Compliance", "Proven", "It proves", "Biased",
-                          "Validated", "Guarantees", "Endorsement", "Scientifically", "An inspection"),
+                          "Validated", "Guarantees", "Endorsement", "Scientifically", "An inspection",
+                              "Safe to re-occupy"),
             "restoreassist": ("Certified", "Compliance", "Guarantees", "Syncing with", "It syncs",
-                              "Connected to Ascora", "Integrates with"),
+                              "Connected to Ascora", "Integrates with", "Unlimited inspection reports"),
         }
         for slug, texts in cases.items():
             banned = ca.load_brief(slug)["banned"]
@@ -374,10 +420,10 @@ class Briefs(unittest.TestCase):
             "repeated key": good.replace('"offer_open": true', '"offer_open": false, "offer_open": true'),
             "repeated claim key": good.replace('"recheck_days": 30', '"recheck_days": 0, "recheck_days": 30', 1),
             "deep": good[:good.index("```json")] + "```json\n" + "[" * 200000 + "\n```\n",
-            "bare number": good.replace('"12 months"', '"12"'),
             "other business": good.replace('"business": "CARSI"', '"business": "RestoreAssist"'),
             "no business": good.replace('"business": "CARSI"', '"business": ""'),
-            "wrong file": good.replace('"business": "CARSI"', '"business": "Colosseum"').replace("# CARSI", "# Colosseum", 1),
+            "wrong file": good.replace('"business": "CARSI"', '"business": "Colosseum"').replace("# CARSI",
+                "# Colosseum", 1),
             "block too early": good.replace("## Machine rules\n", "") + "\n## Machine rules\n",
             "title": good.replace("# CARSI", "# Another", 1),
             "near heading": good.replace("## Who it is", "### Who it is not"),
@@ -387,10 +433,21 @@ class Briefs(unittest.TestCase):
             "zero days": good.replace('"recheck_days": 30', '"recheck_days": 0', 1),
             "missing key": good.replace('"recheck_days": 30', '"x": 30', 1),
             "stale figure": good.replace("is $795 a year and", "is $895 a year and"),
-            "stale short figure": good.replace('"figures": ["from $20"]', '"figures": ["from $20", "from $25"]'),
-            "figure": good.replace('"figures": ["from $20"]', '"figures": []'),
+            "line without a number": good.replace("Courses start from $20, including GST", "Courses are cheap"),
+            "line of two sentences": good.replace("Courses start from $20, including GST", "From $20. Every day"),
+            "number the claim lost": good.replace("from $20, in Australian", "from $25, in Australian"),
+            "no page status": good.replace("**Status:** open.", "**Status:** closed."),
+            "nothing written": good.replace(good[good.index("## Who it helps") + 15:good.index("## The offer")], "\n"),
+            "wrong section": good.replace("```json", "## Retired rules\n```json"),
+            "second title": good.replace("## Machine rules", "# Old\n\n## Machine rules"),
+            "rule with no letters": good.replace('"iicrc":', '"...":'),
+            "banned action": good.replace('"claims": [', '"allowed_ctas": ["Get certified"], "claims": [', 1),
+            "blank line": good.replace('"required_line": ""', '"required_line": " "'),
+            "number line list": good.replace('"number_lines": [', '"number_lines": "x", "y": [', 1),
             "list": good[:good.index("```json")] + "```json\n[]\n```\n",
-            "closed": good.replace('"offer_open": true', '"offer_open": false'),
+            "open or closed": good.replace('"offer_open": true', '"offer_open": false'),
+            "closed": good.replace('"offer_open": true', '"offer_open": false').replace("** open.",
+                "** not open for sale."),
             "date": good.replace('"checked": "', '"checked": "x', 1),
             "repeat": good.replace('"id": "CAR-2"', '"id": "CAR-1"'),
             "open": good.replace('"offer_open": true', '"offer_open": "yes"'),

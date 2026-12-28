@@ -27,7 +27,7 @@
    "lens": "time",
    "audience": "Estimators with a backlog",
    "headline": "Start with the oldest job on the list",
-   "body": "Pick the jobs that are waiting and put them through the trial. It covers 10 inspection reports over 15 days.",
+   "body": "Pick the jobs that are waiting and put them through. The trial covers 10 inspection reports over 15 days.",
    "cta": "Try it on a waiting job",
    "claims": [
     "RA-1"
@@ -39,7 +39,7 @@
    "lens": "clarity",
    "audience": "Technicians new to report writing",
    "headline": "Every section already has its place",
-   "body": "Reports are structured on IICRC S500:2021 sections, so nobody has to remember what comes next.",
+   "body": "Reports are structured on IICRC S500:2021 sections. Nobody has to remember what comes next.",
    "cta": "See the report layout",
    "claims": [
     "RA-5"
@@ -137,7 +137,7 @@
    "lens": "role",
    "audience": "Business owners watching volume",
    "headline": "One plan, one monthly number to watch",
-   "body": "The plan includes 50 inspection reports a month and can be cancelled any time.",
+   "body": "The plan includes 50 inspection reports a month. It can be cancelled any time.",
    "cta": "Compare with your month",
    "claims": [
     "RA-3",

@@ -1,6 +1,6 @@
 ---
 name: business-brief
-description: "One-page brief for each Unite Group business (who it is, who it helps, the offer, how it talks, what it never says, and the claims it may make with sources), plus the 12-angle ad method and a checker that refuses unproven or banned wording. Use before writing any public words for Colosseum, RestoreAssist or CARSI, or when the user asks for a business brief, ad angles, a campaign, a new hook, or different reasons to buy."
+description: "One-page brief for each Unite Group business (who it is, who it helps, the offer, how it talks, what it never says, and the claims it may make with sources), plus the 12-angle ad method and a first-filter checker for unsourced numbers and banned wording. Use before writing any public words for Colosseum, RestoreAssist or CARSI, or when the user asks for a business brief, ad angles, a campaign, a new hook, or different reasons to buy."
 allowed-tools: Read, Bash
 ---
 
@@ -47,21 +47,22 @@ python3 scripts/check_angles.py --briefs            # every brief is valid
 python3 scripts/check_angles.py my-angles.json      # one angle set
 ```
 
-Run from this folder. Exit 0 means the wording passed. It refuses a missing or repeated lens, near copies,
-a claim that is not in the brief or is past its recheck date (that date is its last good day), a banned
-word and a missing required line. Two rules are allow-lists, so anything not listed is refused:
+Run from this folder. This is a first filter, like a spelling check: exit 0 means it found no listed
+fault, not that the words are true. It refuses a missing or repeated lens, near copies, a claim that is
+not in the brief or is past its recheck date (that date is its last good day), a banned word and a missing
+required line. Two rules are allow-lists, so anything not listed is refused:
 
-- **Numbers.** Each claim lists its `figures`: pieces of its own text, word for word, such as "15 days".
-  Any other digit is refused, so is a figure with a new rate or currency on it ("10 reports a week"), and
-  a figure that no longer matches the claim makes the brief unusable. A number in `offer` or `footer`
-  needs its claim in `offer_claims`.
+- **Numbers.** Each claim lists its `number_lines`: whole sentences that carry a number. Copy may use a
+  number only in one of those sentences, word for word. To say it another way, add the sentence to the
+  brief. A line with a number the claim no longer has makes the brief unusable. A number in `offer` or
+  `footer` needs its claim in `offer_claims`.
 - **An offer that is not open.** The call to action must be one of the brief's `allowed_ctas`, word for
   word. Buying words and web addresses are refused everywhere else.
 
 A listed word also stops its ordinary endings: `price` stops prices, priced and pricing. For a wider
 family add a trailing `*`: `certif*` stops certificate, certified and certify. An irregular form, such as
-paid for pay, needs its own line. Punctuation between words makes no difference, and each ad is also read
-as a whole, so a phrase cannot hide across the headline and the body. The required line may contain banned
+paid for pay, needs its own line. Punctuation in or between words makes no difference, and each ad is also
+read as a whole, so a phrase cannot hide across two parts of it. The required line may contain banned
 words, because it denies them; every other rule still applies to it. Buying words are a fixed list in the
 script, so a new phrasing can get past them.
 
@@ -69,9 +70,9 @@ A wrong type, a missing, repeated or unknown key, or a brief whose file name, ti
 exits 2, which is never a pass.
 
 **What it cannot see:** numbers written as words, a false statement in plain words (including a true
-figure used for the wrong thing), a banned idea in words nobody listed, and text inside pictures or video.
-So the finished copy still goes through `nexus-copywriter`, `claim-verifier` and a reader from a different
-AI vendor.
+number line beside words that change its meaning), a banned idea in words nobody listed, and text inside
+pictures or video. So the finished copy still goes through `nexus-copywriter`, `claim-verifier` and a
+reader from a different AI vendor.
 
 ## 4. Test three, then learn
 

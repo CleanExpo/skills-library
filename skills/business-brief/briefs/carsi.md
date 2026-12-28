@@ -39,6 +39,7 @@ The checker reads this block. Rungs: `PROVEN` (a record shows it), `SHOWN` (seen
   "cecs": "course page only",
   "iicrc": "course page only",
   "rto": "not an RTO, and not a selling point",
+  "leak finding": "a plumber's work",
   "leak detection": "a plumber's work",
   "fix the plumbing": "a plumber's work",
   "accredit*": "course page only",
@@ -55,10 +56,10 @@ The checker reads this block. Rungs: `PROVEN` (a record shows it), `SHOWN` (seen
   "rewir*": "an electrician's work"
  },
  "claims": [
-  {"id": "CAR-1", "text": "Courses start from $20, in Australian dollars including GST.", "figures": ["from $20"], "rung": "PROVEN", "source": "https://carsi.com.au/pricing", "checked": "2026-12-28", "recheck_days": 30},
-  {"id": "CAR-2", "text": "The yearly membership is $795 a year and covers all published courses for one learner for 12 months.", "figures": ["$795 a year", "12 months"], "rung": "PROVEN", "source": "https://carsi.com.au/pricing", "checked": "2026-12-28", "recheck_days": 30},
-  {"id": "CAR-3", "text": "Team seats are sold per course.", "figures": [], "rung": "PROVEN", "source": "https://carsi.com.au/pricing", "checked": "2026-12-28", "recheck_days": 30},
-  {"id": "CAR-4", "text": "Some courses are free and need an account but no card.", "figures": [], "rung": "PROVEN", "source": "https://carsi.com.au/pricing", "checked": "2026-12-28", "recheck_days": 30}
+  {"id": "CAR-1", "text": "Courses start from $20, in Australian dollars including GST.", "number_lines": ["Courses start from $20, including GST"], "rung": "PROVEN", "source": "https://carsi.com.au/pricing", "checked": "2026-12-28", "recheck_days": 30},
+  {"id": "CAR-2", "text": "The yearly membership is $795 a year and covers all published courses for one learner for 12 months.", "number_lines": ["The yearly membership is $795 a year", "It covers all published courses for one learner for 12 months"], "rung": "PROVEN", "source": "https://carsi.com.au/pricing", "checked": "2026-12-28", "recheck_days": 30},
+  {"id": "CAR-3", "text": "Team seats are sold per course.", "number_lines": [], "rung": "PROVEN", "source": "https://carsi.com.au/pricing", "checked": "2026-12-28", "recheck_days": 30},
+  {"id": "CAR-4", "text": "Some courses are free and need an account but no card.", "number_lines": [], "rung": "PROVEN", "source": "https://carsi.com.au/pricing", "checked": "2026-12-28", "recheck_days": 30}
  ]
 }
 ```

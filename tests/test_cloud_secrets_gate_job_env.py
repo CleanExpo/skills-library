@@ -10,7 +10,8 @@ import json, os, subprocess, sys, tempfile
 GATE = os.environ.get("GATE_PATH") or os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
     "hooks", "PreToolUse", "cloud_secrets_gate.py")
-HOMEDIR = tempfile.mkdtemp(prefix="gate-jobenv-")
+_HOME = tempfile.TemporaryDirectory(prefix="gate-jobenv-")    # removed when the suite exits
+HOMEDIR = _HOME.name
 BLOCK, PERMIT = 2, 0
 JOB = "gui/501/com.example.job"
 SAFE = "grep -E '^[[:space:]](state|runs|pid|last exit code|path) = '"
@@ -25,6 +26,7 @@ CASES = [(BLOCK, c) for c in (
     f"launchctl print {JOB} | {SAFE} other.txt", f"launchctl print {JOB}; true | {SAFE}",
     f"launchctl print $(env) | {SAFE}",
     f"launchctl getenv {NAMED}", f"echo $(launchctl getenv {NAMED})", 'launchctl getenv "$name"', "launchctl export",
+    "launchctl getenv", "launchctl getenv 2>&1 | cat",
     "launchctl dumpstate", "launchctl procinfo 12",
     "ps e", "ps eww", "ps eww -p 1", "ps auxe", "ps auxwwE", "ps -E", "ps -axE", "ps -p 1 -E", "ps -wwE -p 1",
     "sudo ps eww", "if true; then ps eww; fi", "/bin/ps -Eww",

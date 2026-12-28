@@ -2236,7 +2236,7 @@ def _launchctl_reason(args: list[str], command: str) -> str | None:
                 "launchctl print <domain/label> | " + _JOB_FILTER)
     if verb in {"export", "dumpstate", "procinfo"}:
         return f"`launchctl {verb}` prints environment values"
-    if verb == "getenv" and any("$" in a or _SECRET_VAR_NAME.search(a) for a in args[1:]):
+    if verb == "getenv" and (len(args) < 2 or any("$" in a or _SECRET_VAR_NAME.search(a) for a in args[1:])):
         return "`launchctl getenv` prints a secret-shaped or unnamed variable"
     return None
 

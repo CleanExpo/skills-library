@@ -19,7 +19,8 @@ product rather than "we" or "our".
 
 ## Never say
 - Any special or longer trial. Only the public trial may be mentioned.
-- That it connects to or syncs with Ascora or ServiceM8. It can help a business migrate from them.
+- That it connects to or syncs with Ascora or ServiceM8. A paid add-on moves a business's records over from
+  Ascora. No move from ServiceM8 is on sale, so do not mention one.
 - That reports meet or are certified to a standard. They are structured on it.
 - Response times, star ratings, customer counts or savings.
 
@@ -48,7 +49,8 @@ The checker reads this block. Rungs: `PROVEN` (a record shows it), `SHOWN` (seen
   "guarantee*": "no guarantees",
   "sync*": "migration only",
   "connect* to ascora": "migration only",
-  "connect* to servicem8": "migration only",
+  "connect* to servicem8": "not offered",
+  "migrat* from servicem8": "not offered",
   "integrat* with": "check the live page first"
  },
  "claims": [

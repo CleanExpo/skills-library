@@ -342,9 +342,11 @@ class ClosedOffer(unittest.TestCase):
 
 class CommandLine(unittest.TestCase):
     def test_the_brief_check_names_overdue_claims(self):
-        last_day = min(c["due"] for c in ca.load_brief("carsi")["claims"])
+        claims = ca.load_brief("carsi")["claims"]
+        last_day = min(c["due"] for c in claims)
+        first = next(c["id"] for c in claims if c["due"] == last_day)
         self.assertNotIn("RECHECK FIRST: carsi", run_on("--briefs", last_day)[1])
-        self.assertIn("RECHECK FIRST: carsi claims CAR-1", run_on("--briefs", last_day + dt.timedelta(days=1))[1])
+        self.assertIn(f"RECHECK FIRST: carsi claims {first}", run_on("--briefs", last_day + dt.timedelta(days=1))[1])
 
     def test_exit_codes(self):
         self.assertEqual(run_cli("--briefs").returncode, 0)
@@ -410,7 +412,7 @@ class BannedFamilies(unittest.TestCase):
                           "Validated", "Guarantees", "Endorsement", "Scientifically", "An inspection",
                               "Safe to re-occupy"),
             "restoreassist": ("Certified", "Compliance", "Guarantees", "Syncing with", "It syncs",
-                              "Connected to Ascora", "Integrates with", "Unlimited inspection reports"),
+                              "Connected to Ascora", "Migrating from ServiceM8", "Integrates with", "Unlimited inspection reports"),
         }
         for slug, texts in cases.items():
             banned = ca.load_brief(slug)["banned"]

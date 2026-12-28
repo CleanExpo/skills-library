@@ -26,6 +26,11 @@ Try roughly in this order. Stop at the first that goes red.
 
 For a failure that has already occurred in production or CI, strategy 2 is usually fastest and is always the most honest: the artifact is evidence, not a simulation.
 
+The same rule holds before you name a cause to anyone: read it in the primary log (the start and end lines of the
+job, run or request), not from a lock, a claim file or a status note. On 19/12/2026 a two-hour delay was blamed on
+the queue's shared lane; `runner.log` showed other jobs starting in that time, and the cause was two silent jobs
+holding lanes.
+
 ## Phase 2 — Tighten it
 
 Treat the loop as a product.

@@ -87,3 +87,23 @@ Escalation ladder: `gpt-6-sol` medium, then `gpt-6.3-astra` medium, then `gpt-6.
 high, then `gpt-6.3-astra` xhigh. A task that fails verification twice on one rung moves
 up one rung before the next try. Each failed attempt still counts under RELIABILITY-RULE.md.
 
+## Single session, subagents or agent team: pick by task shape (founder, 19/12/2026)
+
+Phill: "Not all tasks are suitable for swarms. Making sure it's used for the right tasks is the key."
+Choose before you spawn anything:
+
+| Task shape | Use | Why |
+|---|---|---|
+| One clear job, a few files, or each step depends on the one before | **Single session** | No coordination cost. |
+| Many independent pieces of the same kind, each in its own files | **Parallel subagents**, one per piece | They have nothing to discuss; each reports a result. |
+| One piece of work judged through several lenses that should argue | **Agent team** with a devil's advocate | Teammates message each other and can knock out false findings. |
+| A feature where API, screen and data must agree | **Agent team**, one teammate per layer, separate files | A shared task list and direct messages keep the layers in step. |
+| Many agents editing one file, or a strict step-by-step pipeline | **Not a team**: a single session, or a queue job per step | Teams race on shared files. |
+
+- Agent teams are an experimental Claude Code feature. Set `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1` for that run
+  only, and check the current Claude Code docs first.
+- Every teammate and subagent runs on the subscription logins, never on a framework that needs an API key.
+- Each teammate gets its own files and about five or six tasks. A team is read-only unless its task needs edits.
+- The approval limits do not change with the shape: production, money and restricted merges stay Phill's.
+- After a team run, record the date, task, time, findings kept or dropped and cost on its ticket (UNI-4116), so the
+  next choice rests on results.

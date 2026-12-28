@@ -4554,10 +4554,19 @@ def head_github_problems(head: str, cwd: str, api=_gh_api) -> list[str]:
         conclusion = (run.get("conclusion") or "").upper()
         if conclusion in REMOTE_OK:
             continue
-        job = api(f"repos/{{owner}}/{{repo}}/actions/jobs/{run.get('id')}", cwd) or {}
-        if not job.get("steps") and not job.get("runner_name"):
+        # pr_merge_ready owns "GitHub never started this job". A job it cannot read is an ordinary
+        # red here, still refused; it is never called "not started" on no evidence.
+        rule, cause = _merge_ready_module(), None
+        if run in actions:
+            try:
+                cause = rule.never_started_cause(run, head, read)
+            except rule.UNREADABLE:
+                pass
+        if cause:
+            why = (f"account billing; re-running will not help, founder action, see {rule.BILLING_CARD}"
+                   if cause == "billing" else "runner offline or billing")
             problems.append(f"{name}: GitHub never started it (no runner, 0 steps). GitHub is "
-                            "not running jobs for this repo (runner offline or billing); a PR "
+                            f"not running jobs for this repo ({why}); a PR "
                             "opened now would show red")
         else:
             problems.append(f"{name}: {conclusion or 'UNKNOWN'}")

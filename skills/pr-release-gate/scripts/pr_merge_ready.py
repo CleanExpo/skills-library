@@ -28,7 +28,8 @@ reader. Open review threads still block regardless of author.
 not published on the head, merge state UNKNOWN). A hard blocker (failed check, open
 thread, wrong head) stops at once. When the window ends with something still pending
 the answer is NOT_READY and each missing thing is named.
-Exit 0 READY, 1 NOT_READY, 2 could not read GitHub.
+Exit 0 READY, 1 NOT_READY, 2 could not read GitHub, 5 NOT_READY because GitHub refused to start a job
+for account billing (never_started_report; the first line of output then says so).
 
 A program that reports on many PRs (pr_shepherd.py) calls verdict(), which returns the
 rule's answer as one word. It must not rebuild "ready" from check summaries of its own:
@@ -60,6 +61,15 @@ QUERY = """query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,n
 pullRequest(number:$n){state isDraft mergeStateStatus headRefOid
 reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved path line
 comments(first:1){nodes{author{login} body}}}}}}}"""
+
+
+# GitHub's own sentence, recorded in tests/fixtures/never_started_billing.json. A note counts only when
+# it STARTS with it: GitHub adds settings advice after it, and a note that quotes it is not the refusal.
+BILLING_TEXT = ("The job was not started because recent account payments have failed or your spending "
+                "limit needs to be increased")
+BILLING_CARD = "RA-8831"
+EXIT_BILLING = 5  # the same number here and in ci_wait
+NEVER_STARTED_JOBS = 10  # at most this many failed jobs are looked at, two reads each
 
 
 class ReadError(Exception):
@@ -505,6 +515,59 @@ def job_replacement_unfinished(r, workflow_runs):
     return replacement_unfinished(r.get("conclusion"), w.get("id"), w.get("created_at"), workflow_runs)
 
 
+def never_started_cause(run, sha, get):
+    """Why GitHub never started the job behind a failed Actions check run (UNI-3706): "billing",
+    "unknown", or None when it did start the job.
+
+    The one owner of that question (ci_wait, this script and pr_release_gate's pre-PR check all ask
+    it). `get` reads one path below repos/<repository>/; a check run's id is its job's id. A job that
+    never started has a `steps` list and a `runner_name`, both empty. An answer without them, or about
+    another job or commit, raises ReadError: an unread job is never called "not started". Its notes
+    are read only for the cause, so a failed read of them leaves the cause unknown."""
+    job = get(f"actions/jobs/{run['id']}")
+    if (not isinstance(job, dict) or job.get("id", run["id"]) != run["id"] or not same_head(job, sha)
+            or not isinstance(job.get("steps"), list) or "runner_name" not in job
+            or not isinstance(job["runner_name"], (str, type(None)))):
+        raise ReadError(f"the answer for job {run['id']} does not say whether it started")
+    if job["steps"] or job["runner_name"]:
+        return None
+    try:
+        notes = get(f"check-runs/{run['id']}/annotations?per_page=100")
+        return "billing" if any(n["message"].startswith(BILLING_TEXT) for n in notes) else "unknown"
+    except UNREADABLE:
+        return "unknown"
+
+
+def never_started_candidates(runs):
+    """The finished red Actions check runs that no later green run replaced: the jobs worth asking about."""
+    return [r for r in runs if r.get("status") == "completed" and r.get("conclusion") not in GREEN
+            and (r.get("app") or {}).get("slug") == ACTIONS_APP and valid_suite_id(r.get("id"))
+            and not superseded(r, runs)]
+
+
+def never_started_report(runs, sha, get):
+    """Return (first line or None, notes) for a head already judged red. It names the cause and never
+    changes the verdict. The first line is there when GitHub refused at least one job for billing."""
+    found = never_started_candidates(runs)
+    billing, notes = 0, []
+    for r in found[:NEVER_STARTED_JOBS]:
+        try:
+            cause = never_started_cause(r, sha, get)
+        except UNREADABLE as e:
+            notes.append(f"could not read whether GitHub started {r['name']}: {e}")
+            continue
+        if cause == "billing":
+            billing += 1
+            notes.append(f"GitHub never started this job (account billing): {r['name']}")
+        elif cause:
+            notes.append(f"GitHub never started this job (no runner, 0 steps; cause not stated): {r['name']}")
+    if len(found) > NEVER_STARTED_JOBS:
+        notes.append(f"{len(found) - NEVER_STARTED_JOBS} more red job(s) were not looked at for this")
+    first = (f"JOB NOT STARTED: ACCOUNT BILLING (GitHub refused to start {billing} job(s); nothing was tested "
+             f"in them; re-running will not help; founder action, see {BILLING_CARD})") if billing else None
+    return first, notes
+
+
 def has_non_green_ignored_check(runs):
     """Whether an ignored app's unfinished or non-green check explains UNSTABLE."""
     return any((r.get("app") or {}).get("slug") in IGNORED_CHECK_APPS
@@ -816,10 +879,14 @@ def main():
         print(f"PR_MERGE_READY {a.repo}#{a.pr} head={head} checks={len(runs)} statuses={len(statuses)} "
               f"review=codex threads_open=0 mergeState={p['mergeStateStatus']}")
         return 0
+    first, notes = never_started_report(runs if hard else [], p["headRefOid"],
+                                        lambda path: gh(["api", f"repos/{a.repo}/{path}"]))
+    if first:
+        print(first)  # before anything else: nothing below it was tested by GitHub
     print(f"PR_MERGE_NOT_READY {a.repo}#{a.pr} head={head} mergeState={p['mergeStateStatus']}")
-    for b in hard + pending:
+    for b in hard + pending + notes:
         print(f"  - {b}")
-    return 1
+    return EXIT_BILLING if first else 1
 
 
 if __name__ == "__main__":

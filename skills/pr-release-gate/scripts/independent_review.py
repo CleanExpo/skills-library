@@ -1182,14 +1182,94 @@ def _evict_new_untracked(workdir: Path, before: set[str], out: Path) -> None:
 # codex-cli 0.177.0 refuses gpt-6.3-astra, 0.177.3 accepts it (observed 13/12/2026).
 CODEX_REVIEW_MODEL = os.environ.get("CODEX_REVIEW_MODEL", "gpt-6.3-astra")
 
+# UNI-4048, 17/12/2026: a run whose PATH put /opt/homebrew/bin (codex-cli 0.163.0) before
+# ~/.local/bin (0.177.4) lost two verdict rounds, because the first `codex` on PATH refused the
+# review model. The lane now picks a codex by version through resolve_codex(), the one place
+# any script here finds the codex binary. A model not listed has no minimum.
+CODEX_MIN_VERSION: dict[str, tuple[int, int, int]] = {
+    "gpt-6.3-astra": (0, 177, 3),
+}
+
+# Folders searched after PATH, in this order. Read at call time, so a test can replace it.
+CODEX_KNOWN_DIRS: tuple[str, ...] = tuple(
+    str(Path(p).expanduser()) for p in (
+        "~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "~/.npm-global/bin",
+        *([os.path.join(os.environ["APPDATA"], "npm")] if os.environ.get("APPDATA") else []),
+    ))
+
+_CODEX_VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+
+
+def _codex_version(exe: str) -> tuple[tuple[int, int, int] | None, str]:
+    """`codex --version` as an integer triple, plus the text shown for it (or why it failed).
+    Anything unreadable is None: such a copy is never chosen to meet a minimum."""
+    try:
+        proc = subprocess.run([exe, "--version"], capture_output=True, text=True,
+                              timeout=5, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, f"unreadable ({type(exc).__name__})"
+    text = ((proc.stdout or "") + " " + (proc.stderr or "")).strip()
+    m = _CODEX_VERSION_RE.search(text)
+    if proc.returncode != 0 or not m:
+        return None, f"unreadable (exit {proc.returncode}: {text[:80]!r})"
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3))), m.group(0)
+
+
+def _codex_candidates(path: str | None, known_dirs) -> list[str]:
+    """Every codex on `path` (default $PATH), then in `known_dirs`, in that order, one entry per
+    real file. shutil.which on a single folder applies PATHEXT, so codex.exe and codex.cmd count
+    on Windows."""
+    search = os.environ.get("PATH", "") if path is None else path
+    dirs = [d for d in search.split(os.pathsep) if d] + list(known_dirs)
+    found: list[str] = []
+    seen: set[str] = set()
+    for d in dirs:
+        hit = shutil.which("codex", path=d)
+        if not hit:
+            continue
+        key = os.path.normcase(os.path.realpath(hit))
+        if key not in seen:
+            seen.add(key)
+            found.append(os.path.abspath(hit))
+    return found
+
+
+def resolve_codex(model: str | None = None, *, path: str | None = None,
+                  known_dirs=None) -> tuple[str | None, str]:
+    """The codex to launch for `model` (default CODEX_REVIEW_MODEL): (absolute path, one-line
+    description), or (None, why). Called, never copied (UNI-4048).
+
+    With a minimum for the model, the first copy whose `--version` is at least that minimum wins;
+    if none is, the lane is unavailable and the reason names every copy and its version, so the
+    chain moves to the next lane. With no minimum the first copy found wins, as before."""
+    model = CODEX_REVIEW_MODEL if model is None else model
+    minimum = CODEX_MIN_VERSION.get(model) if model else None
+    dirs = CODEX_KNOWN_DIRS if known_dirs is None else known_dirs
+    copies = _codex_candidates(path, dirs)
+    if not copies:
+        return None, "codex not on PATH (also searched " + ", ".join(dirs) + ")"
+    need = ".".join(map(str, minimum)) if minimum else None
+    seen = []
+    for exe in copies:
+        version, shown = _codex_version(exe)
+        seen.append(f"{exe} = {shown}")
+        if minimum is None or (version is not None and version >= minimum):
+            rule = (f"review model {model} needs >= {need}" if need
+                    else f"no minimum for review model {model or '(account default)'}")
+            line = f"codex {shown} at {exe} ({rule})"
+            print(f"[lane] codex chosen: {line}", file=sys.stderr, flush=True)
+            return exe, line
+    return None, (f"no codex new enough for review model {model} (needs >= {need}); found: "
+                  + "; ".join(seen))
+
 
 def lane_codex(brief: str, workdir: Path, out: Path, base: str, head: str) -> tuple[bool, str]:
     """The Codex review. It runs in a disposable copy of `workdir` at `head`, never in `workdir`
     itself (UNI-3363): whatever the reviewer writes, formats or plants stays in the copy, which
     is removed when the lane returns. Its report and untracked evidence are collected first."""
-    exe = which("codex")
+    exe, why = resolve_codex()
     if not exe:
-        return False, "codex not on PATH"
+        return False, why
     out = Path(out).resolve()
     refusal = _out_refusal(out, workdir)
     if refusal:
@@ -1366,9 +1446,9 @@ def _codex_tmp_preflight(workdir: Path, out: Path) -> str | None:
     hides a tool fails here, loudly and before the review spends its budget.
     Costs one short extra Codex turn per review.
     """
-    exe = which("codex")
+    exe, why = resolve_codex()
     if not exe:
-        return "codex not on PATH"
+        return why
     refusal = _out_refusal(Path(out).resolve(), workdir)
     if refusal:
         return refusal
@@ -2310,6 +2390,9 @@ def _probe_credential(row: dict | None) -> str:
         return "not in the registry"
     cred = row["credential"]
     if cred["kind"] == "binary":
+        if cred["bin"] == "codex":
+            exe, why = resolve_codex()
+            return f"PATH ok: {why}" if exe else why
         if which(cred["bin"]):
             return "PATH ok"
         also = cred.get("also")

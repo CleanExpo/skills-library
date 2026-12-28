@@ -48,12 +48,13 @@ class RunFactsTests(unittest.TestCase):
         fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
         work = root / "work"
         work.mkdir()
-        old = runner.which
+        old, old_resolve = runner.which, runner.resolve_codex
         runner.which = lambda name: str(fake)
+        runner.resolve_codex = lambda *a, **k: (str(fake), "test codex")
         try:
             getattr(runner, f"lane_{lane}")(STALE_BRIEF, work, root / "out.json", BASE, HEAD)
         finally:
-            runner.which = old
+            runner.which, runner.resolve_codex = old, old_resolve
         return seen.read_text()
 
     def test_a_written_but_rejected_codex_report_is_not_called_quota(self):
@@ -66,12 +67,13 @@ class RunFactsTests(unittest.TestCase):
         fake.write_text('#!/bin/sh\ncat > /dev/null\necho "{}" > reviewer-report.json\n'
                         'echo "brief echo: quota"\nexit 0\n')
         fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
-        old = runner.which
+        old, old_resolve = runner.which, runner.resolve_codex
         runner.which = lambda name: str(fake)
+        runner.resolve_codex = lambda *a, **k: (str(fake), "test codex")
         try:
             ok, why = runner.lane_codex("review", work, root / "out.json", BASE, HEAD)
         finally:
-            runner.which = old
+            runner.which, runner.resolve_codex = old, old_resolve
         self.assertFalse(ok)
         self.assertTrue(why.startswith("report written but rejected:"), why)
 
@@ -103,7 +105,9 @@ class RunFactsTests(unittest.TestCase):
         fake.write_text("#!/bin/sh\nexec " + quote(sys.executable) + " -c " + quote(code) + "\n")
         fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
         old, old_home = runner.which, os.environ.get("CODEX_HOME")
+        old_resolve = runner.resolve_codex
         runner.which = lambda name: str(fake)
+        runner.resolve_codex = lambda *a, **k: (str(fake), "test codex")
         os.environ["CODEX_HOME"] = str(home)
         try:
             instant = runner.datetime.fromtimestamp(now)
@@ -111,7 +115,7 @@ class RunFactsTests(unittest.TestCase):
                 clock.now.return_value = instant
                 return runner.lane_codex("review", work, root / "out.json", BASE, HEAD)
         finally:
-            runner.which = old
+            runner.which, runner.resolve_codex = old, old_resolve
             if old_home is None:
                 os.environ.pop("CODEX_HOME", None)
             else:
@@ -337,14 +341,17 @@ class RestoreHeadTests(unittest.TestCase):
                 fake = root / "fake-cli"
                 fake.write_text("#!/bin/sh\ngit checkout -q --detach\ncat >/dev/null\nexit 0\n")
                 fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
-                saved = (runner.which, runner.resolve_secret, runner._minimax_quota)
+                saved = (runner.which, runner.resolve_secret, runner._minimax_quota,
+                         runner.resolve_codex)
                 runner.which = lambda name: str(fake)
+                runner.resolve_codex = lambda *a, **k: (str(fake), "test codex")
                 runner.resolve_secret = lambda name: "mm-test-key"
                 runner._minimax_quota = lambda key: (True, "quota 90%")
                 try:
                     getattr(runner, f"lane_{lane}")("brief", work, root / "out.json", BASE, head)
                 finally:
-                    runner.which, runner.resolve_secret, runner._minimax_quota = saved
+                    (runner.which, runner.resolve_secret, runner._minimax_quota,
+                     runner.resolve_codex) = saved
                 ref = subprocess.run(["git", "-C", str(work), "symbolic-ref", "-q", "HEAD"],
                                      capture_output=True, text=True).stdout.strip()
                 self.assertEqual(ref, "refs/heads/rel-branch")

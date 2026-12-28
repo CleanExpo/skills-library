@@ -71,7 +71,7 @@ class EveryLanePromptEndsWithTheRule(flow._RepoCase):
             sent.append(text)
             return subprocess.CompletedProcess(cmd, 0, "", "")
 
-        with patch.object(runner, "which", lambda _n: "/fake/codex"), \
+        with patch.object(runner, "resolve_codex", lambda *_a, **_k: ("/fake/codex", "test codex")), \
                 patch.object(runner.stdin_bytes, "run", run):
             self._shell_lane(runner.lane_codex, sent)
 

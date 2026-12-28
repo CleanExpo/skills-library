@@ -83,6 +83,7 @@ class LaneTimeout(unittest.TestCase):
                 mock.patch.object(runner, "SCOPE_PATHS", []), \
                 mock.patch.object(runner, "LANES", lanes or LANES), \
                 mock.patch.object(runner, "which", side_effect=lambda n: f"/bin/{n}"), \
+                mock.patch.object(runner, "resolve_codex", return_value=(EXE["codex"], "test codex")), \
                 mock.patch.object(runner, "validate_report", side_effect=accept), \
                 mock.patch.object(subprocess, "run", side_effect=fake_run), \
                 contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):

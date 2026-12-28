@@ -143,6 +143,8 @@ class AngleSet(unittest.TestCase):
         for text, allowed in (
                 (good, True), (good + ".", True), ("Look here. " + good + "! Then decide.", True),
                 (good.upper(), True), ("Look here.\n" + good, True),
+                ('"How many?" ' + good, True), ("\u201cHow many?\u201d " + good, True), ("(How many?) " + good, True),
+                (f'"{good}."', True), (f'"{good}," they said.', False),
                 (good.replace("reports over", "reports\nover"), True),
                 (good.replace("reports over", "reports\r\nover"), True),
                 ("Look here\n" + good, False), (good + "\n/seat", False),

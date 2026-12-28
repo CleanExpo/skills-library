@@ -134,7 +134,8 @@ def numbers(text: str) -> set[str]:
 
 def sentences(text: str) -> list[str]:
     """Split only after . ! or ?, because a line can wrap in the middle of a sentence."""
-    return [flat(p).rstrip(".!?") for p in re.split(r"(?<=[.!?])\s+", text) if p.strip()]
+    parts = re.split(r"(?<=[.!?])[\"'\u2018\u2019\u201c\u201d)\]]*\s+", text)
+    return [flat(p).strip("\"'\u201c\u201d").rstrip(".!?") for p in parts if p.strip()]
 
 
 def wording_faults(text: str, words: dict[str, str], closed: bool) -> list[str]:

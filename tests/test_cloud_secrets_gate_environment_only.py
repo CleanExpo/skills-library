@@ -100,6 +100,7 @@ def main():
                 print(f"FAIL want {want} got {done.returncode}: {args} {tool} {str(tool_input)[:90]!r}")
         only, full = (judge(a, "Bash", {"command": "env"}).stderr for a in (ONLY, []))
         for ok, what in (("${NAME:+set}" in only, "the option's refusal says what to do instead"),
+                         ("set and not empty" in only, "the option's refusal says an empty variable reads as unset"),
                          ("do not retry" not in only, "the option's refusal does not forbid the forms it offers"),
                          ("${NAME:+set}" not in full and "do not retry" in full, "the full gate's text is unchanged")):
             failed += not ok
@@ -107,7 +108,7 @@ def main():
                 print("FAIL", what)
     finally:
         shutil.rmtree(TMP, ignore_errors=True)
-    print(f"{len(cases) + 3 - failed} passed, {failed} failed")
+    print(f"{len(cases) + 4 - failed} passed, {failed} failed")
     return 1 if failed else 0
 
 

@@ -776,9 +776,10 @@ def is_self_reference(name: str, val: str) -> bool:
 # two mailbox files): a fixed prefix and the first eight characters of the chat's UUID. One such
 # line in each file refused 189 calls in three days. The two prefixes are listed exactly, the
 # way PUBLIC_DOCUMENT_HOSTS is, because a rule for "words, then hex" would admit a hand-made
-# key of that shape. Asked only under an ADJACENT name (session, from_session), never under a
-# credential name. A new prefix is refused until somebody lists it.
+# key of that shape. Asked only under the three names those files use, never under a credential
+# name. A new prefix or name is refused until somebody lists it.
 HANDOFF_LABEL = re.compile(r"codex-(?:thread|messiah)-[0-9a-f]{8}")
+HANDOFF_NAMES = frozenset({"session", "from_session", "to_session"})
 
 
 # AUTHOR NAMES: AN ALLOW-LIST, NOT looks_generated (UNI-3591). Two review rounds each
@@ -861,7 +862,7 @@ def plausibly_a_credential(name: str, val: str, always: re.Pattern) -> bool:
     if is_author_only_name(name):
         return not is_author_value(val)
     return name_is_credential(name, always) or (
-        looks_generated(val) and not HANDOFF_LABEL.fullmatch(val))
+        looks_generated(val) and not (name in HANDOFF_NAMES and HANDOFF_LABEL.fullmatch(val)))
 
 
 def shown_name(name: str) -> str:
@@ -2906,7 +2907,8 @@ NEXT_STEP = (
 # forms that work. tests/test_cloud_secrets_gate_environment_only.py proves each is permitted.
 ENVIRONMENT_NEXT_STEP = (
     "What to do instead. These forms are permitted, so carry on with one that fits:\n"
-    "  1. Is a variable set? `echo \"${NAME:+set}\"` says so without its value.\n"
+    "  1. Is a variable set and not empty? `echo \"${NAME:+set}\"` says so without\n"
+    "     its value.\n"
     "  2. The value of one ordinary variable: `echo \"$NODE_ENV\"`. A name that looks\n"
     "     like a credential stays refused.\n"
     "  3. A program that needs the environment already inherits it. Change one\n"

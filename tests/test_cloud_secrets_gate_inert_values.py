@@ -142,6 +142,8 @@ for what, name, value in (
         ("words before the listed prefix", CHAT, "my-codex-thread-" + hexes(8)),
         ("a tail that is not hex", CHAT, "codex-thread-k7m2x9qw"),
         ("an upper-case tail", CHAT, "codex-thread-" + hexes(8).upper()),
+        ("the same label", CHAT + "_id", "codex-thread-" + hexes(8)),
+        ("the same label", "keyboard", "codex-thread-" + hexes(8)),
         ("the same label", CHAT + "_token", "codex-thread-" + hexes(8)),
         ("the same label", CHAT + "_key", "codex-thread-" + hexes(8)),
         ("the same label", CHAT + "_cookie", "codex-thread-" + hexes(8)),

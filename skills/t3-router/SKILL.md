@@ -27,7 +27,11 @@ with `t3 --help`.
 3. Know which machine is the host. Agents run there and stop when it sleeps. T3 Code has no cloud
    sandbox, so work that must outlast a closed laptop needs an always-on host.
 
-Completion: host named, logins confirmed, thread list readable.
+4. One board, one service. The Cloudroom watchdog reports a worker it cannot see as `ORPHAN`, and its
+   router then starts a second one. Finish or block every Cloudroom ticket and delete that board's loop
+   before the first T3 Code worker, or give the T3 Code work its own folder (`--tickets`).
+
+Completion: host named, logins confirmed, thread list readable, no Cloudroom worker on this board.
 
 ## 1. Tickets
 
@@ -46,7 +50,9 @@ so uncommitted tickets are not in it.
 ## 2. Dispatch
 
 Fill the [worker brief](../cloudroom-router/references/worker-brief.md), replacing its Cloudroom
-child-thread wording with T3 Code's `delegate_task`, then pick one route:
+child-thread wording with T3 Code's `delegate_task`. For a linked machine, its Cloudroom worktree step
+becomes the checkout rule below. For the script route, the worker's last message is its report: there is
+no router thread to reply to. Then pick one route:
 
 | Route | Use when | How |
 |---|---|---|
@@ -61,7 +67,8 @@ t3 thread start . - --worktree <commit> --branch t3/<id>-<slug> --title "T<id> <
 
 `--provider` and `--model` go together; omit both for the project default. Claude's provider id is
 `claudeAgent`; read the others from Settings, Providers. Record it at once:
-`b set <id> doing --worker <thread id>`. Then stop and do not poll.
+`b set <id> doing --worker <thread id>`. Then stop and do not poll. If a start was cut off before you
+saw an id, the ticket still reads `ready`: look for its title in the thread list before you start it again.
 
 **Another machine** sends only the task text: no commits, files or ticket folder. The worker runs in
 that machine's own checkout of the project, not a worktree, so send one ticket at a time to each
@@ -76,15 +83,17 @@ that must survive that.
 
 ## 3. Review and fix-back
 
-1. `b set <id> review`. Read the result with `task_status` (delegated) or `t3 thread show <id>`.
+In this section `<id>` is the ticket's number and `<thread id>` is the worker saved on it.
+
+1. `b set <id> review`. Read the result with `task_status` (delegated) or `t3 thread show <thread id>`.
 2. `t3 thread show` prints the branch and worktree path but no diff. Read the diff with
    `git -C <worktree path> diff <base>...HEAD`. A linked machine's checkout is not on this host:
    review its draft PR, or fetch the branch it pushed.
 3. Check each `eval.md` line against evidence. A claim is not a result. All met: `b set <id> done`.
 4. Unmet: send the failing lines to the same worker, then `b set <id> doing`:
-   `t3_thread_send` inside T3 Code, or `t3 thread send <id> "Eval line 3 fails: ..."`. A busy thread
+   `t3_thread_send` inside T3 Code, or `t3 thread send <thread id> "Eval line 3 fails: ..."`. A busy thread
    queues it. If the thread is waiting on a question, `t3 thread send` ANSWERS that question, so
-   run `t3 thread show <id>` first.
+   run `t3 thread show <thread id>` first.
    A linked worker needs both ids: `delegate_task` returned only `taskId`, so read `remoteChild` from
    `task_status` and pass its `environmentId` and `threadId` to `t3_thread_send`. Without
    `environmentId` the message goes to this host. `t3 thread send` is for local workers only.

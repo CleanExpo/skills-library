@@ -21,6 +21,9 @@ beside `brand-guardian` (brand accuracy) and `eeat` (trust signals): nexus-copyw
 standard and self-audits; brand-guardian is the final mechanical check before publish. Never ship
 client- or public-facing words that skipped it.
 
+For Colosseum, RestoreAssist or CARSI, read `business-brief`'s page for that business before drafting. Its
+claims and banned words apply to every draft.
+
 ## The five calibration markers (all mandatory)
 
 - **M-1 · Sourced evidence.** Every claim cites a source, tagged with the Fable-5 evidence standard:

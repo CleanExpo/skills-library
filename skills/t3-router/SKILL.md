@@ -10,13 +10,16 @@ writes tickets, hands them out, reviews against `eval.md` and escalates only dec
 changes is who runs the workers.
 
 **Evidence level.** Commands and tool names were read from T3 Code `v0.1.16` source
-(`pingdotgg/t3code` at `64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff`). No run on our machines is
-recorded here yet. Re-check names after an upgrade with `t3 --help`.
+(`pingdotgg/t3code` at `64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff`). One local thread has run on a Mac of
+ours (18/12/2026, `t3 thread start --provider claudeAgent --wait`, reply received). Delegating, linked
+machines, fix-backs and scheduled checks have not been run here yet. Re-check names after an upgrade
+with `t3 --help`.
 
 ## 0. Preflight
 
-1. `t3 status` must answer and `t3 thread list --project .` must exit 0. If `t3` is missing or no
-   server is running, stop and say so. Do not install it; that is the owner's step. Until the
+1. `t3 thread list --project .` must exit 0. `t3 status` exits 0 with no server running, so it proves
+   nothing here. If `t3` is not on PATH, try `~/.t3/bin/t3`. If it is missing or no server is
+   running, stop and say so. Do not install it; that is the owner's step. Until the
    cutover, Cloudroom threads already running stay on `cloudroom-router`.
 2. The providers the tickets need must show signed in under Settings, Providers. Each agent uses
    its own login on the machine that runs the T3 Code server (`claude auth login`, `codex login`).
@@ -56,7 +59,8 @@ t3 thread start . - --worktree <commit> --branch t3/<id>-<slug> --title "T<id> <
   --provider <provider id> --model <model slug> --json < brief.md
 ```
 
-`--provider` and `--model` go together; omit both for the project default. Record it at once:
+`--provider` and `--model` go together; omit both for the project default. Claude's provider id is
+`claudeAgent`; read the others from Settings, Providers. Record it at once:
 `b set <id> doing --worker <thread id>`. Then stop and do not poll.
 
 **Another machine** sends only the task text: no commits, files or ticket folder. The worker runs in

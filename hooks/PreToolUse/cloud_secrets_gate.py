@@ -2219,6 +2219,38 @@ def _whole_code_env_reason(command: str) -> str | None:
     return _code_env_reason(command)
 
 
+# ANOTHER JOB'S ENVIRONMENT IS THE SAME STORE. `launchctl print` lists every variable a job
+# holds and `ps eww` every variable of a process, values included (a live key reached a
+# session record that way, 28/12/2026). `launchctl print` stays usable in one exact form,
+# whose filter keeps five status lines and no variable line.
+_JOB_FILTER = "grep -E '^[[:space:]](state|runs|pid|last exit code|path) = '"
+_JOB_STATUS = re.compile(r"\s*(?:/bin/)?launchctl print [\w./@-]+(?: 2>&1| 2>/dev/null)? \| "
+                         + re.escape(_JOB_FILTER) + r"\s*")
+_PS_VALUE_LETTERS = "oOpuUtGg"    # the rest of the word is this option's value
+
+
+def _launchctl_reason(args: list[str], command: str) -> str | None:
+    verb = args[0] if args else ""
+    if verb == "print" and not _JOB_STATUS.fullmatch(command):
+        return ("`launchctl print` lists the job's environment values. For its status use exactly: "
+                "launchctl print <domain/label> | " + _JOB_FILTER)
+    if verb in {"export", "dumpstate", "procinfo"}:
+        return f"`launchctl {verb}` prints environment values"
+    if verb == "getenv" and (len(args) < 2 or any("$" in a or _SECRET_VAR_NAME.search(a) for a in args[1:])):
+        return "`launchctl getenv` prints a secret-shaped or unnamed variable"
+    return None
+
+
+def _ps_reason(args: list[str]) -> str | None:
+    """`ps e...` (no dash, first word) and a dashed `E` add each process's environment."""
+    found = bool(args) and re.fullmatch(r"[A-Za-z]*[eE][A-Za-z]*", args[0]) is not None
+    for a in args:
+        if a.startswith("-") and not a.startswith("--"):
+            flags = re.split(f"[{_PS_VALUE_LETTERS}]", a[1:], maxsplit=1)[0]
+            found = found or "E" in flags
+    return "`ps` with e or E prints each process's environment" if found else None
+
+
 def env_dump_reason(tokens: list[str], command: str = "") -> str | None:
     """Why this segment would print the environment, or None."""
     i, n = 0, len(tokens)
@@ -2264,6 +2296,10 @@ def env_dump_reason(tokens: list[str], command: str = "") -> str | None:
             return "`printenv` prints environment values"
     elif name == "set" and not args:
         return "a bare `set` prints every shell variable"
+    elif name == "launchctl":
+        return _launchctl_reason(args, command)
+    elif name == "ps":
+        return _ps_reason(args)
     elif name in _ENV_PRINTERS:
         if not plain or "-p" in args:
             return f"`{name}` with no assignment prints the environment"

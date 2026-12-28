@@ -41,7 +41,9 @@ Never use `gh run watch` at its default pace, and never write a polling loop by 
   - every check run, commit status and workflow run on the exact SHA;
   - a workflow run that has not finished counts as pending;
   - a finished workflow run that failed is a failure, unless a later run of the same
-    workflow passed.
+    workflow passed;
+  - a workflow run or job that GitHub cancelled counts as pending while a later run of the
+    same workflow is unfinished (UNI-3856). Then the rule above decides.
 - Green also needs every `--require` name to have finished `success`. "Everything listed is
   green" is not enough: on 12/11 a review robot's check run finished neutral seconds after a
   push, before the Actions workflow had registered, and an earlier waiter said green.

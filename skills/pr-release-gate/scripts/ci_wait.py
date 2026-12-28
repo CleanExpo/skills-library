@@ -45,7 +45,7 @@ import sys
 import time
 
 # check_blockers is re-exported on purpose: tests pin that ci_wait and pr_merge_ready share one rule.
-from pr_merge_ready import (UNREADABLE, gh_run, make_call, GH_TIMEOUT, strict_json, ReadError, check_blockers, classify_checks, founder_check_runs,  # noqa: F401
+from pr_merge_ready import (UNREADABLE, gh_run, make_call, GH_TIMEOUT, strict_json, ReadError, check_blockers, classify_checks, founder_check_runs, job_replacement_unfinished,  # noqa: F401
                             http_status, read_checks, read_founder_markers, read_founder_steps, PIN_READS,
                             MARKER_PAGES)
 
@@ -62,13 +62,13 @@ def allowance(call):
     return int(core["remaining"]), int(core["reset"])
 
 
-def required_gaps(runs, statuses, required):
+def required_gaps(runs, statuses, workflow_runs, required):
     """Return (pending, unproven) for the checks the caller waits for, by check-run name or status context.
 
     "Everything listed is green" is not evidence: a robot's check run can finish neutral seconds after a
     push, before the workflow the caller waits for has registered. So each required name needs its own
     positive evidence, a check run that finished `success` or a status in state `success`. Not seen yet,
-    or seen still running, is pending. Seen, finished, with no success (neutral, skipped, or a failure
+    seen still running, or cancelled while a newer run of its workflow is unfinished, is pending. Seen, finished, with no success (neutral, skipped, or a failure
     that check_blockers counts as superseded) proves nothing and is unproven at once."""
     pending, unproven = [], []
     for name in required:
@@ -81,6 +81,8 @@ def required_gaps(runs, statuses, required):
             pending.append(f"required check not seen yet: {name}")
         elif any(r["status"] != "completed" for r in mine) or any(s["state"] == "pending" for s in theirs):
             pending.append(f"required check still running: {name}")
+        elif any(job_replacement_unfinished(r, workflow_runs) for r in mine):
+            pending.append(f"required check cancelled, newer workflow run unfinished: {name}")
         else:
             seen = sorted({r["conclusion"] for r in mine} | {s["state"] for s in theirs})
             unproven.append(f"required check {name} finished {'/'.join(map(str, seen))}, not success")
@@ -100,7 +102,7 @@ def judge(runs, statuses, workflow_runs, required, founder_steps=frozenset()):
                           + [f"founder step (also red): {f}" for f in founder])
     if unread:
         return "UNKNOWN", unread + [f"founder step (also red): {f}" for f in founder]
-    req_pending, _ = required_gaps(runs, statuses, required)
+    req_pending, _ = required_gaps(runs, statuses, workflow_runs, required)
     # A required name is let off its proof only when every finished non-success run of that name is
     # an ACTIVE founder step (founder_check_runs): a same-named neutral check, a skipped rerun, or a
     # red that a later run superseded proves nothing and stays unproven. Exact names, never text.
@@ -111,7 +113,7 @@ def judge(runs, statuses, workflow_runs, required, founder_steps=frozenset()):
                 and r.get("conclusion") != "success"]
         theirs = [s for s in statuses if s.get("context") == name]
         return bool(done) and not theirs and all(id(r) in active for r in done)
-    _, unproven = required_gaps(runs, statuses, [n for n in required if not excused(n)])
+    _, unproven = required_gaps(runs, statuses, workflow_runs, [n for n in required if not excused(n)])
     if unproven:
         return "UNKNOWN", unproven + [f"founder step (also red): {f}" for f in founder]
     pending += req_pending

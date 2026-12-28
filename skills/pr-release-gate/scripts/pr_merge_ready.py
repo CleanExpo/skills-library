@@ -485,6 +485,26 @@ def superseded(r, runs):
                for o in runs)
 
 
+def replacement_unfinished(conclusion, workflow_id, created_at, workflow_runs):
+    """A CANCELLED run (or a job of one) whose workflow has a later-created run on this head that has
+    not finished: GitHub stopped it for that newer run, so the answer is not known yet (UNI-3856).
+
+    The one owner of that question (classify_checks and ci_wait.required_gaps both call it). It only
+    turns "failed" into "pending", never into green, and only until the newer run finishes; then the
+    ordinary rule decides. Any other conclusion is a real result and is never deferred. A missing or
+    malformed id or time, or an equal time, proves no replacement."""
+    return (conclusion == "cancelled" and valid_suite_id(workflow_id) and valid_time(created_at)
+            and any(o.get("workflow_id") == workflow_id and o.get("status") != "completed"
+                    and valid_time(o.get("created_at")) and o["created_at"] > created_at
+                    for o in workflow_runs))
+
+
+def job_replacement_unfinished(r, workflow_runs):
+    """replacement_unfinished for a check run, through its one known workflow (workflow_of)."""
+    w = r.get("workflow") or {}
+    return replacement_unfinished(r.get("conclusion"), w.get("id"), w.get("created_at"), workflow_runs)
+
+
 def has_non_green_ignored_check(runs):
     """Whether an ignored app's unfinished or non-green check explains UNSTABLE."""
     return any((r.get("app") or {}).get("slug") in IGNORED_CHECK_APPS
@@ -498,7 +518,8 @@ def check_blockers(runs, statuses, workflow_runs):
     The one rule for which check counts as green (pr_merge_ready and ci_wait both call it).
     A workflow run that finished non-green blocks even when every check run under it is green:
     a workflow that fails at startup leaves no failed check run behind. It is superseded only
-    by a later-triggered run of the same workflow on this head that finished green."""
+    by a later-triggered run of the same workflow on this head that finished green. A cancelled run is
+    pending, not failed, while such a later run is still unfinished (replacement_unfinished)."""
     hard, pending, _, _ = classify_checks(runs, statuses, workflow_runs)
     return hard, pending
 
@@ -606,6 +627,8 @@ def classify_checks(runs, statuses, workflow_runs, founder_steps=frozenset()):
         name = w.get("name") or f"workflow {w.get('workflow_id')}"
         if w.get("status") != "completed":
             pending.append(f"workflow run {w.get('status')}: {name}")
+        elif replacement_unfinished(w.get("conclusion"), w.get("workflow_id"), w.get("created_at"), workflow_runs):
+            pending.append(f"workflow run cancelled, newer run unfinished: {name}")
         elif w.get("conclusion") not in GREEN and not any(
                 o is not w and o.get("workflow_id") == w.get("workflow_id")
                 and o.get("created_at", "") > w.get("created_at", "")
@@ -624,6 +647,8 @@ def classify_checks(runs, statuses, workflow_runs, founder_steps=frozenset()):
             continue
         if r["status"] != "completed":
             pending.append(f"check running: {r['name']}")
+        elif job_replacement_unfinished(r, workflow_runs):
+            pending.append(f"check cancelled, newer workflow run unfinished: {r['name']}")
         elif r["conclusion"] not in GREEN and not superseded(r, runs):
             if id(r) in designed_ids:
                 founder.append(f"check {r['conclusion']}: {r['name']} (suite {r['check_suite']['id']})")

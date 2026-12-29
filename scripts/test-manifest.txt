@@ -169,6 +169,7 @@ run  skills/pr-release-gate/tests/test_release_copy.py
 run  skills/pr-release-gate/tests/test_state_write.py
 run  skills/pr-release-gate/tests/test_ci_mirror_command_files.py
 run  skills/pr-release-gate/tests/test_clean_env.py
+run  skills/pr-release-gate/tests/test_gate_refusal_causes.py
 run  skills/pr-release-gate/tests/test_gate_scratch_cleanup.py
 run  skills/pr-release-gate/tests/test_gate_windows_faults.py
 run  skills/pr-release-gate/tests/test_gate_windows_shell.py
@@ -215,6 +216,7 @@ run  skills/pr-release-gate/tests/test_ci_mirror_stacked_parent.py
 run  skills/pr-release-gate/tests/test_ci_mirror_stall_watchdog.py
 run  skills/pr-release-gate/tests/test_codex_lane_writable_out.py
 run  skills/pr-release-gate/tests/test_codex_review_default_model.py
+run  skills/pr-release-gate/tests/test_codex_version_resolver.py
 run  skills/pr-release-gate/tests/test_review_no_report.py
 run  skills/pr-release-gate/tests/test_independent_review_facts.py
 run  skills/pr-release-gate/tests/test_independent_review_reviewed_at.py
@@ -295,6 +297,9 @@ run  tests/test_cloud_secrets_gate_shipped.py
 run  tests/test_cloud_secrets_gate_single_line.py
 run  tests/test_cloud_secrets_gate_false_positives.py
 run  tests/test_cloud_secrets_gate_executables.py
+run  tests/test_cloud_secrets_gate_job_env.py
+run  tests/test_cloud_secrets_gate_inert_values.py
+run  tests/test_cloud_secrets_gate_environment_only.py
 run  skills/permission-bench/tests/test_permission_bench.py
 run  tests/test_harness_skill_slots.py
 run  tests/test_py39_floor.py
@@ -375,3 +380,4 @@ skip skills/full-journey-audit/scripts/test_signoff_gate_holes.py  # pytest-only
 skip skills/full-journey-audit/scripts/test_signoff_gate_devices.py  # pytest-only, no __main__; run by tests/test_full_journey_audit_suites.py
 skip skills/full-journey-audit/scripts/test_cursor_verify_trust.py  # pytest-only, no __main__; run by tests/test_full_journey_audit_suites.py
 skip skills/full-journey-audit/scripts/test_signoff_gate_rereview.py  # pytest-only, no __main__; run by tests/test_full_journey_audit_suites.py
+run  skills/business-brief/scripts/test_check_angles.py

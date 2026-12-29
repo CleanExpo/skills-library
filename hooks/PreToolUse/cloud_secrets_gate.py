@@ -87,6 +87,12 @@ WHAT THIS CANNOT SEE
     The file branch is lexical. A command that computes a path at runtime, or reads
     a credential store through a network mount, is invisible here.
 
+OPTION: --environment-only
+    Judges a Bash command by env_dump_reason alone: an environment, a secret-shaped variable
+    or a job's variables printed. Vendor CLIs and credential files over Bash are then NOT
+    judged. Only that exact single argument does this; anything else is the full gate. Read
+    and MCP calls are always judged in full.
+
 EXIT CODES: 0 = permit, 2 = block (stderr is shown to the agent).
 """
 
@@ -105,6 +111,8 @@ import sys
 import threading
 import time
 from pathlib import Path
+
+ENVIRONMENT_ONLY = False   # set in the __main__ guard alone, from the exact option
 
 # --------------------------------------------------------------------------- #
 # Surface 1: MCP tools.
@@ -559,9 +567,11 @@ def is_placeholder(val: str) -> bool:
 #                       and a sentence, where a commit id or a few short labels are
 #                       ordinary.
 #
-# Two values are cleared under any name, because neither can be a credential: a date
-# and time that exists (a day its month has, an offset a clock keeps: is_timestamp), and
-# the NAME of an environment variable under a name that says it is one.
+# Four values are cleared under any name, because none can be a credential: a date and
+# time that exists (a day its month has, an offset a clock keeps: is_timestamp), the NAME
+# of an environment variable under a name that says it is one, and two that package files
+# hold (UNI-3678): a version range (is_version_range) and a name that refers to itself
+# (is_self_reference).
 #
 # A refusal prints the line, and the name unless the name itself reads as generated,
 # which is how a token used as a field name reads (shown_name). It never prints the
@@ -738,6 +748,40 @@ def is_credential_reference(name: str, val: str) -> bool:
                 and not looks_generated(val))
 
 
+# PACKAGE FILES (UNI-3678, 28/12/2026). `js-tokens` holds the word TOKEN and
+# `google-auth-library` the word AUTH, so every package-lock.json carrying the range
+# "^3.0.0 || ^4.0.0" and every RestoreAssist package.json was refused as a live credential.
+# The package NAMES are not listed: the next one would be refused too, and a real key under a
+# listed name would pass. What cannot be a credential is the VALUE.
+#
+# Each comparator needs an operator and three numbers of one to three digits, so a dotted
+# number code on its own is not a range. At most eight, and no prerelease or build suffix:
+# free text in a suffix could be anything. ASCII digits only.
+_COMPARATOR = r"(?:[~^=]|[<>]=?)[0-9]{1,3}(?:\.[0-9]{1,3}){2}"
+VERSION_RANGE = re.compile(_COMPARATOR + r"(?:(?: \|\| | )" + _COMPARATOR + r"){1,7}")
+
+
+def is_version_range(val: str) -> bool:
+    return bool(VERSION_RANGE.fullmatch(val))
+
+
+def is_self_reference(name: str, val: str) -> bool:
+    """npm's override form: the value is a dollar sign and the very name beside it, so it says
+    nothing the name does not. Any other name after the dollar sign is not cleared, nor is a
+    name that itself reads as generated: a key pasted in as a name is still a key."""
+    return val == "$" + name and not looks_generated(name)
+
+
+# The label the Claude and Codex handoff gives a chat (Pi-Dev-Ops .handoff/PROTOCOL.md and its
+# two mailbox files): a fixed prefix and the first eight characters of the chat's UUID. One such
+# line in each file refused 189 calls in three days. The two prefixes are listed exactly, the
+# way PUBLIC_DOCUMENT_HOSTS is, because a rule for "words, then hex" would admit a hand-made
+# key of that shape. Asked only under the three names those files use, never under a credential
+# name. A new prefix or name is refused until somebody lists it.
+HANDOFF_LABEL = re.compile(r"codex-(?:thread|messiah)-[0-9a-f]{8}")
+HANDOFF_NAMES = frozenset({"session", "from_session", "to_session"})
+
+
 # AUTHOR NAMES: AN ALLOW-LIST, NOT looks_generated (UNI-3591). Two review rounds each
 # found a generated value that looks_generated, a list of token shapes, does not name:
 # a token behind a placeholder word, then QZAP-HRFK-MJDC-WTLV. A list of shapes to refuse
@@ -813,9 +857,12 @@ def plausibly_a_credential(name: str, val: str, always: re.Pattern) -> bool:
         return True
     if is_timestamp(val) or is_credential_reference(name, val):
         return False
+    if is_version_range(val) or is_self_reference(name, val):
+        return False
     if is_author_only_name(name):
         return not is_author_value(val)
-    return name_is_credential(name, always) or looks_generated(val)
+    return name_is_credential(name, always) or (
+        looks_generated(val) and not (name in HANDOFF_NAMES and HANDOFF_LABEL.fullmatch(val)))
 
 
 def shown_name(name: str) -> str:
@@ -1683,6 +1730,8 @@ def _positional(rest: list[str]) -> list[str]:
 
 def cli_reason(tokens: list[str]) -> str | None:
     """Default-deny on the vendor CLIs. The subcommand must be named to run."""
+    if ENVIRONMENT_ONLY:
+        return None
     tokens = _strip_wrappers(_without_redirects(tokens))
     name = _cmd_name(tokens)
     allow = CLI_ALLOW.get(name)
@@ -1825,6 +1874,8 @@ def _ssh_remote_start(tokens: list[str]) -> int | None:
 def file_reason(segment_tokens: list[str], whole_command: str,
                 bases: list[Path] | None = None, folder: Path | None = None) -> str | None:
     """Block when a credential FILE would be emitted, whatever reads it."""
+    if ENVIRONMENT_ONLY:
+        return None
     name = _cmd_name(segment_tokens)
     segment = " " + " ".join(segment_tokens)
     # The flag excuses only its own value, in the command that carries it (UNI-3649, 3670).
@@ -2219,6 +2270,38 @@ def _whole_code_env_reason(command: str) -> str | None:
     return _code_env_reason(command)
 
 
+# ANOTHER JOB'S ENVIRONMENT IS THE SAME STORE. `launchctl print` lists every variable a job
+# holds and `ps eww` every variable of a process, values included (a live key reached a
+# session record that way, 28/12/2026). `launchctl print` stays usable in one exact form,
+# whose filter keeps five status lines and no variable line.
+_JOB_FILTER = "grep -E '^[[:space:]](state|runs|pid|last exit code|path) = '"
+_JOB_STATUS = re.compile(r"\s*(?:/bin/)?launchctl print [\w./@-]+(?: 2>&1| 2>/dev/null)? \| "
+                         + re.escape(_JOB_FILTER) + r"\s*")
+_PS_VALUE_LETTERS = "oOpuUtGg"    # the rest of the word is this option's value
+
+
+def _launchctl_reason(args: list[str], command: str) -> str | None:
+    verb = args[0] if args else ""
+    if verb == "print" and not _JOB_STATUS.fullmatch(command):
+        return ("`launchctl print` lists the job's environment values. For its status use exactly: "
+                "launchctl print <domain/label> | " + _JOB_FILTER)
+    if verb in {"export", "dumpstate", "procinfo"}:
+        return f"`launchctl {verb}` prints environment values"
+    if verb == "getenv" and (len(args) < 2 or any("$" in a or _SECRET_VAR_NAME.search(a) for a in args[1:])):
+        return "`launchctl getenv` prints a secret-shaped or unnamed variable"
+    return None
+
+
+def _ps_reason(args: list[str]) -> str | None:
+    """`ps e...` (no dash, first word) and a dashed `E` add each process's environment."""
+    found = bool(args) and re.fullmatch(r"[A-Za-z]*[eE][A-Za-z]*", args[0]) is not None
+    for a in args:
+        if a.startswith("-") and not a.startswith("--"):
+            flags = re.split(f"[{_PS_VALUE_LETTERS}]", a[1:], maxsplit=1)[0]
+            found = found or "E" in flags
+    return "`ps` with e or E prints each process's environment" if found else None
+
+
 def env_dump_reason(tokens: list[str], command: str = "") -> str | None:
     """Why this segment would print the environment, or None."""
     i, n = 0, len(tokens)
@@ -2264,6 +2347,10 @@ def env_dump_reason(tokens: list[str], command: str = "") -> str | None:
             return "`printenv` prints environment values"
     elif name == "set" and not args:
         return "a bare `set` prints every shell variable"
+    elif name == "launchctl":
+        return _launchctl_reason(args, command)
+    elif name == "ps":
+        return _ps_reason(args)
     elif name in _ENV_PRINTERS:
         if not plain or "-p" in args:
             return f"`{name}` with no assignment prints the environment"
@@ -2816,10 +2903,27 @@ NEXT_STEP = (
     "     a read allowlist, the evidence is ONE real response confirmed to carry no\n"
     "     config.\n"
 )
+# With --environment-only every Bash refusal is about an environment, so it can hand over
+# forms that work. tests/test_cloud_secrets_gate_environment_only.py proves each is permitted.
+ENVIRONMENT_NEXT_STEP = (
+    "What to do instead. These forms are permitted, so carry on with one that fits:\n"
+    "  1. Is a variable set and not empty? `echo \"${NAME:+set}\"` says so without\n"
+    "     its value.\n"
+    "  2. The value of one ordinary variable: `echo \"$NODE_ENV\"`. A name that looks\n"
+    "     like a credential stays refused.\n"
+    "  3. A program that needs the environment already inherits it. Change one\n"
+    "     variable with `NAME=value program`, or os.environ[\"NAME\"] = \"value\" in\n"
+    "     inline Python, rather than copying the whole environment.\n"
+    "  4. Text that only mentions these commands: write it with the Write tool.\n"
+    "If none fits, stop and report it. Do not reach the values another way.\n"
+)
 
 
 def block(reason: str, tool: str) -> int:
     audit({"decision": "BLOCK", "tool": tool, "reason": reason})
+    if ENVIRONMENT_ONLY and tool == "Bash":
+        sys.stderr.write(f"Cloud secrets gate BLOCKED: {reason}\n\n{ENVIRONMENT_NEXT_STEP}")
+        return 2
     sys.stderr.write(
         f"Cloud secrets gate BLOCKED: {reason}\n"
         f"  tool: {tool}\n\n"
@@ -2976,6 +3080,7 @@ except ImportError:  # not installed beside this hook: decide exactly as before,
 
 
 if __name__ == "__main__":
+    ENVIRONMENT_ONLY = sys.argv[1:] == ["--environment-only"]
     try:
         _code = run_logged("cloud_secrets_gate", main)
     except BaseException as _exc:  # noqa: BLE001 - deliberate, see above

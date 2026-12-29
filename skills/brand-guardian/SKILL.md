@@ -44,6 +44,11 @@ voice check, and always defer to the charter file if it exists.
 
 ---
 
+For Colosseum, RestoreAssist and CARSI, read `../business-brief/briefs/<business>.md` first. Where it and a
+profile differ, the stricter rule applies.
+
+---
+
 ## Review Process
 
 ### Step 1: Identify the business and content type

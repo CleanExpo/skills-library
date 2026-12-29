@@ -54,6 +54,7 @@ Read on demand when selecting a workflow; keep routing descriptions concise. Int
 | any scientific task or library (genomics, rdkit, scanpy, astropy, pymc, literature review) | `nexus-scientific` |
 | "make a video" / explainer / promo · styled brand reel · avatar / talking head | `video-director` · `brand-video` · `heygen-director` |
 | "viral" / "short-form" / "reel" / "TikTok" · "repurpose this video into posts" | `nexus-viral` · `content-cascade` |
+| "business brief" / "ad angles" / "12 angles" · any public words for Colosseum, RestoreAssist or CARSI: read its brief first | `business-brief` |
 | "campaign" / "GTM" / "positioning" · "write/draft copy" / "post" / any public-facing words | `marketing-orchestrator` · `nexus-copywriter` |
 | "SEO" / "keyword research" / "backlinks" · "GEO" / "AI search visibility" · "E-E-A-T" | `seo` · `geo-optimization` · `eeat` |
 | "build me a deck / poster / page / prototype" from a short prompt · "AI website" / "GBP to site" | `creative-director` · `ai-website` |
@@ -63,7 +64,7 @@ Read on demand when selecting a workflow; keep routing descriptions concise. Int
 | a draft email / reply / message for Phill to send (before saving or handing it over) | `draft-guard` |
 | "deploy" / "CI/CD" / "LaunchAgent" · "scheduled task" / "cron job" · "production is down" | `curator-deployment` · `curator-scheduled-tasks` · `vercel-prod-debug` |
 | "use the fleet" / "use both machines" / "split the work" · "/crew" · "resume the agent" | `fleet-compute` · `crew` · `persistent-subagents` |
-| handing Phill a command to run | `handover-commands` |
+| handing Phill a command to run or a step to do | `handover-commands` |
 | "router" / "super agent" / "hand these tickets out" / "run the board" · too many parallel threads to track | `cloudroom-router` |
 | "autonomy gate" / "can the agent do X autonomously" · "Browser extension is not connected" | `autonomy-ladder` · `chrome-account-align` |
 | "install this repo/skills" / "are we bloating the context" · "write a skill" · "/forge" · "which skills do I need" | `skill-watch` · `skill-authoring-standard` · `forge` · `skill-selector` |

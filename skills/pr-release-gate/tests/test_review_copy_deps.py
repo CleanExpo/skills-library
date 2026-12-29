@@ -455,7 +455,7 @@ class ReviewCopyDepsTests(unittest.TestCase):
             return REAL_RUN(argv, **kw)
 
         head = git(self.repo, "rev-parse", "HEAD").strip()
-        with mock.patch.object(review, "which", return_value="/bin/codex"), \
+        with mock.patch.object(review, "resolve_codex", return_value=("/bin/codex", "test codex")), \
                 mock.patch.object(review, "_codex_limit_reached", return_value=None), \
                 mock.patch.object(review.subprocess, "run", side_effect=fake_run):
             return review.lane_codex("brief", self.repo, self.out, BASE, head)

@@ -53,9 +53,9 @@ def captured_brief() -> str:
         with tempfile.TemporaryDirectory() as d:
             yield Path(d)
 
-    real_run, real_which, real_copy = subprocess.run, review.which, review.review_copy
+    real_run, real_resolve, real_copy = subprocess.run, review.resolve_codex, review.review_copy
     subprocess.run = fake_run
-    review.which = lambda name: "/usr/bin/true"
+    review.resolve_codex = lambda *a, **k: ("/usr/bin/true", "test codex")
     review.review_copy = plain_copy
     try:
         with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as reports:
@@ -65,7 +65,7 @@ def captured_brief() -> str:
                               Path(reports) / "out.json", BASE, HEAD)
     finally:
         subprocess.run = real_run
-        review.which = real_which
+        review.resolve_codex = real_resolve
         review.review_copy = real_copy
     return seen.get("brief", "")
 

@@ -1,6 +1,6 @@
 ---
 name: handover-commands
-description: Use before handing Phill any command to run himself (a terminal line, a script, a git or gh step), and when editing the machine table. Checks the command names its machine, uses absolute paths, carries a host guard and points at paths that exist there.
+description: Use before handing Phill any step to do himself (a terminal line, a script, a git or gh step, a folder or link to open), and when editing the machine table. Checks the command names its machine, uses absolute paths, carries a host guard and points at paths that exist there.
 ---
 
 # Handover commands
@@ -16,6 +16,8 @@ python3 skills/handover-commands/scripts/check_handover_cmd.py --machine <macboo
 Hand it over only when it prints `OK`. Exit 1 means fix what it names; exit 3 means the machine could not be asked (UNKNOWN, not a pass): say so and hand over nothing unchecked. One checked command per step, in plain words, for the machine it names.
 
 Generate the command, never hand-write it: `python3 skills/handover-commands/scripts/check_handover_cmd.py --machine <macbook|mini> --render <template> slot=value ...` prints the exact guarded command (templates in `templates.json`, for example `git-status repo=/Users/phillmcgurk/Pi-Dev-Ops`). The checker accepts only a guard plus steps that equal a template with its slots filled; it does not read options or flags, so anything not in a template is refused. A path with spaces (for example `/Volumes/MacBook SSD EXT/...`) is rendered single-quoted, and only that exact form is accepted. Need a new form? Add a template and a line to `references/good-commands.txt`. Multi-step work goes in a script file, handed over through the `merge-ready` style `python3 <script>` template only if a template exists.
+
+A step that is not a command (open this folder, click this link) is tested at the receiving end too. Read it back from the machine or account Phill will use, or prove arrival from a second place: list the folder from the other machine, or read the file through GitHub's API. If that end cannot be checked, say "UNTESTED at your end" and use a channel that can be checked. On 19/12/2026 Phill was sent to an iCloud folder on the MacBook that existed only on the Mini, under a different iCloud account.
 
 What this check is not: it does not decide whether a command is safe. The allowed templates can still run code from repository config, hooks, aliases or merge drivers. That is a named limit (L1), not a finding; see `references/accepted-forms.md`.
 

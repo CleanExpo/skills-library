@@ -101,6 +101,12 @@ Three layers are required for fully headless execution:
 
 Missing any single layer causes a silent stall. There is no error; the task simply produces no output.
 
+**Flag a job that has gone quiet.** A running process is not proof of progress. Whatever starts long unattended jobs
+should flag one whose output has not grown for 20 minutes, and say so where a person looks. On 19/12/2026 two queue
+jobs ran 141 and 125 minutes and ended with no status line, and only a person looking found them. Test it with a
+job that sleeps and writes nothing. The Mac queue's own fix (flag, stop and requeue once, then park) is tracked
+in UNI-4113.
+
 ### 6. Handle cron trigger reset on redeploy
 
 `cron-triggers.json` `last_fired_at` reverts to the git-committed value on every redeploy. Use `abs(now - last_fired)` in the debounce check and fire any overdue trigger within 10 seconds of boot. Log every skipped poll so silent non-execution is visible.
@@ -114,6 +120,7 @@ After authoring or modifying a scheduled task, confirm all of the following befo
 - [ ] Health check accumulates a consecutive-failure counter stored outside `/sessions/`.
 - [ ] Alert threshold is at least 2 consecutive failures (3 recommended).
 - [ ] Autonomous harness tasks have all three permission layers present.
+- [ ] A long unattended job whose output has not grown for 20 minutes is flagged where a person looks.
 - [ ] `cron-triggers.json` debounce uses `abs()` and fires overdue triggers at boot.
 - [ ] A test run of the task under the MCP harness (not just locally) produces the expected stdout/exit code.
 - [ ] Any `ModuleNotFoundError` in sandbox output is classified as environment noise, not a production alert.

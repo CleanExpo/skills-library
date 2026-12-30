@@ -1,11 +1,13 @@
 ---
 type: skill-index
-updated: 2026-12-03
+updated: 2026-12-30
 ---
 
 # Skills Index — Pure-Doc Router
 
 Read on demand when selecting a workflow; keep routing descriptions concise. Intent → canonical entry point; the entry point dispatches its own sub-skills.
+
+For substantive investigations and improvements in any project, including new work that aims to change or investigate an outcome, also read and apply the shared [measurement-led method](../AGENTS.md#measurement-led-work) alongside the skill selected below.
 
 | Intent / trigger phrase | Skill |
 |---|---|

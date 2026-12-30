@@ -20,6 +20,24 @@ This repo is the canonical Library for all Unite Group machines and agents: skil
 | Hermes / custom agents | Point the system prompt at the cloned repo path; read the relevant route from `skills/index.md` on demand, then fetch its SKILL.md body. |
 | Any other model | It's Markdown. Read `skills/index.md` first; follow links. |
 
+## Measurement-led work
+
+Use this method for substantive investigations and improvements in any project, including new work that aims to change or investigate an outcome. Scale it to the size and risk of the task. Lookups and small, clear edits are exempt. All existing project triggers, safeguards and checks still apply. Complete steps 1 to 5 before freezing scope.
+
+1. **Outcome and metric.** Name the user or business result that should change and the metric that best shows it. Label any proxy and state what it leaves unproven.
+2. **Baseline.** Measure the current state before changing it. For new work, measure how the need is met today. Record the source, revision, time window, sample and conditions. If measurement is impossible, write UNKNOWN and give the reason. Label every estimate.
+3. **Breakdown and actual use.** Split the total by each material contributor and show any unexplained remainder. Check what people and systems actually use. Treat missing usage data as UNKNOWN.
+4. **Hypotheses.** List plausible causes and the evidence that would disprove each one. Consider bigger changes, simpler changes, removal and leaving things as they are.
+5. **Success criteria.** Before seeing any results, set the smallest change that would matter to the user or business, the correctness checks that must pass and the measures that must not get worse. Record any later change to these criteria with its reason.
+6. **Evidence collection.** Start with existing data. If more is needed, collect the least that can settle the question, with a set limit, an end point and a way to undo it. Leave out secrets and unneeded content. Use personal data only where it is essential and already authorised, and keep it out of reports.
+7. **Comparison.** Test before and after in isolation, on representative cases and under the same conditions. Change one thing at a time where practical. Repeat noisy measurements and report the spread. Check correctness alongside impact, and treat a faster or cheaper wrong result as a failure.
+8. **Report.** Judge the result against the success criteria. Give before and after values with units, the absolute change, and the percentage change where the baseline makes it meaningful. State limitations, side effects and remaining gates. Limit each claim to the environment and metric measured. Mark an improvement UNPROVEN if its baseline, comparison or correctness evidence is missing. Production gains and user or business outcomes need their own evidence.
+9. **History.** Keep the original baseline, criteria, failed attempts, rejected hypotheses and result in the project's existing durable task or evidence record. Add corrections as new entries with a date and reason. Keep secrets and personal details out of this record. If any get in, remove them through the approved process and note that a redaction was made.
+
+For failures, repeated refusals, stalled work or uncertain external results, follow the reliability rule named in the root `CLAUDE.md` and its attempt limits. If that rule is unavailable, say so and use these limits: at most three distinguishing tests per strategy and three distinct strategies per issue, counted across sessions. Repeat a failed call only after something relevant has changed. At the limit, stop that line of work and report the blocker and the evidence needed.
+
+This method grants no new authority. Production instrumentation, data deletion, retention changes and spending each need approval through the existing gates. While approval is pending, continue the safe work and report what remains unproven.
+
 ## Rules (apply to every agent)
 
 1. Never inline a SKILL.md body into an always-loaded prompt file. Check out, use, let it fall out of context.

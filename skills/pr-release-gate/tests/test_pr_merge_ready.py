@@ -305,6 +305,8 @@ class FakeGitHub:
         if path == "graphql":
             self.reads += 1
             return {"data": {"repository": {"pullRequest": copy.deepcopy(self.pr)}}}
+        if "/actions/jobs/" in path:  # it ran and failed; test_never_started.py covers one that never started
+            return {"steps": [{"name": "Set up job"}], "runner_name": "runner-1"}
         if "/annotations?" in path:  # checked before "/check-runs", which its path also holds
             raise AssertionError(f"no annotations expected without a declaration: {args}")
         if "/check-runs" in path:

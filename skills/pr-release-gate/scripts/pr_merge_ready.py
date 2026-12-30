@@ -28,7 +28,8 @@ reader. Open review threads still block regardless of author.
 not published on the head, merge state UNKNOWN). A hard blocker (failed check, open
 thread, wrong head) stops at once. When the window ends with something still pending
 the answer is NOT_READY and each missing thing is named.
-Exit 0 READY, 1 NOT_READY, 2 could not read GitHub.
+Exit 0 READY, 1 NOT_READY, 2 could not read GitHub, 5 NOT_READY because GitHub refused to start a job
+for account billing (never_started_report; the first line of output then says so).
 
 A program that reports on many PRs (pr_shepherd.py) calls verdict(), which returns the
 rule's answer as one word. It must not rebuild "ready" from check summaries of its own:
@@ -60,6 +61,15 @@ QUERY = """query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,n
 pullRequest(number:$n){state isDraft mergeStateStatus headRefOid
 reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved path line
 comments(first:1){nodes{author{login} body}}}}}}}"""
+
+
+# GitHub's own sentence, recorded in tests/fixtures/never_started_billing.json. A note counts only when
+# it STARTS with it: GitHub adds settings advice after it, and a note that quotes it is not the refusal.
+BILLING_TEXT = ("The job was not started because recent account payments have failed or your spending "
+                "limit needs to be increased")
+BILLING_CARD = "RA-8831"
+EXIT_BILLING = 5  # the same number here and in ci_wait
+NEVER_STARTED_JOBS = 10  # at most this many failed jobs are looked at, two reads each
 
 
 class ReadError(Exception):
@@ -485,6 +495,89 @@ def superseded(r, runs):
                for o in runs)
 
 
+def replacement_unfinished(conclusion, workflow_id, created_at, workflow_runs):
+    """A CANCELLED run (or a job of one) whose workflow has a later-created run on this head that has
+    not finished: GitHub stopped it for that newer run, so the answer is not known yet (UNI-3856).
+
+    The one owner of that question (classify_checks and ci_wait.required_gaps both call it). It only
+    turns "failed" into "pending", never into green, and only until the newer run finishes; then the
+    ordinary rule decides. Any other conclusion is a real result and is never deferred. A missing or
+    malformed id or time, or an equal time, proves no replacement."""
+    return (conclusion == "cancelled" and valid_suite_id(workflow_id) and valid_time(created_at)
+            and any(o.get("workflow_id") == workflow_id and o.get("status") != "completed"
+                    and valid_time(o.get("created_at")) and o["created_at"] > created_at
+                    for o in workflow_runs))
+
+
+def job_replacement_unfinished(r, workflow_runs):
+    """replacement_unfinished for a check run, through its one known workflow (workflow_of)."""
+    w = r.get("workflow") or {}
+    return replacement_unfinished(r.get("conclusion"), w.get("id"), w.get("created_at"), workflow_runs)
+
+
+def never_started_cause(run, sha, get):
+    """Why GitHub never started the job behind a failed Actions check run (UNI-3706): "billing",
+    "unknown", or None when it did start the job.
+
+    The one owner of that question (ci_wait, this script and pr_release_gate's pre-PR check all ask
+    it). `get` reads one path below repos/<repository>/; a check run's id is its job's id. A job that
+    never started has a `steps` list and a `runner_name`, both empty. An answer without them, or about
+    another job or commit, raises ReadError: an unread job is never called "not started". Its notes
+    are read only for the cause, so a failed read of them leaves the cause unknown."""
+    job = get(f"actions/jobs/{run['id']}")
+    if (not isinstance(job, dict) or job.get("id", run["id"]) != run["id"] or not same_head(job, sha)
+            or not isinstance(job.get("steps"), list) or "runner_name" not in job
+            or not isinstance(job["runner_name"], (str, type(None)))):
+        raise ReadError(f"the answer for job {run['id']} does not say whether it started")
+    if job["steps"] or job["runner_name"]:
+        return None
+    try:
+        notes = get(f"check-runs/{run['id']}/annotations?per_page=100")
+        return "billing" if any(n["message"].startswith(BILLING_TEXT) for n in notes) else "unknown"
+    except UNREADABLE:
+        return "unknown"
+
+
+def never_started_candidates(runs):
+    """The finished red Actions check runs that no later green run replaced: the jobs worth asking about."""
+    return [r for r in runs if r.get("status") == "completed" and r.get("conclusion") not in GREEN
+            and (r.get("app") or {}).get("slug") == ACTIONS_APP and valid_suite_id(r.get("id"))
+            and not superseded(r, runs)]
+
+
+def never_started_causes(runs, sha, get):
+    """{check run id: its never_started_cause, or the error that stopped the read}, for the first
+    NEVER_STARTED_JOBS candidates. The one place that limit is applied, for every reader."""
+    causes = {}
+    for r in never_started_candidates(runs)[:NEVER_STARTED_JOBS]:
+        try:
+            causes[r["id"]] = never_started_cause(r, sha, get)
+        except UNREADABLE as e:
+            causes[r["id"]] = e
+    return causes
+
+
+def never_started_report(runs, sha, get):
+    """Return (first line or None, notes) for a head already judged red. It names the cause and never
+    changes the verdict. The first line is there when GitHub refused at least one job for billing."""
+    found, causes = never_started_candidates(runs), never_started_causes(runs, sha, get)
+    billing, notes = 0, []
+    for r in found:
+        cause = causes.get(r["id"])
+        if isinstance(cause, Exception):
+            notes.append(f"could not read whether GitHub started {r['name']}: {cause}")
+        elif cause == "billing":
+            billing += 1
+            notes.append(f"GitHub never started this job (account billing): {r['name']}")
+        elif cause:
+            notes.append(f"GitHub never started this job (no runner, 0 steps; cause not stated): {r['name']}")
+    if len(found) > len(causes):
+        notes.append(f"{len(found) - len(causes)} more red job(s) were not looked at for this")
+    first = (f"JOB NOT STARTED: ACCOUNT BILLING (GitHub refused to start {billing} job(s); nothing was tested "
+             f"in them; re-running will not help; founder action, see {BILLING_CARD})") if billing else None
+    return first, notes
+
+
 def has_non_green_ignored_check(runs):
     """Whether an ignored app's unfinished or non-green check explains UNSTABLE."""
     return any((r.get("app") or {}).get("slug") in IGNORED_CHECK_APPS
@@ -498,7 +591,8 @@ def check_blockers(runs, statuses, workflow_runs):
     The one rule for which check counts as green (pr_merge_ready and ci_wait both call it).
     A workflow run that finished non-green blocks even when every check run under it is green:
     a workflow that fails at startup leaves no failed check run behind. It is superseded only
-    by a later-triggered run of the same workflow on this head that finished green."""
+    by a later-triggered run of the same workflow on this head that finished green. A cancelled run is
+    pending, not failed, while such a later run is still unfinished (replacement_unfinished)."""
     hard, pending, _, _ = classify_checks(runs, statuses, workflow_runs)
     return hard, pending
 
@@ -606,6 +700,8 @@ def classify_checks(runs, statuses, workflow_runs, founder_steps=frozenset()):
         name = w.get("name") or f"workflow {w.get('workflow_id')}"
         if w.get("status") != "completed":
             pending.append(f"workflow run {w.get('status')}: {name}")
+        elif replacement_unfinished(w.get("conclusion"), w.get("workflow_id"), w.get("created_at"), workflow_runs):
+            pending.append(f"workflow run cancelled, newer run unfinished: {name}")
         elif w.get("conclusion") not in GREEN and not any(
                 o is not w and o.get("workflow_id") == w.get("workflow_id")
                 and o.get("created_at", "") > w.get("created_at", "")
@@ -624,6 +720,8 @@ def classify_checks(runs, statuses, workflow_runs, founder_steps=frozenset()):
             continue
         if r["status"] != "completed":
             pending.append(f"check running: {r['name']}")
+        elif job_replacement_unfinished(r, workflow_runs):
+            pending.append(f"check cancelled, newer workflow run unfinished: {r['name']}")
         elif r["conclusion"] not in GREEN and not superseded(r, runs):
             if id(r) in designed_ids:
                 founder.append(f"check {r['conclusion']}: {r['name']} (suite {r['check_suite']['id']})")
@@ -791,10 +889,14 @@ def main():
         print(f"PR_MERGE_READY {a.repo}#{a.pr} head={head} checks={len(runs)} statuses={len(statuses)} "
               f"review=codex threads_open=0 mergeState={p['mergeStateStatus']}")
         return 0
+    first, notes = never_started_report(runs if hard else [], p["headRefOid"],
+                                        lambda path: gh(["api", f"repos/{a.repo}/{path}"]))
+    if first:
+        print(first)  # before anything else: nothing below it was tested by GitHub
     print(f"PR_MERGE_NOT_READY {a.repo}#{a.pr} head={head} mergeState={p['mergeStateStatus']}")
-    for b in hard + pending:
+    for b in hard + pending + notes:
         print(f"  - {b}")
-    return 1
+    return EXIT_BILLING if first else 1
 
 
 if __name__ == "__main__":

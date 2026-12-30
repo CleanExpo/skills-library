@@ -74,7 +74,7 @@ class FakeGh:
     def kind(self, args):
         path = args[1] if len(args) > 1 else ""
         # "annotations" first: its path, repos/o/r/check-runs/<id>/annotations, also holds "/check-runs".
-        for key, frag in (("annotations", "/annotations?"), ("rate", "rate_limit"), ("checks", "/check-runs"),
+        for key, frag in (("annotations", "/annotations?"), ("rate", "rate_limit"), ("job", "/actions/jobs/"), ("checks", "/check-runs"),
                           ("status", "/status"),
                           ("workflows", "/actions/runs"),
                           ("founder", "/contents/.github/pr-release-gate-founder-steps"),
@@ -89,6 +89,8 @@ class FakeGh:
         self.calls.append(k)
         if k == "founder" and k not in self.queues:  # no declaration: the answer almost every repository gives
             return (1, "", "gh: Not Found (HTTP 404)")
+        if k == "job":  # it ran and failed; test_never_started.py covers a job that never started
+            return ok({"steps": [{"name": "Set up job"}], "runner_name": "runner-1"})
         if k == "workflowfile":
             m = re.fullmatch(r"repos/%s/contents/([^?]+)(\?ref=(.*))?" % REPO, args[1])
             assert m and m.group(1) == self.workflow_url and len(args) == 2, "unexpected file read: %r" % (args,)
@@ -411,6 +413,79 @@ class Verdicts(unittest.TestCase):
         code, out = go(fake)
         self.assertEqual(code, 1, out)
         self.assertTrue(out.startswith("CI_WAIT_FAILED"), out)
+
+    # UNI-3856, 10/12/2026: a run GitHub cancelled for a newer one read as CI_WAIT_FAILED while the
+    # newer run was still queued. Suite 1 is the cancelled run, suite 2 its replacement.
+    CANCELLED_WF = dict(WF_DONE, conclusion="cancelled")
+    NEWER_WF = dict(WF_QUEUED, workflow_id=10, created_at="2026-11-12T10:01:00Z")
+    CANCELLED_JOB = dict(GREEN_RUN, conclusion="cancelled")
+
+    def replaced(self, newer, jobs=(), old=None):
+        return green_fake(checks=[checks([self.CANCELLED_JOB, *jobs])],
+                          workflows=[workflows([old or self.CANCELLED_WF, newer])])
+
+    def test_a_cancelled_run_waits_for_its_unfinished_replacement_then_goes_green(self):
+        job = dict(GREEN_RUN, check_suite={"id": 2})
+        for status in ("queued", "in_progress"):
+            with self.subTest(status=status):
+                newer = dict(self.NEWER_WF, status=status)
+                fake = green_fake(checks=[checks([self.CANCELLED_JOB]), checks([self.CANCELLED_JOB, job])],
+                                  workflows=[workflows([self.CANCELLED_WF, newer]),
+                                             workflows([self.CANCELLED_WF,
+                                                        dict(newer, status="completed", conclusion="success")])])
+                code, out = go(fake, "--require", "Build")
+                self.assertEqual(code, 0, out)
+                self.assertEqual(fake.sleeps, [ci_wait.FLOOR])
+
+    def test_waiting_for_a_replacement_is_never_green(self):
+        code, out = go(self.replaced(self.NEWER_WF), "--require", "Build", "--timeout", "0")
+        self.assertEqual(code, 3, out)
+        self.assertIn("required check cancelled, newer workflow run unfinished: Build", out)
+        job = dict(self.CANCELLED_JOB, workflow={"id": 10, "created_at": WF_DONE["created_at"]})
+        hard, pending = pr_merge_ready.check_blockers([job], [], [self.CANCELLED_WF, self.NEWER_WF])
+        self.assertEqual((hard, pending), ([], [
+            "workflow run cancelled, newer run unfinished: workflow 10", "workflow run queued: workflow 10",
+            "check cancelled, newer workflow run unfinished: Build"]))
+
+    def test_a_finished_replacement_leaves_the_ordinary_rule(self):
+        for conclusion, jobs in (("failure", ()), ("cancelled", ()), ("success", ())):
+            with self.subTest(conclusion=conclusion):
+                code, out = go(self.replaced(dict(self.NEWER_WF, status="completed", conclusion=conclusion), jobs),
+                               "--require", "Build")
+                self.assertEqual(code, 1, out)
+                self.assertIn("check cancelled: Build", out)
+
+    def test_only_a_cancelled_run_is_deferred_and_a_real_failure_beside_it_still_fails(self):
+        for conclusion in ("failure", "timed_out", "action_required"):
+            with self.subTest(conclusion=conclusion):
+                fake = green_fake(checks=[checks([dict(GREEN_RUN, conclusion=conclusion)])],
+                                  workflows=[workflows([dict(WF_DONE, conclusion=conclusion), self.NEWER_WF])])
+                code, out = go(fake, "--require", "Build")
+                self.assertEqual(code, 1, out)
+        lint = dict(FAILED_RUN, name="Lint", check_suite={"id": 2})
+        code, out = go(self.replaced(self.NEWER_WF, [lint]), "--require", "Build")
+        self.assertEqual(code, 1, out)
+        self.assertIn("check failure: Lint", out)
+
+    def test_an_unproven_replacement_defers_nothing(self):
+        for why, newer in (("another workflow", dict(self.NEWER_WF, workflow_id=11)),
+                           ("the same time", dict(self.NEWER_WF, created_at=WF_DONE["created_at"])),
+                           ("an earlier time", dict(self.NEWER_WF, created_at="2026-11-12T09:00:00Z"))):
+            with self.subTest(why):
+                hard, _ = pr_merge_ready.check_blockers([], [], [self.CANCELLED_WF, newer])
+                self.assertEqual(len(hard), 1, hard)
+                code, out = go(self.replaced(newer), "--require", "Build")
+                self.assertEqual(code, 1, out)
+        for field in ("workflow_id", "created_at"):
+            for value in ("", "soon"):  # a null time never gets here: read_checks refuses it
+                for side in ("old", "newer"):
+                    with self.subTest(field=field, value=value, side=side):
+                        old, newer = dict(self.CANCELLED_WF), dict(self.NEWER_WF)
+                        (old if side == "old" else newer)[field] = value
+                        if field == "workflow_id":  # equal but malformed ids prove nothing either
+                            old[field] = newer[field] = value
+                        hard, _ = pr_merge_ready.check_blockers([], [], [old, newer])
+                        self.assertEqual(len(hard), 1, hard)
 
     def test_a_failed_workflow_rerun_green_later_is_superseded(self):
         old = dict(WF_DONE, conclusion="failure")

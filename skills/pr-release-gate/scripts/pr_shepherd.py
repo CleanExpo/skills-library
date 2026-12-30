@@ -46,6 +46,7 @@ import json
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -205,6 +206,27 @@ def sync_merge_card(repo, number, head, state, why, cards, save, dry_run):
     return action
 
 
+def run_lanes(jobs):
+    """Run bot_receipt.attempt for each (row, merge_action, kwargs) job, at most
+    bot_receipt.lane_limit() at a time, and yield (row, merge_action, result, why) in row order.
+    attempt never raises by contract; a thread that does anyway is reported as a failed lane,
+    never as a pass, and the other lanes still finish."""
+    if not jobs:
+        return []
+    out = []
+    with ThreadPoolExecutor(max_workers=min(len(jobs), bot_receipt.lane_limit())) as pool:
+        futures = [(i, m, pool.submit(lambda kw=kw: bot_receipt.attempt(
+            kw.pop("repo"), kw.pop("local"), kw.pop("number"), kw.pop("head"), kw.pop("branch"),
+            kw.pop("title"), **kw))) for i, m, kw in jobs]
+        for i, m, f in futures:
+            try:
+                result, why = f.result()
+            except Exception as exc:  # noqa: BLE001  a crash is a fault to report, never a verdict
+                result, why = "failed", f"{type(exc).__name__}: {exc}"[:240]
+            out.append((i, m, result, why))
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", required=True)
@@ -238,7 +260,7 @@ def main():
     print(f"main {main_sha[:8]}: " + (f"RED on {main_red}" if main_red else
           "pending" if main_pending else "green"))
 
-    rows, unreadable = [], []
+    rows, unreadable, lane_jobs = [], [], []
     for p in sorted(prs, key=lambda p: p["number"]):
         n, head = p["number"], p["headRefOid"]
         state, _, why = pr_merge_ready.verdict(a.repo, n, head)
@@ -311,14 +333,20 @@ def main():
                 # #1487 waiting fifteen (11/12/2026, UNI-3874). bot_receipt runs the review:
                 # the narrow lane for a pin-only Dependabot bump, the general lane otherwise.
                 # It raises its own card only when a person is genuinely needed.
-                result, why = bot_receipt.attempt(a.repo, a.local, n, head, p["headRefName"],
-                                                  p["title"], dry_run=a.dry_run,
-                                                  lane="bot" if bot else bot_receipt.GENERAL,
-                                                  last_activity=last_check_start(p["statusCheckRollup"]),
-                                                  pr_author=p["author"]["login"])
+                # Started below, side by side, up to bot_receipt.lane_limit() at once (receipt speed thread, 19/12/2026):
+                # one PR's hours-long review no longer holds every other green PR behind it.
+                lane_jobs.append((len(rows), merge_action, dict(
+                    repo=a.repo, local=a.local, number=n, head=head, branch=p["headRefName"],
+                    title=p["title"], dry_run=a.dry_run, lane="bot" if bot else bot_receipt.GENERAL,
+                    last_activity=last_check_start(p["statusCheckRollup"]),
+                    pr_author=p["author"]["login"])))
                 need = "checks green, NO receipt: " + ("bot receipt lane" if bot else "general receipt lane")
-                action = f"{result}: {why}"
+                action = "(lane result below)"
         rows.append((n, head[:8], p["title"][:60], need, "; ".join(x for x in (merge_action, action) if x)))
+
+    for i, merge_action, result, why in run_lanes(lane_jobs):
+        n, h, t, need, _ = rows[i]
+        rows[i] = (n, h, t, need, "; ".join(x for x in (merge_action, f"{result}: {why}") if x))
 
     open_numbers = {str(p["number"]) for p in prs}
     missing = sorted({k for k in list(merge_cards) + list(carded) if k not in open_numbers}, key=int)

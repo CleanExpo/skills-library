@@ -25,6 +25,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 import tempfile
 import unittest
 from pathlib import Path
@@ -590,6 +591,37 @@ class CardTest(ShepherdCase):
         bot_pr = dict(self.pr(), author={"login": "app/dependabot"})
         self.run_shepherd([bot_pr])
         self.assertEqual(self.lane_calls, [(2715, "a" * 40, "bot", False)])
+
+    def test_green_prs_share_the_lanes_instead_of_queueing(self):
+        # Receipt speed thread, 19/12/2026: the shepherd waited on each PR's lane run before it looked at the next,
+        # so four green PRs took four runs end to end (Unite-Group #1513-#1518, 19/12/2026).
+        def slow(*a, **k):
+            self.lane(*a, **k)
+            time.sleep(0.5)
+            return ("published", f"lane ran for #{a[2]}")
+        self.sh.bot_receipt.attempt.side_effect = slow
+        prs = [self.pr(n=n, head=c * 40) for n, c in ((1513, "a"), (1514, "b"), (1515, "c"), (1518, "d"))]
+        for lanes, most in (("4", 1.4), ("1", None)):
+            self.lane_calls.clear()
+            with mock.patch.dict(os.environ, {"BOT_RECEIPT_LANES": lanes}):
+                t0 = time.monotonic()
+                self.run_shepherd(prs)
+                wall = time.monotonic() - t0
+            self.assertEqual(sorted(c[0] for c in self.lane_calls), [1513, 1514, 1515, 1518])
+            if most:
+                self.assertLess(wall, most, f"4 lanes took {wall:.2f}s: the PRs still queued")
+            else:
+                self.assertGreaterEqual(wall, 2.0, "one lane must still mean one PR at a time")
+            for n in (1513, 1514, 1515, 1518):  # each row carries its own PR's result, in order
+                self.assertIn(f"#{n} ", self.out)
+                self.assertIn(f"done: published: lane ran for #{n}", self.out.split(f"#{n} ", 1)[1].split("\n#", 1)[0])
+
+    def test_a_lane_that_raises_is_a_failure_not_a_pass(self):
+        def boom(*a, **k):
+            raise RuntimeError("lane crashed")
+        self.sh.bot_receipt.attempt.side_effect = boom
+        self.run_shepherd([self.pr()])
+        self.assertIn("failed: RuntimeError: lane crashed", self.out)
 
     def test_each_run_offers_the_current_head(self):
         self.run_shepherd([self.pr()])

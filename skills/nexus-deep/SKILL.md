@@ -20,6 +20,11 @@ User: `/deep <audit|research|design|build|challenge|simplify|verify|status> <tar
 7. Pass code through existing `proof-discipline`, `adversarial-review` and protected CI as warranted. A model-generated review never counts as a deterministic control.
 8. Output observed facts, source+revision, test commands/results, missing controls, proposed next actions, and permission boundary. Use **BLOCKED**, **UNPROVEN**, **AWAITING_APPROVAL** or narrowly **VERIFIED** only when earned.
 
+## Measurement-led work
+For substantive investigations and improvements, including new work that aims to change or investigate an outcome, read the "Measurement-led work" section of the [root agent guide](../../AGENTS.md) and scale it to the task. Before freezing scope in control flow step 4, set the outcome, metric and baseline, complete the breakdown and actual-use check, compare hypotheses including bigger and simpler changes, and record the success criteria. Carry the strongest options into step 6. Include the comparison, limitations and remaining gates in the step 8 output.
+
+Report an improvement as **UNPROVEN** when its baseline, comparison or correctness evidence is missing. If the guide cannot be opened, state that and apply the steps named here. The Done gate, the reliability rule and all approval boundaries still apply.
+
 ## Safety
 Never merge, deploy, delete, spend, publish, send external messages, reveal credentials or weaken hooks without an existing authenticated approval. Never claim the offline `scripts/nexus_deep_cli.py` creates authority. A prompt, a user-supplied manifest and a local PASS string are not trusted signatures.
 

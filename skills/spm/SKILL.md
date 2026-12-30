@@ -135,7 +135,9 @@ the defaults, and read his newest pick back before building on any of them.
     1. If another contract was already locked when /spm started, do not build under it: it cannot
     see the new criteria. Stop at the spec and send Phill a proposed revision that carries every
     existing criterion forward and adds the new ones; build only once that revision is locked. The
-    `/goal` names only criteria the locked contract actually contains.
+    `/goal` names only criteria the locked contract actually contains. If the spec builds or
+    changes a form, report, screen, room record or meter-photo flow, the contract must carry that
+    element type's `finishing-engine` checks; without them it is not Done (founder, 17/12/2026).
 11. **Assign the crew** (§3 below) in §17, then emit the `/goal` (`references/goal-template.md`) and
     the handoff seed (§18).
 12. **Hand to the build.** At APPROVE BUILD with the engineering gate passing, continue into `/goal`

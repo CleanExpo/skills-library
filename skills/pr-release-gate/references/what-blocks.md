@@ -14,7 +14,7 @@ Telling someone a thing was done when it was not ("sent", "saved", "paid") is a 
 
 P0: that harm reaches people as soon as this ships, on a path most users take.
 P1: that harm reaches someone in normal use. P0 and P1 both block.
-P2: everything else. It does not block. The builder puts all P2s in ONE follow-up ticket.
+P2: everything else. It does not block. The builder puts P2s in ONE follow-up ticket.
 
 Normal use is ordinary people taking ordinary steps, and the ordinary mishaps that come with
 them: a double click, a retry, two open tabs, a dropped connection, a service that is down,
@@ -35,6 +35,19 @@ These six block as P1 or P0 too:
 The harm of a broken build or test run is that nothing safe can be released from this commit. The
 harm of the last four is the one the test, check, guard or instruction exists to stop.
 For a test or a check, the normal step is a later code change that brings the bug back unseen.
+
+ONLY HARM THIS CHANGE ADDS BLOCKS IT (founder rulings, 30/12/2026 and 01/01/2027). At base_sha,
+do the same steps already do the same harm to the same people? If so it is P2, however serious,
+even if this change moves, rewords or partly fixes it. Read base_sha yourself
+(`git show <base_sha>:<file>`), start the title ALREADY ON MAIN and cite the file, line and
+steps there. It goes on the owner's private list, not the ticket.
+If not, or you did not compare, judge it as added. Always added:
+- more harm, or people who could not reach it now can
+- a new copy, or a new button, link or call straight to it
+- a warning, check or limit that held it back is gone
+- a new file, script or migration that does the harm or sets it off when run
+- the change says it fixed this fault in this place, and the same steps there still do it
+More visitors alone does not count.
 
 Every blocking finding starts its `reproduction` with one line:
   HARM: <which harm above> | WHO: <who is hurt> | STEPS: <the steps that cause it>

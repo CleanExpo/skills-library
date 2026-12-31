@@ -2666,7 +2666,8 @@ def open_warnings(review: dict) -> list[str]:
     warnings = _not_blocking(review)
     if not warnings:
         return []
-    return [f"[P2] {len(warnings)} non-blocking finding(s) need ONE ticket, linked in the PR body"] + [
+    return [f"[P2] {len(warnings)} non-blocking finding(s) need ONE ticket, linked in the PR body. "
+            "Any titled ALREADY ON MAIN goes on the owner's private list instead, never on GitHub"] + [
         f"[P2]   {w.get('file', '?')}: {w.get('title') or w}" if isinstance(w, dict) else f"[P2]   {w}"
         for w in warnings]
 

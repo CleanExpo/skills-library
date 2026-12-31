@@ -180,6 +180,7 @@ class NoReviewStartsWithoutTheRule(flow.VerdictNeedsDiscoveryTests):
     def test_a_pass_prints_its_non_blocking_findings(self):
         text = self._verdict_with(warnings=[P2])
         self.assertIn("1 non-blocking finding(s) need ONE ticket", text)
+        self.assertIn("ALREADY ON MAIN goes on the owner's private list instead, never on GitHub", text)
         self.assertIn("one.py: copied date helper", text)
 
     def test_a_pass_with_none_prints_nothing_about_them(self):
@@ -304,6 +305,29 @@ class TheWordingWasGraded(unittest.TestCase):
         self.assertIn("agreed answer is blocks", self._problems_after("RECORD", regrade(None)))
         self.assertIn("needs 3", self._problems_after("RECORD", one_run))
         self.assertIn("unreadable", self._problems_after("RECORD", lambda _t: "{}"))
+
+    def test_the_reviewer_that_uses_the_rule_is_one_that_graded_it(self):
+        self.assertEqual(grading.CODEX, runner.CODEX_REVIEW_MODEL)
+
+    def test_nothing_is_asked_unless_the_app_says_it_is_on_a_subscription(self):
+        def says(out):
+            return lambda cmd, **_k: subprocess.CompletedProcess(cmd, 0, out, "")
+
+        asked = patch.object(grading.stdin_bytes, "run", side_effect=AssertionError("a model was asked"))
+        for model, out in ((grading.CODEX, "Logged in using an API key"), (grading.CODEX, "Not logged in"),
+                           (grading.CLAUDE, '{"authMethod": "api_key"}'), (grading.CLAUDE, "{}")):
+            with self.subTest(model=model, out=out), asked, \
+                    patch.object(grading.shutil, "which", lambda n: f"/fake/{n}"), \
+                    patch.object(grading.subprocess, "run", says(out)), \
+                    self.assertRaisesRegex(ValueError, "nothing was asked"):
+                grading.ask(model)
+        for model, out in ((grading.CODEX, "Logged in using ChatGPT"),
+                           (grading.CLAUDE, '{"authMethod": "claude.ai"}')):
+            with self.subTest(model=model, out=out), asked, \
+                    patch.object(grading.shutil, "which", lambda n: f"/fake/{n}"), \
+                    patch.object(grading.subprocess, "run", says(out)), \
+                    self.assertRaisesRegex(AssertionError, "a model was asked"):
+                grading.ask(model)
 
     def test_an_incomplete_answer_is_not_a_grade(self):
         ids = [c["id"] for c in json.loads(grading.CASES.read_text(encoding="utf-8"))]

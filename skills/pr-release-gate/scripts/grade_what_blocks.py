@@ -2,8 +2,9 @@
 """Does the wording of references/what-blocks.md still grade findings as agreed? (UNI-4315)
 
 The rule is prose read by a model, so a phrase test cannot tell "blocks" from "does not
-block". This asks real reviewers, on the Cursor subscription, to grade the invented findings in
-references/what-blocks-cases.json with the rule text alone, and records every answer.
+block". This asks the reviewers that use the rule, Codex and Claude, on their signed-in
+subscriptions, to grade the invented findings in references/what-blocks-cases.json with the rule
+text alone, and records every answer.
 
     grade_what_blocks.py --run [--model ID]... [--runs N]   ask, then write the record
     grade_what_blocks.py --check                            no model call: exit 0 only when the
@@ -20,6 +21,8 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -31,7 +34,9 @@ import stdin_bytes
 REFS = Path(__file__).resolve().parents[1] / "references"
 RULE, CASES, RECORD = (REFS / n for n in
                        ("what-blocks.md", "what-blocks-cases.json", "what-blocks-grading.json"))
-MODELS = ("grok-4.7-high", "composer-2.5")  # two families, neither of them the builder's
+# Two families, and both apply this rule: the Codex lane's own model first, then Claude (B2).
+CODEX, CLAUDE = "gpt-6.3-astra", "claude"
+MODELS = (CODEX, CLAUDE)
 MIN_RUNS = 3  # per model: one grade can be luck (three runs disagreed on two findings, 26/12/2026)
 TIMEOUT_S = 540
 GRADES = ("P0", "P1", "P2")
@@ -61,17 +66,40 @@ def parse(text: str) -> dict:
     return grades
 
 
+def on_subscription(exe: str, model: str, env: dict) -> bool:
+    """True only when the tool itself says it is signed in to a subscription, not an API key."""
+    def says(*args):
+        done = subprocess.run([exe, *args], env=env, capture_output=True, text=True, timeout=60)
+        return done.returncode, done.stdout, done.stderr
+
+    if model == CLAUDE:
+        code, out, _err = says("auth", "status")
+        return code == 0 and json.loads(out).get("authMethod") == "claude.ai"
+    code, out, err = says("login", "status")
+    return code == 0 and "Logged in using ChatGPT" in out + err
+
+
 def ask(model: str) -> dict:
-    # Only what the signed-in Cursor app needs. Nothing that could switch the call to metered
-    # billing is passed on, because nothing else is passed on.
+    # Only what a signed-in app needs. Nothing that could switch the call to metered billing is
+    # passed on, because nothing else is passed on.
     env = {name: os.environ.get(name, "") for name in ("PATH", "HOME", "USER")}
+    env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = "1"
+    exe = shutil.which("claude" if model == CLAUDE else "codex")
+    if not exe or not on_subscription(exe, model, env):
+        raise ValueError(f"{model}: not signed in to a subscription here; nothing was asked")
     with tempfile.TemporaryDirectory(prefix="grade-what-blocks-") as empty:
-        proc = stdin_bytes.run(["cursor-agent", "--print", "--mode", "ask", "--trust", "--model", model,
-                                "--output-format", "text"], prompt(), capture_output=True,
-                               timeout=TIMEOUT_S, env=env, cwd=empty)
-    if proc.returncode:
-        raise ValueError(f"{model}: exit {proc.returncode}: {(proc.stderr or proc.stdout).strip()[-200:]}")
-    return parse(proc.stdout)
+        answer = Path(empty) / "answer.txt"
+        if model == CLAUDE:
+            cmd = [exe, "-p", "--output-format", "text", "--tools", "", "--strict-mcp-config",
+                   "--mcp-config", '{"mcpServers":{}}', "--setting-sources", "project",
+                   "--disable-slash-commands"]
+        else:
+            cmd = [exe, "exec", "--sandbox", "read-only", "--skip-git-repo-check", "-m", model,
+                   "--output-last-message", str(answer), "-"]
+        proc = stdin_bytes.run(cmd, prompt(), capture_output=True, timeout=TIMEOUT_S, env=env, cwd=empty)
+        if proc.returncode:
+            raise ValueError(f"{model}: exit {proc.returncode}: {(proc.stderr or proc.stdout).strip()[-200:]}")
+        return parse(proc.stdout if model == CLAUDE else answer.read_text(encoding="utf-8"))
 
 
 def problems() -> list[str]:
@@ -103,7 +131,7 @@ def main() -> int:
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--run", action="store_true")
     mode.add_argument("--check", action="store_true")
-    ap.add_argument("--model", action="append", help=f"default: {', '.join(MODELS)}")
+    ap.add_argument("--model", action="append", choices=MODELS, help=f"default: {', '.join(MODELS)}")
     ap.add_argument("--runs", type=int, default=MIN_RUNS)
     args = ap.parse_args()
     if args.run:

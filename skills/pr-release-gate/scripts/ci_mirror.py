@@ -642,7 +642,7 @@ LSOF = ("/usr/sbin/lsof", "/usr/bin/lsof")
 def open_paths() -> set[str] | None:
     """Every path a process of this user has open or as its cwd, per lsof. None when lsof
     cannot say: "could not look" is not "nothing is open"."""
-    lsof = next((p for p in LSOF if os.path.exists(p)), "lsof")
+    lsof = next((p for p in LSOF if os.access(p, os.X_OK)), "lsof")
     try:
         proc = subprocess.run([lsof, "-nP", "-w", "-Fn", "-u", str(os.getuid())],
                               capture_output=True, text=True, errors="replace", timeout=120)

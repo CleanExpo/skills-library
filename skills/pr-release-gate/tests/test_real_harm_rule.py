@@ -11,6 +11,7 @@ import contextlib
 import inspect
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -180,7 +181,7 @@ class NoReviewStartsWithoutTheRule(flow.VerdictNeedsDiscoveryTests):
     def test_a_pass_prints_its_non_blocking_findings(self):
         text = self._verdict_with(warnings=[P2])
         self.assertIn("1 non-blocking finding(s) need ONE ticket", text)
-        self.assertIn("ALREADY ON MAIN goes on the owner's private list instead, never on GitHub", text)
+        self.assertNotIn("private list", text)
         self.assertIn("one.py: copied date helper", text)
 
     def test_a_pass_with_none_prints_nothing_about_them(self):
@@ -223,6 +224,21 @@ class NothingIsLost(flow._RepoCase):
                 path.write_text(json.dumps(review))
                 self.assertTrue(runner.validate_report(path, self.base, self.head, "codex")[0])
                 self.assertIn("one.py: copied date helper", "\n".join(gate.open_warnings(review)))
+
+    def test_a_fault_already_on_main_is_counted_for_the_private_list_not_the_ticket(self):
+        old = {**P2, "title": "ALREADY ON MAIN: date is a day out"}
+        ticket, private = "non-blocking finding(s) need ONE ticket", "already on main: put on the owner's private list"
+        for warnings, says, never in (([old], f"1 {private}", ticket), ([P2], f"1 {ticket}", private),
+                                      ([P2, old, old], f"1 {ticket}", "3 ")):
+            with self.subTest(warnings=len(warnings)):
+                first = gate.open_warnings({"warnings": warnings})[0]  # the only line bot_receipt sends
+                self.assertIn(says, first)
+                self.assertNotIn(never, first)
+        self.assertIn(f"2 {private}", first)
+
+    def test_two_old_faults_in_one_file_are_not_taken_for_one(self):
+        self.assertFalse(sweep.titles_overlap("ALREADY ON MAIN: stale date", "ALREADY ON MAIN: GST ignored"))
+        self.assertTrue(sweep.titles_overlap("ALREADY ON MAIN: date is a day out", "date a day out"))
 
     def test_the_sweep_keeps_a_finding_a_lane_put_under_warnings(self):
         path = self.root / "lane.json"
@@ -307,27 +323,61 @@ class TheWordingWasGraded(unittest.TestCase):
         self.assertIn("unreadable", self._problems_after("RECORD", lambda _t: "{}"))
 
     def test_the_reviewer_that_uses_the_rule_is_one_that_graded_it(self):
-        self.assertEqual(grading.CODEX, runner.CODEX_REVIEW_MODEL)
+        # The default, whatever this machine's documented override says.
+        env = {k: v for k, v in os.environ.items() if k != "CODEX_REVIEW_MODEL"}
+        shown = subprocess.run([sys.executable, "-c", "import independent_review as r; print(r.CODEX_REVIEW_MODEL)"],
+                               cwd=SKILL / "scripts", env=env, capture_output=True, text=True, check=True)
+        self.assertEqual(grading.CODEX, shown.stdout.strip())
 
-    def test_nothing_is_asked_unless_the_app_says_it_is_on_a_subscription(self):
-        def says(out):
-            return lambda cmd, **_k: subprocess.CompletedProcess(cmd, 0, out, "")
+    def _run_grading(self, codex, claude, answer=None):
+        """(exit code, what it printed, how many times a model was asked), with both apps faked."""
+        asked = []
 
-        asked = patch.object(grading.stdin_bytes, "run", side_effect=AssertionError("a model was asked"))
-        for model, out in ((grading.CODEX, "Logged in using an API key"), (grading.CODEX, "Not logged in"),
-                           (grading.CLAUDE, '{"authMethod": "api_key"}'), (grading.CLAUDE, "{}")):
-            with self.subTest(model=model, out=out), asked, \
-                    patch.object(grading.shutil, "which", lambda n: f"/fake/{n}"), \
-                    patch.object(grading.subprocess, "run", says(out)), \
-                    self.assertRaisesRegex(ValueError, "nothing was asked"):
-                grading.ask(model)
-        for model, out in ((grading.CODEX, "Logged in using ChatGPT"),
-                           (grading.CLAUDE, '{"authMethod": "claude.ai"}')):
-            with self.subTest(model=model, out=out), asked, \
-                    patch.object(grading.shutil, "which", lambda n: f"/fake/{n}"), \
-                    patch.object(grading.subprocess, "run", says(out)), \
-                    self.assertRaisesRegex(AssertionError, "a model was asked"):
-                grading.ask(model)
+        def says(cmd, **_k):
+            out = claude if cmd[0] == "/fake/claude" else codex
+            if isinstance(out, Exception):
+                raise out
+            return subprocess.CompletedProcess(cmd, 0, out, "")
+
+        def model(cmd, *_a, **_k):
+            asked.append(cmd)
+            if isinstance(answer, Exception):
+                raise answer
+            return subprocess.CompletedProcess(cmd, 0, answer or "", "")
+
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()) as buf, \
+                patch.object(grading, "RECORD", Path(tmp) / "record.json"), \
+                patch.object(grading.shutil, "which", lambda n: f"/fake/{n}"), \
+                patch.object(runner, "resolve_codex", lambda _m: ("/fake/codex", "")), \
+                patch.object(grading.subprocess, "run", says), patch.object(grading.stdin_bytes, "run", model), \
+                patch.object(sys, "argv", ["grade_what_blocks.py", "--run"]):
+            code = grading.main()
+            self.assertFalse(grading.RECORD.exists(), "a failed run wrote a record")
+        return code, buf.getvalue(), len(asked)
+
+    def test_nothing_is_asked_unless_both_apps_say_they_are_on_a_subscription(self):
+        chatgpt, claude = "Logged in using ChatGPT", '{"authMethod": "claude.ai"}'
+        for bad_codex in ("Logged in using an API key", "Not logged in", "Not Logged in using ChatGPT",
+                          "Logged in using ChatGPT\nAPI key in use", OSError("gone")):
+            with self.subTest(codex=bad_codex):
+                code, text, asked = self._run_grading(bad_codex, claude)
+                self.assertEqual((code, asked), (1, 0))
+                self.assertIn("nothing was asked", text)
+        for bad_claude in ('{"authMethod": "api_key"}', "{}", "[]", "not json"):
+            with self.subTest(claude=bad_claude):
+                code, text, asked = self._run_grading(chatgpt, bad_claude)
+                self.assertEqual((code, asked), (1, 0))
+                self.assertIn("nothing was asked", text)
+        code, text, asked = self._run_grading(chatgpt, claude)
+        self.assertEqual((code, asked > 0), (1, True))
+        self.assertNotIn("nothing was asked", text)
+
+    def test_a_model_that_times_out_or_leaves_no_answer_is_named_not_a_crash(self):
+        for answer in (None, subprocess.TimeoutExpired("codex", 1)):
+            with self.subTest(answer=answer):
+                code, text, _asked = self._run_grading("Logged in using ChatGPT", '{"authMethod": "claude.ai"}', answer)
+                self.assertEqual(code, 1)
+                self.assertIn(f"NOT GRADED, the record is unchanged: {grading.CODEX}: ", text)
 
     def test_an_incomplete_answer_is_not_a_grade(self):
         ids = [c["id"] for c in json.loads(grading.CASES.read_text(encoding="utf-8"))]

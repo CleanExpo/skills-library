@@ -72,21 +72,38 @@ def on_subscription(exe: str, model: str, env: dict) -> bool:
         done = subprocess.run([exe, *args], env=env, capture_output=True, text=True, timeout=60)
         return done.returncode, done.stdout, done.stderr
 
-    if model == CLAUDE:
-        code, out, _err = says("auth", "status")
-        return code == 0 and json.loads(out).get("authMethod") == "claude.ai"
-    code, out, err = says("login", "status")
-    return code == 0 and "Logged in using ChatGPT" in out + err
+    try:
+        if model == CLAUDE:
+            code, out, _err = says("auth", "status")
+            return code == 0 and json.loads(out).get("authMethod") == "claude.ai"
+        code, out, err = says("login", "status")
+    except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
+        return False  # an answer nobody can read is not a subscription
+    lines = [line.strip() for line in (out + "\n" + err).splitlines()]
+    return code == 0 and "Logged in using ChatGPT" in lines and not any("api key" in x.lower() for x in lines)
 
 
-def ask(model: str) -> dict:
+def _env() -> dict:
     # Only what a signed-in app needs. Nothing that could switch the call to metered billing is
     # passed on, because nothing else is passed on.
-    env = {name: os.environ.get(name, "") for name in ("PATH", "HOME", "USER")}
-    env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = "1"
-    exe = shutil.which("claude" if model == CLAUDE else "codex")
-    if not exe or not on_subscription(exe, model, env):
-        raise ValueError(f"{model}: not signed in to a subscription here; nothing was asked")
+    return {**{name: os.environ.get(name, "") for name in ("PATH", "HOME", "USER")},
+            "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1"}
+
+
+def signed_in(models) -> dict:
+    """The app to start for each model. ValueError unless every one is on a subscription, so no
+    model is asked anything while another cannot be."""
+    import independent_review  # the one owner of which codex is new enough for a model
+    apps = {}
+    for model in dict.fromkeys(models):
+        exe = shutil.which("claude") if model == CLAUDE else independent_review.resolve_codex(model)[0]
+        if not exe or not on_subscription(exe, model, _env()):
+            raise ValueError(f"{model}: not signed in to a subscription here; nothing was asked")
+        apps[model] = exe
+    return apps
+
+
+def ask(model: str, exe: str) -> dict:
     with tempfile.TemporaryDirectory(prefix="grade-what-blocks-") as empty:
         answer = Path(empty) / "answer.txt"
         if model == CLAUDE:
@@ -96,10 +113,17 @@ def ask(model: str) -> dict:
         else:
             cmd = [exe, "exec", "--sandbox", "read-only", "--skip-git-repo-check", "-m", model,
                    "--output-last-message", str(answer), "-"]
-        proc = stdin_bytes.run(cmd, prompt(), capture_output=True, timeout=TIMEOUT_S, env=env, cwd=empty)
+        try:
+            proc = stdin_bytes.run(cmd, prompt(), capture_output=True, timeout=TIMEOUT_S, env=_env(), cwd=empty)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ValueError(f"{model}: {type(exc).__name__}: {exc}"[:300]) from exc
         if proc.returncode:
             raise ValueError(f"{model}: exit {proc.returncode}: {(proc.stderr or proc.stdout).strip()[-200:]}")
-        return parse(proc.stdout if model == CLAUDE else answer.read_text(encoding="utf-8"))
+        if model == CLAUDE:
+            return parse(proc.stdout)
+        if not answer.is_file():
+            raise ValueError(f"{model}: exited 0 but left no answer")
+        return parse(answer.read_text(encoding="utf-8"))
 
 
 def problems() -> list[str]:
@@ -137,8 +161,13 @@ def main() -> int:
     if args.run:
         rule, cases = _sha(RULE), _sha(CASES)
         jobs = [m for m in args.model or MODELS for _ in range(args.runs)]
-        with ThreadPoolExecutor(len(jobs)) as pool:
-            grades = list(pool.map(ask, jobs))  # a failed call raises: no partial record is written
+        try:
+            apps = signed_in(jobs)
+            with ThreadPoolExecutor(len(jobs)) as pool:
+                grades = list(pool.map(lambda m: ask(m, apps[m]), jobs))
+        except ValueError as exc:  # no partial record is written
+            print(f"NOT GRADED, the record is unchanged: {exc}")
+            return 1
         if (rule, cases) != (_sha(RULE), _sha(CASES)):
             print("the rule or the cases changed while they were being graded; run again")
             return 1

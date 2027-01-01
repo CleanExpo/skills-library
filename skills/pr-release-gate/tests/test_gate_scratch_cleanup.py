@@ -29,6 +29,7 @@ import textwrap
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
@@ -233,6 +234,12 @@ class SweepReclaimsKilledRunCheckoutsTests(unittest.TestCase):
         self.addCleanup(setattr, mirror, "open_paths", real)
         self.assertEqual(mirror.sweep_stale([str(self.root)], 6.0), [])
         self.assertTrue(dead.exists())
+
+    @unittest.skipUnless(any(map(os.path.exists, mirror.LSOF)), "no lsof on this machine")
+    def test_lsof_is_found_when_the_path_lacks_its_folder(self):
+        # The scheduled reviewer's PATH has no /usr/sbin, where macOS keeps lsof.
+        with patch.dict(os.environ, {"PATH": str(self.root)}), open(self.root / "held", "w"):
+            self.assertIn(str(self.root / "held"), mirror.open_paths() or set())
 
     def test_partial_lsof_output_counts_as_unknown(self):
         real = mirror.subprocess.run

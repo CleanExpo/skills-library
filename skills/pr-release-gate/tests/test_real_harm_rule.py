@@ -236,6 +236,15 @@ class NothingIsLost(flow._RepoCase):
                 self.assertNotIn(never, first)
         self.assertIn(f"2 {private}", first)
 
+    def test_the_label_is_seen_however_a_reviewer_writes_it(self):
+        for title in ("[P2] ALREADY ON MAIN: login can be bypassed", "P2: Already on main: x",
+                      "ALREADY-ON-MAIN: x", "_ALREADY ON MAIN_: x", "x (already on main)"):
+            with self.subTest(title=title):
+                first = gate.open_warnings({"warnings": [{**P2, "title": title}]})[0]
+                self.assertIn("never on GitHub", first)
+                self.assertNotIn("ONE ticket", first)
+        self.assertFalse(gate.already_on_main({"title": "already on mainframe"}))
+
     def test_two_old_faults_in_one_file_are_not_taken_for_one(self):
         self.assertFalse(sweep.titles_overlap("ALREADY ON MAIN: stale date", "ALREADY ON MAIN: GST ignored"))
         self.assertTrue(sweep.titles_overlap("ALREADY ON MAIN: date is a day out", "date a day out"))

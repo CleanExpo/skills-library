@@ -326,13 +326,20 @@ class GeneralAttempt(shared.RealRepoCase):
             {"title": "ALREADY ON MAIN: total ignores GST", "bucket": "other_findings"},
             {"title": "copied helper", "bucket": "other_findings"}]}]}
         fail = {"verdict": "FAIL", "blocking_findings": [{"title": "drops the auth check"}]}
-        for verdict, expected in (({"verdict": "PASS", "blocking_findings": []}, "published"), (fail, "needs-person")):
+        for verdict, expected in (({"verdict": "PASS", "blocking_findings": []}, "published"), (fail, "needs-person"),
+                                  ({"verdict": "UNSURE"}, "failed")):
             with self.subTest(expected=expected):
                 head = self.commit(f"fix/{expected}", f"fix\n\n{CLAUDE}")
                 result, why, _, _, _ = self.run_general_gate(head, f"fix/{expected}", verdict, sweep=sweep)
                 self.assertEqual(result, expected, why)
                 self.assertIn("the first sweep lists 1 already on main: put on the owner's private list", why)
                 self.assertIn("discovery-findings.json", why)
+        sweep["groups"][0]["findings"].append({"title": "token logged", "bucket": "blocking_findings"})
+        head = self.commit("fix/swept", f"fix\n\n{CLAUDE}")
+        result, why, _, _, _ = self.run_general_gate(head, "fix/swept", fail, sweep=sweep)
+        self.assertEqual(result, "needs-person", why)
+        self.assertIn("found 1 blocking: token logged", why)
+        self.assertIn("1 already on main: put on the owner's private list", why)
 
     def test_a_sweep_with_blocking_findings_is_the_verdict(self):
         head = self.commit("fix/a", f"fix\n\n{CLAUDE}")

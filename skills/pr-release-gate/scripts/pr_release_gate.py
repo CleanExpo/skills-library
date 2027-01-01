@@ -2661,17 +2661,18 @@ def misfiled_blocker(review: dict) -> str | None:
 
 
 # The title words what-blocks.md gives a fault the base already has. It goes on the owner's
-# private list and never in the ticket, so it is told apart here, in one place.
-_ALREADY_ON_MAIN = re.compile(r"^\W*already on main\b\W*", re.I)
+# private list and never in the ticket, so it is told apart here, in one place. Found anywhere in
+# the title: a reviewer may write "[P2] ALREADY ON MAIN", and a wrong match only keeps a fault private.
+_ALREADY_ON_MAIN = re.compile(r"(?<![a-z0-9])already[\W_]+on[\W_]+main(?![a-z0-9])", re.I)
 
 
 def already_on_main(finding) -> bool:
     title = finding.get("title") if isinstance(finding, dict) else finding
-    return bool(_ALREADY_ON_MAIN.match(str(title or "")))
+    return bool(_ALREADY_ON_MAIN.search(str(title or "")))
 
 
 def without_main_label(title) -> str:
-    return _ALREADY_ON_MAIN.sub("", str(title or ""))
+    return _ALREADY_ON_MAIN.sub(" ", str(title or ""))
 
 
 def private_list_line(count: int) -> str:

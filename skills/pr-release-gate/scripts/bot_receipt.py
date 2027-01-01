@@ -905,7 +905,7 @@ def _run_gate(repo, local, number, head, branch, title, base, kind) -> tuple[str
         report.unlink(missing_ok=True)
         r = step("review", review_cmd, wt, 5400 if kind == GENERAL else 3600)
         if r.returncode or not report.is_file():
-            return "failed", f"review lane {REVIEW_LANE}: {last_line(r)}"
+            return "failed", f"review lane {REVIEW_LANE}: {last_line(r)}{sweep_note}"
         verdict = json.loads(report.read_text(encoding="utf-8-sig"))
         answer = str(verdict.get("verdict") or "").upper()
         blocking = verdict.get("blocking_findings") or []
@@ -922,7 +922,7 @@ def _run_gate(repo, local, number, head, branch, title, base, kind) -> tuple[str
             # Neither a PASS nor a FAIL that names a finding: the review did not work, which
             # is a fault to run again, never a verdict on the PR.
             return "failed", (f"review lane {REVIEW_LANE}: report has no usable verdict "
-                              f"({str(verdict.get('verdict'))[:40]!r}, {len(blocking)} blocking)")
+                              f"({str(verdict.get('verdict'))[:40]!r}, {len(blocking)} blocking){sweep_note}")
         issue_cmd = [sys.executable, str(GATE), "issue", "--primary-agent", "claude",
                      "--review-report", str(report)]
         if kind == GENERAL:
@@ -933,10 +933,10 @@ def _run_gate(repo, local, number, head, branch, title, base, kind) -> tuple[str
             issue_cmd += ["--test", f"{sys.executable} {Path(__file__).resolve()} check-diff"]
         r = step("issue", issue_cmd, wt, issue_limit_s(wt))
         if r.returncode:
-            return "failed", f"issue: {last_line(r)}"
+            return "failed", f"issue: {last_line(r)}{sweep_note}"
         r = step("publish", [sys.executable, str(GATE), "publish", "--repo-path", str(wt)], wt, 900)
         if r.returncode:
-            return "failed", f"publish: {last_line(r)}"
+            return "failed", f"publish: {last_line(r)}{sweep_note}"
         # Nobody reads this lane's log, so the P2 count travels with the result (UNI-4315).
         return "published", (f"receipt published after {REVIEW_LANE} PASS ({kind})"
                              + "".join(f"; {line}: {report}" for line in gate.open_warnings(verdict)[:1])

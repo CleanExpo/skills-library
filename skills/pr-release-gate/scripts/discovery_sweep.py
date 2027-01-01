@@ -164,8 +164,10 @@ def _title_words(title: str) -> set[str]:
 
 
 def titles_overlap(a: str, b: str) -> bool:
-    """Same defect named two ways: half or more of the shorter title's words are shared."""
-    wa, wb = _title_words(a), _title_words(b)
+    """Same defect named two ways: half or more of the shorter title's words are shared. The
+    ALREADY ON MAIN label is not part of the name, or any two such faults would look like one."""
+    import pr_release_gate as gate
+    wa, wb = (_title_words(gate.without_main_label(t)) for t in (a, b))
     if not wa or not wb:
         return False
     return len(wa & wb) / min(len(wa), len(wb)) >= 0.5

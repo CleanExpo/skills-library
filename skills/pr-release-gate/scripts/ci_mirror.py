@@ -634,11 +634,17 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
+# Absolute, as DISKUTIL is: macOS keeps lsof in /usr/sbin, which the scheduled reviewer's PATH
+# lacks, so that job never found a bare `lsof` and removed no stale scratch dir (01/01/2027).
+LSOF = ("/usr/sbin/lsof", "/usr/bin/lsof")
+
+
 def open_paths() -> set[str] | None:
     """Every path a process of this user has open or as its cwd, per lsof. None when lsof
     cannot say: "could not look" is not "nothing is open"."""
+    lsof = next((p for p in LSOF if os.access(p, os.X_OK)), "lsof")
     try:
-        proc = subprocess.run(["lsof", "-nP", "-w", "-Fn", "-u", str(os.getuid())],
+        proc = subprocess.run([lsof, "-nP", "-w", "-Fn", "-u", str(os.getuid())],
                               capture_output=True, text=True, errors="replace", timeout=120)
     except (OSError, subprocess.TimeoutExpired):
         return None

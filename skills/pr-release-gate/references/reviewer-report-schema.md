@@ -159,7 +159,7 @@ byte-identical dimensions while returning 3, 2, 1, 11 and 11 findings: the low r
 narrower reads, and nothing in the report could say so.
 
 P2 findings do not block (founder stopping rule, 03/08/2026): list them in `warnings`, outside
-`blocking_findings`. The runner and the receipt print them; the builder puts them in one ticket. `blocking_findings` is reserved for P0/P1, which
+`blocking_findings`. The runner and the receipt print them; the builder puts them in one ticket, except any titled ALREADY ON MAIN, which goes on the owner's private list. `blocking_findings` is reserved for P0/P1, which
 [`what-blocks.md`](what-blocks.md) alone defines. Any changed HEAD or base
 invalidates the report.
 

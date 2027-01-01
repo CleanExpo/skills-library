@@ -827,7 +827,9 @@ def _run_gate(repo, local, number, head, branch, title, base, kind) -> tuple[str
         log.flush()
         return r
 
+    sweep_note = ""
     try:
+        import pr_release_gate as gate  # lazy, as in heavy_lock: the gate never imports us
         r = step("worktree", ["git", "-C", local, "worktree", "add", "--track", "-b", local_branch,
                               str(wt), f"origin/{branch}"], None, 300)
         if r.returncode:
@@ -876,12 +878,17 @@ def _run_gate(repo, local, number, head, branch, title, base, kind) -> tuple[str
                 found = [f for g in merged.get("groups") or [] for f in g.get("findings") or []]
             except (OSError, ValueError, AttributeError, TypeError) as exc:
                 return "failed", f"discovery sweep: findings unreadable ({exc})"
+            # The verdict round may not repeat these, and nobody reads the sweep file unprompted.
+            private = sum(map(gate.already_on_main, found))
+            if private:
+                sweep_note = (f"; the first sweep lists {gate.private_list_line(private)}: "
+                              f"{sweep_dir / 'discovery-findings.json'}")
             blocking = [f for f in found if isinstance(f, dict) and f.get("bucket") == "blocking_findings"]
             if blocking:
                 label = " | ".join(str(f.get("title") or f.get("summary") or f)[:160] for f in blocking[:5])
                 return "needs-person", (f"discovery sweep ({REVIEW_LANE}) found {len(blocking)} "
                                         f"blocking: {label}; every finding is in "
-                                        f"{sweep_dir / 'discovery-findings.json'}")
+                                        f"{sweep_dir / 'discovery-findings.json'}{sweep_note}")
         else:
             brief.write_text(build_brief(repo, number, title, base, head, kind, facts(local, kind, diff_files(local, base, head))), encoding="utf-8")
             review_cmd += [
@@ -898,7 +905,7 @@ def _run_gate(repo, local, number, head, branch, title, base, kind) -> tuple[str
         report.unlink(missing_ok=True)
         r = step("review", review_cmd, wt, 5400 if kind == GENERAL else 3600)
         if r.returncode or not report.is_file():
-            return "failed", f"review lane {REVIEW_LANE}: {last_line(r)}"
+            return "failed", f"review lane {REVIEW_LANE}: {last_line(r)}{sweep_note}"
         verdict = json.loads(report.read_text(encoding="utf-8-sig"))
         answer = str(verdict.get("verdict") or "").upper()
         blocking = verdict.get("blocking_findings") or []
@@ -910,12 +917,12 @@ def _run_gate(repo, local, number, head, branch, title, base, kind) -> tuple[str
             # The reviewer's FAIL is a verdict on the PR, so it is final: running the review
             # again for a different answer would be review shopping.
             return "needs-person", (f"reviewer {REVIEW_LANE} FAIL, {len(blocking)} blocking: {label}; "
-                                    f"the whole report is {report}")
+                                    f"the whole report is {report}{sweep_note}")
         if answer != "PASS":
             # Neither a PASS nor a FAIL that names a finding: the review did not work, which
             # is a fault to run again, never a verdict on the PR.
             return "failed", (f"review lane {REVIEW_LANE}: report has no usable verdict "
-                              f"({str(verdict.get('verdict'))[:40]!r}, {len(blocking)} blocking)")
+                              f"({str(verdict.get('verdict'))[:40]!r}, {len(blocking)} blocking){sweep_note}")
         issue_cmd = [sys.executable, str(GATE), "issue", "--primary-agent", "claude",
                      "--review-report", str(report)]
         if kind == GENERAL:
@@ -926,14 +933,14 @@ def _run_gate(repo, local, number, head, branch, title, base, kind) -> tuple[str
             issue_cmd += ["--test", f"{sys.executable} {Path(__file__).resolve()} check-diff"]
         r = step("issue", issue_cmd, wt, issue_limit_s(wt))
         if r.returncode:
-            return "failed", f"issue: {last_line(r)}"
+            return "failed", f"issue: {last_line(r)}{sweep_note}"
         r = step("publish", [sys.executable, str(GATE), "publish", "--repo-path", str(wt)], wt, 900)
         if r.returncode:
-            return "failed", f"publish: {last_line(r)}"
-        import pr_release_gate as gate  # lazy, as in heavy_lock: the gate never imports us
+            return "failed", f"publish: {last_line(r)}{sweep_note}"
         # Nobody reads this lane's log, so the P2 count travels with the result (UNI-4315).
         return "published", (f"receipt published after {REVIEW_LANE} PASS ({kind})"
-                             + "".join(f"; {line}: {report}" for line in gate.open_warnings(verdict)[:1]))
+                             + "".join(f"; {line}: {report}" for line in gate.open_warnings(verdict)[:1])
+                             + sweep_note)
     except subprocess.TimeoutExpired as exc:
         return "failed", f"timed out: {' '.join(map(str, exc.cmd))[:120]}"
     except Exception as exc:  # a lane failure must be reported, never crash the shepherd
